@@ -1,0 +1,439 @@
+import { contextBridge, ipcRenderer } from "electron";
+import type { ModelGenerationOptions } from "./modelGenerator";
+import type { MeshBrief } from "./meshUnderstanding";
+
+const api = {
+  trained: {
+    status: () => ipcRenderer.invoke("model:status") as Promise<import("./modelStore").ModelStatus>,
+    import: () =>
+      ipcRenderer.invoke("model:import") as Promise<{
+        ok: boolean;
+        canceled?: boolean;
+        message?: string;
+        status: import("./modelStore").ModelStatus;
+      }>,
+    remove: () => ipcRenderer.invoke("model:remove") as Promise<{ ok: boolean; status: import("./modelStore").ModelStatus }>,
+    reveal: () => ipcRenderer.invoke("model:reveal") as Promise<{ ok: boolean }>,
+    styles: () => ipcRenderer.invoke("model:styles") as Promise<{ styles: Array<"smooth" | "block"> }>,
+    importPath: (file: string) =>
+      ipcRenderer.invoke("model:importPath", file) as Promise<{ ok: boolean; message?: string; status?: import("./modelStore").ModelStatus }>,
+    revealImports: () =>
+      ipcRenderer.invoke("model:revealImports") as Promise<{ ok: boolean; message?: string; path: string }>,
+  },
+  runs: {
+    list: () => ipcRenderer.invoke("runs:list") as Promise<Array<{
+      id: string;
+      kind: "local" | "shared";
+      label: string;
+      displayName: string;
+      provider: string;
+      gpu: string;
+      steps: number;
+      smooth: number | null;
+      block: number | null;
+      scenes: number;
+      rate: number;
+      batch: number;
+      samplesPerSec: number;
+      updated: string;
+      modelPath: string;
+      modelMB: number;
+      stale: boolean;
+    }>>,
+  },
+  leaderboard: {
+    get: () => ipcRenderer.invoke("leaderboard:get") as Promise<{ entries: import("./leaderboard").LeaderboardEntry[] }>,
+  },
+  monitor: {
+    state: () => ipcRenderer.invoke("monitor:state") as Promise<import("./trainerMonitor").MonitorState>,
+    runs: () => ipcRenderer.invoke("monitor:runs") as Promise<import("./trainerMonitor").MonitorRunsState>,
+    reveal: (which: "contribute" | "trainer") =>
+      ipcRenderer.invoke("monitor:reveal", which) as Promise<{ ok: boolean; path: string; message?: string }>,
+  },
+  training: {
+    status: () => ipcRenderer.invoke("training:status") as Promise<import("./trainingData").TrainingDataStatus>,
+    import: () => ipcRenderer.invoke("training:import") as Promise<import("./trainingData").TrainingDataStatus>,
+    grow: (count?: number) => ipcRenderer.invoke("training:grow", count) as Promise<import("./trainingData").TrainingDataStatus>,
+    reveal: () => ipcRenderer.invoke("training:reveal") as Promise<{ ok: boolean; path: string; message?: string }>,
+    onImported: (fn: (status: import("./trainingData").TrainingDataStatus) => void) => {
+      const handler = (_event: unknown, status: import("./trainingData").TrainingDataStatus) => fn(status);
+      ipcRenderer.on("training:dataImported", handler);
+      return () => ipcRenderer.removeListener("training:dataImported", handler);
+    },
+  },
+  contribute: {
+    status: () =>
+      ipcRenderer.invoke("contribute:status") as Promise<import("./contribute").ContributionStatus>,
+    save: (input: { enabled?: boolean; share?: number; startAtLogin?: boolean; runWhenClosed?: boolean }) =>
+      ipcRenderer.invoke("contribute:save", input) as Promise<import("./contribute").ContributionStatus>,
+    focus: (prompt: string) =>
+      ipcRenderer.invoke("contribute:focus", prompt) as Promise<import("./contribute").ContributionStatus>,
+    stop: () => ipcRenderer.invoke("contribute:stop") as Promise<import("./contribute").ContributionStatus>,
+  },
+  settings: {
+    get: () => ipcRenderer.invoke("settings:get"),
+    save: (input: { baseUrl: string; model: string; thinking?: string }) => ipcRenderer.invoke("settings:save", input),
+    setDisplayName: (input: { displayName: string }) =>
+      ipcRenderer.invoke("settings:setDisplayName", input) as Promise<{ ok: boolean; displayName: string }>,
+    setGuard: (input: { askBeforeEdits: boolean }) =>
+      ipcRenderer.invoke("settings:setGuard", input) as Promise<{ ok: boolean; askBeforeEdits: boolean }>,
+    setAiMeshTool: (input: { allowAiMeshTool: boolean }) =>
+      ipcRenderer.invoke("settings:setAiMeshTool", input) as Promise<{ ok: boolean; allowAiMeshTool: boolean }>,
+    setTips: (input: { showTips: boolean }) =>
+      ipcRenderer.invoke("settings:setTips", input) as Promise<{ ok: boolean; showTips: boolean }>,
+    select: (input: {
+      providerId: string;
+      baseUrl: string;
+      model: string;
+      name?: string;
+      reasoning?: { supported: boolean; efforts?: string[]; defaultEffort?: string; mandatory?: boolean; source?: "provider" | "model" };
+      vision?: boolean;
+    }) => ipcRenderer.invoke("settings:select", input),
+    saveKey: (input: { providerId: string; baseUrl: string; apiKey: string; label?: string }) =>
+      ipcRenderer.invoke("settings:saveKey", input) as Promise<{ ok: boolean; message?: string; keyId?: string }>,
+    listKeys: (providerId: string) =>
+      ipcRenderer.invoke("settings:listKeys", providerId) as Promise<{
+        active: string;
+        items: Array<{ id: string; label: string; baseUrl?: string }>;
+      }>,
+    removeKey: (input: { providerId: string; keyId: string }) =>
+      ipcRenderer.invoke("settings:removeKey", input) as Promise<{ ok: boolean }>,
+  },
+  updates: {
+    status: () => ipcRenderer.invoke("updates:status") as Promise<import("./updateState").UpdateStatus>,
+    check: () => ipcRenderer.invoke("updates:check") as Promise<import("./updateState").UpdateStatus>,
+    install: () =>
+      ipcRenderer.invoke("updates:install") as Promise<{ ok: boolean; message?: string }>,
+    onStatus: (fn: (status: import("./updateState").UpdateStatus) => void) => {
+      const handler = (_event: unknown, status: import("./updateState").UpdateStatus) => fn(status);
+      ipcRenderer.on("updates:status", handler);
+      return () => ipcRenderer.removeListener("updates:status", handler);
+    },
+  },
+  skills: {
+    list: () =>
+      ipcRenderer.invoke("skills:list") as Promise<{
+        studio: Array<{ name: string; summary: string; short: string }>;
+        training: Array<{ name: string; summary: string; short: string; enabled: boolean; chars: number }>;
+        custom: Array<{ id: string; name: string; description: string; body: string; enabled: boolean }>;
+        limits: { bodyMax: number; descriptionMax: number };
+      }>,
+    save: (input: { id?: string; name: string; description: string; body: string; enabled: boolean }) =>
+      ipcRenderer.invoke("skills:save", input) as Promise<{ ok: boolean; message: string; skill?: { id: string } }>,
+    delete: (id: string) => ipcRenderer.invoke("skills:delete", id),
+    readStudio: (name: string) =>
+      ipcRenderer.invoke("skills:readStudio", name) as Promise<{ ok: boolean; message?: string; text?: string }>,
+    readTraining: (name: string) =>
+      ipcRenderer.invoke("skills:readTraining", name) as Promise<{ ok: boolean; message?: string; text?: string }>,
+    setTraining: (name: string, enabled: boolean) =>
+      ipcRenderer.invoke("skills:setTraining", { name, enabled }) as Promise<{ ok: boolean; message: string }>,
+  },
+
+  files: {
+    pickImage: () => ipcRenderer.invoke("files:pickImage") as Promise<{ name: string; dataUrl: string } | null>,
+  },
+  clipboard: {
+    write: (text: string) => ipcRenderer.invoke("clipboard:write", text) as Promise<boolean>,
+  },
+  sound: {
+    open: (file: string) => ipcRenderer.invoke("sound:open", file) as Promise<{ ok: boolean; message?: string }>,
+    reveal: (file: string) => ipcRenderer.invoke("sound:reveal", file) as Promise<{ ok: boolean; message?: string }>,
+    read: (file: string) => ipcRenderer.invoke("sound:read", file) as Promise<{ ok: boolean; message?: string; dataUrl?: string }>,
+  },
+  provider: {
+    test: (input?: { providerId?: string; baseUrl?: string; model?: string }) =>
+      ipcRenderer.invoke("provider:test", input) as Promise<{ ok: boolean; message: string; code?: string }>,
+    models: (input: { baseUrl: string; providerId: string }) =>
+      ipcRenderer.invoke("provider:models", input) as Promise<{
+        ok: boolean;
+        message: string;
+        code?: string;
+        models?: Array<{
+          id: string;
+          name?: string;
+          streaming: boolean;
+          toolCalls: boolean;
+          free: boolean;
+          reasoning?: { supported: boolean; efforts?: string[]; defaultEffort?: string; mandatory?: boolean; source?: "provider" | "model" };
+        }>;
+      }>,
+  },
+  chat: {
+    send: (messages: Array<{ role: string; content: string | Array<Record<string, unknown>> }>, requestId: string, mode?: "Build" | "Plan") =>
+      ipcRenderer.invoke("chat:send", messages, requestId, mode),
+    stop: (requestId: string) => ipcRenderer.invoke("chat:stop", requestId),
+    approve: (approvalId: string, approved: boolean) => ipcRenderer.invoke("chat:approve", approvalId, approved) as Promise<{ ok: boolean }>,
+    answer: (questionId: string, answer: string) => ipcRenderer.invoke("chat:answer", questionId, answer) as Promise<{ ok: boolean }>,
+    onEvent: (fn: (e: unknown) => void) => {
+      const h = (_: unknown, e: unknown) => fn(e);
+      ipcRenderer.on("chat:event", h);
+      return () => {
+        ipcRenderer.removeListener("chat:event", h);
+      };
+    },
+  },
+  mesh: {
+    status: () =>
+      ipcRenderer.invoke("mesh:status") as Promise<{ engine: "pollinations" | "local"; localSculptor: boolean }>,
+    setEngine: (engine: "pollinations" | "local") =>
+      ipcRenderer.invoke("mesh:setEngine", engine) as Promise<{ ok: boolean; message?: string }>,
+    reveal: (file: string) => ipcRenderer.invoke("mesh:reveal", file) as Promise<{ ok: boolean; message?: string }>,
+    /** Starts waking the remote sculptor so the first build does not pay its cold start. */
+    warm: () => ipcRenderer.invoke("mesh:warm") as Promise<{ ok: boolean }>,
+    generate: (input: { prompt: string; detail: "Balanced" | "Game-ready" | "Detailed"; engine: "pollinations" | "local" }) =>
+      ipcRenderer.invoke("mesh:generate", input) as Promise<{
+        ok: boolean;
+        message?: string;
+        path?: string;
+        scriptPath?: string;
+        engine?: "pollinations" | "local";
+        bytes?: number;
+        parts?: number;
+        triangles?: number;
+        family?: string;
+        warnings?: string[];
+        /** Base64 GLB for the in-app viewport, when the file is small enough to decode. */
+        preview?: string;
+        /** Bounding size in studs, for models the local builder placed for us. */
+        size?: { x: number; y: number; z: number };
+      }>,
+    build: (input: { prompt: string; detail: "Balanced" | "Game-ready" | "Detailed"; engine?: "ai" | "local" | "pc" | "offline"; style?: "smooth" | "block"; referenceImage?: { name: string; dataUrl: string }; skipReference?: boolean }) =>
+      ipcRenderer.invoke("mesh:build", input) as Promise<{
+        ok: boolean;
+        canceled?: boolean;
+        message?: string;
+        id?: string;
+        engine?: "ai" | "local" | "pc" | "offline";
+        model?: string;
+        reference?: { title: string; extract: string; description?: string; url?: string; source: string } | null;
+        brief?: MeshBrief | null;
+        preview?: string;
+        path?: string;
+        scriptPath?: string;
+        bytes?: number;
+        parts?: number;
+        painted?: boolean;
+        textured?: boolean;
+        triangles?: number;
+        vertices?: number;
+        faces?: number;
+        quads?: number;
+        family?: string;
+        subject?: string;
+        category?: string;
+        insertAs?: "tool" | "accessory" | "model";
+        palette?: string;
+        materials?: Array<{ material: string; parts: number }>;
+        notes?: string[];
+        attachments?: string[];
+        size?: { x: number; y: number; z: number };
+        warnings?: string[];
+      }>,
+    /** Rebuilds the held model as a humanoid and replaces the previewed GLB in place. */
+    humanoid: (input: { id: string }) =>
+      ipcRenderer.invoke("mesh:humanoid", input) as Promise<{
+        ok: boolean;
+        message?: string;
+        id?: string;
+        engine?: "offline";
+        model?: string;
+        preview?: string;
+        bytes?: number;
+        parts?: number;
+        triangles?: number;
+        vertices?: number;
+        quads?: number;
+        family?: string;
+        textured?: boolean;
+        subject?: string;
+        category?: string;
+        insertAs?: "tool" | "accessory" | "model";
+        size?: { x: number; y: number; z: number };
+        notes?: string[];
+      }>,
+    /** Stops the disposable Hunyuan worker and prevents a fallback build after the user cancels. */
+    cancel: () => ipcRenderer.invoke("mesh:cancel") as Promise<{ ok: boolean; canceled: boolean; message: string }>,
+    retexture: (input: {
+      id: string;
+      prompt: string;
+      size?: number;
+      style?: {
+        pattern?: string;
+        colors?: Array<[number, number, number]>;
+        roughness?: number;
+        metallic?: number;
+        relief?: number;
+      };
+    }) =>
+      ipcRenderer.invoke("mesh:retexture", input) as Promise<{
+        ok: boolean;
+        message?: string;
+        id?: string;
+        preview?: string;
+        bytes?: number;
+        triangles?: number;
+        method?: string;
+      }>,
+    texturePreview: (input: {
+      id: string;
+      prompt: string;
+      size?: number;
+    }) =>
+      ipcRenderer.invoke("mesh:texturePreview", input) as Promise<{
+        ok: boolean;
+        message?: string;
+        id?: string;
+        preview?: string;
+        bytes?: number;
+        method?: string;
+      }>,
+    replaceGlb: (input: { id: string; glb: string }) =>
+      ipcRenderer.invoke("mesh:replaceGlb", input) as Promise<{
+        ok: boolean;
+        message?: string;
+        id?: string;
+        preview?: string;
+        bytes?: number;
+        triangles?: number;
+      }>,
+    textureStyle: (prompt: string) =>
+      ipcRenderer.invoke("mesh:textureStyle", { prompt }) as Promise<{
+        ok: boolean;
+        message?: string;
+        style?: {
+          label: string;
+          pattern: string;
+          colors: Array<[number, number, number]>;
+          roughness: number;
+          metallic: number;
+          relief: number;
+        };
+      }>,
+    insert: (input: { id: string }) =>
+      ipcRenderer.invoke("mesh:insert", input) as Promise<{
+        ok: boolean;
+        message?: string;
+        family?: string;
+        parts?: number;
+        triangles?: number;
+        quads?: number;
+        vertices?: number;
+        faces?: number;
+        size?: { x: number; y: number; z: number };
+        subject?: string;
+        category?: string;
+        insertAs?: "tool" | "accessory" | "model";
+        material?: string;
+        needsMeshApi?: boolean;
+      }>,
+    save: (id: string) =>
+      ipcRenderer.invoke("mesh:save", { id }) as Promise<{ ok: boolean; message?: string; canceled?: boolean; path?: string; bytes?: number }>,
+    teach: (input: { id: string; verdict: "approved" | "corrected"; notes?: string }) =>
+      ipcRenderer.invoke("mesh:teach", input) as Promise<{ ok: boolean; message: string; count?: number }>,
+    onProgress: (fn: (p: { stage: string; progress: number; message: string }) => void) => {
+      const h = (_: unknown, p: { stage: string; progress: number; message: string }) => fn(p);
+      ipcRenderer.on("mesh:progress", h);
+      return () => {
+        ipcRenderer.removeListener("mesh:progress", h);
+      };
+    },
+  },
+  model: {
+    preview: (input: ModelGenerationOptions) =>
+      ipcRenderer.invoke("model:preview", input) as Promise<{
+        ok: boolean;
+        message?: string;
+        category?: string;
+        partCount?: number;
+        preview?: string;
+        triangles?: number;
+        bytes?: number;
+        warnings?: string[];
+      }>,
+    build: (input: ModelGenerationOptions) =>
+      ipcRenderer.invoke("model:build", input) as Promise<{
+        ok: boolean;
+        message?: string;
+        category?: string;
+        partCount?: number;
+      }>,
+  },
+  localAI: {
+    status: () =>
+      ipcRenderer.invoke("localai:status") as Promise<{
+        supported: boolean;
+        installed: boolean;
+        running: boolean;
+        starting: boolean;
+        modelId: string | null;
+        modelName: string | null;
+        alias: string | null;
+        baseUrl: string;
+        dir: string;
+        bytes: number;
+        progress: { stage: string; percent: number; message: string; received?: number; total?: number } | null;
+        message: string | null;
+        models: Array<{ id: "qwen3b" | "qwen7b"; name: string; summary: string; bytes: number; note: string }>;
+      }>,
+    install: (model: string) =>
+      ipcRenderer.invoke("localai:install", { model }) as Promise<{ ok: boolean; message: string; status?: unknown }>,
+    cancel: () => ipcRenderer.invoke("localai:cancel") as Promise<{ ok: boolean }>,
+    start: () => ipcRenderer.invoke("localai:start") as Promise<{ ok: boolean; message: string; status?: unknown }>,
+    stop: () => ipcRenderer.invoke("localai:stop") as Promise<{ ok: boolean; message: string; status?: unknown }>,
+    use: () => ipcRenderer.invoke("localai:use") as Promise<{ ok: boolean; message: string; status?: unknown }>,
+    remove: () => ipcRenderer.invoke("localai:remove") as Promise<{ ok: boolean; message: string; status?: unknown }>,
+    reveal: () => ipcRenderer.invoke("localai:reveal") as Promise<{ ok: boolean; message?: string }>,
+    onProgress: (fn: (p: { stage: string; percent: number; message: string; received?: number; total?: number }) => void) => {
+      const h = (_: unknown, p: { stage: string; percent: number; message: string; received?: number; total?: number }) => fn(p);
+      ipcRenderer.on("localai:progress", h);
+      return () => {
+        ipcRenderer.removeListener("localai:progress", h);
+      };
+    },
+  },
+  studio: {
+    connect: () => ipcRenderer.invoke("studio:connect"),
+    disconnect: () => ipcRenderer.invoke("studio:disconnect"),
+    state: () => ipcRenderer.invoke("studio:state"),
+    tools: () =>
+      ipcRenderer.invoke("studio:tools") as Promise<{ tools: Array<{ name: string; description: string }>; total: number }>,
+    setActive: (id: string) => ipcRenderer.invoke("studio:setActive", id),
+    devices: () =>
+      ipcRenderer.invoke("studio:devices") as Promise<
+        Array<{ id: string; label: string; form: string; width: number; height: number; core: boolean }>
+      >,
+    diagnose: () => ipcRenderer.invoke("studio:diagnose"),
+    openStudio: () => ipcRenderer.invoke("studio:openStudio") as Promise<{ ok: boolean; message: string }>,
+    refresh: () => ipcRenderer.invoke("studio:refresh") as Promise<{ ok: boolean; message: string }>,
+    onState: (fn: (s: unknown) => void) => {
+      const h = (_: unknown, s: unknown) => fn(s);
+      ipcRenderer.on("studio:state-changed", h);
+      return () => {
+        ipcRenderer.removeListener("studio:state-changed", h);
+      };
+    },
+  },
+  train: {
+    status: () => ipcRenderer.invoke("train:status") as Promise<{
+      running: boolean;
+      profile: { cores: number; ramGb: number; batch: number; label: string; note: string };
+      weights: { file: string; iou: number; epochs: number } | null;
+      candidates: string[];
+      output: string;
+    }>,
+    start: (samples: number, epochs: number) =>
+      ipcRenderer.invoke("train:start", { samples, epochs }) as Promise<{ ok: boolean; message?: string; samples?: number; epochs?: number }>,
+    cancel: () => ipcRenderer.invoke("train:cancel") as Promise<{ ok: boolean }>,
+    onProgress: (handler: (event: Record<string, unknown>) => void) => {
+      const listener = (_event: unknown, data: unknown): void => handler(data as Record<string, unknown>);
+      ipcRenderer.on("train:progress", listener);
+      return () => {
+        ipcRenderer.removeListener("train:progress", listener);
+      };
+    },
+  },
+};
+
+contextBridge.exposeInMainWorld("sf", api);
+
+export type SfApi = typeof api;

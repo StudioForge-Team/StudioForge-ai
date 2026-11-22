@@ -1,0 +1,884 @@
+/**
+ * "Training on this PC": an automatic, user-sized training loop that runs while StudioForge is
+ * open. Turning the switch on starts passes immediately and queues the next one after each pass;
+ * turning it off stops the current pass and the queue. The slider is an average share of the
+ * machine, spent as a duty cycle so the trainer never pins a core or spins the fans.
+ *
+ * The packaged trainer uses its own CPU PyTorch runtime, so this works on a clean PC. If a
+ * system Python already has CUDA torch or torch-directml, the same trainer uses that GPU instead.
+ */
+import { app } from "electron";
+import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import fs from "node:fs";
+import net from "node:net";
+import os from "node:os";
+import path from "node:path";
+import { trainerEnv, trainerPython } from "./trainerRuntime";
+import { detectGpuRuntime } from "./trainerGpu";
+import { trainerBudget } from "./trainerBudget";
+import { savedDisplayName } from "./profile";
+import { buildFocusScene, normalizeFocusPrompt, type FocusScene } from "./focusScene";
+import { contributeDir, trainerDir } from "./storagePaths";
+
+export type ContributionSettings = { enabled: boolean; share: number; startAtLogin: boolean; runWhenClosed: boolean };
+export type ContributionState = "off" | "starting" | "training" | "waiting" | "paused" | "blocked" | "background";
+export type ContributionPoint = { at: number; step: number; loss: number };
+export type ContributionValidation = {
+  at: number;
+  step: number;
+  text: number;
+  image: number;
+  emaText: number | null;
+  emaImage: number | null;
+};
+export type ContributionStatus = ContributionSettings & {
+  /** The lifecycle of the automatic loop, separate from the persisted on/off switch. */
+  state: ContributionState;
+  /** Epoch time of the next scheduled pass; 0 while a pass is running or training is off. */
+  nextRunAt: number;
+  /** Epoch time of the last pass that exited, or 0 before the first one. */
+  lastPassAt: number;
+  /** Exit code of the last pass, or null before the first one. */
+  lastExitCode: number | null;
+  running: boolean;
+  steps: number;
+  target: number;
+  /** Training loss from the most recent progress line. */
+  loss: number | null;
+  /** The latest held-out validation for this pass. */
+  validation: ContributionValidation | null;
+  /** Loss points from the current (or most recently finished) pass, oldest first. */
+  history: ContributionPoint[];
+  passStartedAt: number;
+  batch: number;
+  rate: number;
+  gpu: string;
+  device: "CPU" | "GPU";
+  cpuThreads: number;
+  /** Fraction of each step's compute time the trainer spends working; the rest sleeps. */
+  duty: number;
+  /** Average share of the whole machine, in percent. */
+  machineShare: number;
+  message: string;
+  lastModel: string;
+  /** The prompt a focused pass is training toward; blank for ordinary contribution passes. */
+  focusPrompt: string;
+  focusMatches: number;
+  focusIou: number | null;
+  /** A one-off prompt pass can run while the automatic training switch is off. */
+  manual: boolean;
+  focusSubject: string;
+  focusFamily: string;
+  focusRecognised: boolean;
+};
+
+// 10% of the machine is enough for a pass to make steady progress and still be invisible in Task
+// Manager; the slider can raise it.
+const DEFAULTS: ContributionSettings = { enabled: false, share: 10, startAtLogin: false, runWhenClosed: false };
+const MAX_SHARE = 80;
+const settingsPath = () => path.join(app.getPath("userData"), "contribution.json");
+let settings: ContributionSettings = { ...DEFAULTS };
+let child: ChildProcessWithoutNullStreams | null = null;
+let nextRunAt = 0;
+let timer: NodeJS.Timeout | null = null;
+let status: ContributionStatus = {
+  ...DEFAULTS,
+  state: "off",
+  nextRunAt: 0,
+  lastPassAt: 0,
+  lastExitCode: null,
+  running: false,
+  steps: 0,
+  target: 0,
+  loss: null,
+  validation: null,
+  history: [],
+  passStartedAt: 0,
+  batch: 8,
+  rate: 0,
+  gpu: "",
+  device: "CPU",
+  cpuThreads: 1,
+  duty: 1,
+  machineShare: DEFAULTS.share,
+  message: "",
+  lastModel: "",
+  focusPrompt: "",
+  focusMatches: 0,
+  focusIou: null,
+  manual: false,
+  focusSubject: "",
+  focusFamily: "",
+  focusRecognised: false,
+};
+
+type FocusRequest = FocusScene & { requestedAt: number };
+let focusRequest: FocusRequest | null = null;
+// A prompt pass is a deliberate one-off, so it may run even when the automatic loop is off.
+let manualFocus = false;
+let gpuDisabled = false;
+let starting = false;
+let lockServer: net.Server | null = null;
+let lockAcquiring = false;
+let childSeq = 0;
+let stopSeq = -1;
+let runEpoch = 0;
+
+function historyPath(): string {
+  return path.join(contributeDir(), "history.json");
+}
+
+const backgroundMarkerPath = (): string => path.join(contributeDir(), "background-pass.json");
+
+/**
+ * A pass started before the window closed has no Electron parent. Its Python process writes a
+ * marker with its PID and removes it on normal exit. Checking the PID prevents the next launch
+ * from starting a second trainer on top of it; a dead PID means the marker is stale.
+ */
+function backgroundPassPid(): number | null {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(backgroundMarkerPath(), "utf8")) as Record<string, unknown>;
+    const pid = Number(parsed.pid);
+    const started = Number(parsed.started);
+    if (!Number.isInteger(pid) || pid <= 0) {
+      fs.rmSync(backgroundMarkerPath(), { force: true });
+      return null;
+    }
+    // A pass is bounded to 15 minutes; a much older marker cannot be a live trainer.
+    if (Number.isFinite(started) && Date.now() / 1_000 - started > 2_400) {
+      fs.rmSync(backgroundMarkerPath(), { force: true });
+      return null;
+    }
+    try {
+      process.kill(pid, 0);
+      return pid;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "EPERM") return pid;
+      fs.rmSync(backgroundMarkerPath(), { force: true });
+      return null;
+    }
+  } catch {
+    return null;
+  }
+}
+
+function stopBackgroundPass(): void {
+  const pid = backgroundPassPid();
+  if (!pid) return;
+  try { process.kill(pid); } catch { /* It may have just exited. */ }
+  try { fs.rmSync(backgroundMarkerPath(), { force: true }); } catch { /* A read-only folder is harmless. */ }
+}
+
+function loadHistory() {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(historyPath(), "utf8")) as Record<string, unknown>;
+    const points = Array.isArray(parsed.history) ? parsed.history : [];
+    status.history = points
+      .filter((point): point is ContributionPoint => {
+        if (!point || typeof point !== "object") return false;
+        const row = point as Record<string, unknown>;
+        return Number.isFinite(Number(row.at)) && Number.isFinite(Number(row.step)) && Number.isFinite(Number(row.loss));
+      })
+      .map((point) => ({ at: Number(point.at), step: Number(point.step), loss: Number(point.loss) }))
+      .slice(-240);
+    const validation = parsed.validation;
+    if (validation && typeof validation === "object") {
+      const row = validation as Record<string, unknown>;
+      const image = Number(row.image);
+      if (Number.isFinite(image)) {
+        status.validation = {
+          at: Number(row.at) || 0,
+          step: Number(row.step) || 0,
+          text: Number(row.text) || 0,
+          image,
+          emaText: row.emaText == null ? null : Number(row.emaText),
+          emaImage: row.emaImage == null ? null : Number(row.emaImage),
+        };
+      }
+    }
+  } catch {
+    // No history yet, or an older install wrote an incompatible file.
+  }
+}
+
+function persistHistory() {
+  try {
+    fs.mkdirSync(path.dirname(historyPath()), { recursive: true });
+    fs.writeFileSync(historyPath(), JSON.stringify({
+      history: status.history.slice(-240),
+      validation: status.validation,
+      savedAt: new Date().toISOString(),
+    }));
+  } catch {
+    // The chart is a convenience; a read-only folder must not break training.
+  }
+}
+
+function load() {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(settingsPath(), "utf8"));
+    settings = {
+      enabled: parsed.enabled === true,
+      share: Math.min(MAX_SHARE, Math.max(5, Number(parsed.share) || DEFAULTS.share)),
+      startAtLogin: parsed.startAtLogin === true,
+      runWhenClosed: parsed.runWhenClosed === true,
+    };
+  } catch {
+    settings = { ...DEFAULTS };
+  }
+  loadHistory();
+  status = { ...status, ...settings, state: settings.enabled ? "waiting" : "off", nextRunAt: 0 };
+}
+
+function persist() {
+  try {
+    fs.mkdirSync(path.dirname(settingsPath()), { recursive: true });
+    fs.writeFileSync(settingsPath(), JSON.stringify(settings, null, 2));
+  } catch {
+    // Settings live next to the app's other preferences; failing to write them is not fatal.
+  }
+}
+
+/**
+ * Windows shows the Run value's name in Task Manager and Settings, and Electron defaults that name
+ * to its own AppUserModelId ("electron.app.<name>"). Use the product name instead, and clear the
+ * Electron-branded values older builds registered so the startup list never exposes the runtime.
+ */
+const LOGIN_ITEM_NAME = "StudioForge AI";
+const LEGACY_LOGIN_ITEM_NAMES = ["electron.app.StudioForge AI", "electron.app.Electron"];
+
+function removeLegacyLoginItems() {
+  const runKey = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+  for (const name of LEGACY_LOGIN_ITEM_NAMES) {
+    try {
+      spawn("reg.exe", ["delete", runKey, "/v", name, "/f"], { windowsHide: true, stdio: "ignore" }).on("error", () => {
+        // A locked-down registry must not prevent the app from starting.
+      });
+    } catch {
+      // Same: startup housekeeping is best effort.
+    }
+  }
+}
+
+function applyLoginItem() {
+  try {
+    // A development copy runs from node_modules; registering it at login would start a bare
+    // Electron with no app loaded. Only the installed build may own the startup entry.
+    if (process.platform === "win32" && !app.isPackaged) return;
+    app.setLoginItemSettings({
+      openAtLogin: settings.startAtLogin,
+      path: process.execPath,
+      args: ["--contribute"],
+      name: LOGIN_ITEM_NAME,
+    });
+    if (process.platform === "win32") removeLegacyLoginItems();
+  } catch {
+    // Login items are not available on every platform build.
+  }
+}
+
+/**
+ * The trainer lock is an OS-owned named pipe (or loopback socket). It is held for the whole
+ * enabled session, not just while a child is alive, so the gap between passes cannot let a second
+ * StudioForge copy start a competing pass. The operating system releases it if this app crashes or
+ * is killed, which is why the next launch is not stuck behind a stale file.
+ */
+function acquireTrainerLock(): Promise<boolean> {
+  if (lockServer?.listening) return Promise.resolve(true);
+  if (lockAcquiring) return Promise.resolve(false);
+  lockAcquiring = true;
+  return new Promise((resolve) => {
+    const target = process.platform === "win32"
+      ? "\\\\.\\pipe\\studioforge-ai-trainer-v1"
+      : { host: "127.0.0.1", port: 47_821 };
+    const server = net.createServer((socket) => socket.end("busy"));
+    let settled = false;
+    const finish = (acquired: boolean) => {
+      if (settled) return;
+      settled = true;
+      lockAcquiring = false;
+      if (acquired) {
+        lockServer = server;
+        // The lock must not keep an otherwise idle Electron process alive.
+        server.unref?.();
+      } else {
+        try { server.close(); } catch { /* The failed listener is already gone. */ }
+      }
+      resolve(acquired);
+    };
+    server.once("error", () => finish(false));
+    server.listen(target, () => finish(true));
+  });
+}
+
+function releaseTrainerLock() {
+  const server = lockServer;
+  lockServer = null;
+  if (server) {
+    try { server.close(); } catch { /* Already closed with the process. */ }
+  }
+}
+
+function schedule(delayMs: number) {
+  if (timer) clearTimeout(timer);
+  const wait = Math.max(5_000, delayMs);
+  nextRunAt = Date.now() + wait;
+  status.nextRunAt = nextRunAt;
+  timer = setTimeout(() => {
+    timer = null;
+    void startRun();
+  }, wait);
+}
+
+export async function startRun() {
+  // GPU detection is asynchronous. Without this guard a second schedule fired while the first
+  // probe is in flight can start a duplicate trainer before `child` exists.
+  if ((!settings.enabled && !manualFocus) || child) return;
+  if (starting) {
+    // An in-flight start is between the asynchronous GPU probe and the spawn. Retry shortly
+    // instead of dropping this wake-up; a queued focus request must survive that window.
+    schedule(5_000);
+    return;
+  }
+  const backgroundPid = backgroundPassPid();
+  if (backgroundPid) {
+    status.running = false;
+    status.state = "background";
+    status.message = "a pass started before StudioForge closed is still training; the next pass starts when it finishes";
+    schedule(10_000);
+    return;
+  }
+  starting = true;
+  const epoch = runEpoch;
+  try {
+    if (!(await acquireTrainerLock())) {
+      if (epoch !== runEpoch || !settings.enabled) return;
+      status.running = false;
+      status.state = "blocked";
+      status.message = "another StudioForge window is already training; this window will not start a second pass";
+      schedule(15_000);
+      return;
+    }
+    if (epoch !== runEpoch) return;
+    if (!settings.enabled) {
+      releaseTrainerLock();
+      return;
+    }
+    await runPass(epoch);
+  } finally {
+    starting = false;
+  }
+}
+
+async function runPass(epoch: number) {
+  if (epoch !== runEpoch || (!settings.enabled && !manualFocus) || child) return;
+  if (Date.now() < nextRunAt) {
+    schedule(nextRunAt - Date.now());
+    return;
+  }
+  const cache = path.join(trainerDir(), "scenes_cache.npz");
+  // A fresh PC has no corpus yet. The trainer can download and voxelise it itself, so the first
+  // pass prepares the cache and the next pass trains. No manual setup or separate Python install.
+  const preparing = !fs.existsSync(cache);
+  const cores = os.cpus()?.length ?? 4;
+  // The slider is an average share of this PC, not a number of cores to pin: the budget spends it
+  // on one or two threads with a sleep between steps, so the machine stays quiet and cool.
+  const share = Math.min(MAX_SHARE, Math.max(5, settings.share));
+  const budget = trainerBudget(cores, share);
+  const threads = budget.threads;
+  // A pass may be shorter than the 500-step cross-PC rule. The model store accepts a short local
+  // continuation only when its held-out score is at least as good, so a fresh run cannot replace
+  // a better installed model just because its file is newer.
+  const steps = budget.steps;
+  // The U-Net is heavier than the old MLP. A 2,000-step pass is a realistic 15-minute slice on a
+  // modest share; the trainer still stops at the wall-clock budget if the machine is slower.
+  const unetSteps = Math.min(steps, 2_000);
+  // A focused pass is deliberately shorter: it is a targeted correction, not a full day of
+  // general training. The next automatic pass returns to the normal schedule.
+  const focus = focusRequest && !preparing ? focusRequest : null;
+  if (focus) focusRequest = null;
+  const passSteps = focus ? Math.min(unetSteps, 1_200) : unetSteps;
+  const outDir = contributeDir();
+  fs.mkdirSync(outDir, { recursive: true });
+  // A stale marker from a previous quit must never stop the next pass before it starts.
+  const stopFile = path.join(outDir, "stop-request");
+  try { fs.rmSync(stopFile, { force: true }); } catch { /* The folder may be new. */ }
+  const runMarker = path.join(outDir, "background-pass.json");
+  const out = path.join(outDir, "own-model.json");
+  const exportBefore = fs.existsSync(out) ? fs.statSync(out).mtimeMs : 0;
+  const checkpoint = path.join(trainerDir(), "own-unet.pt");
+  const installed = path.join(process.env.APPDATA ?? "", "StudioForge AI", "own-model", "model.json");
+  const trainerScript = (name: string): string => app.isPackaged
+    ? path.join(process.resourcesPath, "trainer", name)
+    : path.join(app.getAppPath(), "trainer", name);
+  const prepareScript = trainerScript("train_anywhere.py");
+  const unetScript = trainerScript("train_unet.py");
+  const script = preparing ? prepareScript : unetScript;
+  if (!fs.existsSync(script)) {
+    status.state = "waiting";
+    status.message = `trainer script missing at ${script}`;
+    schedule(30 * 60_000);
+    return;
+  }
+
+  // Corpus preparation can use a system GPU; the spatial U-Net itself is CPU-only in the packaged
+  // runtime. A failed GPU preparation falls back to CPU for the rest of this session.
+  const runtime = preparing && !gpuDisabled ? await detectGpuRuntime() : null;
+  if (epoch !== runEpoch || !settings.enabled || child) return;
+  const gpu = runtime !== null;
+  const python = runtime?.python ?? trainerPython();
+  const resume = fs.existsSync(checkpoint);
+  const args = preparing
+    ? [
+        prepareScript,
+        "--steps", String(steps),
+        "--batch", "16",
+        "--amp", "off",
+        "--loader-workers", "0",
+        "--cache", cache,
+        "--data", path.join(trainerDir(), "data"),
+        "--gpu-share", String(share),
+        "--out", out,
+        "--label", "community contribution",
+        "--display-name", savedDisplayName(),
+        "--provider", "local",
+        "--workers", String(threads),
+        "--duty", String(budget.duty),
+        "--minutes", "15",
+        "--run-marker", runMarker,
+        "--prepare-only",
+      ]
+    : [
+        unetScript,
+        "--cache", cache,
+        "--out", checkpoint,
+        "--steps", String(passSteps),
+        "--batch", "8",
+        // A continuation needs a fine-tuning step. 4e-4 was strong enough to move the raw weights
+        // down before EMA caught up; 1.5e-4 improved the held-out score in the measured run.
+        "--lr", resume ? "0.00015" : "0.0008",
+        "--threads", String(threads),
+        "--label", focus ? "prompt training" : "community contribution",
+        "--display-name", savedDisplayName(),
+        "--provider", "local",
+        // A prompt pass needs tighter feedback; a general pass can spend the saved validation
+        // time on optimizer steps instead. A fifteen-minute pass only fits a few evaluations,
+        // and each one runs both raw and EMA weights over the held-out split.
+        "--eval-every", focus ? "250" : "750",
+        ...(focus ? [
+          "--focus-prompt", focus.prompt,
+          "--focus-file", focus.file,
+          "--focus-scenes", "96",
+        ] : []),
+        // A pass is a fixed, quiet slice of the day. Closing the app drops this marker; the
+        // trainer stops at the next step, validates and saves instead of being killed mid-pass.
+        "--stop-file", stopFile,
+        // A pass is a fixed, quiet slice of the day. The trainer stops at this wall-clock budget,
+        // validates, and exports only a checkpoint that actually improved held-out IoU.
+        "--minutes", "15",
+        "--duty", String(budget.duty),
+        "--run-marker", runMarker,
+        "--export-json", out,
+      ];
+  if (!preparing) {
+    if (resume) args.push("--resume", checkpoint);
+    else if (fs.existsSync(installed)) args.push("--init-from-model", installed);
+  }
+
+  // Task Manager shows a bare python.exe as "Python". The launcher carries the
+  // StudioForge Contribute name and its opt-out description, and forwards the trainer's output.
+  // A system GPU Python cannot run through that CPU launcher, so it is spawned directly.
+  const launcher = !gpu && app.isPackaged
+    ? path.join(process.resourcesPath, "StudioForge Contribute.exe")
+    : !gpu ? path.join(app.getAppPath(), "build", "StudioForge Contribute.exe") : "";
+  const command = launcher && fs.existsSync(launcher) ? launcher : python;
+  nextRunAt = 0;
+  status = {
+    ...status,
+    ...settings,
+    state: "training",
+    nextRunAt: 0,
+    running: true,
+    steps: 0,
+    target: preparing ? 0 : passSteps,
+    loss: null,
+    validation: null,
+    history: [],
+    passStartedAt: Date.now(),
+    batch: preparing ? 16 : 8,
+    rate: 0,
+    device: gpu ? "GPU" : "CPU",
+    gpu: preparing && gpu ? runtime?.gpuName ?? "GPU" : "",
+    cpuThreads: threads,
+    duty: budget.duty,
+    machineShare: budget.machineShare,
+    message: preparing
+      ? `preparing the first training corpus on ${gpu ? runtime?.gpuName ?? "GPU" : budget.label}`
+      : focus
+        ? `prompt training · ${focus.prompt} · ${passSteps.toLocaleString()} steps`
+        : `training the spatial U-Net · ${passSteps.toLocaleString()} steps · ${budget.label}`,
+    lastModel: preparing ? "" : out,
+    focusPrompt: focus?.prompt ?? "",
+    focusMatches: 0,
+    focusIou: null,
+    manual: manualFocus && !settings.enabled,
+    focusSubject: focus?.subject ?? "",
+    focusFamily: focus?.family ?? "",
+    focusRecognised: focus?.recognised ?? false,
+  };
+  // A new pass starts a new curve; clear the persisted previous-pass points immediately.
+  persistHistory();
+  const seq = ++childSeq;
+  let thisChild: ChildProcessWithoutNullStreams | null = null;
+  try {
+    thisChild = spawn(command, args, {
+      cwd: app.isPackaged ? os.homedir() : app.getAppPath(),
+      windowsHide: true,
+      // A pass may outlive the window when the user enables "Keep training after closing".
+      // Detaching gives it its own process group; the normal close path still stops it unless
+      // that option is on.
+      detached: true,
+      env: trainerEnv({
+        OMP_NUM_THREADS: String(threads),
+        MKL_NUM_THREADS: String(threads),
+        OPENBLAS_NUM_THREADS: String(threads),
+        NUMEXPR_NUM_THREADS: String(threads),
+        VECLIB_MAXIMUM_THREADS: String(threads),
+        OMP_WAIT_POLICY: "PASSIVE",
+        KMP_BLOCKTIME: "0",
+      }, { portable: !gpu }),
+    });
+    child = thisChild;
+    // Keep the trainer below the UI. Windows schedules it with the normal process priority
+    // otherwise, which is what made tab switches and typing hitch during a CPU pass.
+    if (thisChild.pid) {
+      try {
+        os.setPriority(thisChild.pid, os.constants.priority.PRIORITY_BELOW_NORMAL);
+      } catch {
+        // Priority control is a nicety; the thread cap still protects the app.
+      }
+    }
+  } catch (error) {
+    status.running = false;
+    manualFocus = false;
+    if (!settings.enabled) {
+      status.state = "off";
+      status.message = `could not start the prompt pass: ${String(error)}`;
+      return;
+    }
+    status.state = "waiting";
+    status.message = `could not start the trainer: ${String(error)}`;
+    schedule(30_000);
+    return;
+  }
+  if (!thisChild) return;
+  const gpuLine = /gpu ([\w \-]+)/i;
+  // A chunk can split a log line. Keep the tail until the newline arrives so a loss or validation
+  // point is never lost (or counted twice) by the monitor.
+  let stdoutBuffer = "";
+  const inspect = (line: string) => {
+    const step = /step\s+([\d,]+)\s*\/\s*([\d,]+)\s+loss\s+([\d.]+)\s+([\d.]+)\s*it\/s/i.exec(line);
+    if (step) {
+      status.steps = Number(step[1].replace(/,/g, ""));
+      status.target = Number(step[2].replace(/,/g, ""));
+      status.rate = Number(step[4]);
+      const loss = Number(step[3]);
+      if (Number.isFinite(loss)) {
+        status.loss = loss;
+        const point: ContributionPoint = { at: Date.now(), step: status.steps, loss };
+        const last = status.history[status.history.length - 1];
+        status.history = last?.step === point.step
+          ? [...status.history.slice(0, -1), point].slice(-240)
+          : [...status.history, point].slice(-240);
+        persistHistory();
+      }
+    }
+    const validation = /(?:final\s+)?validation text IoU ([\d.]+)\s*·\s*image\+text IoU ([\d.]+)(?:\s*·\s*EMA text ([\d.]+)\s*\/\s*image\+text ([\d.]+))?/i.exec(line);
+    if (validation) {
+      status.validation = {
+        at: Date.now(),
+        step: status.steps,
+        text: Number(validation[1]),
+        image: Number(validation[2]),
+        emaText: validation[3] === undefined ? null : Number(validation[3]),
+        emaImage: validation[4] === undefined ? null : Number(validation[4]),
+      };
+      persistHistory();
+    }
+    const focusCount = /focus prompt .*? · ([\d,]+) matching scenes/i.exec(line);
+    if (focusCount) status.focusMatches = Number(focusCount[1].replace(/,/g, "")) || 0;
+    const focusScore = /focus IoU ([\d.]+)/i.exec(line);
+    if (focusScore) status.focusIou = Number(focusScore[1]);
+    const gpu = gpuLine.exec(line);
+    if (gpu) status.gpu = gpu[1];
+  };
+  thisChild.stdout.on("data", (chunk: Buffer) => {
+    stdoutBuffer += chunk.toString();
+    const lines = stdoutBuffer.split(/\r?\n/);
+    stdoutBuffer = lines.pop() ?? "";
+    for (const line of lines) inspect(line);
+  });
+  const logPath = path.join(outDir, "contribute.log");
+  fs.appendFileSync(logPath, `\n--- ${new Date().toISOString()} ${preparing ? steps : unetSteps} steps, ${threads} threads, ${gpu ? runtime?.gpuName ?? "GPU" : "CPU"} ---\n`);
+  thisChild.stdout.on("data", (chunk: Buffer) => fs.appendFileSync(logPath, chunk.toString()));
+  thisChild.stderr.on("data", (chunk: Buffer) => fs.appendFileSync(logPath, chunk.toString()));
+  thisChild.on("exit", (code) => {
+    // A stop that this app requested is not a failed GPU pass. The stop handler already set the
+    // paused/off state and the next wake-up; do not overwrite it or poison the GPU runtime.
+    if (seq !== childSeq) return;
+    if (child === thisChild) child = null;
+    status.running = false;
+    if (seq === stopSeq) return;
+    status.lastPassAt = Date.now();
+    status.lastExitCode = code;
+    fs.appendFileSync(logPath, `exit ${code ?? "?"}\n`);
+    if (!settings.enabled) {
+      // The first prompt pass on a fresh PC prepares the corpus. Keep the queued prompt alive
+      // for the training pass that follows instead of dropping it when preparation succeeds.
+      if (manualFocus && focusRequest && code === 0) {
+        status.state = "waiting";
+        status.message = "training data is ready; the prompt pass starts shortly";
+        schedule(5_000);
+        return;
+      }
+      manualFocus = false;
+      status.state = "off";
+      status.message = "Prompt pass finished. Automatic training is off.";
+      status.nextRunAt = 0;
+      nextRunAt = 0;
+      return;
+    }
+    status.state = "waiting";
+    if (code === 0 && preparing) {
+      status.message = "training data is ready; the first training pass starts in a moment";
+      schedule(5_000);
+      return;
+    }
+    if (code === 0) {
+      // The contribution folder is watched directly. Copying the 55 MB export into imports as
+      // well made the watcher parse two identical models after every pass, which stalled the UI.
+      const exported = fs.existsSync(out) && fs.statSync(out).mtimeMs > exportBefore + 500;
+      status.message = exported
+        ? "spatial U-Net improved; the model is installing now"
+        : "spatial U-Net pass finished; kept the better checkpoint";
+    } else {
+      if (gpu) {
+        gpuDisabled = true;
+        status.message = `GPU pass stopped (exit ${code ?? "?"}); retrying on CPU`;
+      } else {
+        status.message = `training stopped (exit ${code ?? "?"}); retrying shortly`;
+      }
+    }
+    // Continuous training while the switch is on, with a small breath between passes so the
+    // model folder watcher and the rest of the app can run. A failed pass waits longer.
+    schedule(code === 0 ? 10_000 : 30_000);
+  });
+}
+
+function stopRun() {
+  if (timer) {
+    clearTimeout(timer);
+    timer = null;
+  }
+  if (child) {
+    // Mark this exact child as intentionally stopped before killing it. Its exit event must not
+    // look like a failed GPU pass or overwrite the paused state set below.
+    stopSeq = childSeq;
+    try {
+      child.kill();
+    } catch {
+      // Already gone.
+    }
+    child = null;
+  }
+  runEpoch += 1;
+  status.running = false;
+  // A manual stop pauses this pass; the persisted training switch is still on, so the loop
+  // continues with the next pass. Turning the switch off is what stops training entirely.
+  if (settings.enabled) {
+    status.state = "paused";
+    status.message = "paused; next pass starts shortly";
+    schedule(10_000);
+  } else {
+    manualFocus = false;
+    status.state = "off";
+    status.message = "Training is off.";
+    status.nextRunAt = 0;
+    nextRunAt = 0;
+  }
+}
+
+export function registerContribution() {
+  load();
+  applyLoginItem();
+  // Enabled training is active for as long as StudioForge is open, not only after a button.
+  if (settings.enabled) {
+    status.state = "waiting";
+    status.message = "training is on; the first pass starts shortly";
+    schedule(5_000);
+  } else {
+    status.state = "off";
+    status.message = "Training is off.";
+  }
+}
+
+export function contributionStatus(): ContributionStatus {
+  return { ...status, ...settings };
+}
+
+/**
+ * Queue one prompt-specific pass. The planner creates the target shape here, while the UI is
+ * waiting, so a bad prompt fails with a clear message before the trainer is restarted. Automatic
+ * training remains the fallback: the focus request is consumed by one pass and then cleared.
+ */
+export function startFocusTraining(rawPrompt: string): ContributionStatus {
+  const prompt = normalizeFocusPrompt(rawPrompt);
+  if (prompt.length < 3) {
+    status.message = "Type a prompt with at least a subject.";
+    return contributionStatus();
+  }
+  let scene: FocusScene;
+  try {
+    scene = buildFocusScene(prompt);
+  } catch (error) {
+    status.message = error instanceof Error ? error.message : String(error);
+    return contributionStatus();
+  }
+  focusRequest = { ...scene, requestedAt: Date.now() };
+  manualFocus = !settings.enabled;
+  status.focusPrompt = scene.prompt;
+  status.focusMatches = 0;
+  status.focusSubject = scene.subject;
+  status.focusFamily = scene.family;
+  status.focusRecognised = scene.recognised;
+  status.state = "starting";
+  const focusMessage = `prompt training queued for “${scene.prompt}”`;
+  status.message = focusMessage;
+  if (child || starting) {
+    // A focused correction is more useful than finishing the current general pass. The current
+    // child is stopped through the normal stop path; the queued pass starts as soon as it exits.
+    stopRun();
+    manualFocus = !settings.enabled;
+    status.state = "starting";
+    status.message = focusMessage;
+  }
+  if (timer) {
+    clearTimeout(timer);
+    timer = null;
+  }
+  nextRunAt = 0;
+  status.nextRunAt = 0;
+  schedule(800);
+  return contributionStatus();
+}
+
+export function saveContribution(next: Partial<ContributionSettings>): ContributionStatus {
+  const wasEnabled = settings.enabled;
+  settings = {
+    enabled: next.enabled ?? settings.enabled,
+    share: next.share === undefined ? settings.share : Math.min(MAX_SHARE, Math.max(5, Math.round(next.share))),
+    startAtLogin: next.startAtLogin ?? settings.startAtLogin,
+    runWhenClosed: next.runWhenClosed ?? settings.runWhenClosed,
+  };
+  persist();
+  applyLoginItem();
+  if (settings.enabled && !wasEnabled) {
+    status.state = "starting";
+    status.message = "training is on; the first pass starts shortly";
+    schedule(5_000);
+  } else if (!settings.enabled) {
+    focusRequest = null;
+    manualFocus = false;
+    stopRun();
+    stopBackgroundPass();
+    releaseTrainerLock();
+    status.state = "off";
+    status.message = "Training is off.";
+    status.nextRunAt = 0;
+    nextRunAt = 0;
+    status.focusPrompt = "";
+  }
+  return contributionStatus();
+}
+
+export function stopContribution() {
+  stopRun();
+  stopBackgroundPass();
+  // Closing the app releases ownership so the next launch can train immediately.
+  releaseTrainerLock();
+}
+
+/**
+ * Quit path: ask the active trainer to stop after its current step, give it time to run the
+ * normal final validation and checkpoint save, then kill it only if it overruns. Unlike
+ * stopContribution this never schedules another pass, because the app is going away.
+ */
+export async function finishContribution(timeoutMs = 30_000): Promise<void> {
+  // Explicit opt-in: leave one pass running after the window is gone. If a pass is already
+  // active, it simply continues; if the loop is between passes, start the next one now. The
+  // trainer has its own pass budget, so this cannot become an endless background process.
+  if (settings.enabled && settings.runWhenClosed) {
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    nextRunAt = 0;
+    status.nextRunAt = 0;
+    if (backgroundPassPid()) {
+      status.state = "background";
+      status.message = "a pass started before StudioForge closed is still training in the background";
+      return;
+    }
+    if (!child && !starting) void startRun();
+    const deadline = Date.now() + Math.min(10_000, Math.max(1_000, timeoutMs));
+    while (starting && !child && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 50));
+    if (child) {
+      status = {
+        ...status,
+        ...settings,
+        state: "training",
+        nextRunAt: 0,
+        message: "the current pass continues after StudioForge closes",
+      };
+      return;
+    }
+    // The pass could not start (locked or disabled). Fall through to the normal stop path.
+  }
+  runEpoch += 1;
+  if (timer) {
+    clearTimeout(timer);
+    timer = null;
+  }
+  stopSeq = childSeq;
+  const marker = path.join(contributeDir(), "stop-request");
+  try {
+    fs.mkdirSync(path.dirname(marker), { recursive: true });
+    fs.writeFileSync(marker, new Date().toISOString());
+  } catch {
+    // A read-only training folder should not prevent the app from closing.
+  }
+  const deadline = Date.now() + Math.max(500, timeoutMs);
+  // Also wait out an in-flight start: it may be between GPU detection and spawn, where it
+  // cannot see the marker yet.
+  while ((starting || child) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 50));
+  if (child) {
+    try { child.kill(); } catch { /* Already gone. */ }
+    child = null;
+  }
+  releaseTrainerLock();
+  nextRunAt = 0;
+  status = {
+    ...status,
+    ...settings,
+    state: "off",
+    running: false,
+    nextRunAt: 0,
+    message: "app closed; training stopped",
+  };
+}
+
+/** A fresh data import is worth learning now rather than waiting for the short cooldown. */
+export function nudgeContribution() {
+  if (!settings.enabled || child) return;
+  schedule(5_000);
+}

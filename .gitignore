@@ -1,0 +1,61 @@
+# Dependencies and generated output
+node_modules/
+dist/
+dist-electron/
+dist-renderer/
+release/
+artifacts/
+build/bundle/
+build/StudioForge Contribute.exe
+mesh-previews/
+renders/
+services/TripoSG/
+
+# Local trainer runtime and data
+trainer/runtime/
+trainer/data/
+trainer/zips/
+trainer/*.pt
+trainer/*.npz
+trainer/*.sqlite
+trainer/checkpoint*
+trainer/own-model.json
+trainer/state.json
+
+# Local profiles, caches and Freebuff metadata
+.cache/
+.cloud-attachments/
+.freebuff/
+.sf-installed-user-data/
+.sf-matrix-user-data*/
+tmp-*
+tmp_*
+__pycache__/
+*.pyc
+
+# Build and test logs
+*.log
+*.status
+*.exit
+.live.log
+
+# Root-level debug scripts and screenshots
+/*.mjs
+/*.js
+/screenshot-*.png
+/tmp-*.png
+/triposr-info.json
+/ownVoxelWeights.bin
+
+# Secrets and local environment
+.env
+.env.*
+*.pem
+*.key
+*.pfx
+*.p12
+
+# Packaged/runtime binaries
+*.exe
+*.dll
+*.zip
