@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import type { UpdateStatus } from "../electron/updateState";
 import { updatePhaseLabel } from "../electron/updateState";
 import { UpdateLogDialog } from "./UpdateLogDialog";
+import studioforgeMark from "./assets/update/studioforge-mark.png";
 
 const sf = window.sf;
 
@@ -89,7 +90,7 @@ export function UpdateCard() {
     <>
       <section className="localai-card update-card" aria-labelledby="updates-title">
         <div className="localai-head">
-          <div className="localai-mark" aria-hidden="true">UP</div>
+          <div className="localai-mark update-card-mark" aria-hidden="true"><img src={studioforgeMark} alt="" /></div>
           <div className="grow-min">
             <div className="localai-title-row">
               <h3 id="updates-title" className="localai-title">App updates</h3>
@@ -163,7 +164,7 @@ export function UpdateCard() {
             onClick={() => setLogOpen(true)}
             aria-haspopup="dialog"
           >
-            {status?.phase === "ready" ? "What's new" : "Update log"}
+            Changelog
           </button>
         </div>
 

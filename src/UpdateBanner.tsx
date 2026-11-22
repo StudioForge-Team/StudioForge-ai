@@ -1,14 +1,38 @@
 import { useEffect, useState } from "react";
 import type { UpdateStatus } from "../electron/updateState";
-import { UpdateLogDialog } from "./UpdateLogDialog";
+import { UpdateLogDialog, type UpdateLogTab } from "./UpdateLogDialog";
+import forgeBrand from "./assets/update/forge-brand.jpg";
+import studioforgeMark from "./assets/update/studioforge-mark.png";
 
 const sf = window.sf;
 
-/** A global update indicator for availability, download progress and restart readiness. */
+function formatBytes(value: number): string {
+  if (!Number.isFinite(value) || value <= 0) return "0 MB";
+  if (value >= 1024 ** 3) return `${(value / 1024 ** 3).toFixed(2)} GB`;
+  return `${(value / 1024 ** 2).toFixed(1)} MB`;
+}
+
+function titleFor(status: UpdateStatus): string {
+  if (status.phase === "ready") return "Update Ready";
+  if (status.phase === "installing") return "Installing Update";
+  if (status.phase === "available") return "Update Available";
+  return "Downloading Update";
+}
+
+function subtitleFor(status: UpdateStatus, version: string): string {
+  if (status.phase === "ready") return `StudioForge AI ${version} has downloaded and is ready to install.`;
+  if (status.phase === "installing") return "Restarting StudioForge AI to install the update…";
+  if (status.phase === "available") return `StudioForge AI ${version} is available. Preparing the download…`;
+  return `StudioForge AI ${version} is currently downloading… ${Math.max(0, Math.min(100, status.percent))}%`;
+}
+
+/** A launcher-style update window that keeps release information in one visual place. */
 export function UpdateBanner() {
   const [status, setStatus] = useState<UpdateStatus | null>(null);
   const [busy, setBusy] = useState(false);
   const [logOpen, setLogOpen] = useState(false);
+  const [logTab, setLogTab] = useState<UpdateLogTab>("changelog");
+  const [minimized, setMinimized] = useState(false);
   const [error, setError] = useState("");
 
   useEffect(() => {
@@ -28,18 +52,18 @@ export function UpdateBanner() {
     };
   }, []);
 
-  // Show the release notes once per downloaded version. Closing it records the version, so a
-  // relaunch does not reopen the same log every time. The banner remains for a manual re-open.
+  // Show the changelog once per downloaded version. The footer keeps it available after closing.
   useEffect(() => {
     if (!status || status.phase !== "ready") return;
     const version = status.availableVersion ?? status.version;
-    const key = `sf.updateLogSeen.v1.${version}`;
+    const key = `sf.updateLogSeen.v2.${version}`;
     try {
       if (localStorage.getItem(key) === "1") return;
       localStorage.setItem(key, "1");
     } catch {
-      // If storage is unavailable, opening the log is still better than hiding the changelog.
+      // If storage is unavailable, opening the changelog is still better than hiding it.
     }
+    setLogTab("changelog");
     setLogOpen(true);
   }, [status?.phase, status?.availableVersion, status?.version]);
 
@@ -68,51 +92,96 @@ export function UpdateBanner() {
     }
   };
 
+  const openLog = (tab: UpdateLogTab) => {
+    setLogTab(tab);
+    setLogOpen(true);
+  };
+
   if (!status || !["available", "downloading", "ready", "installing"].includes(status.phase)) {
     return null;
   }
 
   const version = status.availableVersion ?? status.version;
   const percent = Math.max(0, Math.min(100, status.percent));
-  const downloading = status.phase === "available" || status.phase === "downloading";
-  const message = status.phase === "installing"
-    ? "Restarting to install the update…"
-    : status.phase === "ready"
-      ? `StudioForge AI ${version} is ready to install.`
-      : status.phase === "available"
-        ? `StudioForge AI ${version} is available. Downloading…`
-        : `Downloading StudioForge AI ${version}… ${percent}%`;
+  const active = status.phase === "available" || status.phase === "downloading";
+  const transfer = status.total > 0
+    ? `${formatBytes(status.transferred)} of ${formatBytes(status.total)}`
+    : "";
+  const speed = status.bytesPerSecond > 0 ? `${formatBytes(status.bytesPerSecond)}/s` : "";
 
   return (
     <>
-      <div className="update-banner" role="status" aria-live="polite">
-        <div className="update-banner-main">
-          <span className="update-banner-text">{message}</span>
-          {downloading && (
-            <span
-              className="update-banner-track"
-              role="progressbar"
-              aria-label="Update download"
-              aria-valuemin={0}
-              aria-valuemax={100}
-              aria-valuenow={percent}
-            >
-              <span style={{ width: `${percent}%` }} />
-            </span>
-          )}
-          {error && <span className="update-banner-error">{error}</span>}
+      {minimized ? (
+        <div className="update-mini" role="status" aria-live="polite">
+          <div className="update-mini-art" aria-hidden="true"><img src={studioforgeMark} alt="" /></div>
+          <div className="update-mini-copy">
+            <strong>{titleFor(status)}</strong>
+            <span>{active ? `${percent}% · ${transfer || "Downloading"}` : `StudioForge AI ${version}`}</span>
+          </div>
+          <button type="button" className="btn small-btn" onClick={() => setMinimized(false)}>Open</button>
         </div>
-        {(downloading || status.phase === "ready") && (
-          <button type="button" className="btn small-btn" onClick={() => setLogOpen(true)} aria-haspopup="dialog">
-            Details
-          </button>
-        )}
-        {status.phase === "ready" && (
-          <button type="button" className="btn primary small-btn" onClick={() => void restart()} disabled={busy}>
-            {busy ? "Restarting…" : "Restart to update"}
-          </button>
-        )}
-      </div>
+      ) : (
+        <div className="update-launcher-stage">
+          <section
+            className={`update-launcher update-launcher-${status.phase}`}
+            role="dialog"
+            aria-labelledby="update-launcher-title"
+            aria-live="polite"
+          >
+            <button
+              type="button"
+              className="update-launcher-min"
+              onClick={() => setMinimized(true)}
+              aria-label="Minimize update window"
+              title="Minimize"
+            >
+              −
+            </button>
+
+            <div className="update-launcher-art" aria-hidden="true">
+              <img className="update-launcher-brand-bg" src={forgeBrand} alt="" />
+              <div className="update-launcher-logo"><img src={studioforgeMark} alt="" /></div>
+              <span className="update-launcher-art-fade" />
+              <span className="update-launcher-orbit" />
+            </div>
+
+            <h2 className="update-launcher-title" id="update-launcher-title">{titleFor(status)}</h2>
+            <p className="update-launcher-subtitle">{subtitleFor(status, version)}</p>
+
+            <div className="update-launcher-progress-block">
+              <div
+                className="update-launcher-progress"
+                role="progressbar"
+                aria-label="Update download"
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={percent}
+              >
+                <span style={{ width: `${percent}%` }} />
+              </div>
+              <div className="update-launcher-meta">
+                <span>{active ? transfer || "Connecting…" : status.phase === "ready" ? "Download complete" : "Installing"}</span>
+                <span>{active ? (speed || "…") : `${percent}%`}</span>
+              </div>
+            </div>
+
+            {error && <div className="update-launcher-error" role="alert">{error}</div>}
+
+            {status.phase === "ready" && (
+              <button type="button" className="update-launcher-primary" onClick={() => void restart()} disabled={busy}>
+                {busy ? "Restarting…" : "Restart to update"}
+              </button>
+            )}
+
+            <div className="update-launcher-footer">
+              <button type="button" onClick={() => openLog("changelog")}>Changelog</button>
+              <button type="button" onClick={() => openLog("support")}>Support</button>
+              <button type="button" onClick={() => openLog("status")}>Status</button>
+            </div>
+            <div className="update-launcher-version">StudioForge AI {version}</div>
+          </section>
+        </div>
+      )}
 
       <UpdateLogDialog
         open={logOpen}
@@ -121,6 +190,7 @@ export function UpdateBanner() {
         busy={busy}
         onCheck={check}
         onInstall={restart}
+        initialTab={logTab}
       />
     </>
   );
