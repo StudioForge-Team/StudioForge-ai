@@ -2048,7 +2048,10 @@ export function App() {
       <UpdateBanner />
       {showShortcuts && <Shortcuts onClose={() => setShowShortcuts(false)} />}
       {view === "chat" && (skipOnboarding || Boolean(settings?.model)) && (
-        <ContributionPrompt onOpenTraining={() => setView("training")} />
+        <ContributionPrompt
+          onOpenTraining={() => setView("training")}
+          blocked={streaming || Boolean(input.trim()) || showPicker || showShortcuts}
+        />
       )}
     </div>
   );

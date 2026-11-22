@@ -30,7 +30,7 @@ export type ContributionSettings = {
   deviceMode: TrainingDeviceMode;
   /** 0 allocates threads from the budget; a positive value pins the CPU thread count. */
   cpuThreadsOverride: number;
-  /** VRAM ceiling for a GPU pass, independent of the duty-cycle budget. */
+  /** VRAM ceiling for a GPU pass, capped at 80% so the desktop keeps headroom. */
   gpuMemoryShare: number;
   /** 0 uses the GPU/CPU default; otherwise a fixed training batch size. */
   batchSize: number;
@@ -111,7 +111,7 @@ function normalizeCpuThreads(value: unknown): number {
 }
 
 function normalizeGpuMemory(value: unknown): number {
-  return Math.min(100, Math.max(20, Math.round(Number(value) / 5) * 5 || DEFAULTS.gpuMemoryShare));
+  return Math.min(80, Math.max(20, Math.round(Number(value) / 5) * 5 || DEFAULTS.gpuMemoryShare));
 }
 
 function normalizeBatchSize(value: unknown): number {

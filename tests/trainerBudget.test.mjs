@@ -22,12 +22,16 @@ test("a budget spends the requested share as a duty cycle instead of pinned core
   assert.ok(heavy.duty < 1);
   assert.ok(Math.abs(heavy.machineShare - 80) < 0.6, `reported ${heavy.machineShare}%`);
 
-  // A 6c/12t CPU is faster with eight threads than with ten under the Electron UI; the cap
-  // keeps the trainer out of sibling-thread contention on 3D convolutions.
+  // Auto now scales with the machine: 80% of twelve logical threads needs ten, and the duty
+  // cycle keeps the average at the requested share instead of an eight-thread ceiling.
   const smt = trainerBudget(12, 80);
-  assert.equal(smt.threads, 8);
-  assert.equal(smt.duty, 1);
-  assert.ok(Math.abs(smt.machineShare - 66.7) < 0.2, `reported ${smt.machineShare}%`);
+  assert.equal(smt.threads, 10);
+  assert.equal(smt.duty, 0.96);
+  assert.ok(Math.abs(smt.machineShare - 80) < 0.2, `reported ${smt.machineShare}%`);
+
+  const large = trainerBudget(32, 80);
+  assert.equal(large.threads, 26, "a 32-thread PC uses 26 threads for an 80% share");
+  assert.ok(Math.abs(large.machineShare - 80) < 0.2, `reported ${large.machineShare}%`);
 });
 
 test("a budget never exceeds the machine and always stays inside the slider", () => {

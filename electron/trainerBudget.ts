@@ -52,11 +52,11 @@ export function trainerBudget(cores: number, requestedShare: number, threadsOver
   // The share is a slice of this PC's cores. Ceiling the thread count means the requested share is
   // reachable by lowering the duty, instead of silently handing over less than asked for.
   const targetCores = (safeCores * share) / 100;
-  // A 32³ U-Net is memory-bandwidth bound, not a rendering job. Handing it every logical
-  // thread makes the six physical cores contend with sibling SMT threads and slows the pass
-  // down (measured on this 6c/12t Ryzen: eight threads beat ten under the Electron UI). Keep a
-  // useful cap while still honoring the requested share through duty on smaller machines.
-  const automaticThreads = Math.min(8, safeCores, Math.max(1, Math.ceil(targetCores - 1e-9)));
+  // Auto follows the thread count this PC actually reports: the slider decides how many of them a
+  // pass may use, and the duty cycle spends the rest. The old fixed eight-thread ceiling made the
+  // top of the slider unreachable on larger CPUs, so the machine itself is the only cap. A user
+  // who prefers fewer threads can still pin a count in Advanced hardware settings.
+  const automaticThreads = Math.min(safeCores, Math.max(1, Math.ceil(targetCores - 1e-9)));
   const requestedThreads = Math.round(Number(threadsOverride)) || 0;
   // An explicit thread count is a hardware preference, not a second budget. The duty still targets
   // the slider's share; if the chosen count cannot reach it, machineShare reports the real result.

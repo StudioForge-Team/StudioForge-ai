@@ -418,7 +418,7 @@ export function SettingsPanel({ onClose, onChanged, theme, themeId, onThemeChang
                       <span className={`chip ${tips === false ? "" : "free"}`}>{tips === false ? "Off" : "On"}</span>
                     </div>
                     <p className="localai-sub">
-                      Occasional, dismissible prompts about local AI and training. They appear at most once a week
+                      Occasional, dismissible prompts about local AI and training. They appear at most once every two weeks
                       and stop completely when this is off.
                     </p>
                   </div>
@@ -433,7 +433,7 @@ export function SettingsPanel({ onClose, onChanged, theme, themeId, onThemeChang
                   <span className="ai-tool-switch" aria-hidden="true" />
                   <span className="ai-tool-toggle-copy">
                     <strong>{tips === false ? "Popups off" : "Show tips"}</strong>
-                    <small>{tips === false ? "No prompts will appear. Turn this on to see them again." : "Tips appear at most once a week."}</small>
+                    <small>{tips === false ? "No prompts will appear. Turn this on to see them again." : "Tips appear at most once every two weeks."}</small>
                   </span>
                 </label>
               </section>

@@ -5,8 +5,17 @@ import { Icon } from "./icons";
 
 const sf = window.sf;
 const SHOWN_KEY = "sf.contributionPrompt.v1";
-const ONE_WEEK = 7 * 24 * 60 * 60 * 1_000;
-const OPEN_DELAY = 6_000;
+/** One ask every other week is plenty for an optional contribution. */
+const PROMPT_INTERVAL = 14 * 24 * 60 * 60 * 1_000;
+/**
+ * It only becomes eligible around an hour after launch, and the exact moment is re-rolled each
+ * session so it feels like an occasional discovery rather than a scheduled interruption.
+ */
+const SESSION_STARTED_AT = Date.now();
+const SESSION_DELAY = 45 * 60_000 + Math.random() * 30 * 60_000;
+/** Then wait for a quiet moment, so a modal never lands in the middle of typing or a click. */
+const QUIET_DELAY = 8_000;
+const RECHECK_DELAY = 2_500;
 
 /** One popup per app session, regardless of how many times the chat view is mounted. */
 let promptedThisSession = false;
@@ -35,19 +44,71 @@ function errorText(error: unknown): string {
 }
 
 /**
- * Weekly, opt-in prompt for the local 3D training loop. It never changes the setting by itself:
+ * Fortnightly, opt-in prompt for the local 3D training loop. It never changes the setting by itself:
  * "Not now" only dismisses, and the primary action explicitly starts a contribution pass.
+ *
+ * Timing is deliberately unhurried: it becomes eligible around an hour into the session, at a
+ * slightly different point each launch, then waits for the window to be focused and the user to
+ * pause. A modal that appears mid-sentence or over a dialog is why the old timer felt wrong.
  */
-export function ContributionPrompt({ onOpenTraining }: { onOpenTraining: () => void }) {
+export function ContributionPrompt({
+  onOpenTraining,
+  blocked = false,
+}: {
+  onOpenTraining: () => void;
+  blocked?: boolean;
+}) {
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const panelRef = useRef<HTMLElement>(null);
+  const blockedRef = useRef(blocked);
+  const lastActivity = useRef(Date.now());
 
   useEffect(() => {
-    if (promptedThisSession || Date.now() - lastPromptAt() < ONE_WEEK) return;
+    blockedRef.current = blocked;
+    // A reply, draft or dialog ending is not an invitation to pounce: restart the quiet window.
+    lastActivity.current = Date.now();
+  }, [blocked]);
+
+  useEffect(() => {
+    if (promptedThisSession || Date.now() - lastPromptAt() < PROMPT_INTERVAL) return;
     let live = true;
-    let timer = 0;
+    let settleTimer = 0;
+    let pollTimer = 0;
+
+    const noteActivity = () => {
+      lastActivity.current = Date.now();
+    };
+    // Returning to the window counts as activity: the prompt should not pounce the moment the
+    // user alt-tabs back, only after they have had a moment to re-engage.
+    const noteReturn = () => {
+      if (document.visibilityState === "visible") lastActivity.current = Date.now();
+    };
+    const activityEvents = ["pointerdown", "keydown", "wheel", "touchstart"] as const;
+    for (const name of activityEvents) window.addEventListener(name, noteActivity, { passive: true });
+    window.addEventListener("focus", noteReturn);
+    document.addEventListener("visibilitychange", noteReturn);
+
+    const canOpen = () => live
+      && !promptedThisSession
+      && !blockedRef.current
+      && document.visibilityState === "visible"
+      && document.hasFocus()
+      && Date.now() - lastActivity.current >= QUIET_DELAY;
+
+    const poll = () => {
+      pollTimer = window.setTimeout(() => {
+        if (!live) return;
+        if (canOpen()) {
+          promptedThisSession = true;
+          rememberPrompt();
+          setOpen(true);
+          return;
+        }
+        poll();
+      }, RECHECK_DELAY);
+    };
 
     void Promise.all([sf.settings.get(), sf.contribute.status()])
       .then(([rawPrefs, status]) => {
@@ -55,12 +116,8 @@ export function ContributionPrompt({ onOpenTraining }: { onOpenTraining: () => v
         const prefs = rawPrefs as { showTips?: boolean };
         const contribution = status as ContributionStatus;
         if (prefs.showTips === false || contribution.enabled) return;
-        timer = window.setTimeout(() => {
-          if (!live) return;
-          promptedThisSession = true;
-          rememberPrompt();
-          setOpen(true);
-        }, OPEN_DELAY);
+        const remaining = Math.max(0, SESSION_STARTED_AT + SESSION_DELAY - Date.now());
+        settleTimer = window.setTimeout(poll, remaining);
       })
       .catch(() => {
         // A failed preference read must never take the app down or force a popup.
@@ -68,7 +125,11 @@ export function ContributionPrompt({ onOpenTraining }: { onOpenTraining: () => v
 
     return () => {
       live = false;
-      if (timer) window.clearTimeout(timer);
+      if (settleTimer) window.clearTimeout(settleTimer);
+      if (pollTimer) window.clearTimeout(pollTimer);
+      for (const name of activityEvents) window.removeEventListener(name, noteActivity);
+      window.removeEventListener("focus", noteReturn);
+      document.removeEventListener("visibilitychange", noteReturn);
     };
   }, []);
 

@@ -358,11 +358,11 @@ export function TrainingMonitor() {
               </select>
             </label>
             <label className="tm-advanced-field tm-advanced-wide">
-              <span>GPU memory</span>
+              <span>GPU memory (max 80%)</span>
               <input
                 type="range"
                 min={20}
-                max={100}
+                max={80}
                 step={5}
                 value={status.gpuMemoryShare}
                 disabled={busy !== null}
@@ -385,7 +385,7 @@ export function TrainingMonitor() {
             </label>
             <p className="tm-advanced-note tm-advanced-wide">
               Auto picks a compatible CUDA or DirectML Python when it is installed, then falls back to the packaged CPU runtime.
-              The training budget controls duty; CPU threads, GPU memory and batch size are limits for the next pass.
+              The training budget controls duty; CPU threads, GPU memory (capped at 80%) and batch size are limits for the next pass.
             </p>
             <p className="tm-advanced-note tm-advanced-wide">
               {status.device === "GPU"
