@@ -67,8 +67,8 @@ function changelogItems(notes: string): ChangelogItem[] {
     const sentences = line.replace(/[.]+$/, "").split(/(?<=[.!?])\s+/);
     let title = sentences[0] ?? line;
     let body = sentences.slice(1).join(" ");
-    if (title.length > 64) {
-      const cut = title.lastIndexOf(" ", 60);
+    if (title.length > 84) {
+      const cut = title.lastIndexOf(" ", 80);
       if (cut > 24) {
         body = `${title.slice(cut).trim()} ${body}`.trim();
         title = title.slice(0, cut).trim();
@@ -139,12 +139,11 @@ function ChangelogView({ items, onShowStatus }: { items: ChangelogItem[]; onShow
         }
       }}
     >
-      <div
-        className="changelog-hero"
-        style={{ backgroundImage: `linear-gradient(90deg, rgba(6, 7, 12, 0.94) 4%, rgba(6, 7, 12, 0.3) 72%, rgba(6, 7, 12, 0.08)), url(${current.image})` }}
-      >
-        <div className="changelog-hero-copy">
-          <span className="changelog-kicker">{current.kicker}</span>
+      <div className="changelog-hero">
+        <div className="changelog-hero-image" style={{ backgroundImage: `url(${current.image})` }} />
+        <span className="changelog-hero-veil" />
+        <div className="changelog-hero-copy" key={`${selected}-${current.title}`}>
+          <span className="changelog-kicker"><span />{current.kicker}</span>
           <h3>{current.title}</h3>
           {current.body && <p>{current.body}</p>}
         </div>
@@ -154,7 +153,7 @@ function ChangelogView({ items, onShowStatus }: { items: ChangelogItem[]; onShow
             <button type="button" className="changelog-arrow changelog-arrow-right" onClick={() => go(1)} aria-label="Next release note">›</button>
           </>
         )}
-        <span className="changelog-count">{String(selected + 1).padStart(2, "0")} <i>/ {String(items.length).padStart(2, "0")}</i></span>
+        <span className="changelog-count"><strong>{String(selected + 1).padStart(2, "0")}</strong><i>/ {String(items.length).padStart(2, "0")}</i></span>
       </div>
 
       <div className="changelog-thumbs" role="tablist" aria-label="Choose a release note">
@@ -168,6 +167,7 @@ function ChangelogView({ items, onShowStatus }: { items: ChangelogItem[]; onShow
             style={{ backgroundImage: `url(${item.image})` }}
             onClick={() => setSelected(index)}
             title={item.title}
+            aria-label={item.title}
           >
             <span>{String(index + 1).padStart(2, "0")}</span>
           </button>
@@ -233,6 +233,7 @@ export function UpdateLogDialog({ open, onClose, status, busy, onCheck, onInstal
   if (!open) return null;
 
   const version = status?.availableVersion ?? status?.version ?? "";
+  const percent = Math.max(0, Math.min(100, status?.percent ?? 0));
   const notes = status?.releaseNotes?.trim() ?? "";
   const activity = lines.join("\n");
   const items = changelogItems(notes);
@@ -300,9 +301,18 @@ export function UpdateLogDialog({ open, onClose, status, busy, onCheck, onInstal
           {tab === "status" && (
             <div className="update-status-panel">
               <div className="update-status-heading">
-                <div>
-                  <p className="update-eyebrow">Current status</p>
-                  <h3>{status ? updatePhaseLabel(status) : "Unknown"}</h3>
+                <div className="update-status-identity">
+                  <div
+                    className="update-status-ring"
+                    style={{ background: `conic-gradient(#7f9dff ${percent}%, rgba(106, 122, 168, 0.18) 0)` }}
+                    aria-hidden="true"
+                  >
+                    <span>{percent}%</span>
+                  </div>
+                  <div>
+                    <p className="update-eyebrow">Current status</p>
+                    <h3>{status ? updatePhaseLabel(status) : "Unknown"}</h3>
+                  </div>
                 </div>
                 <div className="update-status-actions">
                   {status?.canCheck && onCheck && (

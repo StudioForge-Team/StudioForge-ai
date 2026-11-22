@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import type { UpdateStatus } from "../electron/updateState";
 import { UpdateLogDialog, type UpdateLogTab } from "./UpdateLogDialog";
+import { Icon } from "./icons";
 import forgeBrand from "./assets/update/forge-brand.jpg";
 import studioforgeMark from "./assets/update/studioforge-mark.png";
 
@@ -23,7 +24,7 @@ function subtitleFor(status: UpdateStatus, version: string): string {
   if (status.phase === "ready") return `StudioForge AI ${version} has downloaded and is ready to install.`;
   if (status.phase === "installing") return "Restarting StudioForge AI to install the update…";
   if (status.phase === "available") return `StudioForge AI ${version} is available. Preparing the download…`;
-  return `StudioForge AI ${version} is currently downloading… ${Math.max(0, Math.min(100, status.percent))}%`;
+  return `StudioForge AI ${version} is downloading in the background — keep working, or review what changed.`;
 }
 
 /** A launcher-style update window that keeps release information in one visual place. */
@@ -140,15 +141,23 @@ export function UpdateBanner() {
 
             <div className="update-launcher-art" aria-hidden="true">
               <img className="update-launcher-brand-bg" src={forgeBrand} alt="" />
+              <span className="update-launcher-art-glow" />
+              <div className="update-launcher-topline">
+                <span className="update-launcher-wordmark"><span />StudioForge AI</span>
+                <span className="update-launcher-chip">Update</span>
+              </div>
               <div className="update-launcher-logo"><img src={studioforgeMark} alt="" /></div>
               <span className="update-launcher-art-fade" />
-              <span className="update-launcher-orbit" />
             </div>
 
             <h2 className="update-launcher-title" id="update-launcher-title">{titleFor(status)}</h2>
             <p className="update-launcher-subtitle">{subtitleFor(status, version)}</p>
 
             <div className="update-launcher-progress-block">
+              <div className="update-launcher-progress-head">
+                <span>{active ? "Download progress" : status.phase === "ready" ? "Download complete" : "Installing update"}</span>
+                <strong>{percent}%</strong>
+              </div>
               <div
                 className="update-launcher-progress"
                 role="progressbar"
@@ -160,8 +169,8 @@ export function UpdateBanner() {
                 <span style={{ width: `${percent}%` }} />
               </div>
               <div className="update-launcher-meta">
-                <span>{active ? transfer || "Connecting…" : status.phase === "ready" ? "Download complete" : "Installing"}</span>
-                <span>{active ? (speed || "…") : `${percent}%`}</span>
+                <span>{active ? transfer || "Connecting…" : status.phase === "ready" ? "Ready to install" : "Verified installer"}</span>
+                <span>{active ? (speed || "Waiting for data") : status.phase === "ready" ? "Verified installer" : "Please wait"}</span>
               </div>
             </div>
 
@@ -174,8 +183,9 @@ export function UpdateBanner() {
             )}
 
             <div className="update-launcher-footer">
-              <button type="button" onClick={() => openLog("changelog")}>Changelog</button>
-              <button type="button" onClick={() => openLog("status")}>Status</button>
+              <button type="button" onClick={() => openLog("changelog")}><Icon name="sparkles" size={14} /> Changelog</button>
+              <span className="update-launcher-footer-rule" aria-hidden="true" />
+              <button type="button" onClick={() => openLog("status")}><Icon name="activity" size={14} /> Status</button>
             </div>
             <div className="update-launcher-version">StudioForge AI {version}</div>
           </section>
