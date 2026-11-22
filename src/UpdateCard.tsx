@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import type { UpdateStatus } from "../electron/updateState";
 import { updatePhaseLabel } from "../electron/updateState";
+import { UpdateLogDialog } from "./UpdateLogDialog";
 
 const sf = window.sf;
 
@@ -17,11 +18,19 @@ function tone(status: UpdateStatus): string {
   return "";
 }
 
+function formatBytes(value: number): string {
+  if (!Number.isFinite(value) || value <= 0) return "0 MB";
+  if (value >= 1024 ** 3) return `${(value / 1024 ** 3).toFixed(2)} GB`;
+  if (value >= 1024 ** 2) return `${(value / 1024 ** 2).toFixed(1)} MB`;
+  return `${Math.max(1, Math.round(value / 1024))} KB`;
+}
+
 /** Settings → App updates. The version shown is always the StudioForge AI version. */
 export function UpdateCard() {
   const [status, setStatus] = useState<UpdateStatus | null>(null);
   const [localError, setLocalError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [logOpen, setLogOpen] = useState(false);
 
   useEffect(() => {
     let live = true;
@@ -69,79 +78,110 @@ export function UpdateCard() {
 
   const active = status?.phase === "downloading" || status?.phase === "available";
   const percent = Math.max(0, Math.min(100, status?.percent ?? 0));
+  const transfer = active && status && status.total > 0
+    ? `${formatBytes(status.transferred)} of ${formatBytes(status.total)}`
+    : "";
+  const speed = active && status && status.bytesPerSecond > 0
+    ? `${formatBytes(status.bytesPerSecond)}/s`
+    : "";
 
   return (
-    <section className="localai-card update-card" aria-labelledby="updates-title">
-      <div className="localai-head">
-        <div className="localai-mark" aria-hidden="true">UP</div>
-        <div className="grow-min">
-          <div className="localai-title-row">
-            <h3 id="updates-title" className="localai-title">App updates</h3>
-            {status && <span className={`chip ${tone(status)}`}>{updatePhaseLabel(status)}</span>}
-          </div>
-          <p className="localai-sub">
-            {status ? `StudioForge AI ${status.version}` : "Reading this build's version…"} · downloaded over
-            HTTPS and verified against the installer's SHA-512. Updates install only when you choose Restart.
-          </p>
-        </div>
-      </div>
-
-      {active && (
-        <div className="localai-progress-wrap" aria-live="polite">
-          <div className="localai-progress-head">
-            <span className="grow-min">{status?.message}</span>
-            <span>{percent}%</span>
-          </div>
-          <div
-            className="localai-progress"
-            role="progressbar"
-            aria-label="Update download"
-            aria-valuemin={0}
-            aria-valuemax={100}
-            aria-valuenow={percent}
-          >
-            <span style={{ width: `${percent}%` }} />
+    <>
+      <section className="localai-card update-card" aria-labelledby="updates-title">
+        <div className="localai-head">
+          <div className="localai-mark" aria-hidden="true">UP</div>
+          <div className="grow-min">
+            <div className="localai-title-row">
+              <h3 id="updates-title" className="localai-title">App updates</h3>
+              {status && <span className={`chip ${tone(status)}`}>{updatePhaseLabel(status)}</span>}
+            </div>
+            <p className="localai-sub">
+              {status ? `StudioForge AI ${status.version}` : "Reading this build's version…"} · downloaded over
+              HTTPS and verified against the installer's SHA-512. Updates install only when you choose Restart.
+            </p>
           </div>
         </div>
-      )}
 
-      {status && !active && status.phase !== "ready" && (
-        <div className={status.phase === "error" ? "localai-note error-text" : "localai-sub"} role="status">
-          {status.message}
-        </div>
-      )}
-
-      {status?.phase === "ready" && (
-        <div className="localai-sub" role="status">
-          {status.message}
-        </div>
-      )}
-
-      {localError && <div className="localai-note error-text" role="alert">{localError}</div>}
-
-      <div className="localai-actions">
-        <button
-          type="button"
-          className="btn"
-          onClick={() => void check()}
-          disabled={!status?.canCheck || busy}
-          title={status?.canCheck ? "Check the configured update feed now" : "This build has no update feed"}
-        >
-          {status?.phase === "checking" || busy ? "Checking…" : "Check for updates"}
-        </button>
-        {status?.canInstall && (
-          <button type="button" className="btn primary" onClick={() => void restart()} disabled={busy}>
-            {busy ? "Restarting…" : "Restart to update"}
-          </button>
+        {active && (
+          <div className="localai-progress-wrap" aria-live="polite">
+            <div className="localai-progress-head">
+              <span className="grow-min">{status?.message}</span>
+              <span>{percent}%</span>
+            </div>
+            <div
+              className="localai-progress"
+              role="progressbar"
+              aria-label="Update download"
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={percent}
+            >
+              <span style={{ width: `${percent}%` }} />
+            </div>
+            {(transfer || speed) && (
+              <div className="update-progress-meta muted small">
+                {transfer}
+                {transfer && speed ? " · " : ""}
+                {speed}
+              </div>
+            )}
+          </div>
         )}
-      </div>
 
-      {status?.phase === "disabled" && (
-        <div className="localai-footer muted small">
-          This local build has no public update feed. Auto-update is ready for when the installer is
-          published to the release channel.
+        {status && !active && status.phase !== "ready" && (
+          <div className={status.phase === "error" ? "localai-note error-text" : "localai-sub"} role="status">
+            {status.message}
+          </div>
+        )}
+
+        {status?.phase === "ready" && (
+          <div className="localai-sub" role="status">
+            {status.message}
+          </div>
+        )}
+
+        {localError && <div className="localai-note error-text" role="alert">{localError}</div>}
+
+        <div className="localai-actions">
+          <button
+            type="button"
+            className="btn"
+            onClick={() => void check()}
+            disabled={!status?.canCheck || busy}
+            title={status?.canCheck ? "Check the configured update feed now" : "This build has no update feed"}
+          >
+            {busy ? "Working…" : status?.phase === "error" ? "Retry check" : "Check for updates"}
+          </button>
+          {status?.canInstall && (
+            <button type="button" className="btn primary" onClick={() => void restart()} disabled={busy}>
+              {busy ? "Restarting…" : "Restart to update"}
+            </button>
+          )}
+          <button
+            type="button"
+            className="btn ghost"
+            onClick={() => setLogOpen(true)}
+            aria-haspopup="dialog"
+          >
+            {status?.phase === "ready" ? "What's new" : "Update log"}
+          </button>
         </div>
-      )}
-    </section>
+
+        {status?.phase === "disabled" && (
+          <div className="localai-footer muted small">
+            This local build has no public update feed. The update log shows what the updater has done.
+          </div>
+        )}
+      </section>
+
+      <UpdateLogDialog
+        open={logOpen}
+        onClose={() => setLogOpen(false)}
+        status={status}
+        busy={busy}
+        onCheck={check}
+        onInstall={restart}
+      />
+    </>
   );
 }

@@ -19,16 +19,30 @@ export type UpdateStatus = {
   version: string;
   availableVersion: string | null;
   percent: number;
+  /** Bytes received and expected, when the feed reports a content length. */
+  transferred: number;
+  total: number;
+  bytesPerSecond: number;
+  releaseName: string | null;
+  releaseNotes: string;
+  releaseDate: string | null;
   message: string;
   canCheck: boolean;
   canInstall: boolean;
 };
 
+type ReleaseDetails = {
+  version?: string;
+  releaseName?: string | null;
+  releaseNotes?: string;
+  releaseDate?: string | null;
+};
+
 export type UpdateEvent =
   | { type: "checking" }
-  | { type: "available"; version?: string }
-  | { type: "progress"; percent: number }
-  | { type: "downloaded"; version?: string }
+  | ({ type: "available" } & ReleaseDetails)
+  | { type: "progress"; percent: number; transferred?: number; total?: number; bytesPerSecond?: number }
+  | ({ type: "downloaded" } & ReleaseDetails)
   | { type: "not-available" }
   | { type: "error"; message?: string }
   | { type: "installing" };
@@ -38,7 +52,10 @@ const clampPercent = (value: number): number => {
   return Math.max(0, Math.min(100, Math.round(value)));
 };
 
-const canCheck = (phase: UpdatePhase): boolean =>
+const nonNegative = (value: number | undefined, fallback: number): number =>
+  Number.isFinite(value) ? Math.max(0, Number(value)) : fallback;
+
+export const canCheck = (phase: UpdatePhase): boolean =>
   phase === "idle" || phase === "up-to-date" || phase === "error";
 
 export function initialUpdateStatus(version: string, enabled: boolean): UpdateStatus {
@@ -47,6 +64,12 @@ export function initialUpdateStatus(version: string, enabled: boolean): UpdateSt
     version,
     availableVersion: null,
     percent: 0,
+    transferred: 0,
+    total: 0,
+    bytesPerSecond: 0,
+    releaseName: null,
+    releaseNotes: "",
+    releaseDate: null,
     message: enabled
       ? "Updates are checked automatically, and you can check now."
       : "This build has no update feed yet.",
@@ -61,7 +84,14 @@ export function reduceUpdateStatus(current: UpdateStatus, event: UpdateEvent): U
       return {
         ...current,
         phase: "checking",
+        availableVersion: null,
         percent: 0,
+        transferred: 0,
+        total: 0,
+        bytesPerSecond: 0,
+        releaseName: null,
+        releaseNotes: "",
+        releaseDate: null,
         message: "Checking for a newer version…",
         canCheck: false,
         canInstall: false,
@@ -72,27 +102,43 @@ export function reduceUpdateStatus(current: UpdateStatus, event: UpdateEvent): U
         phase: "available",
         availableVersion: event.version ?? current.availableVersion,
         percent: 0,
+        transferred: 0,
+        total: 0,
+        bytesPerSecond: 0,
+        releaseName: event.releaseName ?? null,
+        releaseNotes: event.releaseNotes ?? "",
+        releaseDate: event.releaseDate ?? null,
         message: event.version
           ? `StudioForge AI ${event.version} is available. Downloading in the background…`
           : "A newer version is available. Downloading in the background…",
         canCheck: false,
         canInstall: false,
       };
-    case "progress":
+    case "progress": {
+      const percent = clampPercent(event.percent);
       return {
         ...current,
         phase: "downloading",
-        percent: clampPercent(event.percent),
-        message: `Downloading update… ${clampPercent(event.percent)}%`,
+        percent,
+        transferred: nonNegative(event.transferred, current.transferred),
+        total: nonNegative(event.total, current.total),
+        bytesPerSecond: nonNegative(event.bytesPerSecond, current.bytesPerSecond),
+        message: `Downloading update… ${percent}%`,
         canCheck: false,
         canInstall: false,
       };
+    }
     case "downloaded":
       return {
         ...current,
         phase: "ready",
         availableVersion: event.version ?? current.availableVersion,
         percent: 100,
+        transferred: current.total || current.transferred,
+        bytesPerSecond: 0,
+        releaseName: event.releaseName ?? current.releaseName,
+        releaseNotes: event.releaseNotes ?? current.releaseNotes,
+        releaseDate: event.releaseDate ?? current.releaseDate,
         message: event.version
           ? `StudioForge AI ${event.version} is ready. Restart to install.`
           : "The update is ready. Restart to install.",
@@ -103,7 +149,14 @@ export function reduceUpdateStatus(current: UpdateStatus, event: UpdateEvent): U
       return {
         ...current,
         phase: "up-to-date",
+        availableVersion: null,
         percent: 0,
+        transferred: 0,
+        total: 0,
+        bytesPerSecond: 0,
+        releaseName: null,
+        releaseNotes: "",
+        releaseDate: null,
         message: "StudioForge AI is up to date.",
         canCheck: current.phase !== "disabled",
         canInstall: false,

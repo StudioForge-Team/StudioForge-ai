@@ -74,3 +74,55 @@ test("installing disables both buttons", () => {
   assert.equal(installing.canCheck, false);
   assert.equal(installing.canInstall, false);
 });
+
+test("release notes and download transfer details survive the update flow", () => {
+  let status = initialUpdateStatus("0.1.2", true);
+  status = reduceUpdateStatus(status, {
+    type: "available",
+    version: "0.1.3",
+    releaseName: "StudioForge AI 0.1.3",
+    releaseNotes: "Faster builds\nBetter textures",
+    releaseDate: "2026-11-22T12:00:00.000Z",
+  });
+  assert.equal(status.releaseName, "StudioForge AI 0.1.3");
+  assert.equal(status.releaseNotes, "Faster builds\nBetter textures");
+  assert.equal(status.releaseDate, "2026-11-22T12:00:00.000Z");
+  assert.equal(status.canCheck, false);
+
+  status = reduceUpdateStatus(status, {
+    type: "progress",
+    percent: 25,
+    transferred: 25 * 1024 * 1024,
+    total: 100 * 1024 * 1024,
+    bytesPerSecond: 5 * 1024 * 1024,
+  });
+  assert.equal(status.phase, "downloading");
+  assert.equal(status.transferred, 25 * 1024 * 1024);
+  assert.equal(status.total, 100 * 1024 * 1024);
+  assert.equal(status.bytesPerSecond, 5 * 1024 * 1024);
+
+  status = reduceUpdateStatus(status, {
+    type: "downloaded",
+    version: "0.1.3",
+    releaseNotes: "Faster builds\nBetter textures",
+  });
+  assert.equal(status.phase, "ready");
+  assert.equal(status.percent, 100);
+  assert.equal(status.transferred, 100 * 1024 * 1024);
+  assert.equal(status.canInstall, true);
+});
+
+test("not-available clears stale release and transfer details", () => {
+  let status = reduceUpdateStatus(initialUpdateStatus("0.1.2", true), {
+    type: "available",
+    version: "0.1.3",
+    releaseNotes: "Old notes",
+  });
+  status = reduceUpdateStatus(status, { type: "progress", percent: 72, transferred: 72, total: 100 });
+  status = reduceUpdateStatus(status, { type: "not-available" });
+  assert.equal(status.phase, "up-to-date");
+  assert.equal(status.availableVersion, null);
+  assert.equal(status.releaseNotes, "");
+  assert.equal(status.transferred, 0);
+  assert.equal(status.total, 0);
+});

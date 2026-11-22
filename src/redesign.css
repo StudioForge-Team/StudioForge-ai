@@ -1786,3 +1786,93 @@ body { letter-spacing: 0.002em; }
   background: rgba(255, 255, 255, 0.98);
   box-shadow: 0 8px 24px rgba(40, 60, 100, 0.16);
 }
+.update-banner-main { display: flex; flex-direction: column; gap: 4px; min-width: 0; flex: 1; }
+.update-banner-text { overflow-wrap: anywhere; }
+.update-banner-track {
+  display: block;
+  width: min(150px, 100%);
+  height: 4px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.1);
+}
+.update-banner-track > span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--accent);
+  transition: width 240ms ease;
+}
+.update-banner-error { color: var(--err); font-size: 11.5px; overflow-wrap: anywhere; }
+.update-progress-meta { margin-top: 5px; font-size: 11.5px; font-variant-numeric: tabular-nums; }
+
+/* ---- Update log dialog ---- */
+.update-log-backdrop { z-index: 1400; }
+.update-log-dialog {
+  width: min(700px, calc(100vw - 40px));
+  height: min(720px, calc(100vh - 60px));
+  max-height: calc(100vh - 60px);
+}
+.update-log-head-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+.update-log-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 16px 22px 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 15px;
+}
+.update-log-status {
+  margin: 0;
+  padding: 9px 11px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel-2);
+  font-size: 12.5px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.update-log-section { display: flex; flex-direction: column; gap: 7px; }
+.update-log-label {
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.7px;
+  text-transform: uppercase;
+}
+.update-log-notes,
+.update-log-lines {
+  margin: 0;
+  max-height: 230px;
+  overflow: auto;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--text);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: 11.5px/1.6 ui-monospace, "Cascadia Code", Consolas, monospace;
+}
+.update-log-lines { max-height: 260px; color: var(--muted); }
+.update-log-path { overflow-wrap: anywhere; font-size: 10.5px; }
+.update-log-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 12px 22px 18px;
+  border-top: 1px solid var(--border);
+}
+.update-log-actions-right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-left: auto; }
+:root[data-theme="light"] .update-banner-track { background: #e3e8f2; }
+@media (max-width: 620px) {
+  .update-banner { flex-wrap: wrap; }
+  .update-banner-main { flex-basis: 100%; }
+  .update-log-dialog { width: calc(100vw - 24px); height: calc(100vh - 32px); max-height: calc(100vh - 32px); }
+  .update-log-body { padding: 12px 16px 4px; }
+  .update-log-actions { padding: 10px 16px 14px; }
+  .update-log-actions-right { width: 100%; margin-left: 0; }
+}

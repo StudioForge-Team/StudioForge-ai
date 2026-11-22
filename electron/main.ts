@@ -13,7 +13,7 @@ import { contributionLeaderboard } from "./leaderboard";
 import { normalizeDisplayName } from "./displayName";
 import { migrateLegacyDownloads } from "./storageMigration";
 import { seedBundledTrainerAssets, pruneBundledAddonDuplicates } from "./bundledAssets";
-import { checkForUpdatesNow, initUpdates, installDownloadedUpdate, updateStatus } from "./updates";
+import { checkForUpdatesNow, initUpdates, installDownloadedUpdate, updateLog, updateStatus } from "./updates";
 import { monitorFolders, trainerMonitorRuns, trainerMonitorState } from "./trainerMonitor";
 import { AI_MESH_TOOL_DEF, AI_MESH_TOOL_NAME, aiMeshToolAvailable, aiMeshToolResultText, runAiMeshTool } from "./meshTool";
 import { AI_IMAGE_TOOL_DEF, AI_IMAGE_TOOL_NAME, aiImageResultText, runAiImageTool } from "./imageTool";
@@ -1146,6 +1146,7 @@ ipcMain.handle("contribute:stop", () => {
 ipcMain.handle("updates:status", () => updateStatus());
 ipcMain.handle("updates:check", () => checkForUpdatesNow());
 ipcMain.handle("updates:install", () => installDownloadedUpdate());
+ipcMain.handle("updates:log", () => updateLog());
 
 /* ---- Training data: dropped scene packs merge into the trainer automatically. ---- */
 registerTrainingData((status) => {

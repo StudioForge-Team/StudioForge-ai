@@ -104,6 +104,8 @@ const api = {
     check: () => ipcRenderer.invoke("updates:check") as Promise<import("./updateState").UpdateStatus>,
     install: () =>
       ipcRenderer.invoke("updates:install") as Promise<{ ok: boolean; message?: string }>,
+    log: () =>
+      ipcRenderer.invoke("updates:log") as Promise<{ path: string; lines: string[] }>,
     onStatus: (fn: (status: import("./updateState").UpdateStatus) => void) => {
       const handler = (_event: unknown, status: import("./updateState").UpdateStatus) => fn(status);
       ipcRenderer.on("updates:status", handler);

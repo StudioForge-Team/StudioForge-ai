@@ -19,6 +19,9 @@ import {
 
 const CHECK_INTERVAL_MS = 6 * 60 * 60 * 1_000;
 const FIRST_CHECK_DELAY_MS = 10_000;
+const MAX_LOG_BYTES = 512 * 1024;
+
+export type UpdateLog = { path: string; lines: string[] };
 
 let initialized = false;
 let enabled = false;
@@ -31,11 +34,70 @@ function updateLogFile(): string {
 /** Small file log; the installed app has no console attached. */
 function record(message: string): void {
   try {
-    fs.mkdirSync(path.dirname(updateLogFile()), { recursive: true });
-    fs.appendFileSync(updateLogFile(), `${new Date().toISOString()} ${message}\n`);
+    const file = updateLogFile();
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.appendFileSync(file, `${new Date().toISOString()} ${message}\n`);
+    // electron-updater can be chatty during a large download. Keep the diagnostic file bounded so
+    // opening the update log stays quick even after several releases.
+    if (fs.statSync(file).size > MAX_LOG_BYTES) {
+      const lines = fs.readFileSync(file, "utf8").split(/\r?\n/).filter(Boolean);
+      fs.writeFileSync(file, `${lines.slice(-400).join("\n")}\n`);
+    }
   } catch {
     // Logging is diagnostic only; it must never affect the updater.
   }
+}
+
+function redactLogLine(line: string): string {
+  return line.replace(/\b(token|api[_-]?key|password|secret)\b\s*([=:])\s*\S+/gi, "$1$2<redacted>");
+}
+
+/** The last few updater events, safe to display in the in-app log popup. */
+export function updateLog(limit = 160): UpdateLog {
+  const file = updateLogFile();
+  try {
+    const lines = fs.readFileSync(file, "utf8").split(/\r?\n/).filter(Boolean).slice(-Math.max(1, limit));
+    return { path: file, lines: lines.map(redactLogLine) };
+  } catch {
+    return { path: file, lines: [] };
+  }
+}
+
+function releaseNotesText(info: UpdateInfo): string {
+  const raw: unknown = info.releaseNotes;
+  const text = Array.isArray(raw)
+    ? raw.map((item) => {
+      if (typeof item === "string") return item;
+      if (item && typeof item === "object" && typeof (item as { note?: unknown }).note === "string") {
+        return (item as { note: string }).note;
+      }
+      return "";
+    }).filter(Boolean).join("\n\n")
+    : typeof raw === "string" ? raw : "";
+  return text
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/<\/(?:p|li|h[1-6]|div)>/gi, "\n")
+    .replace(/<li[^>]*>/gi, "• ")
+    .replace(/<[^>]+>/g, "")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&amp;/gi, "&")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/\r\n/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim()
+    .slice(0, 12_000);
+}
+
+function releaseDetails(info: UpdateInfo): { version: string; releaseName: string | null; releaseNotes: string; releaseDate: string | null } {
+  return {
+    version: info.version,
+    releaseName: info.releaseName || null,
+    releaseNotes: releaseNotesText(info),
+    releaseDate: info.releaseDate || null,
+  };
 }
 
 const logger = {
@@ -97,15 +159,21 @@ export function initUpdates(): void {
   });
   autoUpdater.on("update-available", (info: UpdateInfo) => {
     record(`event update-available ${info.version}`);
-    emit({ type: "available", version: info.version });
+    emit({ type: "available", ...releaseDetails(info) });
   });
   autoUpdater.on("download-progress", (progress: ProgressInfo) => {
     record(`event download-progress ${progress.percent.toFixed(1)}%`);
-    emit({ type: "progress", percent: progress.percent });
+    emit({
+      type: "progress",
+      percent: progress.percent,
+      transferred: progress.transferred,
+      total: progress.total,
+      bytesPerSecond: progress.bytesPerSecond,
+    });
   });
   autoUpdater.on("update-downloaded", (info: UpdateInfo) => {
     record(`event update-downloaded ${info.version}`);
-    emit({ type: "downloaded", version: info.version });
+    emit({ type: "downloaded", ...releaseDetails(info) });
   });
   autoUpdater.on("update-not-available", (info: UpdateInfo) => {
     record(`event update-not-available ${info.version}`);
