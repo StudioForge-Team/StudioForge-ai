@@ -2363,3 +2363,263 @@ body { letter-spacing: 0.002em; }
   background: linear-gradient(90deg, rgba(37, 99, 235, 0.035), transparent 62%), #fbfdff;
   border-bottom-color: #e2eaf5;
 }
+
+/* ---- The Classic: a silver-and-blue nod to classic Roblox ---- */
+:root[data-theme-id="studioforge-classic"][data-theme="light"] {
+  --bg: #dfe4ea;
+  --panel: #f4f6f8;
+  --panel-2: #e6ebf0;
+  --border: #a6b1bf;
+  --text: #1b2430;
+  --muted: #596574;
+  --accent: #2f6fb5;
+  --accent-2: #6aa63c;
+  --ok: #2f7d32;
+  --warn: #94650f;
+  --err: #b03a34;
+  --ring: 0 0 0 3px rgba(47, 111, 181, 0.24);
+  --accent-grad: linear-gradient(180deg, #5f9dde, #2e6bad);
+  --radius: 2px;
+  --font: Arial, "Helvetica Neue", Helvetica, sans-serif;
+  color-scheme: light;
+}
+:root[data-theme-id="studioforge-classic"][data-theme="dark"] {
+  --bg: #141b25;
+  --panel: #1b2531;
+  --panel-2: #223040;
+  --border: #3b4d63;
+  --text: #e9eff7;
+  --muted: #9fadc0;
+  --accent: #6ea8e0;
+  --accent-2: #8ccb5e;
+  --ok: #63cf95;
+  --warn: #e0b25e;
+  --err: #e77c76;
+  --ring: 0 0 0 3px rgba(110, 168, 224, 0.26);
+  --accent-grad: linear-gradient(180deg, #4d86bd, #2c6398);
+  --radius: 2px;
+  --font: Arial, "Helvetica Neue", Helvetica, sans-serif;
+  color-scheme: dark;
+}
+:root[data-theme-id="studioforge-classic"] body { font-family: var(--font); }
+
+:root[data-theme-id="studioforge-classic"] .rail {
+  background: linear-gradient(180deg, #3f7cc4 0%, #2b5fa3 54%, #204b85 100%);
+  border-right: 1px solid #173a68;
+  box-shadow: inset -1px 0 0 rgba(255, 255, 255, 0.18);
+}
+:root[data-theme-id="studioforge-classic"] .rail-logo {
+  border: 2px solid rgba(255, 255, 255, 0.76);
+  border-radius: 2px;
+  background: #fff;
+  box-shadow: 0 2px 0 rgba(0, 0, 0, 0.18);
+}
+:root[data-theme-id="studioforge-classic"] .rail-btn { border-radius: 2px; color: #dbe9fb; }
+:root[data-theme-id="studioforge-classic"] .rail-btn:hover { background: rgba(255, 255, 255, 0.16); color: #fff; }
+:root[data-theme-id="studioforge-classic"] .rail-btn.active {
+  background: linear-gradient(180deg, #ffffff, #dbe5f1);
+  color: #235089;
+  box-shadow: inset 0 1px 0 #fff, 0 1px 2px rgba(0, 0, 0, 0.22);
+}
+
+:root[data-theme-id="studioforge-classic"] .sidebar {
+  background: linear-gradient(180deg, #f3f5f7, #e5e9ee);
+  border-right: 1px solid #98a4b3;
+}
+:root[data-theme-id="studioforge-classic"][data-theme="dark"] .sidebar {
+  background: linear-gradient(180deg, #1d2836, #16202b);
+  border-right-color: #3b4d63;
+}
+:root[data-theme-id="studioforge-classic"] .side-item,
+:root[data-theme-id="studioforge-classic"] .chat-item { border-radius: 2px; }
+:root[data-theme-id="studioforge-classic"] .side-item:hover,
+:root[data-theme-id="studioforge-classic"] .chat-item:hover { background: rgba(47, 111, 181, 0.1); }
+:root[data-theme-id="studioforge-classic"][data-theme="dark"] .side-item:hover,
+:root[data-theme-id="studioforge-classic"][data-theme="dark"] .chat-item:hover { background: rgba(110, 168, 224, 0.12); }
+:root[data-theme-id="studioforge-classic"] .chat-item.on {
+  background: rgba(47, 111, 181, 0.13);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+:root[data-theme-id="studioforge-classic"][data-theme="dark"] .chat-item.on { background: rgba(110, 168, 224, 0.14); }
+:root[data-theme-id="studioforge-classic"] .side-item.primary {
+  border: 1px solid #93a1b2;
+  border-radius: 2px;
+  background: linear-gradient(180deg, #ffffff, #dfe6ee);
+  box-shadow: inset 0 1px 0 #fff;
+}
+:root[data-theme-id="studioforge-classic"][data-theme="dark"] .side-item.primary {
+  border-color: #445b74;
+  background: linear-gradient(180deg, #2a3a4d, #1e2b3a);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+:root[data-theme-id="studioforge-classic"] .new-chat {
+  height: 34px;
+  border: 1px solid #8d9aa9;
+  border-radius: 2px;
+  background: linear-gradient(180deg, #ffffff, #dce3ea);
+  color: #1b2735;
+  font-weight: 600;
+  box-shadow: inset 0 1px 0 #fff;
+}
+:root[data-theme-id="studioforge-classic"][data-theme="dark"] .new-chat {
+  border-color: #4b637d;
+  background: linear-gradient(180deg, #33455a, #233244);
+  color: #edf3fa;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
+:root[data-theme-id="studioforge-classic"][data-theme="light"] .chat {
+  background:
+    radial-gradient(circle at 13px 13px, rgba(50, 72, 98, 0.05) 1.4px, transparent 1.8px) 0 0 / 26px 26px,
+    var(--bg);
+}
+:root[data-theme-id="studioforge-classic"][data-theme="dark"] .chat {
+  background:
+    radial-gradient(circle at 13px 13px, rgba(255, 255, 255, 0.03) 1.4px, transparent 1.8px) 0 0 / 26px 26px,
+    var(--bg);
+}
+
+:root[data-theme-id="studioforge-classic"] .btn { border-radius: 2px; font-weight: 600; }
+:root[data-theme-id="studioforge-classic"][data-theme="light"] .btn {
+  border-color: #8d9aa9;
+  background: linear-gradient(180deg, #ffffff, #dce3ea);
+  color: #1b2735;
+  box-shadow: inset 0 1px 0 #fff;
+}
+:root[data-theme-id="studioforge-classic"][data-theme="light"] .btn:hover:not(:disabled) {
+  background: linear-gradient(180deg, #ffffff, #ced8e3);
+}
+:root[data-theme-id="studioforge-classic"][data-theme="dark"] .btn {
+  border-color: #4b637d;
+  background: linear-gradient(180deg, #34465b, #233244);
+  color: #edf3fa;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+:root[data-theme-id="studioforge-classic"][data-theme="dark"] .btn:hover:not(:disabled) {
+  background: linear-gradient(180deg, #3d5269, #2a3c50);
+}
+:root[data-theme-id="studioforge-classic"] .btn.primary,
+:root[data-theme-id="studioforge-classic"] .send.send-icon {
+  border: 1px solid #477f22;
+  border-radius: 2px;
+  background: linear-gradient(180deg, #93d65f 0%, #63ad32 58%, #4f9225 100%);
+  color: #fff;
+  text-shadow: 0 1px 0 rgba(0, 0, 0, 0.32);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.5), 0 1px 2px rgba(0, 0, 0, 0.16);
+}
+:root[data-theme-id="studioforge-classic"] .btn.primary:hover:not(:disabled),
+:root[data-theme-id="studioforge-classic"] .send.send-icon:hover:not(:disabled) {
+  background: linear-gradient(180deg, #a0e06a 0%, #6fbb3b 58%, #57a02b 100%);
+  filter: none;
+}
+:root[data-theme-id="studioforge-classic"] .send.send-icon {
+  width: 34px;
+  height: 34px;
+  margin-left: auto;
+  padding: 0;
+  display: grid;
+  place-items: center;
+}
+:root[data-theme-id="studioforge-classic"] .send.send-icon:disabled {
+  border-color: #8b97a6;
+  background: #9aa6b4;
+  opacity: 0.65;
+  box-shadow: none;
+}
+
+:root[data-theme-id="studioforge-classic"] .composer {
+  border: 1px solid #8d9aa9;
+  border-radius: 3px;
+  background: #ffffff;
+  box-shadow: inset 0 2px 5px rgba(20, 35, 55, 0.08), 0 2px 7px rgba(20, 35, 55, 0.12);
+}
+:root[data-theme-id="studioforge-classic"][data-theme="dark"] .composer {
+  border-color: #4b637d;
+  background: #1c2734;
+  box-shadow: inset 0 2px 6px rgba(0, 0, 0, 0.25), 0 2px 8px rgba(0, 0, 0, 0.25);
+}
+:root[data-theme-id="studioforge-classic"] .composer:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent), inset 0 2px 5px rgba(20, 35, 55, 0.06);
+}
+:root[data-theme-id="studioforge-classic"] .composer-wrap { background: linear-gradient(180deg, transparent, var(--bg)); }
+:root[data-theme-id="studioforge-classic"] .composer-input { color: var(--text); }
+:root[data-theme-id="studioforge-classic"] .composer-bar { border-top-color: var(--border); }
+
+:root[data-theme-id="studioforge-classic"] .bubble {
+  border-radius: 3px;
+  border-color: var(--border);
+  background: var(--panel);
+}
+:root[data-theme-id="studioforge-classic"][data-theme="light"] .bubble-row.user .bubble {
+  background: #dbe8f7;
+  border-color: #9cb7d6;
+}
+:root[data-theme-id="studioforge-classic"][data-theme="dark"] .bubble-row.user .bubble {
+  background: #22354c;
+  border-color: #3c5a7c;
+}
+
+:root[data-theme-id="studioforge-classic"] .empty-mark {
+  border-radius: 3px;
+  border-color: #23578f;
+  background: linear-gradient(180deg, #5b9be0, #2f6fb5);
+  color: #fff;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.42), 0 3px 0 rgba(26, 56, 92, 0.26);
+}
+:root[data-theme-id="studioforge-classic"] .empty-title { color: var(--text); font-weight: 700; }
+:root[data-theme-id="studioforge-classic"][data-theme="light"] .suggest-chip {
+  border: 1px solid #96a3b2;
+  border-radius: 2px;
+  background: linear-gradient(180deg, #ffffff, #dfe5ec);
+  color: #26313f;
+}
+:root[data-theme-id="studioforge-classic"][data-theme="light"] .suggest-chip:hover {
+  border-color: #6e8095;
+  background: linear-gradient(180deg, #ffffff, #d2dbe5);
+  color: #121c29;
+}
+:root[data-theme-id="studioforge-classic"][data-theme="dark"] .suggest-chip {
+  border-color: #455d76;
+  border-radius: 2px;
+  background: linear-gradient(180deg, #2a3a4d, #1f2c3c);
+  color: #dfe9f4;
+}
+
+:root[data-theme-id="studioforge-classic"] .chip { border-radius: 2px; }
+:root[data-theme-id="studioforge-classic"] .menu { border: 1px solid var(--border); border-radius: 3px; }
+:root[data-theme-id="studioforge-classic"] .menu-head {
+  border-bottom: 1px solid #1d4578;
+  background: linear-gradient(180deg, #3f7cc4, #2b5fa3);
+  color: #fff;
+}
+:root[data-theme-id="studioforge-classic"] .menu-head .menu-title,
+:root[data-theme-id="studioforge-classic"] .menu-head .icon-btn { color: #fff; }
+:root[data-theme-id="studioforge-classic"] .menu-head .menu-sub { color: #d8e7f8; }
+:root[data-theme-id="studioforge-classic"] .menu-head .icon-btn:hover { background: rgba(255, 255, 255, 0.16); color: #fff; }
+:root[data-theme-id="studioforge-classic"] .menu-col.providers { background: var(--panel-2); }
+
+:root[data-theme-id="studioforge-classic"] .theme-mode-switch { border-radius: 3px; }
+:root[data-theme-id="studioforge-classic"] .theme-mode-switch button { border-radius: 2px; }
+:root[data-theme-id="studioforge-classic"] .theme-mode-switch button.on { background: var(--accent-grad); color: #fff; }
+:root[data-theme-id="studioforge-classic"] .theme-preset { border-radius: 3px; }
+:root[data-theme-id="studioforge-classic"] .theme-preset.active { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+
+:root[data-theme-id="studioforge-classic"] .pill,
+:root[data-theme-id="studioforge-classic"] .search,
+:root[data-theme-id="studioforge-classic"] .input,
+:root[data-theme-id="studioforge-classic"] .textarea { border-radius: 2px; }
+:root[data-theme-id="studioforge-classic"] .seg { border-radius: 3px; }
+:root[data-theme-id="studioforge-classic"] .seg button { border-radius: 2px; }
+:root[data-theme-id="studioforge-classic"][data-theme="light"] .seg button.on {
+  background: linear-gradient(180deg, #ffffff, #e2e8ef);
+  color: #1c2a3a;
+  box-shadow: inset 0 1px 0 #fff;
+}
+:root[data-theme-id="studioforge-classic"][data-theme="dark"] .seg button.on {
+  background: linear-gradient(180deg, #33465c, #263748);
+  color: #f1f6fb;
+}
+:root[data-theme-id="studioforge-classic"] .card,
+:root[data-theme-id="studioforge-classic"] .localai-card,
+:root[data-theme-id="studioforge-classic"] .onboard { border-radius: 3px; }

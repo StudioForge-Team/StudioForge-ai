@@ -15,22 +15,22 @@ export type ReleaseLogEntry = {
   notes: string;
 };
 
-const RELEASE_0_1_10: ReleaseLogEntry = {
-  version: "0.1.10",
+const RELEASE_0_1_11: ReleaseLogEntry = {
+  version: "0.1.11",
   date: "2026-11-22",
-  headline: "A release worth celebrating.",
+  headline: "The forge opens.",
   summary:
-    "The release log now lives inside the app, GPU memory keeps a fifth in reserve, CPU Auto reads every thread, and the training invite waits for the right moment.",
-  tags: ["Release log", "Training", "Hardware"],
+    "StudioForge AI is ready for everyone: build in Studio, run free models, make 3D assets on your PC, and switch to The Classic for a hit of classic Roblox.",
+  tags: ["The release", "The Classic", "Free models"],
   notes: [
-    "- One log, always open. Settings → App updates keeps this changelog inside the build, so View release log works offline and after the update feed goes quiet.",
-    "- GPU memory leaves headroom. Training stops at 80% of VRAM, keeping the desktop, browser and games smooth while the card is busy.",
-    "- CPU Auto reads the whole machine. Auto scales with this PC's threads instead of stopping at eight; a manual thread count still overrides it.",
-    "- The training invite waits. \"Help train the 3D AI?\" appears at most once every two weeks, about an hour into a session, and only after you pause.",
+    "- Build in Studio. Ask for a change; StudioForge reads the place, edits it, and verifies the result before calling it done.",
+    "- Free models, no billing. Start keyless with Pollinations or LLM7, add a free key for more, or run a local model on this PC.",
+    "- Assets made here. Meshes, textures, rigs and sounds are generated locally, with no Roblox AI and no upload.",
+    "- The Classic. Silver panels, beveled buttons and Play-green primaries bring classic Roblox back for the release.",
   ].join("\n"),
 };
 
-export const RELEASE_LOG: ReleaseLogEntry[] = [RELEASE_0_1_10];
+export const RELEASE_LOG: ReleaseLogEntry[] = [RELEASE_0_1_11];
 
 /** Exact version match; a blank version (status still loading) gets the newest bundled entry. */
 export function bundledRelease(version?: string): ReleaseLogEntry | null {

@@ -1,7 +1,8 @@
 export const DEFAULT_THEME_ID = "studioforge-default" as const;
 export const OG_THEME_ID = "studioforge-og" as const;
+export const CLASSIC_THEME_ID = "studioforge-classic" as const;
 
-export type ThemeId = typeof DEFAULT_THEME_ID | typeof OG_THEME_ID;
+export type ThemeId = typeof DEFAULT_THEME_ID | typeof OG_THEME_ID | typeof CLASSIC_THEME_ID;
 export type ThemeAppearance = "dark" | "light";
 
 export type ThemePreview = {
@@ -44,6 +45,16 @@ export const THEMES: readonly ThemeDefinition[] = [
     preview: {
       dark: { bg: "#0a0b0f", panel: "#101218", border: "#20242e", muted: "#8a92a6", accent: "#6b8cff" },
       light: { bg: "#f5f7fb", panel: "#ffffff", border: "#dde2ec", muted: "#5e6a80", accent: "#3a67dd" },
+    },
+  },
+  {
+    id: CLASSIC_THEME_ID,
+    name: "The Classic",
+    description: "A silver-and-blue trip back to classic Roblox, with beveled buttons, blocky corners and a Play-green primary.",
+    appearances: ["dark", "light"],
+    preview: {
+      light: { bg: "#dfe4ea", panel: "#f4f6f8", border: "#a6b1bf", muted: "#596574", accent: "#2f6fb5", accentAlt: "#6aa63c" },
+      dark: { bg: "#141b25", panel: "#1b2531", border: "#3b4d63", muted: "#9fadc0", accent: "#6ea8e0", accentAlt: "#8ccb5e" },
     },
   },
 ];
