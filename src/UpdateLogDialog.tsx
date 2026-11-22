@@ -4,11 +4,8 @@ import type { UpdateStatus } from "../electron/updateState";
 import { updatePhaseLabel } from "../electron/updateState";
 import { Icon } from "./icons";
 import { bundledRelease } from "./releaseLog";
-import changelogCards from "./assets/update/changelog-cards.jpg";
-import releaseSpotlight from "./assets/update/release-spotlight.jpg";
-import downloadFlow from "./assets/update/download-flow-blue.jpg";
+import releaseSpotlight from "./assets/update/release-spotlight.webp";
 import forgeBrand from "./assets/update/forge-brand.jpg";
-import forgeGeometry from "./assets/update/forge-geometry.jpg";
 import studioforgeMark from "./assets/studioforge-icon.png";
 
 const sf = window.sf;
@@ -25,19 +22,10 @@ type Props = {
   initialTab?: UpdateLogTab;
 };
 
-type ChangelogItem = {
+type ReleaseNote = {
   title: string;
   body: string;
-  image: string;
-  kicker: string;
 };
-
-const VISUALS = [
-  { image: changelogCards, kicker: "Release notes", match: /changelog|release|notes|history|log|activity|version/i },
-  { image: downloadFlow, kicker: "Delivery", match: /download|update|install|progress|speed|feed|retry/i },
-  { image: forgeGeometry, kicker: "Creation", match: /model|3d|mesh|texture|material|geometry|render|craft|generator/i },
-  { image: forgeBrand, kicker: "StudioForge", match: /performance|memory|cache|optimi|fast|quick|stable|improve/i },
-];
 
 function formatDate(value: string | null): string {
   if (!value) return "";
@@ -53,7 +41,7 @@ function formatBytes(value: number): string {
   return `${(value / 1024 ** 2).toFixed(1)} MB`;
 }
 
-/** Strip the light Markdown used by GitHub release notes so cards never show asterisks. */
+/** Strip the light Markdown used by GitHub release notes so highlights never show asterisks. */
 function plainNote(line: string): string {
   return line
     .replace(/^[•*-]\s+/, "")
@@ -67,18 +55,17 @@ function plainNote(line: string): string {
 }
 
 /**
- * Turn update-feed notes into visual cards. Feeds are inconsistent about bullets, headings and
- * paragraph breaks; keep the first line of every change and move the rest into the card body.
+ * Turn release notes into highlights. Feeds are inconsistent about bullets, headings and paragraph
+ * breaks; keep the first line of every change as the title and move the rest into the body.
  */
-function changelogItems(notes: string): ChangelogItem[] {
+function releaseNotes(notes: string): ReleaseNote[] {
   const lines = notes.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
   const bullets = lines.filter((line) => /^[•*-]\s+/.test(line));
   const source = (bullets.length ? bullets : lines)
     .map(plainNote)
     .filter((line) => line && !/^StudioForge AI\s+v?\d/i.test(line));
 
-  const usedImages = new Set<string>();
-  return [...new Set(source)].slice(0, 6).map((line, index) => {
+  return [...new Set(source)].slice(0, 6).map((line) => {
     const sentences = line.replace(/[.]+$/, "").split(/(?<=[.!?])\s+/);
     let title = (sentences[0] ?? line).replace(/[.]+$/, "");
     let body = sentences.slice(1).join(" ");
@@ -89,113 +76,26 @@ function changelogItems(notes: string): ChangelogItem[] {
         title = title.slice(0, cut).trim();
       }
     }
-    let visual = VISUALS.find((entry) => entry.match.test(line)) ?? VISUALS[index % VISUALS.length];
-    // Keep the thumbnail strip visually varied even when several notes mention the same topic.
-    if (usedImages.has(visual.image)) {
-      for (let step = 1; step <= VISUALS.length; step += 1) {
-        const candidate = VISUALS[(VISUALS.indexOf(visual) + step) % VISUALS.length];
-        if (!usedImages.has(candidate.image)) {
-          visual = candidate;
-          break;
-        }
-      }
-    }
-    usedImages.add(visual.image);
     return {
-      title: title || "Update improvement",
+      title: title || "Release improvement",
       body,
-      image: visual.image,
-      kicker: visual.kicker,
     };
   });
 }
 
-function ChangelogView({ items, onShowStatus }: { items: ChangelogItem[]; onShowStatus: () => void }) {
-  const [selected, setSelected] = useState(0);
-  const current = items[Math.min(selected, Math.max(0, items.length - 1))];
-
-  useEffect(() => {
-    setSelected(0);
-  }, [items.length, items[0]?.title]);
-
-  if (!current) {
-    return (
-      <div className="update-empty-changelog">
-        <div className="update-empty-art"><img src={forgeBrand} alt="" /></div>
-        <p className="update-eyebrow">Release notes</p>
-        <h3>No changelog in this build</h3>
-        <p className="muted">
-          This release did not include release notes. The updater activity is still available under Status.
-        </p>
-        <button type="button" className="btn" onClick={onShowStatus}>View update status</button>
-      </div>
-    );
-  }
-
-  const go = (direction: number) => {
-    setSelected((value) => (value + direction + items.length) % items.length);
-  };
-
+function ReleaseNotes({ items }: { items: ReleaseNote[] }) {
   return (
-    <div
-      className="changelog"
-      role="region"
-      aria-roledescription="carousel"
-      aria-label="Release highlights"
-      tabIndex={0}
-      onKeyDown={(event) => {
-        if (items.length < 2) return;
-        if (event.key === "ArrowLeft") {
-          event.preventDefault();
-          go(-1);
-        } else if (event.key === "ArrowRight") {
-          event.preventDefault();
-          go(1);
-        }
-      }}
-    >
-      <div className="changelog-hero">
-        <div className="changelog-hero-image" style={{ backgroundImage: `url(${current.image})` }} />
-        <span className="changelog-hero-veil" />
-        <div className="changelog-hero-copy" key={`${selected}-${current.title}`}>
-          <span className="changelog-kicker"><span />{current.kicker}</span>
-          <h3>{current.title}</h3>
-          {current.body && <p>{current.body}</p>}
-        </div>
-        {items.length > 1 && (
-          <>
-            <button type="button" className="changelog-arrow changelog-arrow-left" onClick={() => go(-1)} aria-label="Previous release note">‹</button>
-            <button type="button" className="changelog-arrow changelog-arrow-right" onClick={() => go(1)} aria-label="Next release note">›</button>
-          </>
-        )}
-        <span className="changelog-count"><strong>{String(selected + 1).padStart(2, "0")}</strong><i>/ {String(items.length).padStart(2, "0")}</i></span>
-      </div>
-
-      <div className="changelog-thumbs" role="tablist" aria-label="Choose a release note">
-        {items.map((item, index) => (
-          <button
-            key={`${item.title}-${index}`}
-            type="button"
-            role="tab"
-            aria-selected={index === selected}
-            className={`changelog-thumb ${index === selected ? "on" : ""}`}
-            style={{ backgroundImage: `url(${item.image})` }}
-            onClick={() => setSelected(index)}
-            title={item.title}
-            aria-label={item.title}
-          >
-            <span>{String(index + 1).padStart(2, "0")}</span>
-          </button>
-        ))}
-      </div>
-
-      <div className="changelog-foot">
-        <span>{items.length > 1 ? "Use ← → or the tiles to browse" : "Highlight from this release"}</span>
-        <div className="changelog-dots" aria-hidden="true">
-          {items.map((item, index) => <span key={item.title} className={index === selected ? "on" : ""} />)}
-        </div>
-      </div>
-    </div>
+    <ol className="release-notes" aria-label="What changed in this release">
+      {items.map((item, index) => (
+        <li className="release-note" key={`${item.title}-${index}`}>
+          <span className="release-note-index" aria-hidden="true">{String(index + 1).padStart(2, "0")}</span>
+          <div className="release-note-copy">
+            <h3>{item.title}</h3>
+            {item.body && <p>{item.body}</p>}
+          </div>
+        </li>
+      ))}
+    </ol>
   );
 }
 
@@ -255,7 +155,7 @@ export function UpdateLogDialog({ open, onClose, status, busy, onCheck, onInstal
   const intro = bundled && version === bundled.version ? bundled : null;
   const percent = Math.max(0, Math.min(100, status?.percent ?? 0));
   const activity = lines.join("\n");
-  const items = changelogItems(notes);
+  const items = releaseNotes(notes);
   const released = formatDate(status?.releaseDate ?? (remoteNotes ? null : bundled?.date ?? null));
   const failed = status?.phase === "error";
   const title = tab === "changelog" ? "What's new" : "Update status";
@@ -316,21 +216,33 @@ export function UpdateLogDialog({ open, onClose, status, busy, onCheck, onInstal
           )}
 
           {tab === "changelog" && intro && (
-            <div className="changelog-intro" style={{ backgroundImage: `url(${releaseSpotlight})` }}>
-              <span className="changelog-intro-veil" aria-hidden="true" />
-              <div className="changelog-intro-copy">
-                <p className="changelog-intro-eyebrow">Release spotlight · {formatDate(intro.date)}</p>
+            <div className="release-spotlight" style={{ backgroundImage: `url(${releaseSpotlight})` }}>
+              <span className="release-spotlight-veil" aria-hidden="true" />
+              <div className="release-spotlight-copy">
+                <p className="release-spotlight-eyebrow">Release spotlight · {formatDate(intro.date)}</p>
                 <h3>{intro.headline}</h3>
                 <p>{intro.summary}</p>
-                <div className="changelog-intro-tags">
+                <div className="release-spotlight-tags">
                   {intro.tags.map((tag) => <span key={tag}>{tag}</span>)}
                 </div>
               </div>
-              <span className="changelog-intro-version">v{intro.version}</span>
+              <span className="release-spotlight-version">v{intro.version}</span>
             </div>
           )}
 
-          {tab === "changelog" && <ChangelogView items={items} onShowStatus={() => setTab("status")} />}
+          {tab === "changelog" && items.length > 0 && <ReleaseNotes items={items} />}
+
+          {tab === "changelog" && !intro && items.length === 0 && (
+            <div className="update-empty-changelog">
+              <div className="update-empty-art"><img src={forgeBrand} alt="" /></div>
+              <p className="update-eyebrow">Release notes</p>
+              <h3>No changelog in this build</h3>
+              <p className="muted">
+                This release did not include release notes. The updater activity is still available under Status.
+              </p>
+              <button type="button" className="btn" onClick={() => setTab("status")}>View update status</button>
+            </div>
+          )}
 
           {tab === "status" && (
             <div className="update-status-panel">
