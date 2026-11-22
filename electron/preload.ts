@@ -66,7 +66,7 @@ const api = {
   contribute: {
     status: () =>
       ipcRenderer.invoke("contribute:status") as Promise<import("./contribute").ContributionStatus>,
-    save: (input: { enabled?: boolean; share?: number; startAtLogin?: boolean; runWhenClosed?: boolean }) =>
+    save: (input: Partial<import("./contribute").ContributionSettings>) =>
       ipcRenderer.invoke("contribute:save", input) as Promise<import("./contribute").ContributionStatus>,
     focus: (prompt: string) =>
       ipcRenderer.invoke("contribute:focus", prompt) as Promise<import("./contribute").ContributionStatus>,

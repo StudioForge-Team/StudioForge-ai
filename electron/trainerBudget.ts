@@ -23,7 +23,30 @@ export type TrainerBudget = {
 const MIN_SHARE = 5;
 const MAX_SHARE = 80;
 
-export function trainerBudget(cores: number, requestedShare: number): TrainerBudget {
+/**
+ * GPU passes have no thread count to cap. The slider becomes a duty cycle over GPU compute time:
+ * a 20% budget trains for one part of the step time and sleeps for the other four, leaving the
+ * desktop and any game using the card responsive. GPU memory is capped separately in Python.
+ */
+export type GpuTrainerBudget = {
+  duty: number;
+  steps: number;
+  machineShare: number;
+  label: string;
+};
+
+export function gpuTrainerBudget(requestedShare: number): GpuTrainerBudget {
+  const share = Math.min(MAX_SHARE, Math.max(MIN_SHARE, Math.round(Number(requestedShare)) || MIN_SHARE));
+  const duty = Math.min(1, Math.max(0.05, share / 100));
+  return {
+    duty: Math.round(duty * 1000) / 1000,
+    steps: Math.round(2400 + share * 60),
+    machineShare: share,
+    label: `about ${share}% GPU time · ${Math.round(duty * 100)}% duty`,
+  };
+}
+
+export function trainerBudget(cores: number, requestedShare: number, threadsOverride = 0): TrainerBudget {
   const safeCores = Math.max(1, Math.round(Number(cores)) || 1);
   const share = Math.min(MAX_SHARE, Math.max(MIN_SHARE, Math.round(Number(requestedShare)) || MIN_SHARE));
   // The share is a slice of this PC's cores. Ceiling the thread count means the requested share is
@@ -33,7 +56,13 @@ export function trainerBudget(cores: number, requestedShare: number): TrainerBud
   // thread makes the six physical cores contend with sibling SMT threads and slows the pass
   // down (measured on this 6c/12t Ryzen: eight threads beat ten under the Electron UI). Keep a
   // useful cap while still honoring the requested share through duty on smaller machines.
-  const threads = Math.min(8, safeCores, Math.max(1, Math.ceil(targetCores - 1e-9)));
+  const automaticThreads = Math.min(8, safeCores, Math.max(1, Math.ceil(targetCores - 1e-9)));
+  const requestedThreads = Math.round(Number(threadsOverride)) || 0;
+  // An explicit thread count is a hardware preference, not a second budget. The duty still targets
+  // the slider's share; if the chosen count cannot reach it, machineShare reports the real result.
+  const threads = requestedThreads > 0
+    ? Math.min(safeCores, Math.max(1, requestedThreads))
+    : automaticThreads;
   const duty = Math.min(1, Math.max(0.05, targetCores / threads));
   // Steps per pass. A step is cheaper now (one head at a time, no per-step host reads), and the
   // pass is also capped by wall-clock time, so this is an upper bound rather than a promise.

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { trainerBudget } from "../dist-electron/trainerBudget.js";
+import { gpuTrainerBudget, trainerBudget } from "../dist-electron/trainerBudget.js";
 
 test("a budget spends the requested share as a duty cycle instead of pinned cores", () => {
   const modest = trainerBudget(6, 10);
@@ -48,4 +48,33 @@ test("a pass still gets a long, useful step budget", () => {
   assert.ok(small.steps >= 2_400, `${small.steps} steps in the smallest pass`);
   assert.ok(large.steps > small.steps, "a bigger share still does more work per pass");
   assert.match(small.label, /% of this PC/);
+});
+
+test("an explicit CPU thread count changes the duty without changing the target share", () => {
+  const custom = trainerBudget(8, 10, 4);
+  assert.equal(custom.threads, 4);
+  assert.equal(custom.duty, 0.2);
+  assert.ok(Math.abs(custom.machineShare - 10) < 0.2);
+
+  const tooFew = trainerBudget(8, 80, 1);
+  assert.equal(tooFew.threads, 1);
+  assert.equal(tooFew.duty, 1);
+  assert.equal(tooFew.machineShare, 12.5, "the panel must report the real share when one thread cannot reach 80%");
+
+  assert.equal(trainerBudget(8, 10, 0).threads, 1, "zero keeps automatic allocation");
+});
+
+test("a GPU budget turns the slider into real GPU duty", () => {
+  const light = gpuTrainerBudget(10);
+  assert.equal(light.duty, 0.1);
+  assert.equal(light.machineShare, 10);
+  assert.match(light.label, /10% GPU time/);
+
+  const heavy = gpuTrainerBudget(80);
+  assert.equal(heavy.duty, 0.8);
+  assert.equal(heavy.machineShare, 80);
+
+  assert.equal(gpuTrainerBudget(0).duty, 0.05, "the slider floor still works");
+  assert.equal(gpuTrainerBudget(500).duty, 0.8, "the slider ceiling still works");
+  assert.ok(gpuTrainerBudget(5).steps >= 2_400);
 });

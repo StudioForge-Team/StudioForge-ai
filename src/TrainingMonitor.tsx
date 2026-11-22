@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import type { ContributionStatus } from "../electron/contribute";
+import type { ContributionSettings, ContributionStatus, TrainingDeviceMode } from "../electron/contribute";
 import type { TrainingDataStatus } from "../electron/trainingData";
 import { TrainingChart } from "./TrainingChart";
 import { LeaderboardCard } from "./LeaderboardCard";
@@ -7,6 +7,18 @@ import { PromptTrainingCard } from "./PromptTrainingCard";
 import { TrainingNameCard } from "./TrainingNameCard";
 
 const sf = window.sf;
+
+const DEVICE_OPTIONS: Array<{ value: TrainingDeviceMode; label: string }> = [
+  { value: "auto", label: "Auto (recommended)" },
+  { value: "gpu", label: "GPU (best available)" },
+  { value: "cuda", label: "CUDA" },
+  { value: "directml", label: "DirectML" },
+  { value: "cpu", label: "CPU only" },
+];
+
+function deviceModeLabel(mode: TrainingDeviceMode): string {
+  return DEVICE_OPTIONS.find((option) => option.value === mode)?.label ?? "Auto (recommended)";
+}
 
 type Message = { ok: boolean; text: string } | null;
 
@@ -110,7 +122,7 @@ export function TrainingMonitor() {
     };
   }, []);
 
-  const save = async (input: { enabled?: boolean; share?: number; startAtLogin?: boolean; runWhenClosed?: boolean }, text?: string) => {
+  const save = async (input: Partial<ContributionSettings>, text?: string) => {
     setBusy("settings");
     setMessage(null);
     try {
@@ -177,6 +189,9 @@ export function TrainingMonitor() {
       : `EMA ${validation.emaImage.toFixed(4)}`
     : "waiting for a check";
   const lastImport = data?.lastImport;
+  const coreCount = Math.max(1, navigator.hardwareConcurrency || 8);
+  const cpuThreadChoices = Array.from({ length: Math.min(coreCount, 16) }, (_, index) => index + 1);
+  if (coreCount > 16) cpuThreadChoices.push(coreCount);
 
   return (
     <section className="training-monitor" aria-labelledby="training-title">
@@ -263,7 +278,11 @@ export function TrainingMonitor() {
             <div className="tm-stat-label">Speed</div>
             <div className="tm-stat-value">{status.rate > 0 ? status.rate.toFixed(1) : "—"}</div>
             <div className="tm-stat-note">
-              {running ? `it/s · ${device} · ${status.cpuThreads} thread${status.cpuThreads === 1 ? "" : "s"}` : "it/s"}
+              {running
+                ? `it/s · ${device} · ${status.device === "GPU"
+                  ? `${Math.round(status.duty * 100)}% duty`
+                  : `${status.cpuThreads} thread${status.cpuThreads === 1 ? "" : "s"} · ${Math.round(status.duty * 100)}% duty`}`
+                : "it/s"}
             </div>
           </div>
         </div>
@@ -304,6 +323,84 @@ export function TrainingMonitor() {
             Keep training after closing StudioForge
           </label>
         </div>
+
+        <details className="tm-advanced">
+          <summary>
+            <span>Advanced hardware settings</span>
+            <strong>
+              {deviceModeLabel(status.deviceMode)} · {status.device === "GPU" ? status.gpu || "GPU" : "CPU"}
+            </strong>
+          </summary>
+          <div className="tm-advanced-grid">
+            <label className="tm-advanced-field">
+              <span>Device</span>
+              <select
+                value={status.deviceMode}
+                disabled={busy !== null}
+                onChange={(event) => void save({ deviceMode: event.target.value as TrainingDeviceMode })}
+              >
+                {DEVICE_OPTIONS.map((option) => (
+                  <option key={option.value} value={option.value}>{option.label}</option>
+                ))}
+              </select>
+            </label>
+            <label className="tm-advanced-field">
+              <span>CPU threads</span>
+              <select
+                value={status.cpuThreadsOverride}
+                disabled={busy !== null}
+                onChange={(event) => void save({ cpuThreadsOverride: Number(event.target.value) })}
+              >
+                <option value={0}>Auto</option>
+                {cpuThreadChoices.map((count) => (
+                  <option key={count} value={count}>{count}</option>
+                ))}
+              </select>
+            </label>
+            <label className="tm-advanced-field tm-advanced-wide">
+              <span>GPU memory</span>
+              <input
+                type="range"
+                min={20}
+                max={100}
+                step={5}
+                value={status.gpuMemoryShare}
+                disabled={busy !== null}
+                onChange={(event) => void save({ gpuMemoryShare: Number(event.target.value) })}
+              />
+              <strong>{status.gpuMemoryShare}%</strong>
+            </label>
+            <label className="tm-advanced-field">
+              <span>Batch size</span>
+              <select
+                value={status.batchSize}
+                disabled={busy !== null}
+                onChange={(event) => void save({ batchSize: Number(event.target.value) })}
+              >
+                <option value={0}>Auto (8 CPU / 16 GPU)</option>
+                {[4, 8, 16, 32].map((batch) => (
+                  <option key={batch} value={batch}>{batch}</option>
+                ))}
+              </select>
+            </label>
+            <p className="tm-advanced-note tm-advanced-wide">
+              Auto picks a compatible CUDA or DirectML Python when it is installed, then falls back to the packaged CPU runtime.
+              The training budget controls duty; CPU threads, GPU memory and batch size are limits for the next pass.
+            </p>
+            <p className="tm-advanced-note tm-advanced-wide">
+              {status.device === "GPU"
+                ? `Active plan: ${device} · ${Math.round(status.duty * 100)}% duty · ${status.gpuMemoryShare}% GPU memory · batch ${status.batch}.`
+                : `Active plan: ${status.cpuThreads} CPU thread${status.cpuThreads === 1 ? "" : "s"} · ${Math.round(status.duty * 100)}% duty · about ${status.machineShare}% actual share · batch ${status.batch}.`}
+            </p>
+            {(status.deviceMode === "gpu" || status.deviceMode === "cuda" || status.deviceMode === "directml")
+              && status.device === "CPU"
+              && (status.running || status.lastPassAt > 0) && (
+              <p className="tm-advanced-note tm-advanced-wide danger">
+                The requested {deviceModeLabel(status.deviceMode)} runtime is not available; {status.running ? "this pass is" : "the last pass used"} CPU.
+              </p>
+            )}
+          </div>
+        </details>
 
         {message && <p className={`tm-message ${message.ok ? "" : "danger"}`}>{message.text}</p>}
       </section>

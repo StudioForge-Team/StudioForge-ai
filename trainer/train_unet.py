@@ -6,14 +6,17 @@ cached Cap3D/ABO corpus and text/image conditioning, but replaces the MLP with a
 conditional 3D U-Net: a 2D silhouette encoder, a text encoder, and a 3D decoder that
 starts from a learned 4³ feature volume and upsamples to 32³.
 
-It is deliberately sized for this PC (12 CPU cores, no CUDA). It is not a TripoSG-scale
-model; it is the strongest spatial model that fits the local corpus and hardware.
+It runs on the packaged CPU runtime, or on a system CUDA/DirectML PyTorch runtime when the
+app finds one. The export format is identical; the device only changes how a pass computes.
+It is not a TripoSG-scale model; it is the strongest spatial model that fits the local corpus
+and hardware.
 
 Improvements over the first run:
+  - CUDA and DirectML are selected automatically, with a CPU fallback.
   - EMA weights are evaluated beside the raw weights; the better one is kept.
   - Token dropout teaches the text branch from partial prompts instead of only whole
     descriptions.
-  - --minutes and --duty let the app run a quiet pass without pinning the machine.
+  - --minutes, --duty and --gpu-share let the app run a quiet pass without pinning the machine.
   - Best checkpoints and JSON exports are written atomically, and only when held-out
     image+text IoU actually improves.
 
@@ -252,6 +255,45 @@ def use_channels_last_3d(model: nn.Module) -> None:
         model.constant.data = model.constant.data.to(memory_format=torch.channels_last_3d)
 
 
+def select_device(mode: str, gpu_share: int) -> tuple[torch.device, str, str]:
+    """Pick the fastest available runtime without making a GPU mandatory."""
+    share = min(100, max(1, int(gpu_share)))
+    if mode in ("auto", "cuda") and torch.cuda.is_available() and torch.cuda.device_count() > 0:
+        try:
+            torch.cuda.set_device(0)
+            if share < 100:
+                # The U-Net is small, but a 5% VRAM slice can be too small for its activation
+                # buffers. Keep a floor that fits the model; the duty cycle supplies the budget.
+                torch.cuda.set_per_process_memory_fraction(max(0.2, share / 100.0), 0)
+            name = torch.cuda.get_device_name(0)
+            torch.backends.cuda.matmul.allow_tf32 = True
+            torch.backends.cudnn.allow_tf32 = True
+            torch.backends.cudnn.benchmark = True
+            try:
+                torch.set_float32_matmul_precision("high")
+            except (RuntimeError, ValueError, AttributeError):
+                pass
+            return torch.device("cuda:0"), name, "cuda"
+        except Exception as error:
+            if mode == "cuda":
+                raise SystemExit(f"CUDA was requested but could not be opened: {error}")
+            print(f"CUDA unavailable ({error}); trying another runtime", flush=True)
+    if mode == "cuda":
+        raise SystemExit("CUDA was requested but this Python has no usable CUDA device")
+    if mode in ("auto", "directml"):
+        try:
+            import torch_directml  # type: ignore
+
+            if torch_directml.device_count() > 0:
+                name = str(torch_directml.device_name(0) or "").replace("\x00", "").strip() or "DirectML GPU"
+                return torch_directml.device(), name, "directml"
+        except Exception:
+            pass
+    if mode == "directml":
+        raise SystemExit("DirectML was requested but torch_directml has no device")
+    return torch.device("cpu"), "CPU", "cpu"
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--cache", default=os.path.join(os.environ.get("LOCALAPPDATA", "."), "StudioForge", "trainer", "scenes_cache.npz"))
@@ -268,6 +310,10 @@ def main() -> int:
     parser.add_argument("--val-fraction", type=float, default=0.05)
     parser.add_argument("--eval-every", type=int, default=500)
     parser.add_argument("--threads", type=int, default=max(1, (os.cpu_count() or 4) - 2))
+    parser.add_argument("--device", choices=["auto", "cpu", "cuda", "directml"], default="auto",
+                        help="auto uses CUDA, then DirectML, then CPU")
+    parser.add_argument("--gpu-share", type=int, default=100, help="percent of this GPU's memory the run may use")
+    parser.add_argument("--amp", choices=["auto", "off"], default="auto", help="autocast on a CUDA GPU")
     parser.add_argument("--resume", default="")
     parser.add_argument("--init-from-model", default="", help="continue from the installed own-model.json when no .pt checkpoint exists")
     parser.add_argument("--stop-file", default="", help="stop after the next step when this marker exists, then validate and save")
@@ -308,18 +354,24 @@ def main() -> int:
     if args.steps < 1:
         raise SystemExit("--steps must be at least 1")
     args.duty = min(1.0, max(0.01, args.duty))
+    args.gpu_share = min(100, max(1, int(args.gpu_share)))
+    device, gpu_name, backend = select_device(args.device, args.gpu_share)
     torch.manual_seed(args.seed)
     np.random.seed(args.seed)
+    if backend == "cuda":
+        torch.cuda.manual_seed_all(args.seed)
     torch.set_num_threads(max(1, args.threads))
     try:
         torch.set_num_interop_threads(1)
     except (RuntimeError, ValueError):
         pass
     # Convolution activations should not spend time preserving denormals on a CPU trainer.
-    try:
-        torch.set_flush_denormal(True)
-    except (RuntimeError, ValueError):
-        pass
+    if backend == "cpu":
+        try:
+            torch.set_flush_denormal(True)
+        except (RuntimeError, ValueError):
+            pass
+    print(f"device {device} · gpu {gpu_name} · gpu share {args.gpu_share}% · threads {args.threads}", flush=True)
 
     focus_prompt = args.focus_prompt.strip().replace("  ", " ")
     # Prompt passes need to score caption matches over the corpus, so they keep the array path.
@@ -362,8 +414,9 @@ def main() -> int:
             "label": args.label or "Anonymous",
             "displayName": (args.display_name or "").strip()[:32],
             "provider": args.provider,
-            "gpu": "CPU",
-            "gpus": 1,
+            "gpu": gpu_name if backend != "cpu" else "CPU",
+            "gpus": max(1, torch.cuda.device_count()) if backend == "cuda" else 1,
+            "device": backend,
             "steps": int(total_step),
             "smooth": round(float(loss_value), 4) if loss_value is not None and math.isfinite(loss_value) else None,
             "block": None,
@@ -371,7 +424,7 @@ def main() -> int:
             "rate": round(float(rate_value), 2),
             "batch": int(args.batch),
             "samplesPerSec": round(float(rate_value) * args.batch, 1),
-            "amp": "off",
+            "amp": amp_label,
             "duty": round(float(args.duty), 3),
             "cpuThreads": int(args.threads),
             "updated": datetime.now(timezone.utc).isoformat(),
@@ -389,7 +442,7 @@ def main() -> int:
         except OSError:
             pass
 
-    print(f"scenes {scenes:,} · grid {GRID}³ · threads {args.threads}", flush=True)
+    print(f"scenes {scenes:,} · grid {GRID}³ · device {device} · gpu {gpu_name} · threads {args.threads}", flush=True)
 
     rng = np.random.default_rng(args.seed)
     split = rng.permutation(scenes)
@@ -464,18 +517,22 @@ def main() -> int:
         train_data = data.Scenes(occupancy, colour, tokeniser, 8, train_indices, None, blocks=False, store=store)
 
     val_data = data.Scenes(occupancy, colour, tokeniser, 1, val_indices, None, blocks=False, store=store)
-    train_loader = DataLoader(train_data, batch_size=args.batch, shuffle=True, drop_last=True, num_workers=0)
+    pin_memory = backend == "cuda"
+    train_loader = DataLoader(train_data, batch_size=args.batch, shuffle=True, drop_last=True,
+                              num_workers=0, pin_memory=pin_memory)
     # Validation has no backward pass, so a larger batch amortizes the 3D convolution setup and
     # shortens the pause between training steps.
     val_batch = min(max(args.batch, 16), val_size)
-    val_loader = DataLoader(val_data, batch_size=max(1, val_batch), shuffle=False, num_workers=0)
+    val_loader = DataLoader(val_data, batch_size=max(1, val_batch), shuffle=False,
+                            num_workers=0, pin_memory=pin_memory)
     focus_loader = None
     if focus_prompt and focus_eval_indices:
         focus_val_data = data.Scenes(occupancy, colour, tokeniser, 1, focus_eval_indices, None, override_tokens=focus_tokens, blocks=False)
-        focus_loader = DataLoader(focus_val_data, batch_size=max(1, min(max(args.batch, 16), len(focus_eval_indices))), shuffle=False, num_workers=0)
+        focus_loader = DataLoader(focus_val_data, batch_size=max(1, min(max(args.batch, 16), len(focus_eval_indices))),
+                                  shuffle=False, num_workers=0, pin_memory=pin_memory)
         print(f"focus evaluation {len(focus_eval_indices):,} scenes", flush=True)
 
-    model = SpatialModel()
+    model = SpatialModel().to(device)
     print(f"parameters {sum(p.numel() for p in model.parameters()):,}", flush=True)
     resumed_score: float | None = None
     resumed_text = 0.0
@@ -520,7 +577,8 @@ def main() -> int:
         except Exception as error:
             print(f"could not initialize from {args.init_from_model}: {error}; starting fresh", flush=True)
 
-    use_channels_last_3d(model)
+    if backend == "cpu":
+        use_channels_last_3d(model)
 
     optimiser = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=1e-4)
     warmup = max(10, int(args.steps * 0.03))
@@ -532,6 +590,22 @@ def main() -> int:
         return 0.08 + 0.92 * 0.5 * (1.0 + math.cos(math.pi * progress))
 
     scheduler = torch.optim.lr_scheduler.LambdaLR(optimiser, lr_lambda=lr_scale)
+    amp_enabled = backend == "cuda" and args.amp != "off"
+    amp_dtype = torch.float16
+    if amp_enabled:
+        try:
+            amp_dtype = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
+        except Exception:
+            amp_dtype = torch.float16
+    amp_label = ("bf16" if amp_dtype == torch.bfloat16 else "fp16") if amp_enabled else "off"
+    autocast_device = "cuda" if backend == "cuda" else "cpu"
+    print(f"amp {amp_label} · duty {args.duty:.2f} · gpu share {args.gpu_share}%", flush=True)
+    scaler = None
+    if amp_enabled and amp_dtype == torch.float16:
+        try:
+            scaler = torch.amp.GradScaler("cuda")
+        except AttributeError:
+            scaler = torch.cuda.amp.GradScaler()
     # A resumed run starts from the score the checkpoint already reached. Starting at -1 made the
     # first eval look like an improvement and overwrote a better checkpoint with a worse one.
     best_iou = resumed_score if resumed_score is not None else -1.0
@@ -545,7 +619,9 @@ def main() -> int:
     ema_state = None
     ema_every = max(1, int(args.ema_every))
     if args.ema_decay > 0:
-        ema_state = {name: tensor.detach().cpu().clone() for name, tensor in model.state_dict().items()}
+        # Keep the EMA on the training device. Moving 880k parameters to the host every step is a
+        # stall on CUDA and makes a low duty cycle much less useful.
+        ema_state = {name: tensor.detach().clone() for name, tensor in model.state_dict().items()}
 
     def save_checkpoint(state, total_step: int, text_iou: float, image_iou: float, ema: bool,
                         focus_iou: float | None = None) -> None:
@@ -568,7 +644,8 @@ def main() -> int:
             "seed": args.seed,
             "focusPrompt": focus_prompt,
             "focusIou": focus_iou,
-            "model": state,
+            # Checkpoints are portable CPU tensors even when the pass trained on a GPU.
+            "model": {name: tensor.detach().cpu().clone() for name, tensor in state.items()},
         }
         temporary = args.out + ".tmp"
         torch.save(payload, temporary)
@@ -576,18 +653,21 @@ def main() -> int:
 
     def unpack(batch):
         tokens, smooth, smooth_colour, _block, _block_colour, image, _texture = batch
+        image = image.reshape(-1, 3, GRID, GRID).to(device, non_blocking=True)
+        if backend == "cpu":
+            image = image.contiguous(memory_format=torch.channels_last)
         return (
-            tokens.long(),
-            smooth.reshape(-1, 1, GRID, GRID, GRID),
-            smooth_colour.reshape(-1, 3, COLOUR_GRID, COLOUR_GRID, COLOUR_GRID),
-            image.reshape(-1, 3, GRID, GRID).contiguous(memory_format=torch.channels_last),
+            tokens.long().to(device, non_blocking=True),
+            smooth.reshape(-1, 1, GRID, GRID, GRID).to(device, non_blocking=True),
+            smooth_colour.reshape(-1, 3, COLOUR_GRID, COLOUR_GRID, COLOUR_GRID).to(device, non_blocking=True),
+            image,
         )
 
     @torch.no_grad()
     def evaluate_weights(weights=None) -> tuple[float, float]:
         backup = None
         if weights is not None:
-            backup = {name: tensor.detach().cpu().clone() for name, tensor in model.state_dict().items()}
+            backup = {name: tensor.detach().clone() for name, tensor in model.state_dict().items()}
             model.load_state_dict(weights)
         model.eval()
         ious: list[float] = []
@@ -595,7 +675,8 @@ def main() -> int:
         for batch in val_loader:
             tokens, truth, _colour_truth, image = unpack(batch)
             for use_image in (False, True):
-                logits, _ = model(tokens, image if use_image else torch.zeros_like(image))
+                with torch.autocast(device_type=autocast_device, dtype=amp_dtype, enabled=amp_enabled):
+                    logits, _ = model(tokens, image if use_image else torch.zeros_like(image))
                 predicted = torch.sigmoid(logits) > 0.5
                 intersection = (predicted & (truth > 0.5)).sum((1, 2, 3, 4)).float()
                 union = (predicted | (truth > 0.5)).sum((1, 2, 3, 4)).float()
@@ -613,13 +694,14 @@ def main() -> int:
             return None
         backup = None
         if weights is not None:
-            backup = {name: tensor.detach().cpu().clone() for name, tensor in model.state_dict().items()}
+            backup = {name: tensor.detach().clone() for name, tensor in model.state_dict().items()}
             model.load_state_dict(weights)
         model.eval()
         scores: list[float] = []
         for batch in focus_loader:
             tokens, truth, _colour_truth, image = unpack(batch)
-            logits, _ = model(tokens, image)
+            with torch.autocast(device_type=autocast_device, dtype=amp_dtype, enabled=amp_enabled):
+                logits, _ = model(tokens, image)
             predicted = torch.sigmoid(logits) > 0.5
             intersection = (predicted & (truth > 0.5)).sum((1, 2, 3, 4)).float()
             union = (predicted | (truth > 0.5)).sum((1, 2, 3, 4)).float()
@@ -679,37 +761,50 @@ def main() -> int:
             if args.minutes > 0 and (time.time() - started) >= args.minutes * 60.0:
                 stop_reason = f"{args.minutes:g} minute budget"
                 break
-            step_started = time.time()
+            step_started = time.perf_counter()
             tokens, truth, colour_truth, image = unpack(batch)
             # Partial prompts make the text branch robust to the short, noisy descriptions users
             # actually type. A row with every token removed falls back to its original prompt.
             if args.token_dropout > 0:
                 original = tokens
                 tokens = tokens.clone()
-                dropped = (torch.rand(tokens.shape) < args.token_dropout) & (tokens != 0)
+                dropped = (torch.rand(tokens.shape, device=tokens.device) < args.token_dropout) & (tokens != 0)
                 tokens[dropped] = 0
                 empty = tokens.eq(0).all(dim=1)
                 if empty.any():
                     tokens[empty] = original[empty]
             # Train text-only and image-only conditions as well as the full reference.
             if args.text_dropout > 0:
-                text_drop = torch.rand(tokens.shape[0]) < args.text_dropout
+                text_drop = torch.rand(tokens.shape[0], device=tokens.device) < args.text_dropout
                 tokens = tokens.clone()
                 tokens[text_drop] = 0
             if args.image_dropout > 0:
-                image_drop = torch.rand(tokens.shape[0]) < args.image_dropout
+                image_drop = torch.rand(tokens.shape[0], device=tokens.device) < args.image_dropout
                 image = image.clone()
                 image[image_drop] = 0
-            logits, colour_logits = model(tokens, image)
-            loss = occupancy_loss(logits, truth)
-            loss = loss + args.projection_weight * projection_loss(logits, image)
-            loss = loss + 2.0 * colour_loss(colour_logits, colour_truth)
+            with torch.autocast(device_type=autocast_device, dtype=amp_dtype, enabled=amp_enabled):
+                logits, colour_logits = model(tokens, image)
+                loss = occupancy_loss(logits, truth)
+                loss = loss + args.projection_weight * projection_loss(logits, image)
+                loss = loss + 2.0 * colour_loss(colour_logits, colour_truth)
             last_loss = float(loss.detach())
             optimiser.zero_grad(set_to_none=True)
-            loss.backward()
+            if scaler is not None:
+                scaler.scale(loss).backward()
+                scaler.unscale_(optimiser)
+            else:
+                loss.backward()
             torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
-            optimiser.step()
+            if scaler is not None:
+                scaler.step(optimiser)
+                scaler.update()
+            else:
+                optimiser.step()
             scheduler.step()
+            if backend == "cuda":
+                # The step is asynchronous. Synchronize so the duty sleep below measures real GPU
+                # work instead of only the time spent queuing kernels.
+                torch.cuda.synchronize(device)
             step += 1
 
             # Copying 880k parameters every step is pure CPU overhead. Updating every few steps
@@ -721,12 +816,14 @@ def main() -> int:
                         ema_state[name].mul_(decay).add_(tensor.detach(), alpha=1.0 - decay)
 
             if args.duty < 1.0:
-                spent = time.time() - step_started
+                spent = time.perf_counter() - step_started
                 time.sleep(max(0.0, spent * (1.0 / args.duty - 1.0)))
 
             # Frequent enough for the in-app Training monitor to draw a live curve without
             # flooding the contribution log with a line every step.
             if step % 20 == 0 or step == 1:
+                if backend == "cuda":
+                    torch.cuda.synchronize(device)
                 rate = step / max(1e-6, time.time() - started)
                 print(f"step {step:,}/{args.steps:,} loss {float(loss.detach()):.4f} {rate:.2f} it/s", flush=True)
                 write_status(resumed_step + step, last_loss, rate, "training")

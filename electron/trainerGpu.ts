@@ -12,6 +12,8 @@ export type GpuRuntime = {
   python: string;
   device: "cuda" | "directml";
   gpuName: string;
+  /** Required for corpus preparation, but not for training an existing cache. */
+  scipy: boolean;
 };
 
 const PROBE = `
@@ -19,11 +21,14 @@ import json, sys
 out = {"python": sys.executable, "cuda": False, "directml": False, "gpu": "", "ready": False}
 try:
     import numpy
-    import scipy
     import torch
     out["numpy"] = True
-    out["scipy"] = True
     out["torch"] = torch.__version__
+    try:
+        import scipy
+        out["scipy"] = True
+    except Exception:
+        out["scipy"] = False
     if torch.cuda.is_available() and torch.cuda.device_count() > 0:
         out["cuda"] = True
         out["gpu"] = torch.cuda.get_device_name(0)
@@ -65,7 +70,7 @@ function probe(python: string): Promise<GpuRuntime | null> {
             numpy?: boolean;
             scipy?: boolean;
           };
-          if (!info.ready || !info.numpy || !info.scipy) {
+          if (!info.ready || !info.numpy) {
             resolve(null);
             return;
           }
@@ -73,6 +78,7 @@ function probe(python: string): Promise<GpuRuntime | null> {
             python: info.python || python,
             device: info.cuda ? "cuda" : "directml",
             gpuName: (info.gpu || (info.cuda ? "CUDA GPU" : "DirectML GPU")).trim(),
+            scipy: info.scipy === true,
           });
         } catch {
           resolve(null);

@@ -1,9 +1,16 @@
 import { useEffect, useState } from "react";
-import type { ContributionStatus } from "../electron/contribute";
+import type { ContributionStatus, TrainingDeviceMode } from "../electron/contribute";
 
 type TrainingStatus = ContributionStatus;
 
 const sf = window.sf;
+const DEVICE_OPTIONS: Array<{ value: TrainingDeviceMode; label: string }> = [
+  { value: "auto", label: "Auto (recommended)" },
+  { value: "gpu", label: "GPU (best available)" },
+  { value: "cuda", label: "CUDA" },
+  { value: "directml", label: "DirectML" },
+  { value: "cpu", label: "CPU only" },
+];
 
 /**
  * The visible state of the automatic loop. `enabled` is the saved switch; the pass can be
@@ -113,6 +120,14 @@ export function TrainingControlCard() {
     }
   };
 
+  const setDevice = async (deviceMode: TrainingDeviceMode) => {
+    try {
+      setStatus(await sf.contribute.save({ deviceMode }));
+    } catch (error) {
+      setMessage({ ok: false, text: error instanceof Error ? error.message : String(error) });
+    }
+  };
+
   const setStartAtLogin = async (startAtLogin: boolean) => {
     try {
       setStatus(await sf.contribute.save({ startAtLogin }));
@@ -172,7 +187,7 @@ export function TrainingControlCard() {
           <span>Training budget: {status?.share ?? 10}% of this PC · max 80%</span>
           <span>
             {onGpu
-              ? status.gpu || "GPU"
+              ? `${status.gpu || "GPU"} · ${Math.round((status?.duty ?? 1) * 100)}% duty`
               : `${status?.cpuThreads ?? 1} thread${status?.cpuThreads === 1 ? "" : "s"} · ${Math.round((status?.duty ?? 1) * 100)}% duty`}
           </span>
         </div>
@@ -188,8 +203,34 @@ export function TrainingControlCard() {
         />
         <p className="localai-sub" style={{ marginTop: 5 }}>
           {onGpu
-            ? "The discovered GPU runtime prepares the corpus. The spatial U-Net trains on CPU in short bursts so the app stays responsive."
+            ? "The spatial U-Net trains on the detected GPU in timed bursts, so this budget also controls how much GPU time it uses. If the GPU pass fails, the app retries on the packaged CPU runtime."
             : "The spatial U-Net trains on the packaged CPU runtime in short bursts, so it holds only its share of the machine. Every pass validates held-out scenes and only installs weights that improve the score."}
+        </p>
+        <div className="localai-sub" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, marginTop: 8 }}>
+          <span>Hardware mode</span>
+          <select
+            value={status?.deviceMode ?? "auto"}
+            disabled={!status || busy !== null}
+            onChange={(event) => void setDevice(event.target.value as TrainingDeviceMode)}
+            style={{
+              minWidth: 160,
+              height: 29,
+              padding: "0 7px",
+              border: "1px solid var(--border)",
+              borderRadius: 7,
+              background: "var(--bg)",
+              color: "var(--text)",
+              font: "inherit",
+            }}
+          >
+            {DEVICE_OPTIONS.map((option) => (
+              <option key={option.value} value={option.value}>{option.label}</option>
+            ))}
+          </select>
+        </div>
+        <p className="localai-sub" style={{ marginTop: 4 }}>
+          Auto chooses a compatible GPU runtime when available, then falls back to CPU. Fine-tune CPU
+          threads, GPU memory and batch size in Training → Advanced hardware settings.
         </p>
       </div>
 

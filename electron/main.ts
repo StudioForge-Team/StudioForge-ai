@@ -8,7 +8,7 @@ import { registerTrainIpc } from "./trainIpc";
 import { setOwnFieldDirectory } from "./ownTrainer";
 import { loadInstalledModel, startModelImportWatcher } from "./modelStore";
 import { startTrainedDataSync } from "./trainedData";
-import { contributionStatus, finishContribution, nudgeContribution, registerContribution, saveContribution, startFocusTraining, stopContribution } from "./contribute";
+import { contributionStatus, finishContribution, nudgeContribution, registerContribution, saveContribution, startFocusTraining, stopContribution, type ContributionSettings } from "./contribute";
 import { growMoreScenes, registerTrainingData, trainingDataFolder, trainingDataStatus, triggerTrainingImport } from "./trainingData";
 import { contributionLeaderboard } from "./leaderboard";
 import { normalizeDisplayName } from "./displayName";
@@ -1146,7 +1146,7 @@ const trainingHistoryTimer = setInterval(() => {
 }, 15_000);
 trainingHistoryTimer.unref?.();
 ipcMain.handle("contribute:status", () => contributionStatus());
-ipcMain.handle("contribute:save", (_event, input: { enabled?: boolean; share?: number; startAtLogin?: boolean; runWhenClosed?: boolean }) =>
+ipcMain.handle("contribute:save", (_event, input: Partial<ContributionSettings>) =>
   saveContribution(input ?? {}));
 ipcMain.handle("contribute:focus", (_event, prompt: string) => startFocusTraining(String(prompt ?? "")));
 ipcMain.handle("contribute:stop", () => {

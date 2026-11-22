@@ -15,12 +15,26 @@ import os from "node:os";
 import path from "node:path";
 import { trainerEnv, trainerPython } from "./trainerRuntime";
 import { detectGpuRuntime } from "./trainerGpu";
-import { trainerBudget } from "./trainerBudget";
+import { gpuTrainerBudget, trainerBudget } from "./trainerBudget";
 import { savedDisplayName } from "./profile";
 import { buildFocusScene, normalizeFocusPrompt, type FocusScene } from "./focusScene";
 import { contributeDir, trainerDir } from "./storagePaths";
 
-export type ContributionSettings = { enabled: boolean; share: number; startAtLogin: boolean; runWhenClosed: boolean };
+export type TrainingDeviceMode = "auto" | "gpu" | "cuda" | "directml" | "cpu";
+export type ContributionSettings = {
+  enabled: boolean;
+  share: number;
+  startAtLogin: boolean;
+  runWhenClosed: boolean;
+  /** Auto is the default; the other modes are deliberate hardware overrides. */
+  deviceMode: TrainingDeviceMode;
+  /** 0 allocates threads from the budget; a positive value pins the CPU thread count. */
+  cpuThreadsOverride: number;
+  /** VRAM ceiling for a GPU pass, independent of the duty-cycle budget. */
+  gpuMemoryShare: number;
+  /** 0 uses the GPU/CPU default; otherwise a fixed training batch size. */
+  batchSize: number;
+};
 export type ContributionState = "off" | "starting" | "training" | "waiting" | "paused" | "blocked" | "background";
 export type ContributionPoint = { at: number; step: number; loss: number };
 export type ContributionValidation = {
@@ -74,8 +88,36 @@ export type ContributionStatus = ContributionSettings & {
 
 // 10% of the machine is enough for a pass to make steady progress and still be invisible in Task
 // Manager; the slider can raise it.
-const DEFAULTS: ContributionSettings = { enabled: false, share: 10, startAtLogin: false, runWhenClosed: false };
+const DEFAULTS: ContributionSettings = {
+  enabled: false,
+  share: 10,
+  startAtLogin: false,
+  runWhenClosed: false,
+  deviceMode: "auto",
+  cpuThreadsOverride: 0,
+  gpuMemoryShare: 80,
+  batchSize: 0,
+};
 const MAX_SHARE = 80;
+const DEVICE_MODES: TrainingDeviceMode[] = ["auto", "gpu", "cuda", "directml", "cpu"];
+const BATCH_SIZES = new Set([0, 4, 8, 16, 32]);
+
+function normalizeDeviceMode(value: unknown): TrainingDeviceMode {
+  return DEVICE_MODES.includes(value as TrainingDeviceMode) ? value as TrainingDeviceMode : DEFAULTS.deviceMode;
+}
+
+function normalizeCpuThreads(value: unknown): number {
+  return Math.min(64, Math.max(0, Math.round(Number(value)) || 0));
+}
+
+function normalizeGpuMemory(value: unknown): number {
+  return Math.min(100, Math.max(20, Math.round(Number(value) / 5) * 5 || DEFAULTS.gpuMemoryShare));
+}
+
+function normalizeBatchSize(value: unknown): number {
+  const batch = Math.round(Number(value)) || 0;
+  return BATCH_SIZES.has(batch) ? batch : DEFAULTS.batchSize;
+}
 const settingsPath = () => path.join(app.getPath("userData"), "contribution.json");
 let settings: ContributionSettings = { ...DEFAULTS };
 let child: ChildProcessWithoutNullStreams | null = null;
@@ -222,6 +264,10 @@ function load() {
       share: Math.min(MAX_SHARE, Math.max(5, Number(parsed.share) || DEFAULTS.share)),
       startAtLogin: parsed.startAtLogin === true,
       runWhenClosed: parsed.runWhenClosed === true,
+      deviceMode: normalizeDeviceMode(parsed.deviceMode),
+      cpuThreadsOverride: normalizeCpuThreads(parsed.cpuThreadsOverride),
+      gpuMemoryShare: normalizeGpuMemory(parsed.gpuMemoryShare),
+      batchSize: normalizeBatchSize(parsed.batchSize),
     };
   } catch {
     settings = { ...DEFAULTS };
@@ -384,7 +430,7 @@ async function runPass(epoch: number) {
   // The slider is an average share of this PC, not a number of cores to pin: the budget spends it
   // on one or two threads with a sleep between steps, so the machine stays quiet and cool.
   const share = Math.min(MAX_SHARE, Math.max(5, settings.share));
-  const budget = trainerBudget(cores, share);
+  const budget = trainerBudget(cores, share, settings.cpuThreadsOverride);
   const threads = budget.threads;
   // A pass may be shorter than the 500-step cross-PC rule. The model store accepts a short local
   // continuation only when its held-out score is at least as good, so a fresh run cannot replace
@@ -421,11 +467,31 @@ async function runPass(epoch: number) {
     return;
   }
 
-  // Corpus preparation can use a system GPU; the spatial U-Net itself is CPU-only in the packaged
-  // runtime. A failed GPU preparation falls back to CPU for the rest of this session.
-  const runtime = preparing && !gpuDisabled ? await detectGpuRuntime() : null;
+  // A system CUDA/DirectML Python trains the U-Net on the GPU. Corpus preparation also needs
+  // scipy, so a GPU Python without it is used once the cache exists. Auto is the default; explicit
+  // CPU/GPU/CUDA/DirectML modes restrict which runtime is eligible. Without a usable GPU runtime,
+  // the packaged CPU runtime is still the complete offline fallback. A failed GPU pass retries CPU.
+  const detected = settings.deviceMode !== "cpu" && !gpuDisabled ? await detectGpuRuntime() : null;
+  const runtime = detected
+    && settings.deviceMode !== "cpu"
+    && (settings.deviceMode !== "cuda" || detected.device === "cuda")
+    && (settings.deviceMode !== "directml" || detected.device === "directml")
+    && (!preparing || detected.scipy)
+    ? detected
+    : null;
   if (epoch !== runEpoch || !settings.enabled || child) return;
   const gpu = runtime !== null;
+  const deviceBudget = gpu ? gpuTrainerBudget(share) : budget;
+  const batch = settings.batchSize > 0 ? settings.batchSize : gpu ? 16 : 8;
+  // Force the Python selector to match the explicit preference. Auto and GPU let Python choose
+  // CUDA before DirectML; a forced runtime is passed through so it cannot silently pick another.
+  const deviceArg = !gpu
+    ? "cpu"
+    : settings.deviceMode === "cuda"
+      ? "cuda"
+      : settings.deviceMode === "directml"
+        ? "directml"
+        : "auto";
   const python = runtime?.python ?? trainerPython();
   const resume = fs.existsSync(checkpoint);
   const args = preparing
@@ -437,13 +503,13 @@ async function runPass(epoch: number) {
         "--loader-workers", "0",
         "--cache", cache,
         "--data", path.join(trainerDir(), "data"),
-        "--gpu-share", String(share),
+        "--gpu-share", String(settings.gpuMemoryShare),
         "--out", out,
         "--label", "community contribution",
         "--display-name", savedDisplayName(),
         "--provider", "local",
         "--workers", String(threads),
-        "--duty", String(budget.duty),
+        "--duty", String(deviceBudget.duty),
         "--minutes", "15",
         "--run-marker", runMarker,
         "--prepare-only",
@@ -453,11 +519,16 @@ async function runPass(epoch: number) {
         "--cache", cache,
         "--out", checkpoint,
         "--steps", String(passSteps),
-        "--batch", "8",
+        "--batch", String(batch),
         // A continuation needs a fine-tuning step. 4e-4 was strong enough to move the raw weights
         // down before EMA caught up; 1.5e-4 improved the held-out score in the measured run.
         "--lr", resume ? "0.00015" : "0.0008",
         "--threads", String(threads),
+        // Auto and GPU let Python select CUDA, then DirectML. Explicit modes are passed through;
+        // the budget's share controls duty while the GPU memory setting caps VRAM separately.
+        "--device", deviceArg,
+        "--gpu-share", String(settings.gpuMemoryShare),
+        "--duty", String(deviceBudget.duty),
         "--label", focus ? "prompt training" : "community contribution",
         "--display-name", savedDisplayName(),
         "--provider", "local",
@@ -476,7 +547,6 @@ async function runPass(epoch: number) {
         // A pass is a fixed, quiet slice of the day. The trainer stops at this wall-clock budget,
         // validates, and exports only a checkpoint that actually improved held-out IoU.
         "--minutes", "15",
-        "--duty", String(budget.duty),
         "--run-marker", runMarker,
         "--export-json", out,
       ];
@@ -505,18 +575,18 @@ async function runPass(epoch: number) {
     validation: null,
     history: [],
     passStartedAt: Date.now(),
-    batch: preparing ? 16 : 8,
+    batch: preparing ? 16 : batch,
     rate: 0,
     device: gpu ? "GPU" : "CPU",
-    gpu: preparing && gpu ? runtime?.gpuName ?? "GPU" : "",
+    gpu: gpu ? runtime?.gpuName ?? "GPU" : "",
     cpuThreads: threads,
-    duty: budget.duty,
-    machineShare: budget.machineShare,
+    duty: deviceBudget.duty,
+    machineShare: deviceBudget.machineShare,
     message: preparing
       ? `preparing the first training corpus on ${gpu ? runtime?.gpuName ?? "GPU" : budget.label}`
       : focus
-        ? `prompt training · ${focus.prompt} · ${passSteps.toLocaleString()} steps`
-        : `training the spatial U-Net · ${passSteps.toLocaleString()} steps · ${budget.label}`,
+        ? `prompt training · ${focus.prompt} · ${passSteps.toLocaleString()} steps · ${deviceBudget.label} · batch ${batch}`
+        : `training the spatial U-Net · ${passSteps.toLocaleString()} steps · ${deviceBudget.label} · batch ${batch}`,
     lastModel: preparing ? "" : out,
     focusPrompt: focus?.prompt ?? "",
     focusMatches: 0,
@@ -573,6 +643,7 @@ async function runPass(epoch: number) {
   }
   if (!thisChild) return;
   const gpuLine = /gpu ([\w \-]+)/i;
+  const deviceLine = /device (cuda(?::\d+)?|directml|privateuseone(?::\d+)?|cpu)\b/i;
   // A chunk can split a log line. Keep the tail until the newline arrives so a loss or validation
   // point is never lost (or counted twice) by the monitor.
   let stdoutBuffer = "";
@@ -610,7 +681,9 @@ async function runPass(epoch: number) {
     const focusScore = /focus IoU ([\d.]+)/i.exec(line);
     if (focusScore) status.focusIou = Number(focusScore[1]);
     const gpu = gpuLine.exec(line);
-    if (gpu) status.gpu = gpu[1];
+    if (gpu) status.gpu = gpu[1].trim();
+    const selected = deviceLine.exec(line);
+    if (selected) status.device = selected[1].toLowerCase() === "cpu" ? "CPU" : "GPU";
   };
   thisChild.stdout.on("data", (chunk: Buffer) => {
     stdoutBuffer += chunk.toString();
@@ -619,7 +692,7 @@ async function runPass(epoch: number) {
     for (const line of lines) inspect(line);
   });
   const logPath = path.join(outDir, "contribute.log");
-  fs.appendFileSync(logPath, `\n--- ${new Date().toISOString()} ${preparing ? steps : unetSteps} steps, ${threads} threads, ${gpu ? runtime?.gpuName ?? "GPU" : "CPU"} ---\n`);
+  fs.appendFileSync(logPath, `\n--- ${new Date().toISOString()} ${preparing ? steps : unetSteps} steps, ${threads} threads, ${gpu ? `${runtime?.gpuName ?? "GPU"} (GPU)` : "CPU"} · ${Math.round(deviceBudget.duty * 100)}% duty ---\n`);
   thisChild.stdout.on("data", (chunk: Buffer) => fs.appendFileSync(logPath, chunk.toString()));
   thisChild.stderr.on("data", (chunk: Buffer) => fs.appendFileSync(logPath, chunk.toString()));
   thisChild.on("exit", (code) => {
@@ -774,12 +847,24 @@ export function startFocusTraining(rawPrompt: string): ContributionStatus {
 
 export function saveContribution(next: Partial<ContributionSettings>): ContributionStatus {
   const wasEnabled = settings.enabled;
+  const deviceChanged = next.deviceMode !== undefined && next.deviceMode !== settings.deviceMode;
   settings = {
     enabled: next.enabled ?? settings.enabled,
     share: next.share === undefined ? settings.share : Math.min(MAX_SHARE, Math.max(5, Math.round(next.share))),
     startAtLogin: next.startAtLogin ?? settings.startAtLogin,
     runWhenClosed: next.runWhenClosed ?? settings.runWhenClosed,
+    deviceMode: normalizeDeviceMode(next.deviceMode ?? settings.deviceMode),
+    cpuThreadsOverride: next.cpuThreadsOverride === undefined
+      ? settings.cpuThreadsOverride
+      : normalizeCpuThreads(next.cpuThreadsOverride),
+    gpuMemoryShare: next.gpuMemoryShare === undefined
+      ? settings.gpuMemoryShare
+      : normalizeGpuMemory(next.gpuMemoryShare),
+    batchSize: next.batchSize === undefined ? settings.batchSize : normalizeBatchSize(next.batchSize),
   };
+  // A GPU failure disables GPU passes for the session so the next pass can finish on CPU. Choosing
+  // a different explicit device is a user request to retry; do not keep the old failure stuck.
+  if (deviceChanged && settings.deviceMode !== "cpu") gpuDisabled = false;
   persist();
   applyLoginItem();
   if (settings.enabled && !wasEnabled) {
