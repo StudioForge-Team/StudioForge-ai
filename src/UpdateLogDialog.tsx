@@ -11,7 +11,7 @@ import studioforgeMark from "./assets/update/studioforge-mark.png";
 
 const sf = window.sf;
 
-export type UpdateLogTab = "changelog" | "support" | "status";
+export type UpdateLogTab = "changelog" | "status";
 
 type Props = {
   open: boolean;
@@ -184,7 +184,7 @@ function ChangelogView({ items, onShowStatus }: { items: ChangelogItem[]; onShow
   );
 }
 
-/** Release notes, support actions and updater activity in one visual update center. */
+/** Release notes and updater activity in one visual update center. */
 export function UpdateLogDialog({ open, onClose, status, busy, onCheck, onInstall, initialTab = "changelog" }: Props) {
   const [lines, setLines] = useState<string[]>([]);
   const [logPath, setLogPath] = useState("");
@@ -238,7 +238,7 @@ export function UpdateLogDialog({ open, onClose, status, busy, onCheck, onInstal
   const items = changelogItems(notes);
   const released = formatDate(status?.releaseDate ?? null);
   const failed = status?.phase === "error";
-  const title = tab === "changelog" ? "What's new" : tab === "support" ? "Update support" : "Update status";
+  const title = tab === "changelog" ? "What's new" : "Update status";
 
   const copy = async () => {
     const text = [
@@ -297,48 +297,6 @@ export function UpdateLogDialog({ open, onClose, status, busy, onCheck, onInstal
 
           {tab === "changelog" && <ChangelogView items={items} onShowStatus={() => setTab("status")} />}
 
-          {tab === "support" && (
-            <div className="update-support">
-              <div className="update-support-intro">
-                <div className="update-support-icon"><Icon name="sparkles" size={22} /></div>
-                <div>
-                  <h3>Need a hand with this update?</h3>
-                  <p className="muted">Copy the report for support, check the feed again, or restart when the update is ready.</p>
-                </div>
-              </div>
-              <div className="update-support-grid">
-                <button type="button" className="update-support-card" onClick={() => void copy()}>
-                  <span className="update-support-card-icon"><Icon name="paperclip" size={17} /></span>
-                  <strong>{copied ? "Copied to clipboard" : "Copy update report"}</strong>
-                  <span>Version, release notes, and recent updater activity.</span>
-                </button>
-                {status?.canCheck && onCheck && (
-                  <button type="button" className="update-support-card" onClick={() => void onCheck()} disabled={busy}>
-                    <span className="update-support-card-icon"><Icon name="loader" size={17} /></span>
-                    <strong>{busy ? "Checking…" : "Check for updates"}</strong>
-                    <span>Ask the configured update feed for a newer build.</span>
-                  </button>
-                )}
-                {status?.canInstall && onInstall && (
-                  <button type="button" className="update-support-card update-support-card-primary" onClick={() => void onInstall()} disabled={busy}>
-                    <span className="update-support-card-icon"><Icon name="arrow-up" size={17} /></span>
-                    <strong>{busy ? "Restarting…" : "Restart to update"}</strong>
-                    <span>Close StudioForge AI and finish installing the downloaded build.</span>
-                  </button>
-                )}
-              </div>
-              <div className="update-support-tips">
-                <div><span>01</span><strong>Stay open</strong><p>Downloads continue in the background while you keep working.</p></div>
-                <div><span>02</span><strong>Restart when ready</strong><p>Save your work first; the installer finishes after the app closes.</p></div>
-                <div><span>03</span><strong>Still stuck?</strong><p>Copy the report above, then check the feed again from Support.</p></div>
-              </div>
-              <div className="update-support-note">
-                <span>Update log</span>
-                <code>{logPath || "No local update log yet."}</code>
-              </div>
-            </div>
-          )}
-
           {tab === "status" && (
             <div className="update-status-panel">
               <div className="update-status-heading">
@@ -346,11 +304,18 @@ export function UpdateLogDialog({ open, onClose, status, busy, onCheck, onInstal
                   <p className="update-eyebrow">Current status</p>
                   <h3>{status ? updatePhaseLabel(status) : "Unknown"}</h3>
                 </div>
-                {status?.phase === "ready" && onInstall && (
-                  <button type="button" className="btn primary small-btn" onClick={() => void onInstall()} disabled={busy}>
-                    {busy ? "Restarting…" : "Restart to update"}
-                  </button>
-                )}
+                <div className="update-status-actions">
+                  {status?.canCheck && onCheck && (
+                    <button type="button" className="btn small-btn" onClick={() => void onCheck()} disabled={busy}>
+                      {busy ? "Checking…" : "Check now"}
+                    </button>
+                  )}
+                  {status?.phase === "ready" && onInstall && (
+                    <button type="button" className="btn primary small-btn" onClick={() => void onInstall()} disabled={busy}>
+                      {busy ? "Restarting…" : "Restart to update"}
+                    </button>
+                  )}
+                </div>
               </div>
               <div className="update-status-facts">
                 <div><span>Installed</span><strong>StudioForge AI {status?.version ?? "—"}</strong></div>
@@ -378,9 +343,6 @@ export function UpdateLogDialog({ open, onClose, status, busy, onCheck, onInstal
         <nav className="update-center-tabs" role="tablist" aria-label="Update center sections">
           <button type="button" role="tab" aria-selected={tab === "changelog"} className={tab === "changelog" ? "on" : ""} onClick={() => setTab("changelog")}>
             <Icon name="sparkles" size={15} /> Changelog
-          </button>
-          <button type="button" role="tab" aria-selected={tab === "support"} className={tab === "support" ? "on" : ""} onClick={() => setTab("support")}>
-            <Icon name="settings" size={15} /> Support
           </button>
           <button type="button" role="tab" aria-selected={tab === "status"} className={tab === "status" ? "on" : ""} onClick={() => setTab("status")}>
             <Icon name="activity" size={15} /> Status

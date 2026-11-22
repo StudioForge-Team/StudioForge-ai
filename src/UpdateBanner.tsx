@@ -175,7 +175,6 @@ export function UpdateBanner() {
 
             <div className="update-launcher-footer">
               <button type="button" onClick={() => openLog("changelog")}>Changelog</button>
-              <button type="button" onClick={() => openLog("support")}>Support</button>
               <button type="button" onClick={() => openLog("status")}>Status</button>
             </div>
             <div className="update-launcher-version">StudioForge AI {version}</div>
