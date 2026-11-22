@@ -163,14 +163,15 @@ export function UpdateCard() {
             className="btn ghost"
             onClick={() => setLogOpen(true)}
             aria-haspopup="dialog"
+            title="Browse the release log bundled with this build"
           >
-            Changelog
+            View release log
           </button>
         </div>
 
         {status?.phase === "disabled" && (
           <div className="localai-footer muted small">
-            This local build has no public update feed. The update log shows what the updater has done.
+            This local build has no public update feed. The release log is bundled, and Status shows what the updater has done.
           </div>
         )}
       </section>

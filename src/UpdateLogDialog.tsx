@@ -3,7 +3,9 @@ import { createPortal } from "react-dom";
 import type { UpdateStatus } from "../electron/updateState";
 import { updatePhaseLabel } from "../electron/updateState";
 import { Icon } from "./icons";
+import { bundledRelease } from "./releaseLog";
 import changelogCards from "./assets/update/changelog-cards.jpg";
+import releaseSpotlight from "./assets/update/release-spotlight.jpg";
 import downloadFlow from "./assets/update/download-flow-blue.jpg";
 import forgeBrand from "./assets/update/forge-brand.jpg";
 import forgeGeometry from "./assets/update/forge-geometry.jpg";
@@ -51,6 +53,19 @@ function formatBytes(value: number): string {
   return `${(value / 1024 ** 2).toFixed(1)} MB`;
 }
 
+/** Strip the light Markdown used by GitHub release notes so cards never show asterisks. */
+function plainNote(line: string): string {
+  return line
+    .replace(/^[•*-]\s+/, "")
+    .replace(/^#{1,6}\s+/, "")
+    .replace(/\*\*(.+?)\*\*/g, "$1")
+    .replace(/__(.+?)__/g, "$1")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 /**
  * Turn update-feed notes into visual cards. Feeds are inconsistent about bullets, headings and
  * paragraph breaks; keep the first line of every change and move the rest into the card body.
@@ -59,13 +74,13 @@ function changelogItems(notes: string): ChangelogItem[] {
   const lines = notes.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
   const bullets = lines.filter((line) => /^[•*-]\s+/.test(line));
   const source = (bullets.length ? bullets : lines)
-    .map((line) => line.replace(/^[•*-]\s+/, "").replace(/\s+/g, " ").trim())
+    .map(plainNote)
     .filter((line) => line && !/^StudioForge AI\s+v?\d/i.test(line));
 
   const usedImages = new Set<string>();
   return [...new Set(source)].slice(0, 6).map((line, index) => {
     const sentences = line.replace(/[.]+$/, "").split(/(?<=[.!?])\s+/);
-    let title = sentences[0] ?? line;
+    let title = (sentences[0] ?? line).replace(/[.]+$/, "");
     let body = sentences.slice(1).join(" ");
     if (title.length > 84) {
       const cut = title.lastIndexOf(" ", 80);
@@ -232,12 +247,16 @@ export function UpdateLogDialog({ open, onClose, status, busy, onCheck, onInstal
 
   if (!open) return null;
 
-  const version = status?.availableVersion ?? status?.version ?? "";
+  const requestedVersion = status?.availableVersion ?? status?.version ?? "";
+  const bundled = bundledRelease(requestedVersion);
+  const remoteNotes = status?.releaseNotes?.trim() ?? "";
+  const notes = remoteNotes || bundled?.notes || "";
+  const version = requestedVersion || bundled?.version || "";
+  const intro = bundled && version === bundled.version ? bundled : null;
   const percent = Math.max(0, Math.min(100, status?.percent ?? 0));
-  const notes = status?.releaseNotes?.trim() ?? "";
   const activity = lines.join("\n");
   const items = changelogItems(notes);
-  const released = formatDate(status?.releaseDate ?? null);
+  const released = formatDate(status?.releaseDate ?? (remoteNotes ? null : bundled?.date ?? null));
   const failed = status?.phase === "error";
   const title = tab === "changelog" ? "What's new" : "Update status";
 
@@ -293,6 +312,21 @@ export function UpdateLogDialog({ open, onClose, status, busy, onCheck, onInstal
               {status.phase === "downloading" && status.total > 0 && (
                 <span className="update-status-transfer">{formatBytes(status.transferred)} / {formatBytes(status.total)}</span>
               )}
+            </div>
+          )}
+
+          {tab === "changelog" && intro && (
+            <div className="changelog-intro" style={{ backgroundImage: `url(${releaseSpotlight})` }}>
+              <span className="changelog-intro-veil" aria-hidden="true" />
+              <div className="changelog-intro-copy">
+                <p className="changelog-intro-eyebrow">Release spotlight · {formatDate(intro.date)}</p>
+                <h3>{intro.headline}</h3>
+                <p>{intro.summary}</p>
+                <div className="changelog-intro-tags">
+                  {intro.tags.map((tag) => <span key={tag}>{tag}</span>)}
+                </div>
+              </div>
+              <span className="changelog-intro-version">v{intro.version}</span>
             </div>
           )}
 

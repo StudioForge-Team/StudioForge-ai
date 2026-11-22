@@ -462,6 +462,75 @@
 .update-center-status.error-text .update-status-dot { background: var(--err); box-shadow: 0 0 9px rgba(239, 91, 91, 0.6); }
 .update-status-transfer { margin-left: auto; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .update-center-panel-changelog .changelog { flex: 1; min-height: 0; }
+.changelog-intro {
+  position: relative;
+  flex: none;
+  min-height: 150px;
+  display: flex;
+  align-items: flex-end;
+  isolation: isolate;
+  overflow: hidden;
+  padding: 17px 18px;
+  border: 1px solid rgba(114, 138, 255, 0.34);
+  border-radius: 17px;
+  background: #080b14 center / cover no-repeat;
+  box-shadow: 0 16px 38px rgba(0, 0, 0, 0.3), 0 1px 0 rgba(255, 255, 255, 0.055) inset;
+}
+.changelog-intro-veil {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+  background:
+    linear-gradient(90deg, rgba(5, 7, 14, 0.96) 0%, rgba(5, 7, 14, 0.84) 38%, rgba(5, 7, 14, 0.34) 68%, rgba(5, 7, 14, 0.12) 100%),
+    linear-gradient(0deg, rgba(5, 7, 14, 0.62), transparent 55%);
+}
+.changelog-intro-copy { position: relative; z-index: 2; width: min(68%, 540px); }
+.changelog-intro-eyebrow {
+  margin: 0 0 5px;
+  color: #9fb2ff;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 1.05px;
+  text-transform: uppercase;
+}
+.changelog-intro h3 {
+  margin: 0 0 5px;
+  color: #fbfbfd;
+  font-size: 23px;
+  font-weight: 700;
+  letter-spacing: -0.5px;
+  line-height: 1.12;
+}
+.changelog-intro p { margin: 0; color: #c3c9da; font-size: 12px; line-height: 1.55; }
+.changelog-intro-tags { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 9px; }
+.changelog-intro-tags span {
+  padding: 3px 7px;
+  border: 1px solid rgba(139, 158, 225, 0.26);
+  border-radius: 999px;
+  background: rgba(7, 10, 20, 0.5);
+  color: #b9c5e8;
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  backdrop-filter: blur(8px);
+}
+.changelog-intro-version {
+  position: absolute;
+  top: 13px;
+  right: 14px;
+  z-index: 2;
+  padding: 5px 10px;
+  border: 1px solid rgba(139, 158, 225, 0.3);
+  border-radius: 8px;
+  background: rgba(7, 10, 20, 0.55);
+  color: #e7ecff;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  backdrop-filter: blur(10px);
+}
 .changelog { display: flex; flex-direction: column; gap: 12px; outline: none; }
 .changelog-hero {
   position: relative;
@@ -793,6 +862,7 @@
 :root[data-theme="light"] .update-status-lines { color: #5d687c; background: #f8fafd; }
 :root[data-theme="light"] .update-center-tabs { background: linear-gradient(180deg, transparent, rgba(246, 248, 252, 0.8)); }
 :root[data-theme="light"] .update-center-tabs button.on { border-color: #ccd8ff; background: linear-gradient(180deg, #eef3ff, #f6f8ff); color: #4059a9; }
+:root[data-theme="light"] .changelog-intro { border-color: #cfd9f2; box-shadow: 0 18px 40px rgba(33, 44, 77, 0.18); }
 :root[data-theme="light"] .changelog-thumb.on { border-color: #5474e8; }
 :root[data-theme="light"] .changelog-foot { color: #7b8497; }
 :root[data-theme="light"] .changelog-dots span { background: #d5dbe8; }
@@ -821,6 +891,9 @@
   .update-center-head::after { left: 18px; right: 18px; }
   .update-center-tabs { padding-left: 12px; padding-right: 12px; }
   .changelog-hero { min-height: 290px; padding: 16px; }
+  .changelog-intro { min-height: 176px; padding: 15px; }
+  .changelog-intro-copy { width: min(82%, 520px); }
+  .changelog-intro h3 { font-size: 20px; }
   .changelog-hero-copy { width: min(74%, 520px); }
   .changelog-hero h3 { font-size: 22px; }
   .update-status-ring { width: 62px; height: 62px; }
@@ -836,6 +909,9 @@
   .update-launcher-logo { width: 90px; height: 90px; border-radius: 23px; }
   .changelog-hero-copy { width: min(88%, 520px); padding: 12px 14px; }
   .changelog-hero h3 { font-size: 20px; }
+  .changelog-intro { min-height: 190px; }
+  .changelog-intro-copy { width: 100%; }
+  .changelog-intro-version { display: none; }
   .changelog-arrow { display: none; }
   .update-center-head-actions .chip { display: none; }
   .update-center-head h2 { font-size: 21px; }

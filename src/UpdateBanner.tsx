@@ -53,11 +53,23 @@ export function UpdateBanner() {
     };
   }, []);
 
-  // Show the changelog once per downloaded version. The footer keeps it available after closing.
+  // Reset the old seen flags once, then show the changelog once per downloaded version. The
+  // footer and Settings keep it available after closing.
+  useEffect(() => {
+    try {
+      for (let index = localStorage.length - 1; index >= 0; index -= 1) {
+        const key = localStorage.key(index);
+        if (key?.startsWith("sf.updateLogSeen.v2.")) localStorage.removeItem(key);
+      }
+    } catch {
+      // The session still works without storage; the next changelog simply opens again.
+    }
+  }, []);
+
   useEffect(() => {
     if (!status || status.phase !== "ready") return;
     const version = status.availableVersion ?? status.version;
-    const key = `sf.updateLogSeen.v2.${version}`;
+    const key = `sf.updateLogSeen.v3.${version}`;
     try {
       if (localStorage.getItem(key) === "1") return;
       localStorage.setItem(key, "1");
