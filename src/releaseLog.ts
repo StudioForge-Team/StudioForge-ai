@@ -15,22 +15,22 @@ export type ReleaseLogEntry = {
   notes: string;
 };
 
-const RELEASE_0_1_11: ReleaseLogEntry = {
-  version: "0.1.11",
+const RELEASE_0_1_12: ReleaseLogEntry = {
+  version: "0.1.12",
   date: "2026-11-22",
-  headline: "The forge opens.",
+  headline: "Every theme, everywhere.",
   summary:
-    "StudioForge AI is ready for everyone: build in Studio, run free models, make 3D assets on your PC, and switch to The Classic for a hit of classic Roblox.",
-  tags: ["The release", "The Classic", "Free models"],
+    "StudioForge AI 0.1.12 takes the whole app into the theme gallery: four complete presets, visible locks, and hover notes that show how each one was earned.",
+  tags: ["Themes", "Classic Gold", "Four presets"],
   notes: [
-    "- Build in Studio. Ask for a change; StudioForge reads the place, edits it, and verifies the result before calling it done.",
-    "- Free models, no billing. Start keyless with Pollinations or LLM7, add a free key for more, or run a local model on this PC.",
-    "- Assets made here. Meshes, textures, rigs and sounds are generated locally, with no Roblox AI and no upload.",
-    "- The Classic. Silver panels, beveled buttons and Play-green primaries bring classic Roblox back for the release.",
+    "- Four presets, one app. StudioForge Default, OG, The Classic and Classic Gold now reskin every screen, from chat and settings to the generator, model picker, training and updates.",
+    "- Locks you can see. Presets you do not own carry a lock over the preview and cannot be selected until you earn them.",
+    "- Know how you got it. Hover or focus any preset for its description plus how it was earned, or exactly what unlocks it.",
+    "- Classic Gold. The Classic family in brass and evergreen; turn on “Help train the 3D AI?” in Training monitor and the preset stays yours.",
   ].join("\n"),
 };
 
-export const RELEASE_LOG: ReleaseLogEntry[] = [RELEASE_0_1_11];
+export const RELEASE_LOG: ReleaseLogEntry[] = [RELEASE_0_1_12];
 
 /** Exact version match; a blank version (status still loading) gets the newest bundled entry. */
 export function bundledRelease(version?: string): ReleaseLogEntry | null {

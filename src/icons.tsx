@@ -20,7 +20,8 @@ type IconName =
   | "settings"
   | "download"
   | "image"
-  | "chevron-down";
+  | "chevron-down"
+  | "lock";
 
 const paths: Record<IconName, ReactNode> = {
   plus: <path d="M12 5v14M5 12h14" />,
@@ -108,6 +109,12 @@ const paths: Record<IconName, ReactNode> = {
     </>
   ),
   "chevron-down": <path d="m6 9 6 6 6-6" />,
+  lock: (
+    <>
+      <rect x="5" y="10" width="14" height="10" rx="1.5" />
+      <path d="M8 10V7a4 4 0 0 1 8 0v3" />
+    </>
+  ),
 };
 
 export function Icon({ name, size = 18 }: { name: IconName; size?: number }) {

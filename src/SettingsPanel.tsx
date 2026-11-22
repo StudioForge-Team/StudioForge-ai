@@ -36,11 +36,12 @@ function errorText(err: unknown): string {
 }
 
 /** Settings, themes, add-ons and uninstall controls in one dialog. */
-export function SettingsPanel({ onClose, onChanged, theme, themeId, onThemeChange, onAppearanceChange }: {
+export function SettingsPanel({ onClose, onChanged, theme, themeId, ownedThemes, onThemeChange, onAppearanceChange }: {
   onClose: () => void;
   onChanged: () => void;
   theme: "dark" | "light";
   themeId: ThemeId;
+  ownedThemes: readonly ThemeId[];
   onThemeChange: (themeId: ThemeId) => void;
   onAppearanceChange: (appearance: "dark" | "light") => void;
 }) {
@@ -229,6 +230,7 @@ export function SettingsPanel({ onClose, onChanged, theme, themeId, onThemeChang
             <ThemesCard
               themeId={themeId}
               appearance={theme}
+              ownedThemes={ownedThemes}
               onThemeChange={onThemeChange}
               onAppearanceChange={onAppearanceChange}
             />

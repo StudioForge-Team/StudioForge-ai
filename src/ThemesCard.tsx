@@ -4,19 +4,25 @@ import { DEFAULT_THEME_ID, THEMES, type ThemeAppearance, type ThemeId } from "./
 
 /**
  * Settings → Themes. Each preset shows its own palette in the gallery; dark and light remain
- * appearances of the selected preset rather than separate themes.
+ * appearances of the selected preset rather than separate themes. Locked presets stay visible
+ * so their unlock path is discoverable, but they cannot be selected.
  */
 export function ThemesCard({
   themeId,
   appearance,
+  ownedThemes,
   onThemeChange,
   onAppearanceChange,
 }: {
   themeId: ThemeId;
   appearance: ThemeAppearance;
+  ownedThemes: readonly ThemeId[];
   onThemeChange: (themeId: ThemeId) => void;
   onAppearanceChange: (appearance: ThemeAppearance) => void;
 }) {
+  const owned = new Set(ownedThemes);
+  const unlockedCount = THEMES.filter((theme) => owned.has(theme.id)).length;
+
   return (
     <div className="theme-picker">
       <div className="theme-picker-head">
@@ -48,8 +54,15 @@ export function ThemesCard({
 
       <div className="theme-preset-grid">
         {THEMES.map((theme) => {
-          const active = theme.id === themeId;
+          const unlocked = owned.has(theme.id);
+          const active = unlocked && theme.id === themeId;
           const preview = theme.preview[appearance];
+          const tipId = `theme-tip-${theme.id}`;
+          const modes = theme.appearances.includes("light") && theme.appearances.includes("dark")
+            ? "Light + Dark"
+            : theme.appearances[0] === "light"
+              ? "Light"
+              : "Dark";
           const previewStyle = {
             "--preview-bg": preview.bg,
             "--preview-panel": preview.panel,
@@ -63,10 +76,14 @@ export function ThemesCard({
             <button
               key={theme.id}
               type="button"
-              className={`theme-preset ${active ? "active" : ""}`}
+              className={`theme-preset ${active ? "active" : ""} ${unlocked ? "owned" : "locked"}`}
               aria-pressed={active}
-              aria-label={`Use ${theme.name}`}
-              onClick={() => onThemeChange(theme.id)}
+              aria-disabled={!unlocked}
+              aria-label={unlocked ? `Use ${theme.name}` : `${theme.name}, locked`}
+              aria-describedby={tipId}
+              onClick={() => {
+                if (unlocked) onThemeChange(theme.id);
+              }}
               style={previewStyle}
             >
               <span className="theme-preset-art" aria-hidden="true">
@@ -79,10 +96,26 @@ export function ThemesCard({
                   </span>
                   <span className="theme-art-composer"><b /></span>
                 </span>
+                {!unlocked && (
+                  <span className="theme-preset-lock">
+                    <span><Icon name="lock" size={13} />Locked</span>
+                  </span>
+                )}
+              </span>
+              <span className="theme-preset-tip" id={tipId} role="tooltip">
+                <strong>{theme.name}</strong>
+                <span className="theme-preset-tip-desc">{theme.description}</span>
+                <span className={`theme-preset-tip-unlock ${unlocked ? "owned" : "locked"}`}>
+                  {unlocked ? theme.acquisition.ownedNote : theme.acquisition.lockedNote}
+                </span>
               </span>
               <span className="theme-preset-meta">
                 <span className="theme-preset-name">{theme.name}</span>
                 {active && <span className="theme-preset-check" aria-hidden="true">✓</span>}
+              </span>
+              <span className="theme-preset-modes">
+                {modes}
+                {!unlocked && <span className="theme-preset-modes-lock"> · Locked</span>}
               </span>
             </button>
           );
@@ -91,7 +124,9 @@ export function ThemesCard({
 
       <div className="theme-picker-foot">
         <span className="chip free">{THEMES.find((theme) => theme.id === DEFAULT_THEME_ID)?.name ?? "StudioForge Default"} is default</span>
-        <span className="muted small">{THEMES.length} presets installed. Dark and light are appearances of the selected preset.</span>
+        <span className="muted small">
+          {unlockedCount} of {THEMES.length} presets unlocked. Hover or focus a preset to see how you got it or how to unlock it.
+        </span>
       </div>
     </div>
   );

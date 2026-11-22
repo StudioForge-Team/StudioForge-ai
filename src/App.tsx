@@ -11,7 +11,8 @@ import { TrainingMonitor } from "./TrainingMonitor";
 import { Turn, formatDuration, type TurnData, type Usage } from "./Turn";
 import { Resizer } from "./Resizer";
 import { Shortcuts } from "./Shortcuts";
-import { DEFAULT_THEME_ID, isThemeId, type ThemeId } from "./themes";
+import { CLASSIC_GOLD_THEME_ID, DEFAULT_THEME_ID, isThemeId, themeById, type ThemeId } from "./themes";
+import { contributionUnlocksTheme, loadOwnedThemes, saveOwnedThemes } from "./themeOwnership";
 import { Onboarding } from "./Onboarding";
 import { ContributionPrompt } from "./ContributionPrompt";
 import { AskCard, type AskQuestion } from "./AskCard";
@@ -383,11 +384,16 @@ export function App() {
   const [generatorError, setGeneratorError] = useState("");
   const [showPicker, setShowPicker] = useState(false);
   const [shell, setShell] = useState<ShellPrefs>(loadShell);
+  const [ownedThemes, setOwnedThemes] = useState<ThemeId[]>(loadOwnedThemes);
+  const ownedThemesRef = useRef(ownedThemes);
   const [showShortcuts, setShowShortcuts] = useState(false);
   const { sidebarW, studioW, showSidebar, showStudio, theme, themeId } = shell;
   const patchShell = (patch: Partial<ShellPrefs>) => setShell((s) => ({ ...s, ...patch }));
   const toggleTheme = () => patchShell({ theme: theme === "dark" ? "light" : "dark" });
-  const setTheme = (nextThemeId: ThemeId) => patchShell({ themeId: nextThemeId });
+  const setTheme = (nextThemeId: ThemeId) => {
+    if (!ownedThemes.includes(nextThemeId)) return;
+    patchShell({ themeId: nextThemeId });
+  };
   const setThemeAppearance = (appearance: "dark" | "light") => patchShell({ theme: appearance });
 
   // Remember panel sizes, visibility and theme between launches.
@@ -398,7 +404,43 @@ export function App() {
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
     document.documentElement.dataset.themeId = themeId;
+    document.documentElement.dataset.themeFamily = themeById(themeId).family;
   }, [theme, themeId]);
+
+  // Local ownership is additive: included presets always stay owned, and an earned preset is
+  // written once so turning training off later cannot take it away again.
+  useEffect(() => {
+    ownedThemesRef.current = ownedThemes;
+    saveOwnedThemes(ownedThemes);
+  }, [ownedThemes]);
+
+  useEffect(() => {
+    if (ownedThemes.includes(themeId)) return;
+    setShell((current) => ({ ...current, themeId: DEFAULT_THEME_ID }));
+  }, [ownedThemes, themeId]);
+
+  useEffect(() => {
+    let live = true;
+    const check = async () => {
+      if (ownedThemesRef.current.includes(CLASSIC_GOLD_THEME_ID)) return;
+      try {
+        const status = await sf.contribute.status();
+        if (!live || !contributionUnlocksTheme(status)) return;
+        setOwnedThemes((current) => current.includes(CLASSIC_GOLD_THEME_ID) ? current : [...current, CLASSIC_GOLD_THEME_ID]);
+      } catch {
+        // Training status is optional; the gallery simply stays locked when it cannot be read.
+      }
+    };
+    void check();
+    const timer = window.setInterval(() => void check(), 30_000);
+    const onFocus = () => void check();
+    window.addEventListener("focus", onFocus);
+    return () => {
+      live = false;
+      window.clearInterval(timer);
+      window.removeEventListener("focus", onFocus);
+    };
+  }, []);
 
   // The generator runs the weights installed on this PC. Poll while it is open so a fresh
   // trainer export is shown as soon as the main process adopts it, not on the next launch.
@@ -1435,6 +1477,7 @@ export function App() {
 
         {view === "settings" && (
           <SettingsPanel
+            ownedThemes={ownedThemes}
             onClose={() => {
               setView("chat");
               reload();
