@@ -261,13 +261,9 @@ type Stored = {
   displayName?: string;
   apiKeyEnc?: string;
   /** Which free 3D engine the generator uses. Absent means the on-PC model. */
-  meshEngine?: "pollinations" | "local";
+  meshEngine?: "local";
   /** True once the reader picks an engine, so an older saved choice does not hide the new one. */
   meshEnginePicked?: boolean;
-  /** Removed paid 3D credentials, kept only so an old settings file can be cleaned. */
-  meshyKeyEnc?: string;
-  /** Removed optional 3D credentials, kept only so an old settings file can be cleaned. */
-  pollinationsMeshKeyEnc?: string;
   /** Encrypted key per provider id, so switching provider keeps each key. Kept for older saves. */
   keys?: Record<string, string>;
   /** Several named keys per provider. `active` is the one used for requests. */
@@ -386,11 +382,9 @@ function readSettings(): Stored {
       changed = true;
     }
   }
-  if (s.apiKeyEnc || s.keys || s.meshyKeyEnc || s.pollinationsMeshKeyEnc || s.sharesOut) {
+  if (s.apiKeyEnc || s.keys || s.sharesOut) {
     delete s.apiKeyEnc;
     delete s.keys;
-    delete s.meshyKeyEnc;
-    delete s.pollinationsMeshKeyEnc;
     delete s.sharesOut;
     changed = true;
   }
@@ -1194,7 +1188,7 @@ registerTrainIpc({ getWindow: () => BrowserWindow.getFocusedWindow() ?? BrowserW
 registerMeshIpc({
   get: () => {
     const s = readSettings();
-    return { engine: s.meshEnginePicked ? s.meshEngine : "pollinations" };
+    return { engine: "local" as const };
   },
   setEngine: (engine) => {
     const s = readSettings();

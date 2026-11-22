@@ -10,7 +10,7 @@ import { reasonAboutMesh, type MeshReasoning } from "./meshReasoning";
  * is painted. This module is that brief. It also stores what the user accepts or corrects, so
  * later prompts in the same subject family start from that direction instead of from scratch.
  *
- * This is retrieval-style teaching, not gradient training: the TripoSR weights stay untouched.
+ * This is retrieval-style teaching, not gradient training: the StudioForge weights stay untouched.
  */
 
 export type MeshVerdict = "approved" | "corrected";
@@ -588,7 +588,7 @@ function isNegated(source: string, pattern: RegExp): boolean {
 }
 
 /**
- * Material response is part of the model, not a paint-only concern. TripoSR gives one
+ * Material response is part of the model, not a paint-only concern. The own model gives one
  * primitive, so use one deliberate compromise finish rather than leaving every sculpt at the
  * default semi-matte value. This is the same information a modeler would put in a PBR sheet.
  */

@@ -1,8 +1,8 @@
 /**
  * Texture work for sculpted GLBs.
  *
- * TripoSR stores colour per vertex, which is low-resolution and hard to edit. The reference
- * image used to build the mesh is much sharper, so its colours are projected back onto the
+ * A generated mesh stores colour per vertex, which is low-resolution and hard to edit. The
+ * reference image used to build the mesh is much sharper, so its colours are projected back onto the
  * vertices (front and mirrored back). The same projection is used to retexture an existing
  * mesh from a new image, while a prompt palette keeps retexturing usable when the image
  * service is busy.
@@ -131,7 +131,7 @@ function writeValue(bin: Buffer, info: AccessorInfo, vertex: number, channel: nu
 /** Electron's image decoder is used lazily, so the mesh tests can import this module in Node. */
 export async function decodeImage(bytes: Buffer, preferredSize = 512): Promise<RgbaImage | null> {
   try {
-    // TripoSR's preprocess endpoint returns WebP, which nativeImage cannot open on Windows.
+    // The reference painter can return WebP, which nativeImage cannot open on Windows.
     if (bytes.length > 12 && bytes.toString("ascii", 0, 4) === "RIFF" && bytes.toString("ascii", 8, 12) === "WEBP") {
       // webp-wasm only offers a callback API, and it reads `buffer.buffer`, so hand it an exact copy.
       const exact = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
@@ -1472,7 +1472,7 @@ function meshSamples(json: any, bin: Buffer, limit: number): { samples: MeshSamp
  * Finds the yaw at which the sculpt was seen in the reference image.
  *
  * The projection has to start somewhere, and starting on the wrong side puts the face on the
- * back. TripoSR keeps the input view facing +Z, but this is measured rather than assumed: the
+ * back. The generated view faces +Z, but this is measured rather than assumed: the
  * sculpt's own vertex colours were baked from that view, so the yaw whose front-facing colours
  * agree with the image (and whose silhouette fills the image) is the one the photo was taken
  * from.

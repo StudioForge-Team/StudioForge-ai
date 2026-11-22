@@ -1,6 +1,6 @@
 /**
  * ONNX Runtime 1.31 on Node 24 exposes a broken native Float16Array path: a 16 MB float16
- * input (exactly the size of Hunyuan3D's 5330 × 1536 conditioning tensor) fails with
+ * input (a 16 MB float16 conditioning tensor) fails with
  * "not enough space" on both CPU and WebGPU. ORT's older Uint16Array representation handles the
  * same tensor correctly. Hide the new global before loading ORT so its Tensor wrapper selects
  * that path; the model and the serialized graph are unchanged.

@@ -1039,7 +1039,7 @@ export async function generateTextureViews(options: TextureViewsOptions): Promis
 /**
  * Generates one 512 px rear or side view and returns it as RGBA pixels. Everything is local; the
  * returned image is the model's guess, not a mirrored copy of the front. Kept as a thin wrapper
- * for tests and existing callers; the Hunyuan 360 path uses the shared-session entry point.
+ * for tests and existing callers; the 360° path uses the shared-session entry point.
  */
 export async function generateBackView(options: BackViewOptions): Promise<BackViewResult> {
   const { view: requestedView, seed, ...shared } = options;

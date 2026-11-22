@@ -72,7 +72,6 @@
     "files": [
       "dist-electron/**/*",
       "!dist-electron/duo.js",
-      "!dist-electron/meshGeneratorAi.js",
       "dist-renderer/**/*",
       "package.json",
       "build/icon.png",

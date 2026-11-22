@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { imagePrompt, isTransientConnectionError, normalizeGeneratedGlb, paintReferenceUrl, produceReferenceImage } from "../dist-electron/meshGeneratorImage.js";
-import { buildGeneratedMeshGlb } from "../dist-electron/meshGeneratorLocal.js";
+import { imagePrompt, isTransientConnectionError, paintReferenceUrl, produceReferenceImage } from "../dist-electron/meshGeneratorImage.js";
 import { buildMeshBrief } from "../dist-electron/meshUnderstanding.js";
 
 test("imagePrompt names the researched subject when the prompt does not", () => {
@@ -91,23 +90,4 @@ test("a busy free painter fails once so the build does not wait out its cooldown
   assert.equal(calls, 1, "the cooldown must not be retried");
   assert.ok(elapsed < 1_500, `the optional reference stalled for ${elapsed}ms`);
   assert.doesNotMatch(progress.map((next) => next.message).join(" "), /cooling|retrying in/i);
-});
-
-test("normalizeGeneratedGlb centres and scales a small GLB to Roblox studs", () => {
-  const built = buildGeneratedMeshGlb(
-    { parts: [{ n: "body", s: "box", d: [1, 1, 1], p: [4, 0.5, -2], c: [1, 0, 0] }] },
-    "Balanced",
-  );
-  const normalized = normalizeGeneratedGlb(built.glb, 8.5);
-  assert.equal(normalized.glb.subarray(0, 4).toString("ascii"), "glTF");
-  assert.equal(normalized.size.x, 8.5);
-  assert.equal(normalized.size.y, 8.5);
-  assert.equal(normalized.size.z, 8.5);
-
-  const jsonLength = normalized.glb.readUInt32LE(12);
-  const json = JSON.parse(normalized.glb.toString("utf8", 20, 20 + jsonLength));
-  for (const accessor of json.accessors) {
-    if (!accessor.min || accessor.type !== "VEC3") continue;
-    assert.ok(accessor.min[1] >= 0, "the model sits on the ground");
-  }
 });

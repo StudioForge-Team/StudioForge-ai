@@ -1011,7 +1011,7 @@ body { letter-spacing: 0.002em; }
 .queue-item .truncate { min-width: 0; flex: 1; }
 .queue-num { width: 16px; text-align: center; font-variant-numeric: tabular-nums; color: #6a7488; font-size: 11px; flex: none; }
 
-/* ---- Meshy-inspired text-to-3D creation workspace ---- */
+/* ---- StudioForge text-to-3D creation workspace ---- */
 .model-generator { min-height: 0; flex: 1; overflow: auto; padding: 0 clamp(18px, 4vw, 56px); background: radial-gradient(ellipse at 48% -18%, rgba(70, 94, 160, .13), transparent 53%), #0b0d12; }
 .generator-workspace { width: min(1080px, 100%); min-height: 100%; margin: 0 auto; display: flex; flex-direction: column; }
 .generator-header { display: flex; justify-content: space-between; align-items: center; gap: 20px; padding: 34px 0 25px; border-bottom: 1px solid #1e2430; }

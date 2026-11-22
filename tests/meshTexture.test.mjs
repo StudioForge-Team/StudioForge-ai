@@ -3,7 +3,62 @@ import test from "node:test";
 import zlib from "node:zlib";
 import { addTextureToGlb, boxAtlas, buildFrontAtlas, buildWrapAtlas, encodeTextureMaps, encodeTexturePng, estimateFrontAngle, paletteFromPrompt, projectTexture, removeImageBackground, removeWatermark, simplifyGlbToBudget, tintMesh, PROJECTED_BACK_UV_END, PROJECTED_BACK_UV_START, PROJECTED_FRONT_ATLAS_FRACTION, PROJECTED_FRONT_UV_MAX } from "../dist-electron/meshTexture.js";
 import { generateSurfaceTexture } from "../dist-electron/surfaceTexture.js";
-import { writeGlb } from "../dist-electron/meshGeneratorNeural.js";
+
+/** Builds a minimal indexed GLB for the texture-projection tests. */
+function writeGlb(positions, normals, indices) {
+  const pad4 = (n) => (n + 3) & ~3;
+  const min = [Infinity, Infinity, Infinity];
+  const max = [-Infinity, -Infinity, -Infinity];
+  for (let i = 0; i < positions.length; i += 3) {
+    for (let axis = 0; axis < 3; axis += 1) {
+      min[axis] = Math.min(min[axis], positions[i + axis]);
+      max[axis] = Math.max(max[axis], positions[i + axis]);
+    }
+  }
+  const posBytes = Buffer.from(positions.buffer, 0, positions.byteLength);
+  const normBytes = Buffer.from(normals.buffer, 0, normals.byteLength);
+  const indexBytes = Buffer.from(new Uint32Array(indices).buffer);
+  const binary = Buffer.concat([
+    posBytes,
+    Buffer.alloc(pad4(posBytes.length) - posBytes.length),
+    normBytes,
+    Buffer.alloc(pad4(normBytes.length) - normBytes.length),
+    indexBytes,
+    Buffer.alloc(pad4(indexBytes.length) - indexBytes.length),
+  ]);
+  const document = {
+    asset: { version: "2.0", generator: "StudioForge test mesh" },
+    scene: 0,
+    scenes: [{ nodes: [0] }],
+    nodes: [{ mesh: 0 }],
+    meshes: [{ primitives: [{ attributes: { POSITION: 0, NORMAL: 1 }, indices: 2, material: 0 }] }],
+    materials: [{ pbrMetallicRoughness: { baseColorFactor: [0.85, 0.85, 0.87, 1], metallicFactor: 0.05, roughnessFactor: 0.72 } }],
+    buffers: [{ byteLength: binary.length }],
+    bufferViews: [
+      { buffer: 0, byteOffset: 0, byteLength: posBytes.length, target: 34962 },
+      { buffer: 0, byteOffset: pad4(posBytes.length), byteLength: normBytes.length, target: 34962 },
+      { buffer: 0, byteOffset: pad4(posBytes.length) + pad4(normBytes.length), byteLength: indexBytes.length, target: 34963 },
+    ],
+    accessors: [
+      { bufferView: 0, componentType: 5126, count: positions.length / 3, type: "VEC3", min, max },
+      { bufferView: 1, componentType: 5126, count: normals.length / 3, type: "VEC3" },
+      { bufferView: 2, componentType: 5125, count: indices.length, type: "SCALAR" },
+    ],
+  };
+  let jsonText = JSON.stringify(document);
+  while (jsonText.length % 4 !== 0) jsonText += " ";
+  const header = Buffer.alloc(12);
+  header.writeUInt32LE(0x46546c67, 0);
+  header.writeUInt32LE(2, 4);
+  header.writeUInt32LE(12 + 8 + Buffer.byteLength(jsonText) + 8 + binary.length, 8);
+  const jsonHeader = Buffer.alloc(8);
+  jsonHeader.writeUInt32LE(Buffer.byteLength(jsonText), 0);
+  jsonHeader.writeUInt32LE(0x4e4f534a, 4);
+  const binHeader = Buffer.alloc(8);
+  binHeader.writeUInt32LE(binary.length, 0);
+  binHeader.writeUInt32LE(0x004e4942, 4);
+  return Buffer.concat([header, jsonHeader, Buffer.from(jsonText), binHeader, binary]);
+}
 
 /** A tiny triangle with per-vertex colour, enough to exercise the projection path. */
 function colouredTriangle(normalZ = 1, reverse = false, uvs = null) {

@@ -4,17 +4,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { buildRobloxSculpt, type RobloxStudioMesh } from "./robloxSculptor";
 import { buildLocalMeshGlb } from "./meshGeneratorLocal";
-import { isTransientConnectionError, produceReferenceImage, produceReferenceView, warmSculptor } from "./meshGeneratorImage";
-import { disposeHunyuanWorker } from "./hunyuanWorkerClient";
-import {
-  MeshBuildClarificationError,
-  MESH_DETAILS,
-  buildPcMesh,
-  glbTriangles,
-  isMeshBuildAborted,
-  localModelChoice,
-  type MeshDetail,
-} from "./meshBuild";
+import { produceReferenceImage, produceReferenceView } from "./meshGeneratorImage";
+import { MESH_DETAILS, glbTriangles, type MeshDetail } from "./meshBuild";
 import { generateTextureModel, normalizeTextureStyleOverride, resolveTextureStyle } from "./textureModel";
 import { describeQuality, detectQuality } from "./quality";
 import { generatePromptReference, generateTextureViews, sdxsAvailable } from "./textureModelSDXS";
@@ -24,20 +15,6 @@ import { meshSlug, writeMeshOutput, type MeshOutput } from "./meshOutput";
 import { researchSubject, type SubjectReference } from "./reference";
 import { appendMeshTraining, buildMeshBrief, readMeshTraining, type MeshBrief } from "./meshUnderstanding";
 import { resolveWorldKnowledge } from "./worldKnowledge";
-import { generatePollinationsMesh } from "./meshGeneratorPollinations";
-/**
- * The AI designer is an optional module. A packaged build that omits it must still start: this
- * already cost one broken installer, where a top-level require of a file excluded from app.asar
- * crashed the main process before any window existed.
- */
-function loadMeshDesigner(): typeof import("./meshGeneratorAi").designMeshScene | null {
-  try {
-    // eslint-disable-next-line @typescript-eslint/no-var-requires
-    return (require("./meshGeneratorAi") as typeof import("./meshGeneratorAi")).designMeshScene;
-  } catch {
-    return null;
-  }
-}
 import { makeVoxelModel, planPromptField, withHumanoidIntent, type MakerDetail } from "./meshMaker";
 import { scoreMeshShape } from "./meshRevision";
 import { recordOutcome, studySubject, type StudyApplication } from "./subjectStudy";
@@ -53,7 +30,7 @@ import { decodeImage, paintMeshFromViews, type RgbaImage, type Texture360Views }
 import { conditioningFromUpload } from "./meshConditioning";
 import { meshFromField } from "./surfaceNets";
 
-export type MeshEngine = "pollinations" | "local";
+export type MeshEngine = "local";
 
 /** What mesh generation needs from the settings store, so this file keeps no state of its own. */
 export type MeshSettings = {
@@ -104,8 +81,8 @@ function uploadedReference(raw: unknown): { image?: UploadedReference; error?: s
   return { image: { bytes, mimeType, name } };
 }
 
-function engineOf(value: unknown): MeshEngine {
-  return value === "local" ? "local" : "pollinations";
+function engineOf(_value: unknown): MeshEngine {
+  return "local";
 }
 
 /** A readable file name from the prompt, without trusting any of its characters. */
@@ -226,15 +203,9 @@ export function registerMeshIpc(settings: MeshSettings, studio: MeshStudioBridge
   }));
 
 
-  /** Called when the generator opens, so the remote sculptor is awake before the prompt is typed. */
-  ipcMain.handle("mesh:warm", () => {
-    void warmSculptor();
-    return { ok: true };
-  });
-
   ipcMain.handle("mesh:setEngine", (_event, raw: unknown) => {
-    if (raw !== "pollinations" && raw !== "local") return { ok: false, message: "Choose the online free or on-PC engine." };
-    settings.setEngine(raw);
+    if (raw !== "local") return { ok: false, message: "StudioForge uses its own on-PC 3D model." };
+    settings.setEngine("local");
     return { ok: true };
   });
 
@@ -252,7 +223,6 @@ export function registerMeshIpc(settings: MeshSettings, studio: MeshStudioBridge
   ipcMain.handle("mesh:cancel", () => {
     if (!activePcBuild) return { ok: false, canceled: false, message: "No local build is running." };
     activePcBuild.abort();
-    disposeHunyuanWorker();
     return { ok: true, canceled: true, message: "Stopping the local 3D build…" };
   });
 
@@ -309,11 +279,8 @@ export function registerMeshIpc(settings: MeshSettings, studio: MeshStudioBridge
       }
     }
 
-    // The neural engine is a real local reconstruction, not the fast StudioForge surface
-    // sampler. It reuses Hunyuan/TripoSR files already present on this PC and can be stopped
-    // while its disposable worker is running.
     // One modeler: StudioForge own. Any engine a caller names is ignored, so there is a single
-    // 3D path in the product - no on-PC Hunyuan/TripoSR files, no cloud sculptor.
+    // 3D path in the product - no third-party reconstruction model and no cloud sculptor.
     // A text-only build can still carry a real image texture. Paint one prompt-specific
     // reference, then feed its silhouette and pixels through the trained image branch. This is
     // still the StudioForge model doing the 3D work; the painter only supplies the 2D reference.
@@ -421,7 +388,7 @@ export function registerMeshIpc(settings: MeshSettings, studio: MeshStudioBridge
         report("texture", 20, `Rear and side views were unavailable (${error instanceof Error ? error.message : String(error)}); using the front view.`);
       }
     }
-    // The same idea Meshy/Tripo use with their multiview stage: one front mask cannot see depth.
+    // A multiview stage: one front mask cannot see depth.
     // When the on-PC view painter is absent, paint orthogonal right and rear references. Their
     // silhouettes carve an 80³ visual hull, which is meshed as its own candidate. This is the
     // workaround for not having a billion-parameter reconstruction model: actual views instead of
@@ -495,7 +462,6 @@ export function registerMeshIpc(settings: MeshSettings, studio: MeshStudioBridge
     try {
       report("plan", 12, conditioning ? "Reading the reference silhouette, 360° texture and prompt…" : "The model is shaping the parts…");
       let made: ReturnType<typeof makeVoxelModel> | null = null;
-      let aiDesigned = false;
       let shapePasses = 0;
       const trained = true;
       // One seed for this build: every pass and the texture bake share it, so the result is a
@@ -546,56 +512,11 @@ export function registerMeshIpc(settings: MeshSettings, studio: MeshStudioBridge
       report("revision", 62, `Checking the draft (${draftMade.parts} parts, ${draftMade.triangles.toLocaleString()} triangles) and planning a revision…`);
       type RevisionCandidate = {
         made: ReturnType<typeof makeVoxelModel>;
-        kind: "ai" | "multiview" | "local";
+        kind: "multiview" | "local";
         score?: ReturnType<typeof scoreMeshShape>;
       };
       const candidates: RevisionCandidate[] = [];
       if (multiViewMade) candidates.push({ made: multiViewMade, kind: "multiview" });
-      const jobs: Promise<void>[] = [];
-      const designMeshScene = loadMeshDesigner();
-      if (designMeshScene && prompt.trim() && style === "smooth" && !knownShape) {
-        // Revision A: an independent complete part plan. It is not accepted on faith; the
-        // silhouette score below compares every candidate with the draft and the reference.
-        jobs.push(designMeshScene({
-          prompt,
-          // Give the designer the same researched knowledge the local plan has. Without this it
-          // only saw the prompt, so a dragon's article ("wings and claws") never reached it.
-          reference: studied
-            ? {
-              title: studied.study.title,
-              extract: studied.study.extract,
-              source: studied.study.source as SubjectReference["source"],
-              url: studied.study.url,
-            }
-            : null,
-          detail: "Detailed",
-          feedback: `Draft pass: ${draftMade.parts} parts, ${draftMade.triangles.toLocaleString()} triangles, silhouette score ${(draftScore.score * 100).toFixed(0)}%. Revise for accurate anatomy, connected parts and the details named in the prompt.`,
-        }).then((design) => {
-          const subject = prompt.replace(/^(?:a|an|the)\s+/i, "").replace(/\s+/g, " ").slice(0, 80);
-          candidates.push({
-            kind: "ai",
-            made: {
-              glb: design.built.glb,
-              triangles: design.built.triangles,
-              quads: 0,
-              vertices: 0,
-              size: design.built.size,
-              subject: subject.charAt(0).toUpperCase() + subject.slice(1),
-              family: design.built.family,
-              palette: [],
-              resolution: 0,
-              parts: design.built.parts,
-              notes: [
-                `Revision A: ${design.built.parts} connected parts planned from the prompt and the draft critique.`,
-                ...(design.built.warnings ?? []),
-              ],
-            },
-          });
-        }).catch((error) => {
-          draftMade.notes.push(`Part-designer revision was unavailable: ${error instanceof Error ? error.message : String(error)}`);
-        }));
-      }
-      await Promise.allSettled(jobs);
       if (!candidates.length && detail !== "Detailed") {
         // Offline revision: a second local build at the detailed field resolution. This still
         // gives every project a draft/revised comparison when both learned paths are busy.
@@ -623,14 +544,7 @@ export function registerMeshIpc(settings: MeshSettings, studio: MeshStudioBridge
         // The multi-view candidate is built from actual orthogonal evidence, so it starts ahead
         // of an LLM's primitive placement for an unrecognised subject. A recognised authored
         // plan still keeps its own small preference.
-        const bias = candidate.kind === "multiview"
-          ? 0.32
-          : candidate.kind === "ai"
-            // No authored plan means no knowledge of this subject: the AI designer is the only
-            // thing on the table that has actually looked at the whole prompt. Bias it so it is
-            // the build, not a candidate that the stock fallback prop can out-score for being big.
-            ? (planForBias ? 0.08 : 0.45)
-            : planBias;
+        const bias = candidate.kind === "multiview" ? 0.32 : planBias;
         const score = scoreMeshShape(candidate.made.glb, conditioning?.silhouette, {
           parts: candidate.made.parts,
           triangles: candidate.made.triangles,
@@ -643,9 +557,8 @@ export function registerMeshIpc(settings: MeshSettings, studio: MeshStudioBridge
       if (selected.candidate) {
         const { candidate } = selected;
         made = candidate.made;
-        aiDesigned = candidate.kind === "ai";
         shapePasses = 1 + candidates.length;
-        made.notes.unshift(`Selected ${candidate.kind === "multiview" ? "the multi-view reconstruction" : candidate.kind === "ai" ? (planForBias ? "the AI part revision" : "the AI-designed model (this subject has no authored plan)") : "the detailed local revision"} from ${1 + candidates.length} shape candidates (${(selected.score * 100).toFixed(0)}%).`);
+        made.notes.unshift(`Selected ${candidate.kind === "multiview" ? "the multi-view reconstruction" : "the detailed local revision"} from ${1 + candidates.length} shape candidates (${(selected.score * 100).toFixed(0)}%).`);
       } else {
         shapePasses = 1 + candidates.length;
         made.notes.unshift(`Evaluated ${1 + candidates.length} shape candidates; kept the draft.`);
@@ -675,10 +588,8 @@ export function registerMeshIpc(settings: MeshSettings, studio: MeshStudioBridge
           // The mesh is built and textured; bookkeeping must not fail the build.
         }
       }
-      report("blocks", 75, aiDesigned
-        ? `Welding and texturing ${made.parts.toLocaleString()} AI-designed parts…`
-        : `Meshing ${made.parts.toLocaleString()} parts from a ${made.resolution}³ neural field…`);
-      const plannedShape = !aiDesigned && made.notes.some((note) => /shape planned from the prompt/i.test(note));
+      report("blocks", 75, `Meshing ${made.parts.toLocaleString()} parts from a ${made.resolution}³ StudioForge field…`);
+      const plannedShape = made.notes.some((note) => /shape planned from the prompt/i.test(note));
       // Paint the surface from every painted reference instead of baking one image into an
       // atlas. Front-facing vertices read the front, rear-facing vertices read the rear, and the
       // profile vertices read their matching side. This keeps the texture painted on all sides
@@ -697,7 +608,7 @@ export function registerMeshIpc(settings: MeshSettings, studio: MeshStudioBridge
       // uploaded reference is still allowed to colour the plan because it is the user's own
       // single, consistent image.
       const paintReferenceColours = !plannedShape || Boolean(uploaded.image);
-      if (conditioning?.image && !aiDesigned && paintReferenceColours) {
+      if (conditioning?.image && paintReferenceColours) {
         report("texture", 88, "Painting the front, rear and side references onto the surface…");
         const paintedMesh = paintMeshFromViews(
           made.glb,
@@ -730,7 +641,7 @@ export function registerMeshIpc(settings: MeshSettings, studio: MeshStudioBridge
           // The designed parts already carry deliberate materials. Use the reference's
           // luminance and normal detail over those colours instead of repainting the whole
           // prop with one projected image, which banded badly on curved teapot bodies.
-          atlasColor: (plannedShape || aiDesigned ? "detail" : "full") as "detail" | "full",
+          atlasColor: (plannedShape ? "detail" : "full") as "detail" | "full",
         };
         // One final-resolution bake instead of the old 512 draft plus a 1024 revision: the
         // quality tier supersamples this bake, so a second pass at the same size only repeated
@@ -761,9 +672,7 @@ export function registerMeshIpc(settings: MeshSettings, studio: MeshStudioBridge
       });
       const warnings = [...made.notes];
       if (paintedReference) {
-        const whatHappened = aiDesigned
-          ? "the AI-designed parts supplied the shape and materials, and the reference supplied surface detail"
-          : plannedShape
+        const whatHappened = plannedShape
           ? painted
             ? "the prompt-shaped body stayed connected, its planned materials stayed as the base, and its reference views were painted over them"
             : "the prompt-shaped body stayed connected, its generated materials stayed as the surface, and its reference views supplied fine detail"
@@ -783,7 +692,7 @@ export function registerMeshIpc(settings: MeshSettings, studio: MeshStudioBridge
         ok: true,
         id,
         engine: "offline",
-        model: `StudioForge Model · Multi-step${aiDesigned ? " AI" : imageDriven ? " Image" : style === "block" ? " Brick" : " Smooth"}${made.family === "humanoid" ? " · Humanoid" : ""} · ${made.subject} · ${shapePasses} shape/${texturePasses || 1} texture passes · ${stepsOf(getActiveModel()).toLocaleString()} steps`,
+        model: `StudioForge Model · Multi-step${imageDriven ? " Image" : style === "block" ? " Brick" : " Smooth"}${made.family === "humanoid" ? " · Humanoid" : ""} · ${made.subject} · ${shapePasses} shape/${texturePasses || 1} texture passes · ${stepsOf(getActiveModel()).toLocaleString()} steps`,
         modelSteps: stepsOf(getActiveModel()),
         preview: output.toString("base64"),
         bytes: output.length,
@@ -792,7 +701,7 @@ export function registerMeshIpc(settings: MeshSettings, studio: MeshStudioBridge
         textured,
         palette: surfaceKind,
         subject: made.subject,
-        category: aiDesigned || made.family === "Multi-view" ? "Sculpt" : made.family === "humanoid" ? "Character" : undefined,
+        category: made.family === "Multi-view" ? "Sculpt" : made.family === "humanoid" ? "Character" : undefined,
         insertAs: "model",
         triangles: made.triangles,
         vertices: made.vertices || undefined,

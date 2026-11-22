@@ -74,7 +74,7 @@ export function legRuns(image: RgbaImage): number {
 
 /**
  * A quadruped needs a full-body reference. The painter occasionally returns a head-and-neck
- * portrait for a plain animal prompt, and TripoSR then faithfully reconstructs a bust. Separate
+ * portrait for a plain animal prompt, and the own field then shapes a bust. Separate
  * leg columns are the signal that the whole animal, not just its head, is in frame.
  */
 export function referenceFitsBrief(image: RgbaImage, options: { quadruped?: boolean; prompt?: string }): boolean {

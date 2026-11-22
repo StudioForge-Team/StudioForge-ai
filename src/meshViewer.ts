@@ -3,8 +3,8 @@
  *
  * It draws each primitive of a parsed GLB with its own PBR colour, lights it with one key
  * light plus a rim, and plays a build reveal: a glowing scan front sweeps up from the floor
- * and each part pops into place as the front clears it, the way Meshy shows a model being
- * printed. Once the front leaves the top the model keeps turning slowly, and the reader can
+ * and each part pops into place as the front clears it, like a model being printed. Once the
+ * front leaves the top the model keeps turning slowly, and the reader can
  * drag to orbit or scroll to zoom.
  */
 

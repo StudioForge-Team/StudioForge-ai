@@ -50,7 +50,7 @@ export async function simplifyMeshToBudget(mesh: IndexedMesh, maxTriangles: numb
   if (!MeshoptSimplifier.supported) throw new Error("Feature-preserving mesh simplification is not supported here.");
   await MeshoptSimplifier.ready;
 
-  // The Hunyuan contour already owns typed arrays; keep them instead of copying the whole
+  // The mesh contour already owns typed arrays; keep them instead of copying the whole
   // surface back through number[] just to enter the simplifier.
   const positions = mesh.positions instanceof Float32Array ? mesh.positions : new Float32Array(mesh.positions);
   const source: Uint32Array<ArrayBufferLike> = mesh.indices instanceof Uint32Array ? mesh.indices : new Uint32Array(mesh.indices);

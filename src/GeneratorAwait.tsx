@@ -5,7 +5,7 @@ type Props = {
   message: string;
   /** 0 to 100; drives how much of the dot volume has resolved. */
   progress: number;
-  engine: "pollinations" | "local";
+  engine: "local" | "offline";
 };
 
 type Dot = {

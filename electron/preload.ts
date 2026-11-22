@@ -174,19 +174,17 @@ const api = {
   },
   mesh: {
     status: () =>
-      ipcRenderer.invoke("mesh:status") as Promise<{ engine: "pollinations" | "local"; localSculptor: boolean }>,
-    setEngine: (engine: "pollinations" | "local") =>
+      ipcRenderer.invoke("mesh:status") as Promise<{ engine: "local"; localSculptor: boolean }>,
+    setEngine: (engine: "local") =>
       ipcRenderer.invoke("mesh:setEngine", engine) as Promise<{ ok: boolean; message?: string }>,
     reveal: (file: string) => ipcRenderer.invoke("mesh:reveal", file) as Promise<{ ok: boolean; message?: string }>,
-    /** Starts waking the remote sculptor so the first build does not pay its cold start. */
-    warm: () => ipcRenderer.invoke("mesh:warm") as Promise<{ ok: boolean }>,
-    generate: (input: { prompt: string; detail: "Balanced" | "Game-ready" | "Detailed"; engine: "pollinations" | "local" }) =>
+    generate: (input: { prompt: string; detail: "Balanced" | "Game-ready" | "Detailed"; engine: "local" }) =>
       ipcRenderer.invoke("mesh:generate", input) as Promise<{
         ok: boolean;
         message?: string;
         path?: string;
         scriptPath?: string;
-        engine?: "pollinations" | "local";
+        engine?: "studioforge" | "local";
         bytes?: number;
         parts?: number;
         triangles?: number;
@@ -197,13 +195,13 @@ const api = {
         /** Bounding size in studs, for models the local builder placed for us. */
         size?: { x: number; y: number; z: number };
       }>,
-    build: (input: { prompt: string; detail: "Balanced" | "Game-ready" | "Detailed"; engine?: "ai" | "local" | "pc" | "offline"; style?: "smooth" | "block"; referenceImage?: { name: string; dataUrl: string }; skipReference?: boolean }) =>
+    build: (input: { prompt: string; detail: "Balanced" | "Game-ready" | "Detailed"; engine?: "local" | "offline"; style?: "smooth" | "block"; referenceImage?: { name: string; dataUrl: string }; skipReference?: boolean }) =>
       ipcRenderer.invoke("mesh:build", input) as Promise<{
         ok: boolean;
         canceled?: boolean;
         message?: string;
         id?: string;
-        engine?: "ai" | "local" | "pc" | "offline";
+        engine?: "local" | "offline";
         model?: string;
         reference?: { title: string; extract: string; description?: string; url?: string; source: string } | null;
         brief?: MeshBrief | null;
@@ -251,7 +249,7 @@ const api = {
         size?: { x: number; y: number; z: number };
         notes?: string[];
       }>,
-    /** Stops the disposable Hunyuan worker and prevents a fallback build after the user cancels. */
+    /** Stops the StudioForge build and prevents a fallback build after the user cancels. */
     cancel: () => ipcRenderer.invoke("mesh:cancel") as Promise<{ ok: boolean; canceled: boolean; message: string }>,
     retexture: (input: {
       id: string;

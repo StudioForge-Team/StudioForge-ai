@@ -190,7 +190,6 @@ test("the installer packages built output only and keeps user data on uninstall"
   assert.deepEqual(pkg.build.files, [
     "dist-electron/**/*",
     "!dist-electron/duo.js",
-    "!dist-electron/meshGeneratorAi.js",
     "dist-renderer/**/*",
     "package.json",
     "build/icon.png",

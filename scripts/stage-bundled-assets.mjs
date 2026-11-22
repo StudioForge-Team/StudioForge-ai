@@ -149,9 +149,9 @@ license links:
 - Amazon Berkeley Objects: https://amazon-berkeley-objects.s3.amazonaws.com/index.html
 The cache is provided for local training only. Individual source objects keep their own licenses.
 
-## Models not redistributed
-Hunyuan3D-2mini and TripoSG are downloaded separately by the user and are not part of this
-installer. Their own licenses apply.
+## Models included
+The installer contains only StudioForge's own trained model and its redistributable 2D texture
+and matte support files.
 `,
 );
 

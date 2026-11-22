@@ -20,7 +20,7 @@ import { MeshPreview } from "./MeshPreview";
 import { MeshBriefCard, type MeshBriefData } from "./MeshBriefCard";
 
 type ModelDetail = "Balanced" | "Game-ready" | "Detailed";
-type MeshEngine = "ai" | "pc" | "offline";
+type MeshEngine = "offline";
 type Mode = "Build" | "Plan";
 type MeshProgress = { progress: number; message: string };
 const MODEL_CATEGORIES = ["Auto", "House", "Vehicle", "Tree", "Sword", "Robot", "Mushroom", "Crate", "Chair", "Prop"] as const;
@@ -912,7 +912,7 @@ export function App() {
     prompt: string;
     detail: ModelDetail;
     style?: "smooth" | "block";
-    engine: "ai" | "local" | "pc" | "offline";
+    engine: "local" | "offline";
     model?: string;
     reference?: { title: string; extract: string; description?: string; url?: string; source: string };
     brief?: MeshBriefData;
@@ -1299,7 +1299,6 @@ export function App() {
   const think = thinkingView(settings?.modelReasoning, settings?.thinking);
   // A preview is only insertable while it still describes the current prompt and detail.
   const meshIsStale = !!meshResult && (meshResult.prompt !== meshPrompt || meshResult.detail !== modelDetail || meshResult.style !== meshStyle || meshResult.engine !== meshEngine || meshResult.referenceId !== meshReference?.id);
-  const neuralResult = meshResult?.engine === "ai" || meshResult?.engine === "pc";
   const robloxClass = meshResult?.insertAs === "tool" ? "Tool" : meshResult?.insertAs === "accessory" ? "Accessory" : "Model";
   const trainedSource = trainedInfo?.source?.includes("bundled") ? "bundled trainer" : "trained on this PC";
   const meshStuds = meshResult
@@ -1539,7 +1538,7 @@ export function App() {
                         ? `StudioForge 3D AI · ${trainedInfo.steps.toLocaleString()} trained steps · local inference`
                         : "StudioForge 3D AI · bundled local weights"}
                     </span>
-                    <span className="generator-badge">Local AI</span>
+                    <span className="generator-badge">StudioForge Model</span>
                   </div>
                   {meshProgress && (
                     <div className="generator-progress" role="status" aria-live="polite">
@@ -1569,14 +1568,14 @@ export function App() {
                     <div className={`generator-result ${meshResult.inserted ? "" : "generator-result-partial"}`}>
                       <div className="generator-result-head">
                         <Icon name="cube" size={16} />
-                        <strong>{meshResult.inserted ? `Roblox ${robloxClass} created` : meshResult.engine === "pc" ? "Local AI sculpt ready" : meshResult.engine === "ai" ? "Cloud AI sculpt ready" : meshResult.engine === "offline" ? "StudioForge model ready" : "Roblox mesh ready"}</strong>
+                        <strong>{meshResult.inserted ? `Roblox ${robloxClass} created` : meshResult.engine === "offline" ? "StudioForge model ready" : "Roblox mesh ready"}</strong>
                       </div>
                       <div className="generator-result-path">
                         {meshResult.message ?? `${meshResult.subject ?? "StudioForge model"} · ${meshResult.triangles.toLocaleString()} triangles · ${Math.round(meshResult.bytes / 1024)} KB`}
                       </div>
                       <div className="generator-result-meta">
                         <span>{meshResult.subject ?? "StudioForge model"}</span>
-                        <span>{meshResult.category ?? (meshResult.engine === "ai" || meshResult.engine === "pc" ? "Sculpt" : robloxClass)}</span>
+                        <span>{meshResult.category ?? robloxClass}</span>
                         <span>{meshResult.triangles.toLocaleString()} / 20k tris</span>
                         {meshResult.quads !== undefined && <span>{meshResult.quads.toLocaleString()} quads</span>}
                         {meshResult.vertices !== undefined && <span>{meshResult.vertices.toLocaleString()} verts</span>}
@@ -1593,11 +1592,7 @@ export function App() {
                         ? <div className="generator-result-warning">Find it in {meshResult.insertAs === "tool" ? "StarterPack — equip it from the Backpack" : "Workspace.GeneratedMeshes"}. One MeshPart, welded topology{meshResult.attachments?.length ? `, ${meshResult.attachments.join(" + ")}` : ""}.</div>
                         : meshResult.engine === "offline"
                           ? <div className="generator-result-warning">{meshResult.painted ? "Built and painted from all sides on this PC" : "Built on this PC"}{meshResult.textured ? ", with base colour, normal, AO and metallic-roughness maps." : "."} Press “Insert {robloxClass} in Studio” to place it with no upload, or save the .glb.</div>
-                          : meshResult.engine === "pc"
-                            ? <div className="generator-result-warning">Reconstructed locally by the StudioForge 3D AI, texture baked in. Save and import it in Studio; busy reference backgrounds can hurt the result.</div>
-                            : meshResult.engine === "ai"
-                              ? <div className="generator-result-warning">Textured cloud mesh. Save the .glb and import it in Studio; direct insertion needs a local mesh.</div>
-                              : <div className="generator-result-warning">Saved to your output folder. Press “Insert {robloxClass} in Studio”, or run the matching .luau script.</div>}
+                          : <div className="generator-result-warning">Saved to your output folder. Press “Insert {robloxClass} in Studio”, or run the matching .luau script.</div>}
                       {meshResult.insertAs === "accessory" && meshResult.triangles > 4_000 && (
                         <div className="generator-result-warning">
                           UGC accessories cap at 4,000 triangles. Use Game-ready or retopologize before publishing as UGC.
@@ -1627,7 +1622,7 @@ export function App() {
                       )}
                     </div>
                   )}
-                  {meshResult?.brief && meshResult.id && (meshResult.engine === "ai" || meshResult.engine === "pc") && (
+                  {meshResult?.brief && meshResult.id && meshResult.engine === "offline" && (
                     <MeshBriefCard brief={meshResult.brief} meshId={meshResult.id} />
                   )}
                   {meshBlockedBrief && <MeshBriefCard brief={meshBlockedBrief} />}
@@ -1639,7 +1634,7 @@ export function App() {
                         : meshResult ? "Rebuild mesh" : meshReference ? "Build from image" : "Build mesh"}
                       <span aria-hidden="true">→</span>
                     </button>
-                    {meshResult && !meshResult.inserted && (meshResult.engine === "local" || meshResult.engine === "offline" || meshResult.engine === "pc") && (
+                    {meshResult && !meshResult.inserted && (meshResult.engine === "local" || meshResult.engine === "offline") && (
                       <button className="btn primary generator-submit" onClick={() => void insertMesh()} disabled={insertingMesh || meshIsStale}>
                         <Icon name={insertingMesh ? "loader" : "cube"} size={16} />
                         {insertingMesh ? `Creating ${robloxClass}…` : `Insert ${robloxClass} in Studio`}
@@ -1707,11 +1702,9 @@ export function App() {
                   <div className="generator-destination">
                     <div className="generator-destination-icon"><Icon name="cube" size={17} /></div>
                     <div>
-                      <strong>{neuralResult ? "Sculpt" : "Topology"}</strong>
+                      <strong>Topology</strong>
                       <span>
-                        {neuralResult
-                          ? `${meshResult.parts.toLocaleString()} mesh · ${meshResult.triangles.toLocaleString()} tris · textured GLB`
-                          : meshResult?.engine === "offline"
+                        {meshResult?.engine === "offline"
                             ? `${meshResult.parts.toLocaleString()} parts · ${meshResult.triangles.toLocaleString()} tris · ${meshResult.painted && meshResult.textured ? "painted + PBR maps" : meshResult.painted ? "painted" : meshResult.textured ? "textured + PBR maps" : "vertex-coloured"} GLB`
                             : meshResult
                               ? `${(meshResult.vertices ?? 0).toLocaleString()} welded verts · ${(meshResult.faces ?? meshResult.triangles).toLocaleString()} faces${meshResult.quads !== undefined ? ` · ${meshResult.quads.toLocaleString()} quads` : ""}`
@@ -1722,7 +1715,7 @@ export function App() {
 
                   <div className="generator-destination">
                     <div className="generator-destination-icon"><Icon name="panel-right" size={17} /></div>
-                    <div><strong>Output</strong><span>{neuralResult ? "Saved .glb · imported with 3D Importer" : meshResult ? (meshResult.insertAs === "tool" ? "StarterPack · Tool" : meshResult.insertAs === "accessory" ? "Workspace.GeneratedMeshes · Accessory" : "Workspace.GeneratedMeshes · Model") : "Tool / Accessory / Model"}</span></div>
+                    <div><strong>Output</strong><span>{meshResult ? (meshResult.insertAs === "tool" ? "StarterPack · Tool" : meshResult.insertAs === "accessory" ? "Workspace.GeneratedMeshes · Accessory" : "Workspace.GeneratedMeshes · Model") : "Tool / Accessory / Model"}</span></div>
                   </div>
 
                   <div className="generator-settings-foot">
