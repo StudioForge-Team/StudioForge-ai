@@ -4,7 +4,7 @@ import { ownTrainedField } from "./ownTrainer";
 import { planPromptField, type MakerDetail, type MakerResult, type PromptPlan } from "./meshMaker";
 import type { StudyApplication } from "./subjectStudy";
 import { meshFromField, upsample, type ColourSampler, type Field } from "./surfaceNets";
-import { OWN_VOXEL_MODEL } from "./ownVoxelWeights";
+import { getTextModel } from "./ownTextModelRuntime";
 import { SPATIAL_UNET } from "./ownUnetWeights";
 import { spatialForward } from "./ownUnetInference";
 
@@ -65,7 +65,7 @@ function index(): Map<string, number> {
 }
 
 export function setActiveModel(model: OwnModel | null): void {
-  active = model ?? (OWN_VOXEL_MODEL as OwnModel);
+  active = model ?? getTextModel();
   decodes.clear();
   lookup = new Map();
 }
@@ -182,7 +182,7 @@ const ENSEMBLE_WEIGHT = 0.1;
  * returned as logits, which is what every caller below expects.
  */
 function ensembleField(spatial: Float32Array, prompt: string, head: OwnHead, silhouette?: ArrayLike<number>, textureInput?: ArrayLike<number>): Float32Array {
-  const text = OWN_VOXEL_MODEL as OwnModel;
+  const text = getTextModel();
   const partner = headForModel(text, head.style);
   // Without a reference view the U-Net is reading text alone (0.22 held-out text IoU) and the
   // text model is better on its own, so nothing is averaged in.

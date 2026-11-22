@@ -104,7 +104,7 @@ button, input, textarea, select { font: inherit; color: inherit; }
 .btn.stop { background: #2a1d1d; border-color: #5a2a2a; color: var(--err); padding: 6px 14px; }
 
 /* ---- Model menu ---- */
-.menu-backdrop { position: fixed; inset: 0; background: rgba(4, 6, 10, 0.6); display: grid; place-items: center; z-index: 50; animation: fade 0.14s ease-out; }
+.menu-backdrop { position: fixed; inset: 0; background: rgba(4, 6, 10, 0.6); display: grid; place-items: center; z-index: 100; animation: fade 0.14s ease-out; }
 .menu { width: min(880px, calc(100vw - 48px)); height: min(600px, calc(100vh - 48px)); background: var(--panel); border: 1px solid var(--border); border-radius: 14px; box-shadow: 0 24px 60px rgba(0, 0, 0, 0.45); display: flex; flex-direction: column; overflow: hidden; animation: rise 0.18s ease-out; }
 .menu-head { display: flex; align-items: flex-start; justify-content: space-between; padding: 18px 20px 14px; border-bottom: 1px solid var(--border); }
 .menu-title { font-size: 15px; font-weight: 600; letter-spacing: 0.1px; }

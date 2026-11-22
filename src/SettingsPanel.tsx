@@ -1,6 +1,9 @@
 import { useEffect, useMemo, useState } from "react";
 import { ModelImportCard } from "./ModelImportCard";
+import { ThemesCard } from "./ThemesCard";
+import { UninstallCard } from "./UninstallCard";
 import { UpdateCard } from "./UpdateCard";
+import type { ThemeId } from "./themes";
 
 type LocalModelId = "qwen3b" | "qwen7b";
 type Progress = { stage: string; percent: number; message: string; received?: number; total?: number };
@@ -32,9 +35,16 @@ function errorText(err: unknown): string {
   return text.replace(/^Error invoking remote method '[^']+': (Error: )?/, "").trim() || "The add-on could not finish that step.";
 }
 
-/** Settings (model, training data, tools) and Add-ons (optional installs) in one dialog. */
-export function SettingsPanel({ onClose, onChanged }: { onClose: () => void; onChanged: () => void }) {
-  const [tab, setTab] = useState<"settings" | "addons">("settings");
+/** Settings, themes, add-ons and uninstall controls in one dialog. */
+export function SettingsPanel({ onClose, onChanged, theme, themeId, onThemeChange, onAppearanceChange }: {
+  onClose: () => void;
+  onChanged: () => void;
+  theme: "dark" | "light";
+  themeId: ThemeId;
+  onThemeChange: (themeId: ThemeId) => void;
+  onAppearanceChange: (appearance: "dark" | "light") => void;
+}) {
+  const [tab, setTab] = useState<"settings" | "themes" | "addons" | "uninstall">("settings");
   const [status, setStatus] = useState<Status | null>(null);
   const [choice, setChoice] = useState<LocalModelId>("qwen3b");
   const [busy, setBusy] = useState<"install" | "use" | "start" | "stop" | "remove" | null>(null);
@@ -102,6 +112,14 @@ export function SettingsPanel({ onClose, onChanged }: { onClose: () => void; onC
   const running = status?.running === true;
   const switching = installed && status?.modelId !== null && status?.modelId !== choice;
   const active = progress ?? status?.progress ?? null;
+  const title = tab === "settings" ? "Settings" : tab === "themes" ? "Themes" : tab === "addons" ? "Add-ons" : "Uninstall";
+  const subtitle = tab === "settings"
+    ? "The 3D model and the tools chat may use. Training lives in Training monitor."
+    : tab === "themes"
+      ? "Choose a preset. Dark and light are appearances of the selected theme."
+      : tab === "addons"
+        ? "Optional extras that run on this PC. Nothing here needs an account."
+        : "Remove StudioForge AI and choose which local data goes with it.";
 
   const install = async () => {
     setBusy("install");
@@ -158,19 +176,15 @@ export function SettingsPanel({ onClose, onChanged }: { onClose: () => void; onC
       <div className="menu skills-menu settings-menu" role="dialog" aria-label="Settings" onClick={(e) => e.stopPropagation()}>
         <div className="menu-head">
           <div>
-            <div className="menu-title">{tab === "settings" ? "Settings" : "Add-ons"}</div>
-            <div className="muted menu-sub">
-              {tab === "settings"
-                ? "The 3D model and the tools chat may use. Training lives in Training monitor."
-                : "Optional extras that run on this PC. Nothing here needs an account."}
-            </div>
+            <div className="menu-title">{title}</div>
+            <div className="muted menu-sub">{subtitle}</div>
           </div>
           <button className="icon-btn" onClick={onClose} aria-label="Close" disabled={busy === "install"}>
             ×
           </button>
         </div>
 
-        <div className="settings-tabs" role="tablist" aria-label="Settings sections" style={{ display: "flex", gap: 8, padding: "0 20px 12px" }}>
+        <div className="settings-tabs" role="tablist" aria-label="Settings sections" style={{ display: "flex", flexWrap: "wrap", gap: 8, padding: "0 20px 12px" }}>
           <button
             type="button"
             role="tab"
@@ -183,16 +197,43 @@ export function SettingsPanel({ onClose, onChanged }: { onClose: () => void; onC
           <button
             type="button"
             role="tab"
+            aria-selected={tab === "themes"}
+            className={`btn small-btn ${tab === "themes" ? "primary" : "ghost"}`}
+            onClick={() => setTab("themes")}
+          >
+            Themes
+          </button>
+          <button
+            type="button"
+            role="tab"
             aria-selected={tab === "addons"}
             className={`btn small-btn ${tab === "addons" ? "primary" : "ghost"}`}
             onClick={() => setTab("addons")}
           >
             Add-ons
           </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === "uninstall"}
+            className={`btn small-btn ${tab === "uninstall" ? "danger" : "ghost"}`}
+            onClick={() => setTab("uninstall")}
+          >
+            Uninstall
+          </button>
         </div>
 
         <div className="skills-body">
-          {!status && (
+          {tab === "uninstall" && <UninstallCard />}
+          {tab === "themes" && (
+            <ThemesCard
+              themeId={themeId}
+              appearance={theme}
+              onThemeChange={onThemeChange}
+              onAppearanceChange={onAppearanceChange}
+            />
+          )}
+          {tab !== "uninstall" && tab !== "themes" && !status && (
             <div className="turn-skeleton" aria-label="Reading add-ons" role="status">
               <span />
               <span />
@@ -200,7 +241,7 @@ export function SettingsPanel({ onClose, onChanged }: { onClose: () => void; onC
             </div>
           )}
 
-          {status && (
+          {tab !== "uninstall" && tab !== "themes" && status && (
             <>
               <div hidden={tab !== "addons"}>
               <div className="section-head">Add-ons</div>
@@ -377,8 +418,8 @@ export function SettingsPanel({ onClose, onChanged }: { onClose: () => void; onC
                       <span className={`chip ${tips === false ? "" : "free"}`}>{tips === false ? "Off" : "On"}</span>
                     </div>
                     <p className="localai-sub">
-                      Occasional, dismissible prompts about local AI and training. They never block the app, appear at
-                      most once a week, and stop completely when this is off.
+                      Occasional, dismissible prompts about local AI and training. They appear at most once a week
+                      and stop completely when this is off.
                     </p>
                   </div>
                 </div>

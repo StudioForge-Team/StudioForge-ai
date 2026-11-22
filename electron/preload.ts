@@ -1,6 +1,8 @@
 import { contextBridge, ipcRenderer } from "electron";
 import type { ModelGenerationOptions } from "./modelGenerator";
 import type { MeshBrief } from "./meshUnderstanding";
+import type { UninstallInfo, UninstallResult } from "./uninstall";
+import type { UninstallDataOptions } from "./uninstallPlan";
 
 const api = {
   trained: {
@@ -98,6 +100,11 @@ const api = {
       }>,
     removeKey: (input: { providerId: string; keyId: string }) =>
       ipcRenderer.invoke("settings:removeKey", input) as Promise<{ ok: boolean }>,
+  },
+  uninstall: {
+    info: () => ipcRenderer.invoke("uninstall:info") as Promise<UninstallInfo>,
+    run: (options: UninstallDataOptions) =>
+      ipcRenderer.invoke("uninstall:run", options) as Promise<UninstallResult>,
   },
   updates: {
     status: () => ipcRenderer.invoke("updates:status") as Promise<import("./updateState").UpdateStatus>,

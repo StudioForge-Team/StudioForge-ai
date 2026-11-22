@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { headsOf, modelSummary, parseModelFile, shouldUpgrade, stepsOf, validateModel, validationAllows, ModelFileError } from "./modelFile";
 import { getActiveModel, setActiveModel, type OwnModel } from "./ownVoxelModel";
-import { OWN_VOXEL_MODEL } from "./ownVoxelWeights";
+import { getTextModel } from "./ownTextModelRuntime";
 import { SPATIAL_UNET } from "./ownUnetWeights";
 import { contributeDir, downloadsDir, importsDir, trainerDir } from "./storagePaths";
 
@@ -285,7 +285,7 @@ export function loadInstalledModel(): void {
   const installedSteps = stepsOf(installed);
   const dropped = modelsInImportsFolder(installedSteps);
   const candidates: OwnModel[] = dropped.map((item) => item.model);
-  const bundled = OWN_VOXEL_MODEL as OwnModel;
+  const bundled = getTextModel();
   if (bundled.trained && bundled.weights && bundled.vocab?.length) candidates.push(bundled);
   const spatial = SPATIAL_UNET as OwnModel;
   if (spatial.trained && spatial.weights && spatial.vocab?.length) candidates.push(spatial);

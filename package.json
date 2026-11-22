@@ -1,7 +1,7 @@
 {
   "name": "studioforge-ai",
   "productName": "StudioForge AI",
-  "version": "0.1.2",
+  "version": "0.1.6",
   "description": "AI coding assistant for Roblox Studio",
   "author": "StudioForge",
   "main": "dist-electron/main.js",
@@ -13,6 +13,7 @@
     "directories": {
       "output": "release"
     },
+    "publish": null,
     "compression": "maximum",
     "afterPack": "scripts/afterPack.cjs",
     "asarUnpack": [
@@ -273,7 +274,11 @@
     "study:bench": "node scripts/study-benchmark.mjs",
     "train": "npm run build:electron && node scripts/train-own.mjs",
     "train:more": "npm run build:electron && node scripts/train-own.mjs --resume --samples 2200 --epochs 8",
-    "train:live": "npm run build:electron && node scripts/train-live.mjs"
+    "train:live": "npm run build:electron && node scripts/train-live.mjs",
+    "publish:model": "npm run build:electron && node scripts/publish-trained-data.mjs",
+    "publish:watch": "node scripts/auto-publish-trained-data.mjs",
+    "publish:watch:install": "node scripts/install-publisher-startup.mjs",
+    "publish:watch:remove": "node scripts/install-publisher-startup.mjs --remove"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",

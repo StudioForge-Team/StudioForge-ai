@@ -11,7 +11,9 @@ import { TrainingMonitor } from "./TrainingMonitor";
 import { Turn, formatDuration, type TurnData, type Usage } from "./Turn";
 import { Resizer } from "./Resizer";
 import { Shortcuts } from "./Shortcuts";
+import { DEFAULT_THEME_ID, isThemeId, type ThemeId } from "./themes";
 import { Onboarding } from "./Onboarding";
+import { ContributionPrompt } from "./ContributionPrompt";
 import { AskCard, type AskQuestion } from "./AskCard";
 import { PROVIDERS } from "./providers";
 import { thinkingView, type ReasoningCapability } from "./thinking";
@@ -328,11 +330,12 @@ type ShellPrefs = {
   showSidebar: boolean;
   showStudio: boolean;
   theme: "dark" | "light";
+  themeId: ThemeId;
 };
 const SHELL_KEY = "sf.shell.v1";
 
 function loadShell(): ShellPrefs {
-  const base: ShellPrefs = { sidebarW: 240, studioW: 320, showSidebar: true, showStudio: true, theme: "dark" };
+  const base: ShellPrefs = { sidebarW: 240, studioW: 320, showSidebar: true, showStudio: true, theme: "dark", themeId: DEFAULT_THEME_ID };
   try {
     const stored = JSON.parse(readStorage(SHELL_KEY) ?? "{}") as Partial<ShellPrefs>;
     const prefersLight = window.matchMedia?.("(prefers-color-scheme: light)").matches ?? false;
@@ -340,6 +343,7 @@ function loadShell(): ShellPrefs {
       ...base,
       ...stored,
       theme: stored.theme === "light" || stored.theme === "dark" ? stored.theme : prefersLight ? "light" : "dark",
+      themeId: isThemeId(stored.themeId) ? stored.themeId : DEFAULT_THEME_ID,
     };
   } catch {
     return base;
@@ -380,9 +384,11 @@ export function App() {
   const [showPicker, setShowPicker] = useState(false);
   const [shell, setShell] = useState<ShellPrefs>(loadShell);
   const [showShortcuts, setShowShortcuts] = useState(false);
-  const { sidebarW, studioW, showSidebar, showStudio, theme } = shell;
+  const { sidebarW, studioW, showSidebar, showStudio, theme, themeId } = shell;
   const patchShell = (patch: Partial<ShellPrefs>) => setShell((s) => ({ ...s, ...patch }));
   const toggleTheme = () => patchShell({ theme: theme === "dark" ? "light" : "dark" });
+  const setTheme = (nextThemeId: ThemeId) => patchShell({ themeId: nextThemeId });
+  const setThemeAppearance = (appearance: "dark" | "light") => patchShell({ theme: appearance });
 
   // Remember panel sizes, visibility and theme between launches.
   useEffect(() => {
@@ -391,7 +397,8 @@ export function App() {
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
-  }, [theme]);
+    document.documentElement.dataset.themeId = themeId;
+  }, [theme, themeId]);
 
   // The generator runs the weights installed on this PC. Poll while it is open so a fresh
   // trainer export is shown as soon as the main process adopts it, not on the next launch.
@@ -1354,7 +1361,6 @@ export function App() {
           title={studioHasRoom ? "Show or hide the Studio panel (Ctrl+Shift+S)" : "Widen the window to show the Studio panel"}
         ><Icon name="panel-right" /></button>
         <button className={`rail-btn ${view === "settings" ? "active" : ""}`} onClick={() => setView("settings")} aria-label="Settings" title="Settings"><Icon name="settings" /></button>
-        <button className="rail-btn" onClick={toggleTheme} aria-label="Switch theme" title="Light or dark theme (Ctrl+Shift+L)"><Icon name={theme === "dark" ? "sun" : "moon"} /></button>
         <button className="rail-btn" onClick={() => setShowShortcuts(true)} aria-label="Keyboard shortcuts" title="Keyboard shortcuts (?)"><Icon name="keyboard" /></button>
       </nav>
 
@@ -1434,6 +1440,10 @@ export function App() {
               reload();
             }}
             onChanged={reload}
+            theme={theme}
+            themeId={themeId}
+            onThemeChange={setTheme}
+            onAppearanceChange={setThemeAppearance}
           />
         )}
 
@@ -2037,6 +2047,9 @@ export function App() {
 
       <UpdateBanner />
       {showShortcuts && <Shortcuts onClose={() => setShowShortcuts(false)} />}
+      {view === "chat" && (skipOnboarding || Boolean(settings?.model)) && (
+        <ContributionPrompt onOpenTraining={() => setView("training")} />
+      )}
     </div>
   );
 }

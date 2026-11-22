@@ -7,11 +7,13 @@ import { registerMeshIpc } from "./meshIpc";
 import { registerTrainIpc } from "./trainIpc";
 import { setOwnFieldDirectory } from "./ownTrainer";
 import { loadInstalledModel, startModelImportWatcher } from "./modelStore";
+import { startTrainedDataSync } from "./trainedData";
 import { contributionStatus, finishContribution, nudgeContribution, registerContribution, saveContribution, startFocusTraining, stopContribution } from "./contribute";
 import { growMoreScenes, registerTrainingData, trainingDataFolder, trainingDataStatus, triggerTrainingImport } from "./trainingData";
 import { contributionLeaderboard } from "./leaderboard";
 import { normalizeDisplayName } from "./displayName";
 import { migrateLegacyDownloads } from "./storageMigration";
+import { registerUninstallIpc } from "./uninstall";
 import { seedBundledTrainerAssets, pruneBundledAddonDuplicates } from "./bundledAssets";
 import { checkForUpdatesNow, initUpdates, installDownloadedUpdate, updateLog, updateStatus } from "./updates";
 import { monitorFolders, trainerMonitorRuns, trainerMonitorState } from "./trainerMonitor";
@@ -123,6 +125,7 @@ function skillIndexPrompt(studioConnected = false): string {
 // AppUserModelId. It has to match electron-builder's appId and the installed shortcut, or the
 // shell falls back to Electron's own identity ("electron.app.*") on surfaces the user can see.
 if (process.platform === "win32") app.setAppUserModelId("com.studioforge.ai");
+let uninstallRequested = false;
 
 // A test or portable run can keep its settings and keys in its own folder, away from the real profile.
 if (process.env.SF_USER_DATA) app.setPath("userData", path.resolve(process.env.SF_USER_DATA));
@@ -1122,6 +1125,15 @@ if (seededTrainerAssets.copied.length) {
 
 /* ---- Optional: a small, user-sized training contribution from this PC. ---- */
 registerContribution();
+registerUninstallIpc({
+  prepare: async () => {
+    stopContribution();
+    await localAI.stop();
+  },
+  quitting: () => {
+    uninstallRequested = true;
+  },
+});
 // Keep the loss curve moving even while the Training tab is closed. This is the same cheap,
 // no-WMI run scan the tab uses; the persisted history is what makes the graph useful later.
 const trainingHistoryTimer = setInterval(() => {
@@ -3032,6 +3044,11 @@ ipcMain.handle("localai:reveal", async () => {
 app.whenReady().then(() => {
   refreshKnownReasoning();
   createWindow();
+  // Pull the public trained weights after the window paints. The bundled model remains the
+  // offline fallback; only the learned payloads are downloaded, never the training assets.
+  startTrainedDataSync((status) => {
+    for (const win of BrowserWindow.getAllWindows()) win.webContents.send("model:autoImported", status);
+  });
   // Only packaged builds with an app-update.yml have a feed. The check is deliberately late so
   // the window paints first; failures are reported in Settings without blocking startup.
   initUpdates();
@@ -3066,6 +3083,13 @@ app.on("before-quit", (event) => {
   // also cancels an in-flight start, so a pass cannot begin while the app is shutting down.
   event.preventDefault();
   quitRequested = true;
+  if (uninstallRequested) {
+    // The uninstaller is about to remove the app and selected data. Do not spend the quit on a
+    // final training pass that could recreate trainer files while they are being deleted.
+    stopContribution();
+    void localAI.stop().finally(() => app.quit());
+    return;
+  }
   void finishContribution().finally(() => {
     // Stop only this app's server process, never whichever program happens to hold the port.
     void localAI.stop();

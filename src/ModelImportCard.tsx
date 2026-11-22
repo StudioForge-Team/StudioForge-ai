@@ -89,7 +89,7 @@ export function ModelImportCard({ onChange, onChanged }: { onChange?: () => void
           </div>
           <p className="localai-sub">
             {status?.installed
-              ? `${status.summary}${status.steps ? ` · ${status.steps.toLocaleString()} steps` : ""} · ${sourceLabel}. Styles: ${status.styles.includes("smooth") ? "Smooth" : ""}${status.styles.includes("block") ? `${status.styles.includes("smooth") ? " + " : ""}Brick` : ""}. The generator uses these weights for every build; nothing leaves this PC.`
+              ? `${status.summary}${status.steps ? ` · ${status.steps.toLocaleString()} steps` : ""} · ${sourceLabel}. Styles: ${status.styles.includes("smooth") ? "Smooth" : ""}${status.styles.includes("block") ? `${status.styles.includes("smooth") ? " + " : ""}Brick` : ""}. The generator uses these weights for every build. Training data stays on this PC; a configured publisher can share improved models.`
               : "No trained model is installed, so the generator cannot build. Import a model export below."}
           </p>
         </div>
