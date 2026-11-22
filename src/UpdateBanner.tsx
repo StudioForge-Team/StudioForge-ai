@@ -3,7 +3,7 @@ import type { UpdateStatus } from "../electron/updateState";
 import { UpdateLogDialog, type UpdateLogTab } from "./UpdateLogDialog";
 import { Icon } from "./icons";
 import forgeBrand from "./assets/update/forge-brand.jpg";
-import studioforgeMark from "./assets/update/studioforge-mark.png";
+import studioforgeMark from "./assets/studioforge-icon.png";
 
 const sf = window.sf;
 

@@ -4,7 +4,7 @@ body { -webkit-font-smoothing: antialiased; }
 
 .shell { background: var(--bg); }
 .rail { background: #08090c; gap: 8px; padding: 12px 0; }
-.rail-logo { border-radius: 9px; font-size: 11px; letter-spacing: 0.4px; }
+.rail-logo { border-radius: 9px; overflow: hidden; }
 .rail-btn { border-radius: 9px; width: 36px; height: 36px; font-size: 15px; transition: background 0.15s, color 0.15s; }
 .rail-btn.active { box-shadow: inset 2px 0 0 var(--accent); }
 
@@ -230,7 +230,8 @@ body { -webkit-font-smoothing: antialiased; }
 /* ---- First-run onboarding ---- */
 .onboard { max-width: 640px; width: 100%; margin: auto; background: var(--panel); border: 1px solid var(--border); border-radius: 16px; padding: 24px; display: flex; flex-direction: column; gap: 18px; }
 .onboard-head { display: flex; gap: 14px; align-items: flex-start; }
-.onboard-logo { width: 38px; height: 38px; border-radius: 10px; background: linear-gradient(135deg, #4f8cff, #7b5cff); display: grid; place-items: center; font-weight: 700; font-size: 13px; color: #fff; flex-shrink: 0; }
+.onboard-logo { width: 38px; height: 38px; border: 1px solid rgba(126, 145, 255, 0.28); border-radius: 10px; background: #080b14; display: grid; place-items: center; overflow: hidden; flex-shrink: 0; box-shadow: 0 0 22px rgba(86, 120, 255, 0.17), 0 1px 0 rgba(255, 255, 255, 0.06) inset; }
+.onboard-logo img { display: block; width: 100%; height: 100%; object-fit: cover; }
 .onboard-title { font-size: 19px; font-weight: 650; margin: 0 0 4px; letter-spacing: -0.2px; }
 .onboard-sub { font-size: 13px; line-height: 1.5; max-width: 46ch; }
 .onboard-steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 12px; }
@@ -244,6 +245,7 @@ body { -webkit-font-smoothing: antialiased; }
 .onboard-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 4px; }
 .onboard-error { background: #241517; border: 1px solid #4a2626; border-radius: 8px; padding: 8px 10px; display: flex; flex-direction: column; gap: 4px; }
 .onboard-foot { display: flex; align-items: center; justify-content: space-between; border-top: 1px solid var(--border); padding-top: 14px; }
+:root[data-theme="light"] .onboard-logo { border-color: #c7d3ee; box-shadow: 0 0 20px rgba(86, 120, 255, 0.1); }
 :root[data-theme="light"] .onboard-step.done { border-color: #bfe3cf; background: #ecf8f1; }
 :root[data-theme="light"] .onboard-error { background: #fdeeee; border-color: #f0c8c8; }
 /* Short windows: keep both setup steps reachable without hunting for a scrollbar. */
@@ -721,11 +723,11 @@ body { letter-spacing: 0.002em; }
 /* ---- Icon rail ---- */
 .rail { background: #07090d; border-right-color: #1a1f29; padding: 10px 0 12px; gap: 4px; }
 .rail-logo {
-  width: 32px; height: 32px; margin-bottom: 10px; border-radius: 10px;
-  background: linear-gradient(155deg, #3f6dff 0%, #6a58f0 100%);
-  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.22) inset, 0 6px 16px -6px rgba(70, 100, 255, 0.6);
-  color: #fff; font-size: 10.5px; font-weight: 700; letter-spacing: 0.06em;
+  width: 32px; height: 32px; margin-bottom: 10px; border: 1px solid rgba(126, 145, 255, 0.26); border-radius: 10px;
+  background: #080b14; overflow: hidden;
+  box-shadow: 0 0 20px rgba(86, 120, 255, 0.18), 0 1px 0 rgba(255, 255, 255, 0.06) inset;
 }
+.rail-logo img { display: block; width: 100%; height: 100%; object-fit: cover; }
 .rail-btn { width: 34px; height: 34px; display: grid; place-items: center; border-radius: 9px; color: #7c8699; }
 .rail-btn .icon { display: block; }
 .rail-btn:hover:not(:disabled) { background: #141924; color: #e2e7f0; }

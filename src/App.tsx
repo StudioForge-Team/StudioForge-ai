@@ -18,6 +18,7 @@ import { thinkingView, type ReasoningCapability } from "./thinking";
 import { Icon } from "./icons";
 import { MeshPreview } from "./MeshPreview";
 import { MeshBriefCard, type MeshBriefData } from "./MeshBriefCard";
+import studioforgeIcon from "./assets/studioforge-icon.png";
 
 type ModelDetail = "Balanced" | "Game-ready" | "Detailed";
 type MeshEngine = "offline";
@@ -1332,7 +1333,7 @@ export function App() {
       }
     >
       <nav className="rail" aria-label="Main">
-        <div className="rail-logo" title="StudioForge AI">SF</div>
+        <div className="rail-logo" title="StudioForge AI"><img src={studioforgeIcon} alt="" /></div>
         <button className={`rail-btn ${view === "chat" ? "active" : ""}`} onClick={newChat} aria-label="New chat" title="New chat (Ctrl+N)"><Icon name="plus" /></button>
         <button className={`rail-btn ${view === "models" ? "active" : ""}`} onClick={() => openModels()} aria-label="Free models" title="Free models (Ctrl+K)"><Icon name="sliders" /></button>
         <button className={`rail-btn ${view === "skills" ? "active" : ""}`} onClick={() => setView("skills")} aria-label="Skills" title="Skills"><Icon name="sparkles" /></button>

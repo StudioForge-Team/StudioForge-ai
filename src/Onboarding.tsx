@@ -1,3 +1,5 @@
+import studioforgeIcon from "./assets/studioforge-icon.png";
+
 type StudioInfo = { status: string; step?: string; message?: string; hint?: string; count?: number };
 
 type Props = {
@@ -20,7 +22,7 @@ export function Onboarding({ model, providerName, studio, onChooseModel, onConne
   return (
     <div className="onboard">
       <div className="onboard-head">
-        <div className="onboard-logo" aria-hidden="true">SF</div>
+        <div className="onboard-logo" aria-hidden="true"><img src={studioforgeIcon} alt="" /></div>
         <div>
           <h1 className="onboard-title">Welcome to StudioForge AI</h1>
           <p className="muted onboard-sub">Choose a free model and connect Studio, then describe the change you want.</p>

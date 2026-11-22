@@ -63,7 +63,8 @@ button, input, textarea, select { font: inherit; color: inherit; }
 .shell > .chat { grid-column: 3; }
 .shell > .panel.right { grid-column: 4; }
 .rail { position: relative; z-index: 60; background: #0a0c10; border-right: 1px solid var(--border); display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 10px 0; }
-.rail-logo { width: 30px; height: 30px; border-radius: 8px; background: linear-gradient(135deg, #4f8cff, #7b5cff); display: grid; place-items: center; font-weight: 700; font-size: 12px; margin-bottom: 8px; }
+.rail-logo { width: 30px; height: 30px; border: 1px solid rgba(126, 145, 255, 0.24); border-radius: 8px; background: #080b14; display: grid; place-items: center; overflow: hidden; margin-bottom: 8px; box-shadow: 0 0 18px rgba(86, 120, 255, 0.16); }
+.rail-logo img { display: block; width: 100%; height: 100%; object-fit: cover; }
 .rail-btn { width: 34px; height: 34px; border-radius: 8px; border: 0; background: transparent; color: var(--muted); cursor: pointer; font-size: 16px; }
 .rail-btn:hover { background: #161a23; color: var(--text); }
 .rail-btn.active { background: #1d2230; color: var(--text); }

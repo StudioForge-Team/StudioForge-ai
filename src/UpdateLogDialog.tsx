@@ -7,7 +7,7 @@ import changelogCards from "./assets/update/changelog-cards.jpg";
 import downloadFlow from "./assets/update/download-flow-blue.jpg";
 import forgeBrand from "./assets/update/forge-brand.jpg";
 import forgeGeometry from "./assets/update/forge-geometry.jpg";
-import studioforgeMark from "./assets/update/studioforge-mark.png";
+import studioforgeMark from "./assets/studioforge-icon.png";
 
 const sf = window.sf;
 

@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import type { UpdateStatus } from "../electron/updateState";
 import { updatePhaseLabel } from "../electron/updateState";
 import { UpdateLogDialog } from "./UpdateLogDialog";
-import studioforgeMark from "./assets/update/studioforge-mark.png";
+import studioforgeMark from "./assets/studioforge-icon.png";
 
 const sf = window.sf;
 
