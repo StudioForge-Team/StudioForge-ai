@@ -117,7 +117,7 @@
   if (heroDownload && os === "macos") {
     heroDownload.href = MAC_DMG;
     if (label) label.textContent = "Download for macOS";
-    if (heroMeta) heroMeta.textContent = "233 MB";
+    if (heroMeta) heroMeta.textContent = "271 MB";
     const glyph = heroDownload.querySelector(".os-glyph");
     if (glyph) {
       glyph.className = "os-glyph mac";

@@ -137,7 +137,7 @@ bridge, Luau editing, playtests, interface building and cloud saves all work on 
 - **Version:** 0.1.17
 - **Windows installer:** `StudioForge.Installer.exe` (1,087,077,220 bytes)
 - **SHA-256 (Windows):** `8f2bf59b2e3e105927afecd63ad88cd0a7a50248a689c3f2d9ca494a38e0df3f`
-- **macOS:** `StudioForge-0.1.17-arm64.dmg` (244,302,055 bytes) and `StudioForge-0.1.17-x64.dmg` (248,378,136 bytes), plus matching `.zip` files for the updater
+- **macOS:** `StudioForge-0.1.17-arm64.dmg` (283,657,685 bytes) and `StudioForge-0.1.17-x64.dmg` (287,704,845 bytes), plus matching `.zip` files for the updater
 - **Checksums:** [SHA256SUMS.txt](SHA256SUMS.txt) covers the Windows installer; `latest.yml` and
   `latest-mac.yml` carry sha512 hashes for every file they list
 - **Both platforms:** the Windows installer and the macOS disk images are attached to the
