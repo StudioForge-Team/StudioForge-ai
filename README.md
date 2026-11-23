@@ -142,7 +142,7 @@ bridge, Luau editing, playtests, interface building and cloud saves all work on 
   `latest-mac.yml` carry sha512 hashes for every file they list
 - **Both platforms:** the Windows installer and the macOS disk images are attached to the
   [latest release](https://github.com/j9smilesss-spec/studioforge-ai/releases/tag/studioforge)
-- **Update 1 notes:** [release/update-1.md](release/update-1.md)
+- **Update 1 notes:** [docs/update-1.md](docs/update-1.md)
 - **License:** [Proprietary](LICENSE)
 
 ## Built with
