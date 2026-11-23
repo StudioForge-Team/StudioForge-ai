@@ -6,7 +6,7 @@
 
 [![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4?logo=windows&logoColor=white)](#requirements)
 [![Electron](https://img.shields.io/badge/Electron-45-47848F?logo=electron&logoColor=white)](#built-with)
-[![Version](https://img.shields.io/badge/version-0.1.15-6b8cff)](#release-details)
+[![Version](https://img.shields.io/badge/version-0.1.16-6b8cff)](#release-details)
 [![Status](https://img.shields.io/badge/status-active-2ea043)](#)
 
 **The AI game maker for Roblox Studio.**<br />
@@ -104,9 +104,9 @@ The installer is unsigned, so Windows may show a SmartScreen prompt on first run
 
 ## Release details
 
-- **Version:** 0.1.15
-- **Installer:** `StudioForge.Installer.exe` (1,087,055,108 bytes)
-- **SHA-256:** `b22222c28da9fdfd41664fd869ad86c224cd0844d24237f3bd762cb218829c6f`
+- **Version:** 0.1.16
+- **Installer:** `StudioForge.Installer.exe` (1,087,055,206 bytes)
+- **SHA-256:** `6dd3f6cf9c8554943dd3a8ef752458c9c5749664881c5222405e6e530e65031e`
 - **Checksums:** [SHA256SUMS.txt](SHA256SUMS.txt)
 - **License:** [Proprietary](LICENSE)
 
