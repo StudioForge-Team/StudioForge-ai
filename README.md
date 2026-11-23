@@ -4,7 +4,8 @@
 
 <br />
 
-[![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4?logo=windows&logoColor=white)](#requirements)
+[![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4?logo=windows&logoColor=white)](#windows)
+[![macOS](https://img.shields.io/badge/macOS-Apple%20Silicon%20%7C%20Intel-000000?logo=apple&logoColor=white)](#macos)
 [![Electron](https://img.shields.io/badge/Electron-45-47848F?logo=electron&logoColor=white)](#built-with)
 [![Version](https://img.shields.io/badge/version-0.1.16-6b8cff)](#release-details)
 [![Status](https://img.shields.io/badge/status-active-2ea043)](#)
@@ -13,6 +14,8 @@
 Describe the game, system, interface, or asset you want. StudioForge plans it, writes the Luau, builds it inside Studio, generates assets locally, and checks its own work.
 
 [**Download for Windows**](https://github.com/j9smilesss-spec/studioforge-ai/releases/latest/download/StudioForge.Installer.exe)
+&nbsp;·&nbsp;
+[**Download for macOS**](https://github.com/j9smilesss-spec/studioforge-ai/releases/latest)
 &nbsp;·&nbsp;
 [Release notes](https://github.com/j9smilesss-spec/studioforge-ai/releases/latest)
 &nbsp;·&nbsp;
@@ -84,39 +87,68 @@ The asset studio is one part of StudioForge, not the whole product. These are re
 
 ## Studio-aware by design
 
-StudioForge connects through Studio's official MCP bridge. It can read the game tree, scripts, and console; write code; run Luau; start playtests; and capture the viewport. Place-changing tools can require approval, and blocked Roblox AI tools are never offered. Provider keys are encrypted with Windows DPAPI, and the app sends no telemetry.
+StudioForge connects through Studio's official MCP bridge. It can read the game tree, scripts, and console; write code; run Luau; start playtests; and capture the viewport. Place-changing tools can require approval, and blocked Roblox AI tools are never offered. Provider keys and session tokens are encrypted with the OS keychain (DPAPI on Windows, Keychain on macOS), and the app sends no telemetry.
 
 Custom skills and four workspace themes let you tune the assistant to your workflow.
 
 ## Install
 
+Both installers live on the [latest release](https://github.com/j9smilesss-spec/studioforge-ai/releases/latest).
+
+### Windows
+
 1. Download [**StudioForge.Installer.exe**](https://github.com/j9smilesss-spec/studioforge-ai/releases/latest/download/StudioForge.Installer.exe).
 2. Run the installer and launch **StudioForge AI** from the Start menu or desktop shortcut.
 3. Open Roblox Studio, enable the MCP bridge, and connect from StudioForge.
 
-The installer is unsigned, so Windows may show a SmartScreen prompt on first run.
+The installer is unsigned, so Windows may show a SmartScreen prompt on first run. Choose
+**More info → Run anyway**.
+
+### macOS
+
+Apple Silicon and Intel builds are both on the [latest release](https://github.com/j9smilesss-spec/studioforge-ai/releases/latest).
+
+1. Download the build for your Mac: [**Apple Silicon**](https://github.com/j9smilesss-spec/studioforge-ai/releases/latest/download/StudioForge-0.1.16-arm64.dmg) or [**Intel**](https://github.com/j9smilesss-spec/studioforge-ai/releases/latest/download/StudioForge-0.1.16-x64.dmg).
+2. Open the `.dmg` and drag **StudioForge AI** into **Applications**.
+3. macOS blocks the first launch because the build is not signed or notarized. In Finder,
+   right-click (or Control-click) **StudioForge AI**, choose **Open**, then confirm **Open**.
+   You only need to do this once per install.
+4. Open Roblox Studio, enable the MCP bridge, and connect from StudioForge.
+
+**Updates on macOS.** Without an Apple Developer ID certificate and notarization, Squirrel.Mac
+refuses to apply an update. A new version means downloading the new `.dmg` and replacing the app
+in Applications; your chats, settings and cloud saves stay in place. Auto-update starts working
+once the build is signed and notarized.
+
+**What the macOS build leaves out.** Asset generation (mesh, texture, image and sound) and local
+training need the bundled Python runtime, so those tools stay Windows-only, and the
+**StudioForge Contribute** training helper ships only inside the Windows installer. The Studio
+bridge, Luau editing, playtests, interface building and cloud saves all work on macOS.
 
 ### Requirements
 
-- Windows 10 or 11, 64-bit
+- Windows 10 or 11 (64-bit), or macOS on Apple Silicon or Intel
 - Roblox Studio with the MCP bridge enabled
-- A model-provider API key, entered in StudioForge Settings and encrypted locally
+- A model-provider API key, entered in StudioForge Settings and encrypted locally (Windows uses
+  DPAPI; macOS uses the system Keychain)
 
 ## Release details
 
 - **Version:** 0.1.16
-- **Installer:** `StudioForge.Installer.exe` (1,087,055,206 bytes)
-- **SHA-256:** `6dd3f6cf9c8554943dd3a8ef752458c9c5749664881c5222405e6e530e65031e`
-- **Checksums:** [SHA256SUMS.txt](SHA256SUMS.txt)
+- **Windows installer:** `StudioForge.Installer.exe` (1,087,074,356 bytes)
+- **SHA-256 (Windows):** `93f4249de4dc3ca5bdaa8efaa48046188f8be472d20659936d6fd72d1b1f1966`
+- **macOS:** `StudioForge-0.1.16-arm64.dmg` (244,302,055 bytes) and `StudioForge-0.1.16-x64.dmg` (248,378,136 bytes), plus matching `.zip` files for the updater
+- **Checksums:** [SHA256SUMS.txt](SHA256SUMS.txt) covers the Windows installer; `latest.yml` and
+  `latest-mac.yml` carry sha512 hashes for every file they list
 - **License:** [Proprietary](LICENSE)
 
 ## Built with
 
 Electron, React, TypeScript, and the Model Context Protocol. The Studio integration runs through a local bridge; asset generation and training run on this PC.
 
-The installer is self-contained: the 3D model, texture model, portable runtime, and training cache are included. No separate model download or cloud 3D service is required.
+The Windows installer is self-contained: the 3D model, texture model, portable runtime, and training cache are included. No separate model download or cloud 3D service is required.
 
-The source lives on the [`main` branch](https://github.com/j9smilesss-spec/studioforge-ai/tree/main).
+The source lives on the default `installer` branch and on [`main`](https://github.com/j9smilesss-spec/studioforge-ai/tree/main); both carry the same tree.
 
 ## Honourable mentions
 

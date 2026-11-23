@@ -55,13 +55,33 @@ without bumping the version, nobody is prompted — that is deliberate and is wh
   first launch. Users have to right-click the app and choose Open, or clear the quarantine
   attribute. Signing needs an Apple Developer certificate plus notarization credentials.
 - **Auto-update on macOS needs that signature.** Squirrel.Mac refuses to apply an unsigned
-  update, so until signing is in place macOS users update by downloading the new `.dmg`.
+  update, so until signing is in place macOS users update by downloading the new `.dmg` and
+  replacing the app; the README says so next to the macOS instructions. The `.zip` files still
+  ship because they are the payload `electron-updater` consumes once a signed build exists.
 - **No trainer.** The macOS bundle deliberately excludes the bundled Python trainer runtime and
   the Contribute launcher, so training stays Windows-only. Everything else — the Studio bridge,
   the local 3D builder and cloud saves — is cross-platform.
 
 ## Publishing
 
-The release is a draft on purpose. When the draft's assets look right, publish it in the GitHub
-UI (or `gh release edit studioforge --draft=false`). Publishing makes the site's download links
-and both update feeds live at once.
+The rolling `studioforge` release is published. Everything uploaded to it goes live at once —
+the site's download links, the Windows feed and the macOS feed — so publish deliberately:
+
+1. Build what changed (the macOS workflow runs on the tag; Windows on the Windows machine).
+2. Check the new asset list on the release page.
+3. Only then link or announce it.
+
+To stage a build without exposing it, upload to a fresh draft release, or take the rolling one
+offline with `gh release edit studioforge --draft=true` (existing download links stop resolving).
+A green macOS run that failed to attach its files is not a release: the feed is the asset list,
+not the workflow status.
+
+## Checking the flow without releasing
+
+```bash
+npm run release:prepare -- --dry-run
+```
+
+Prints the version bump, tag and push it would perform and validates the branch, remote and tag
+name, without writing anything. Drop `--dry-run` when you mean it; the pushed `v*` tag is what
+starts the macOS build.
