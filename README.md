@@ -37,17 +37,17 @@ The installer is self-contained: the 3D model, texture model, portable runtime, 
 - **Four themes.** StudioForge Default, OG, The Classic, and Gold — with visible ownership and unlock notes.
 - **Privacy by default.** Provider keys are encrypted with Windows DPAPI. No telemetry is sent by the app.
 
-## A look inside
+## 3D asset showcase
 
 <table>
   <tr>
     <td width="50%" align="center">
-      <img src="assets/fox-viewport.png" alt="A red fox mesh generated locally in StudioForge" />
+      <img src="assets/fox-render.jpg" alt="A StudioForge-style red fox 3D asset render" />
       <br />
       <sub><strong>Text to mesh.</strong> Local 3D generation with a live orbit preview.</sub>
     </td>
     <td width="50%" align="center">
-      <img src="assets/teapot-viewport.png" alt="A copper teapot prop generated from multiple reference views" />
+      <img src="assets/teapot-render.jpg" alt="A StudioForge-style copper teapot 3D asset render with a dragon spout" />
       <br />
       <sub><strong>Reference-driven props.</strong> Shape a mesh from one or more views.</sub>
     </td>
@@ -60,6 +60,8 @@ The installer is self-contained: the 3D model, texture model, portable runtime, 
     </td>
   </tr>
 </table>
+
+<p align="center"><sub>Representative StudioForge-style 3D renders. The training dialog is from the app.</sub></p>
 
 ## Install
 
