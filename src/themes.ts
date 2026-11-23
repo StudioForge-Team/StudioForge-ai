@@ -90,7 +90,7 @@ export const THEMES: readonly ThemeDefinition[] = [
     },
     acquisition: {
       source: "redeemable",
-      ownedNote: "Redeemed on StudioForge.",
+      ownedNote: "Redeemed in StudioForge when it was first released.",
       lockedNote: "Click to redeem on StudioForge.",
     },
   },
