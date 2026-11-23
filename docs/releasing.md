@@ -8,7 +8,7 @@ feeds. It stays a draft until you publish it.
 | Platform | Where it is built | Why |
 | --- | --- | --- |
 | Windows | This repository's Windows machine (`npm run package`) | The installer bundles the bundled Python trainer runtime and the Contribute launcher, which are not committed. |
-| macOS | GitHub Actions, `.github/workflows/macos-release.yml` | macOS binaries cannot be cross-built from Windows. |
+| macOS | GitHub Actions, `.github/workflows/macos-release.yml` on `macos-15` | macOS binaries cannot be cross-built from Windows. |
 
 ## Cutting a version
 
@@ -25,7 +25,18 @@ On Windows, build the installer with `npm run package`. Electron-builder now wri
 `latest.yml` next to the installer because the GitHub publish target is configured. Upload
 `StudioForge.Installer.exe` and `latest.yml` to the same release.
 
+Use `macos-15`, not `macos-14`: on this account every `macos-14` job was cancelled a couple of
+seconds in with no runner assigned, while `macos-15` provisioned immediately. A job that is
+cancelled before any step runs is a runner-provisioning problem, not a workflow error.
+
+`SHA256SUMS.txt` on the release still lists only the Windows installer. Update it by hand if
+you want checksums for the macOS files too; the auto-update feeds carry their own sha512 hashes.
+
 ## Update feeds
+
+The first macOS build (0.1.16, 2026-11-23) attached `StudioForge-0.1.16-{x64,arm64}.dmg`,
+the matching `.zip` files and `latest-mac.yml` to the draft release, so both platforms now ship
+from that one release.
 
 `electron-updater` reads a feed per platform:
 
