@@ -6,7 +6,7 @@
 
 [![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4?logo=windows&logoColor=white)](#requirements)
 [![Electron](https://img.shields.io/badge/Electron-45-47848F?logo=electron&logoColor=white)](#built-with)
-[![Version](https://img.shields.io/badge/version-0.1.12-6b8cff)](#release-details)
+[![Version](https://img.shields.io/badge/version-0.1.13-6b8cff)](#release-details)
 [![Status](https://img.shields.io/badge/status-active-2ea043)](#)
 
 **The AI game maker for Roblox Studio.**<br />
@@ -34,7 +34,7 @@ The 3D modeler, texture and sound tools, and local training are part of the kit.
 - **Worlds and scenes.** Inspect instances, insert Creator Store assets, and use Luau or script edits to build and arrange levels.
 - **Interfaces.** Generate HUDs, menus, shops, inventories, settings screens, dialogue, leaderboards, and panels with responsive sizing, interaction states, and device-size testing.
 - **Playtesting and debugging.** Start and stop playtests, read Studio's console, capture the viewport, simulate mouse and keyboard input, use the Luau debugger, write and run unit tests, profile frame time, and audit the scene.
-- **Asset studio.** Generate a Roblox-ready mesh from text or reference views, bake surfaces, create image assets, design sounds, and rig characters — all locally.
+- **Asset studio.** Generate a Roblox-ready mesh from text or labeled front, right, back, and left reference views, bake surfaces, create image assets, design sounds, and rig characters — all locally.
 - **Skills and training.** Add your own skills, opt into local 3D training, or run a focused prompt-training pass. Models and training data stay on your PC.
 - **Studio-aware safety.** Place-changing tools can require your approval, writes are checked by reading them back, and Roblox's generative AI tools are never used.
 
@@ -68,7 +68,7 @@ The asset studio is one part of StudioForge, not the whole product. These are re
     <td width="50%" align="center">
       <img src="assets/teapot-render.jpg" alt="A StudioForge-style copper teapot 3D asset render with a dragon spout" />
       <br />
-      <sub><strong>Reference-driven props.</strong> Shape a mesh from one or more views.</sub>
+      <sub><strong>Reference-driven props.</strong> Upload and label front, right, back, and left views.</sub>
     </td>
   </tr>
   <tr>
@@ -104,9 +104,9 @@ The installer is unsigned, so Windows may show a SmartScreen prompt on first run
 
 ## Release details
 
-- **Version:** 0.1.12
-- **Installer:** `StudioForge.Installer.exe` (1,087,049,373 bytes)
-- **SHA-256:** `e03a643ef81b431f95ec91990ae1813e016a9281611599644c3b624bfd452131`
+- **Version:** 0.1.13
+- **Installer:** `StudioForge.Installer.exe` (1,087,056,570 bytes)
+- **SHA-256:** `70d93e6e002f8829d18c3da5fcebd7c4901fa4e8183bdd704a098dbe6329b14c`
 - **Checksums:** [SHA256SUMS.txt](SHA256SUMS.txt)
 - **License:** [Proprietary](LICENSE)
 
