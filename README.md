@@ -89,6 +89,11 @@ Electron, React, TypeScript, and the Model Context Protocol. The Studio integrat
 
 The source lives on the [`main` branch](https://github.com/j9smilesss-spec/studioforge-ai/tree/main).
 
+## Honourable mentions
+
+- **StudioForge-AI** — product, release, and testing.
+- **codebuff-team** — build tooling and development support.
+
 ---
 
 <div align="center">
