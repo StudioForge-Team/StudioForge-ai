@@ -1,14 +1,23 @@
 name: macOS smoke
 
 on:
-  workflow_dispatch:
+  push:
+    branches:
+      - main
 
 permissions:
   contents: read
 
 jobs:
   hello:
-    runs-on: macos-14
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - macos-13
+          - macos-14
+          - macos-15
+    runs-on: ${{ matrix.os }}
     steps:
       - run: sw_vers
-      - run: echo "macOS runner acquired"
+      - run: echo "macOS runner acquired on ${{ matrix.os }}"
