@@ -532,41 +532,100 @@ h1 {
 .platform-fine a { color: #9dc4ff; text-decoration: underline; text-underline-offset: 2px; }
 .platform-fine a:hover { color: #cfe2ff; }
 
-/* ---------- Changelog ---------- */
-.changelog .section-sub { margin-bottom: 4px; }
-.release {
-  margin-top: 40px; padding: 4px 30px;
-  border-radius: var(--radius); border: 1px solid var(--line-strong);
+/* ---------- Changelog: mirrors the in-app release log ---------- */
+.release-shell {
+  width: min(860px, 100%); margin: 0 auto; overflow: hidden;
+  border: 1px solid rgba(73, 92, 160, 0.45); border-radius: 24px;
   background:
-    radial-gradient(120% 130% at 0% 0%, rgba(95, 169, 255, 0.1), transparent 58%),
-    linear-gradient(180deg, #0b1320, #080d16);
-  box-shadow: 0 60px 120px -90px rgba(95, 169, 255, 0.9);
+    radial-gradient(90% 60% at 20% 0%, rgba(74, 98, 220, 0.13), transparent 56%),
+    var(--panel);
+  box-shadow:
+    0 38px 110px rgba(0, 0, 0, 0.68),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.025),
+    inset 0 1px 0 rgba(255, 255, 255, 0.055);
 }
-.release-head {
-  display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
-  padding: 22px 0 18px; border-bottom: 1px solid var(--line);
+.release-top {
+  position: relative; display: flex; align-items: flex-start; justify-content: space-between; gap: 16px;
+  padding: 21px 26px 16px; border-bottom: 1px solid var(--line);
+  background: linear-gradient(180deg, rgba(81, 103, 210, 0.09), transparent 90%);
 }
-.release-head .tag { margin-left: 0; }
-.release-version {
-  padding: 3px 10px; border-radius: 999px; font-size: 11.5px; font-weight: 650;
-  color: #cfe2ff; background: rgba(95, 169, 255, 0.12); border: 1px solid rgba(105, 177, 255, 0.32);
-  font-variant-numeric: tabular-nums;
+.release-top::after {
+  content: ""; position: absolute; left: 26px; right: 26px; bottom: -1px; height: 1px;
+  background: linear-gradient(90deg, rgba(113, 141, 255, 0.3), transparent 55%);
 }
-.release-date { font-size: 12.5px; color: var(--dim); }
-.release-link {
-  margin-left: auto; padding: 7px 11px; border-radius: 9px;
-  font-size: 12.5px; font-weight: 560; color: var(--muted); border: 1px solid var(--line);
+.release-identity { display: flex; align-items: center; gap: 13px; min-width: 0; }
+.release-mark {
+  width: 50px; height: 50px; flex: none; overflow: hidden; border-radius: 14px;
+  border: 1px solid rgba(100, 120, 190, 0.5); background: #080b14;
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.25), 0 0 24px rgba(75, 107, 255, 0.12);
+}
+.release-mark img { width: 100%; height: 100%; object-fit: cover; }
+.release-eyebrow {
+  margin: 0 0 3px; color: #7f88a2; font-size: 10px; font-weight: 600;
+  letter-spacing: 1.05px; text-transform: uppercase;
+}
+.release-top h2 { font-size: 23px; font-weight: 700; letter-spacing: -0.4px; line-height: 1.16; }
+.release-sub { margin: 4px 0 0; color: var(--muted); font-size: 11.5px; }
+.release-ghost {
+  display: inline-flex; align-items: center; gap: 6px; flex: none;
+  padding: 7px 10px; border: 1px solid var(--line); border-radius: 8px;
+  background: rgba(255, 255, 255, 0.035); color: var(--muted); font-size: 11.5px;
   transition: color 0.15s, border-color 0.15s, background 0.15s;
 }
-.release-link:hover { color: var(--text); border-color: var(--line-strong); background: rgba(255, 255, 255, 0.04); }
-.log { list-style: none; }
-.log li {
-  display: grid; grid-template-columns: 200px 1fr; gap: 24px;
-  padding: 18px 0; border-bottom: 1px solid var(--line);
-  font-size: 15px; color: var(--muted);
+.release-ghost:hover { color: var(--text); border-color: var(--accent); background: rgba(255, 255, 255, 0.065); }
+.release-body { display: flex; flex-direction: column; gap: 15px; padding: 18px 26px 20px; }
+.release-spotlight {
+  position: relative; isolation: isolate; display: flex; align-items: flex-end;
+  min-height: 322px; overflow: hidden; padding: 24px;
+  border: 1px solid rgba(114, 138, 255, 0.36); border-radius: 18px;
+  background: #080b14 url("img/release-spotlight.webp") 70% center / cover no-repeat;
+  box-shadow: 0 22px 48px rgba(0, 0, 0, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.06);
 }
-.log li:last-child { border-bottom: 0; }
-.log span { color: var(--text); font-weight: 620; font-size: 13.5px; }
+.release-veil {
+  position: absolute; inset: 0; z-index: 1; pointer-events: none;
+  background:
+    linear-gradient(90deg, rgba(4, 6, 13, 0.96) 0%, rgba(4, 6, 13, 0.88) 30%, rgba(4, 6, 13, 0.42) 60%, rgba(4, 6, 13, 0.04) 100%),
+    linear-gradient(0deg, rgba(4, 6, 13, 0.7), transparent 56%),
+    linear-gradient(180deg, rgba(4, 6, 13, 0.4), transparent 30%),
+    radial-gradient(90% 120% at 84% 52%, rgba(126, 96, 255, 0.14), transparent 62%);
+}
+.release-spotlight-copy { position: relative; z-index: 2; width: min(64%, 500px); }
+.release-spotlight-eyebrow {
+  margin: 0 0 7px; color: #b7c6ff; font-size: 9.5px; font-weight: 700;
+  letter-spacing: 1.1px; text-transform: uppercase; text-shadow: 0 1px 10px rgba(0, 0, 0, 0.6);
+}
+.release-spotlight h3 {
+  margin: 0 0 8px; color: #fdfdff; font-size: 30px; font-weight: 700;
+  letter-spacing: -0.8px; line-height: 1.08; text-shadow: 0 2px 18px rgba(0, 0, 0, 0.45);
+}
+.release-spotlight p { color: #d3d8e6; font-size: 12.5px; line-height: 1.6; max-width: 46ch; }
+.release-spotlight-tags { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 11px; }
+.release-spotlight-tags span {
+  padding: 3px 8px; border: 1px solid rgba(151, 170, 255, 0.34); border-radius: 999px;
+  background: rgba(9, 13, 26, 0.56); color: #cdd8ff; font-size: 9px; font-weight: 600;
+  letter-spacing: 0.06em; text-transform: uppercase; backdrop-filter: blur(8px);
+}
+.release-spotlight-version {
+  position: absolute; top: 14px; right: 15px; z-index: 2; padding: 5px 10px;
+  border: 1px solid rgba(151, 170, 255, 0.38); border-radius: 8px;
+  background: rgba(7, 10, 20, 0.6); color: #f1f4ff; font-size: 11px; font-weight: 700;
+  letter-spacing: 0.04em; backdrop-filter: blur(10px);
+}
+.release-highlights h3 { font-size: 18px; font-weight: 650; letter-spacing: -0.02em; }
+.release-notes { display: flex; flex-direction: column; gap: 8px; list-style: none; }
+.release-note {
+  display: flex; align-items: flex-start; gap: 13px; padding: 13px 15px 13px 14px;
+  border: 1px solid var(--line); border-radius: 13px;
+  background: linear-gradient(180deg, rgba(15, 26, 46, 0.8), rgba(255, 255, 255, 0.012));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.03);
+}
+.release-note-index {
+  flex: none; min-width: 22px; padding-top: 1px; color: #7f9dff;
+  font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+  font-size: 10.5px; font-weight: 700; line-height: 1.6; letter-spacing: 0.08em;
+}
+.release-note h3 { margin: 0 0 3px; font-size: 13.5px; font-weight: 600; letter-spacing: -0.1px; line-height: 1.35; }
+.release-note p { color: var(--muted); font-size: 12px; line-height: 1.55; }
 
 /* ---------- FAQ ---------- */
 .faq-list { margin-top: 34px; display: grid; gap: 10px; }
@@ -742,9 +801,23 @@ h1 {
   .span-4, .span-3, .span-2 { grid-column: span 1; }
   .theme-row { grid-template-columns: 1fr 1fr; }
   .platform { padding: 22px; }
-  .log li { grid-template-columns: 1fr; gap: 4px; }
-  .release { padding: 4px 20px; }
-  .release-link { margin-left: 0; }
+  .release-top { flex-wrap: wrap; padding: 18px 18px 14px; }
+  .release-top::after { left: 18px; right: 18px; }
+  .release-body { padding: 14px 18px 18px; }
+  .release-ghost { margin-left: 63px; }
+  .release-spotlight {
+    min-height: 0; padding: 168px 18px 18px;
+    background-position: 62% 30%;
+  }
+  .release-veil {
+    background:
+      linear-gradient(180deg, rgba(4, 6, 13, 0.04) 0%, rgba(4, 6, 13, 0.12) 32%, rgba(4, 6, 13, 0.88) 60%, rgba(7, 11, 20, 0.98) 100%),
+      linear-gradient(90deg, rgba(4, 6, 13, 0.4), transparent 72%);
+  }
+  .release-spotlight-copy { width: 100%; }
+  .release-spotlight h3 { font-size: 24px; letter-spacing: -0.5px; }
+  .release-spotlight p { font-size: 13px; }
+  .release-highlights h3 { font-size: 17px; }
   .timeline li { grid-template-columns: 44px 1fr; gap: 14px; }
   .app-body { grid-template-columns: 1fr; }
   .app-rail { display: none; }
