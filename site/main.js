@@ -3,13 +3,40 @@
 (function () {
   const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
-  /* ---- Nav background after scroll ---- */
+  /* ---- Nav state, scroll progress ---- */
   const nav = document.getElementById("nav");
-  if (nav) {
-    const sync = () => nav.classList.toggle("scrolled", window.scrollY > 8);
-    sync();
-    window.addEventListener("scroll", sync, { passive: true });
-  }
+  const progress = document.getElementById("progress");
+  const navToggle = document.getElementById("nav-toggle");
+  const navLinks = document.getElementById("nav-links");
+
+  const syncScroll = () => {
+    nav?.classList.toggle("scrolled", window.scrollY > 8);
+    if (progress) {
+      const max = document.documentElement.scrollHeight - window.innerHeight;
+      const ratio = max > 0 ? Math.min(1, Math.max(0, window.scrollY / max)) : 0;
+      progress.style.transform = `scaleX(${ratio})`;
+    }
+  };
+  syncScroll();
+  window.addEventListener("scroll", syncScroll, { passive: true });
+  window.addEventListener("resize", syncScroll);
+
+  /* ---- Mobile menu ---- */
+  const closeMenu = () => {
+    navToggle?.setAttribute("aria-expanded", "false");
+    navLinks?.classList.remove("open");
+  };
+  navToggle?.addEventListener("click", () => {
+    const open = navToggle.getAttribute("aria-expanded") !== "true";
+    navToggle.setAttribute("aria-expanded", String(open));
+    navLinks?.classList.toggle("open", open);
+  });
+  navLinks?.addEventListener("click", (event) => {
+    if (event.target.closest("a")) closeMenu();
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") closeMenu();
+  });
 
   /* ---- Reveal on scroll ---- */
   const reveals = Array.from(document.querySelectorAll(".reveal"));
@@ -52,17 +79,15 @@
       const p = uaData.platform.toLowerCase();
       if (p.includes("win")) return "windows";
       if (p.includes("mac")) return "macos";
-      if (p.includes("linux") || p.includes("chrome os")) return "linux";
     }
     const hint = `${navigator.platform || ""} ${navigator.userAgent || ""}`;
     if (/win/i.test(hint)) return "windows";
     if (/mac|iphone|ipad/i.test(hint)) return "macos";
-    if (/linux|android/i.test(hint)) return "linux";
     return "other";
   };
 
   const os = detect();
-  const labels = { windows: "Windows", macos: "macOS", linux: "Linux", other: "your system" };
+  const labels = { windows: "Windows", macos: "macOS", other: "your system" };
 
   const MAC_DMG = "https://github.com/j9smilesss-spec/studioforge-ai/releases/download/studioforge/StudioForge-0.1.16-arm64.dmg";
   const WIN_EXE = "https://github.com/j9smilesss-spec/studioforge-ai/releases/download/studioforge/StudioForge.Installer.exe";
@@ -79,8 +104,6 @@
     const base = "Windows 10 / 11 · x64 · free · no account needed to start";
     if (os === "macos") {
       meta.textContent = "macOS · Apple Silicon and Intel · free · no account needed to start";
-    } else if (os === "linux") {
-      meta.textContent = "You're on Linux — Roblox Studio has no native Linux build, so StudioForge can't drive it here.";
     } else {
       meta.textContent = base;
     }
@@ -98,8 +121,27 @@
     const glyph = heroDownload.querySelector(".os-glyph");
     if (glyph) glyph.className = "os-glyph mac";
     if (heroMac) heroMac.hidden = true;
-  } else if (heroDownload && os !== "linux") {
+  } else if (heroDownload) {
     heroDownload.href = WIN_EXE;
+  }
+
+  /* ---- Active section in the nav ---- */
+  const spyLinks = Array.from(document.querySelectorAll(".nav-links a"));
+  if (spyLinks.length && "IntersectionObserver" in window) {
+    const spy = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (!entry.isIntersecting) continue;
+          const id = `#${entry.target.id}`;
+          spyLinks.forEach((link) => link.classList.toggle("active", link.getAttribute("href") === id));
+        }
+      },
+      { rootMargin: "-45% 0px -50% 0px" },
+    );
+    for (const link of spyLinks) {
+      const section = document.querySelector(link.getAttribute("href"));
+      if (section) spy.observe(section);
+    }
   }
 
   /* ---- Footer year ---- */
