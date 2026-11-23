@@ -46,6 +46,54 @@ function foregroundMask(image: RgbaImage): { mask: Uint8Array; minX: number; max
   return { mask, minX, maxX, minY, maxY, coverage: count / (width * height) };
 }
 
+/**
+ * A photo background is rarely perfectly clean: a shadow, a watermark or a second object becomes
+ * a floating lump once the silhouette is extruded. Keep only the largest connected subject,
+ * which is the object the user photographed, and recompute its bounds.
+ */
+function largestSubject(mask: Uint8Array, width: number, height: number) {
+  const seen = new Uint8Array(mask.length);
+  const queue: number[] = [];
+  let best: number[] = [];
+  for (let start = 0; start < mask.length; start += 1) {
+    if (!mask[start] || seen[start]) continue;
+    const component: number[] = [];
+    queue.length = 0;
+    queue.push(start);
+    seen[start] = 1;
+    for (let head = 0; head < queue.length; head += 1) {
+      const index = queue[head];
+      component.push(index);
+      const x = index % width;
+      const y = (index - x) / width;
+      const visit = (nx: number, ny: number) => {
+        if (nx < 0 || ny < 0 || nx >= width || ny >= height) return;
+        const next = ny * width + nx;
+        if (!mask[next] || seen[next]) return;
+        seen[next] = 1;
+        queue.push(next);
+      };
+      visit(x + 1, y); visit(x - 1, y); visit(x, y + 1); visit(x, y - 1);
+    }
+    if (component.length > best.length) best = component;
+  }
+  if (!best.length || best.length === mask.reduce((sum, value) => sum + value, 0)) {
+    return { mask, minX: 0, maxX: width - 1, minY: 0, maxY: height - 1, count: best.length };
+  }
+  const kept = new Uint8Array(mask.length);
+  let minX = width, maxX = -1, minY = height, maxY = -1;
+  for (const index of best) {
+    kept[index] = 1;
+    const x = index % width;
+    const y = (index - x) / width;
+    if (x < minX) minX = x;
+    if (x > maxX) maxX = x;
+    if (y < minY) minY = y;
+    if (y > maxY) maxY = y;
+  }
+  return { mask: kept, minX, maxX, minY, maxY, count: best.length };
+}
+
 /** Pure part, kept separate so the silhouette geometry can be checked without Electron. */
 export function silhouetteFromImage(image: RgbaImage, size = 32): ImageConditioning | null {
   if (!Number.isInteger(size) || size < 8 || size > 128) return null;
@@ -55,7 +103,11 @@ export function silhouetteFromImage(image: RgbaImage, size = 32): ImageCondition
   // frame on that would teach the model nothing, so leave the build to the prompt instead.
   if (foreground.coverage > 0.97) return null;
 
-  const { mask, minX, maxX, minY, maxY } = foreground;
+  // One subject only: a detached shadow must not become a second body in the mesh.
+  const cleaned = largestSubject(foreground.mask, image.width, image.height);
+  if (cleaned.count < foreground.mask.length * 0.005) return null;
+  const cleanedCoverage = cleaned.count / (image.width * image.height);
+  const { mask, minX, maxX, minY, maxY } = cleaned;
   const span = Math.max(maxX - minX + 1, maxY - minY + 1);
   const centreX = (minX + maxX + 1) / 2;
   const centreY = (minY + maxY + 1) / 2;
@@ -93,7 +145,7 @@ export function silhouetteFromImage(image: RgbaImage, size = 32): ImageCondition
   const tint: [number, number, number] | null = samples > 0
     ? [Math.round(red / samples), Math.round(green / samples), Math.round(blue / samples)]
     : null;
-  return { silhouette, size, tint, coverage: foreground.coverage };
+  return { silhouette, size, tint, coverage: cleanedCoverage };
 }
 
 /**

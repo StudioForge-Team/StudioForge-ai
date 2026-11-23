@@ -1720,77 +1720,127 @@ export function App() {
                       <span><Icon name="image" size={13} /> Image <small>{meshMultiView ? "optional · up to 4 views" : "optional · single image"}</small></span>
                       <span>{meshMultiView && meshReferences.length ? `${meshReferences.length}/4 views · 20 MB max each` : "PNG, JPG, WebP or GIF · 20 MB max each"}</span>
                     </div>
-                    <button
-                      type="button"
-                      className={`generator-dropzone ${meshDragActive ? "is-dragging" : ""}`}
-                      onClick={() => void attachMeshReference()}
-                      onDragOver={dragMeshReferences}
-                      onDragEnter={dragMeshReferences}
-                      onDragLeave={leaveMeshReferences}
-                      onDrop={dropMeshReferences}
-                      disabled={generatingMesh || pickingMeshReference}
-                      aria-label="Add a reference image by clicking, dropping or pasting"
-                    >
-                      <span className="generator-dropzone-icon"><Icon name="image" size={24} /></span>
-                      <strong>{pickingMeshReference ? "Opening the image picker…" : "Click / Drag & Drop / Paste Image"}</strong>
-                      <span>Supported formats: .png, .jpg, .jpeg, .webp, .gif</span>
-                      <span>Max size: 20MB</span>
-                    </button>
-                    <div className="generator-reference-slots" data-single={visibleMeshViews.length === 1 ? "true" : "false"}>
-                      {visibleMeshViews.map((view) => {
-                        const ref = meshReferences.find((entry) => entry.view === view) ?? null;
-                        const label = view.charAt(0).toUpperCase() + view.slice(1);
-                        const name = meshMultiView ? label : "Image";
-                        return ref ? (
-                          <div
-                            className="generator-reference-slot is-filled"
-                            key={view}
-                            onDragOver={dragMeshReferences}
-                            onDragEnter={dragMeshReferences}
-                            onDragLeave={leaveMeshReferences}
-                            onDrop={(event) => dropMeshReferences(event, view)}
-                          >
-                            <button
-                              type="button"
-                              className="generator-reference-slot-pick"
-                              onClick={() => void attachMeshReference(view)}
-                              disabled={generatingMesh || pickingMeshReference}
-                              title={meshMultiView ? `Replace the ${label.toLowerCase()} view` : "Replace the reference image"}
-                            >
-                              <img src={ref.dataUrl} alt={`${name} reference: ${ref.name}`} />
-                            </button>
-                            <div className="generator-reference-slot-meta">
-                              <span className="generator-reference-slot-label">{name}</span>
+                    {meshMultiView ? (
+                      <>
+                        <button
+                          type="button"
+                          className={`generator-dropzone ${meshDragActive ? "is-dragging" : ""}`}
+                          onClick={() => void attachMeshReference()}
+                          onDragOver={dragMeshReferences}
+                          onDragEnter={dragMeshReferences}
+                          onDragLeave={leaveMeshReferences}
+                          onDrop={dropMeshReferences}
+                          disabled={generatingMesh || pickingMeshReference}
+                          aria-label="Add reference views by clicking, dropping or pasting"
+                        >
+                          <span className="generator-dropzone-icon"><Icon name="image" size={24} /></span>
+                          <strong>{pickingMeshReference ? "Opening the image picker…" : "Click / Drag & Drop / Paste Image"}</strong>
+                          <span>Supported formats: .png, .jpg, .jpeg, .webp, .gif</span>
+                          <span>Max size: 20MB</span>
+                        </button>
+                        <div className="generator-reference-slots" data-single="false">
+                          {MESH_VIEWS.map((view) => {
+                            const ref = meshReferences.find((entry) => entry.view === view) ?? null;
+                            const label = view.charAt(0).toUpperCase() + view.slice(1);
+                            return ref ? (
+                              <div
+                                className="generator-reference-slot is-filled"
+                                key={view}
+                                onDragOver={dragMeshReferences}
+                                onDragEnter={dragMeshReferences}
+                                onDragLeave={leaveMeshReferences}
+                                onDrop={(event) => dropMeshReferences(event, view)}
+                              >
+                                <button
+                                  type="button"
+                                  className="generator-reference-slot-pick"
+                                  onClick={() => void attachMeshReference(view)}
+                                  disabled={generatingMesh || pickingMeshReference}
+                                  title={`Replace the ${label.toLowerCase()} view`}
+                                >
+                                  <img src={ref.dataUrl} alt={`${label} reference: ${ref.name}`} />
+                                </button>
+                                <div className="generator-reference-slot-meta">
+                                  <span className="generator-reference-slot-label">{label}</span>
+                                  <button
+                                    type="button"
+                                    className="generator-reference-slot-remove"
+                                    onClick={() => removeMeshReference(ref.id)}
+                                    disabled={generatingMesh}
+                                    aria-label={`Remove the ${label.toLowerCase()} reference`}
+                                    title="Remove this image"
+                                  ><Icon name="x" size={11} /></button>
+                                </div>
+                              </div>
+                            ) : (
                               <button
                                 type="button"
-                                className="generator-reference-slot-remove"
-                                onClick={() => removeMeshReference(ref.id)}
-                                disabled={generatingMesh}
-                                aria-label={meshMultiView ? `Remove the ${label.toLowerCase()} reference` : "Remove the reference image"}
-                                title="Remove this image"
-                              ><Icon name="x" size={11} /></button>
-                            </div>
-                          </div>
+                                className="generator-reference-slot-empty"
+                                key={view}
+                                onClick={() => void attachMeshReference(view)}
+                                onDragOver={dragMeshReferences}
+                                onDragEnter={dragMeshReferences}
+                                onDragLeave={leaveMeshReferences}
+                                onDrop={(event) => dropMeshReferences(event, view)}
+                                disabled={generatingMesh || pickingMeshReference}
+                                title={`Add the ${label.toLowerCase()} view`}
+                              >
+                                <span className="generator-reference-slot-plus"><Icon name="plus" size={16} /></span>
+                                <span className="generator-reference-slot-label">{label}</span>
+                                <small>Add view</small>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </>
+                    ) : (
+                      <div
+                        className={`generator-reference-single ${meshDragActive ? "is-dragging" : ""}`}
+                        onDragOver={dragMeshReferences}
+                        onDragEnter={dragMeshReferences}
+                        onDragLeave={leaveMeshReferences}
+                        onDrop={(event) => dropMeshReferences(event, "front")}
+                      >
+                        {meshReference ? (
+                          <>
+                            <button
+                              type="button"
+                              className="generator-reference-single-pick"
+                              onClick={() => void attachMeshReference("front")}
+                              disabled={generatingMesh || pickingMeshReference}
+                              title="Replace the reference image"
+                            >
+                              <img src={meshReference.dataUrl} alt={`Image reference: ${meshReference.name}`} />
+                            </button>
+                            <span className="generator-reference-single-copy">
+                              <strong title={meshReference.name}>{meshReference.name}</strong>
+                              <small>Click, drop or paste to replace · 20 MB max</small>
+                            </span>
+                            <button
+                              type="button"
+                              className="generator-reference-slot-remove"
+                              onClick={() => removeMeshReference(meshReference.id)}
+                              disabled={generatingMesh}
+                              aria-label="Remove the reference image"
+                              title="Remove this image"
+                            ><Icon name="x" size={11} /></button>
+                          </>
                         ) : (
                           <button
                             type="button"
-                            className="generator-reference-slot-empty"
-                            key={view}
-                            onClick={() => void attachMeshReference(view)}
-                            onDragOver={dragMeshReferences}
-                            onDragEnter={dragMeshReferences}
-                            onDragLeave={leaveMeshReferences}
-                            onDrop={(event) => dropMeshReferences(event, view)}
+                            className="generator-reference-single-add"
+                            onClick={() => void attachMeshReference()}
                             disabled={generatingMesh || pickingMeshReference}
-                            title={meshMultiView ? `Add the ${label.toLowerCase()} view` : "Add a reference image"}
                           >
                             <span className="generator-reference-slot-plus"><Icon name="plus" size={16} /></span>
-                            <span className="generator-reference-slot-label">{name}</span>
-                            <small>{meshMultiView ? "Add view" : "Add image"}</small>
+                            <span className="generator-reference-single-copy">
+                              <strong>{pickingMeshReference ? "Opening the image picker…" : "Add a reference image"}</strong>
+                              <small>Click, drag & drop or paste · PNG, JPG, WebP, GIF · 20 MB</small>
+                            </span>
                           </button>
-                        );
-                      })}
-                    </div>
+                        )}
+                      </div>
+                    )}
                     <div className="generator-reference-foot">
                       <span className="generator-multiview-copy">
                         <strong>Multi-view</strong>

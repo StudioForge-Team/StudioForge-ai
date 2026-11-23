@@ -1,4 +1,5 @@
 import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, net, safeStorage, shell } from "electron";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { LOCAL_AI_BASE_URL, LOCAL_MODELS, LocalAI } from "./localAI";
@@ -1434,8 +1435,50 @@ ipcMain.handle("provider:test", async (_e, input?: { providerId?: string; baseUr
   }
 });
 
+/**
+ * A chat attachment arrives as a data URL, but the 3D tool can only trace a real file. Stash each
+ * attached image on disk once and tell the model where it is, so "make this" can pass the path as
+ * generate_3d_model's referenceImage. The image part stays in place for vision.
+ */
+function persistChatImages(messages: Array<{ role: string; content: string | Array<Record<string, unknown>> }>): void {
+  const directory = path.join(app.getPath("userData"), "chat-images");
+  for (const message of messages) {
+    if (message.role !== "user" || !Array.isArray(message.content)) continue;
+    for (const part of [...message.content]) {
+      if (!part || typeof part !== "object") continue;
+      const record = part as { type?: unknown; image_url?: { url?: unknown } };
+      if (record.type !== "image_url" && record.type !== "image") continue;
+      const url = typeof record.image_url?.url === "string" ? record.image_url.url : "";
+      const match = /^data:image\/(png|jpe?g|webp|gif);base64,([a-z0-9+/=\s]+)$/i.exec(url);
+      if (!match) continue;
+      const extension = match[1].toLowerCase() === "jpeg" ? "jpg" : match[1].toLowerCase();
+      const bytes = Buffer.from(match[2].replace(/\s+/g, ""), "base64");
+      if (bytes.length < 64 || bytes.length > 20 * 1024 * 1024) continue;
+      const digest = createHash("sha256").update(bytes).digest("hex").slice(0, 24);
+      const file = path.join(directory, `${digest}.${extension}`);
+      try {
+        fs.mkdirSync(directory, { recursive: true });
+        if (!fs.existsSync(file)) fs.writeFileSync(file, bytes);
+      } catch {
+        continue;
+      }
+      const alreadyNoted = message.content.some((entry) =>
+        entry && typeof entry === "object"
+        && (entry as { type?: unknown }).type === "text"
+        && String((entry as { text?: unknown }).text ?? "").includes(file));
+      if (!alreadyNoted) {
+        message.content.push({
+          type: "text",
+          text: `[The user's attached image is saved at ${file}. When the request is to build this object as a 3D model, pass that path as referenceImage to generate_3d_model.]`,
+        });
+      }
+    }
+  }
+}
+
 /** Streams a chat completion back to the renderer as chat:chunk events. */
 ipcMain.handle("chat:send", async (e, messages: Array<{ role: string; content: string | Array<Record<string, unknown>> }>, requestId: string, mode?: string) => {
+  persistChatImages(messages);
   const requestedMode = normalizeChatMode(mode);
   const planMode = requestedMode === "Plan";
   let key: string | null = null;
@@ -1582,7 +1625,7 @@ ipcMain.handle("chat:send", async (e, messages: Array<{ role: string; content: s
   const trainingGuidance = deviceTurn ? "" : autoTrainingBlock(recentUser[recentUser.length - 1] ?? "", s.disabledPacks);
   const deviceGuidance = deviceTurn ? `## Reference: full device pass (built-in training)\n${devicePassPackBody()}` : "";
   const aiMeshGuidance = !planMode && aiMeshToolOn
-    ? "\n\n3D model tool: generate_3d_model builds ONE real model on this PC with StudioForge's own Brick Maker, saves the .glb in Downloads/StudioForge AI, and reports its path and statistics. It recognises the subject, blocks out the parts a Roblox modeller would, paints every face and finishes in about a second with nothing installed — no add-on, no GPU, no download. It builds ONE object per call, so describe that object completely: silhouette, parts in order, per-part colours and materials, style, and pose. A scene, a level or several objects need a call per object, or primitives. A simple prop can also be built live from Part shapes and WedgePart instead, which needs no import; a character that has to animate uses rig_3d_model. It does not insert the mesh itself: insert_3d_model imports the saved .glb into the open place as one real MeshPart, with no upload and no 3D Importer."
+    ? "\n\n3D model tool: generate_3d_model builds ONE real model on this PC with StudioForge's own modeler, saves the .glb in Downloads/StudioForge AI, and reports its path and statistics. It recognises the subject, blocks out the parts a Roblox modeller would, bakes its materials and surface maps, and finishes with nothing installed — no add-on, no GPU, no download. It also accepts referenceImage (an absolute local image path, usually from generate_image or a file the user names) and referenceViews with front/right/back/left labels; that runs the same image-to-mesh pipeline as the app, tracing the silhouette, carving a depth hull from the labelled views and baking the image's colours. Use style “block” only when the user asks for a chunky brick/Stud look, and leave texture on unless they ask for a plain model. It builds ONE object per call, so describe that object completely: silhouette, parts in order, per-part colours and materials, style, and pose. A scene, a level or several objects need a call per object, or primitives. A simple prop can also be built live from Part shapes and WedgePart instead, which needs no import; a character that has to animate uses rig_3d_model. It does not insert the mesh itself: insert_3d_model imports the saved .glb into the open place as one real MeshPart, with no upload and no 3D Importer."
     : "";
   const rigGuidance = !planMode && studioTarget
     ? "\n\nRigging tool: rig_3d_model builds a whole character or creature with the built-in offline Roblox sculptor, splits it into segmented MeshParts at real joint pivots, adds Motor6D joints, keeps per-part materials, and inserts it into Workspace.GeneratedRigs. A humanoid gets an R6-style Humanoid + Animator; a quadruped gets an AnimationController + Animator. It also adds a client-side StudioForgePreview script with a procedural idle/walk cycle; this is live Motor6D motion, not an uploaded animation asset. It needs no Local 3D add-on and saves a .glb reference plus the exact .luau builder in Downloads/StudioForge AI/Rigs. Use it when the user asks to rig a model, add bones or a skeleton, or make a character/creature animatable. It is segmented, not one smooth-skinned MeshPart; do not claim otherwise. The root starts anchored, so unanchor it before physics use. Static props, weapons and accessories are not riggable this way. Verify the preview in a playtest before claiming it animates."
@@ -1966,6 +2009,11 @@ ipcMain.handle("chat:send", async (e, messages: Array<{ role: string; content: s
         }
         if (name === AI_MESH_TOOL_NAME) {
           const prompt = typeof args.prompt === "string" ? args.prompt.trim() : "";
+          const referenceLabel = typeof args.referenceImage === "string" && args.referenceImage.trim()
+            ? path.basename(args.referenceImage)
+            : Array.isArray(args.referenceViews) && args.referenceViews.length
+              ? `${args.referenceViews.length} reference view${args.referenceViews.length === 1 ? "" : "s"}`
+              : "";
           if (!aiMeshToolOn) {
             const message = "The local 3D tool is switched off. Ask the user to enable it in Settings → AI tools.";
             send({ type: "tool", id, name, label: "Generating a 3D model", status: "failed", detail: message, at: Date.now() });
@@ -1973,9 +2021,16 @@ ipcMain.handle("chat:send", async (e, messages: Array<{ role: string; content: s
             continue;
           }
           const label = "Generating a 3D model";
-          send({ type: "tool", id, name, label, status: "loading", detail: `Building on this PC: ${prompt.slice(0, 120)}`, at: Date.now() });
+          send({ type: "tool", id, name, label, status: "loading", detail: `Building on this PC: ${prompt.slice(0, 120) || referenceLabel || "new model"}`, at: Date.now() });
           try {
-            const generated = await runAiMeshTool({ prompt: args.prompt, detail: args.detail }, {
+            const generated = await runAiMeshTool({
+              prompt: args.prompt,
+              detail: args.detail,
+              style: args.style,
+              texture: args.texture,
+              referenceImage: args.referenceImage,
+              referenceViews: args.referenceViews,
+            }, {
               signal: controller.signal,
               onProgress: (progress) => {
                 if (controller.signal.aborted) return;

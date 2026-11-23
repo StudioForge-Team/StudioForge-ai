@@ -548,7 +548,7 @@ export function registerMeshIpc(settings: MeshSettings, studio: MeshStudioBridge
     // The trained image branch is fed the model's own 32px mask, while the silhouette volume is
     // traced from the same matted photo at 80px. A 32-cell mask turns a face, ear or blade into a
     // staircase; the higher-resolution copy keeps those shapes readable in the finished mesh.
-    const shapeSample = conditioning?.image ? silhouetteFromImage(conditioning.image, 80) : null;
+    const shapeSample = conditioning?.image ? silhouetteFromImage(conditioning.image, 96) : null;
     const shapeSilhouette = shapeSample?.silhouette ?? conditioning?.silhouette;
     const shapeSilhouetteSize = shapeSample?.size ?? imageSize;
     // A trained model decides every cell. There is deliberately no block-library fallback: silently
@@ -717,7 +717,10 @@ export function registerMeshIpc(settings: MeshSettings, studio: MeshStudioBridge
           conditioning.views360 ?? { front: conditioning.image },
           // An uploaded image is the user's subject, so let its colour carry the surface. A
           // painted prompt reference stays a minority accent over the planned materials.
-          { baseWeight: uploaded.image ? 0.16 : plannedShape ? 0.82 : 0.1, wrapMissingFromFront: plannedShape },
+          // A pure image build should look like the photo. When a prompt also shaped the body, the
+          // photo still carries the subject's colours, so it stays the majority of the surface
+          // instead of the near-white wash the old 0.16 weight produced.
+          { baseWeight: uploaded.image ? (prompt ? 0.55 : 0.86) : plannedShape ? 0.82 : 0.1, wrapMissingFromFront: plannedShape },
         );
         if (paintedMesh.changed) {
           output = paintedMesh.glb;

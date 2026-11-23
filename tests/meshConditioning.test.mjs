@@ -47,6 +47,25 @@ test("a reference also produces a compact 360° colour panorama", () => {
   assert.ok(texture.values[0] > texture.values[1], "the red material was not preserved");
 });
 
+test("a detached shadow does not become a second body", () => {
+  const photo = image(64, 64, (paint) => {
+    // The subject: a solid torso down the centre.
+    for (let y = 10; y < 54; y += 1) for (let x = 24; x < 40; x += 1) paint(x, y);
+    // A detached scrap near the corner, the kind a matte leaves behind.
+    for (let y = 4; y < 10; y += 1) for (let x = 4; x < 10; x += 1) paint(x, y);
+  });
+  const conditioning = silhouetteFromImage(photo, 16);
+  assert.ok(conditioning);
+  // No silhouette cell should sit in the top-left quadrant where the scrap was.
+  let scrap = 0;
+  conditioning.silhouette.forEach((value, index) => {
+    const row = Math.floor(index / 16);
+    const column = index % 16;
+    if (value >= 0.5 && row < 4 && column < 4) scrap += 1;
+  });
+  assert.equal(scrap, 0);
+});
+
 test("a full frame or a speck is not treated as a subject", () => {
   const opaque = image(32, 32, (paint) => {
     for (let y = 0; y < 32; y += 1) for (let x = 0; x < 32; x += 1) paint(x, y);

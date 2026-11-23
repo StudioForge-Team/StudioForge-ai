@@ -755,7 +755,9 @@ export function silhouetteDepthField(reference: ArrayLike<number>, referenceSize
     }
   }
   if (filled < Math.max(64, grid * grid * 0.01)) return null;
-  return smoothField({ size: grid, values }, 1);
+  // Two rounds remove the stair-step of the low-resolution mask; one left visible bands in the
+  // finished surface when the reference was a smooth object such as a plush or a figurine.
+  return smoothField({ size: grid, values }, 2);
 }
 
 /**
