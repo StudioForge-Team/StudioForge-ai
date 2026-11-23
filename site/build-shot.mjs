@@ -56,7 +56,7 @@ body.shot {
   font-family: "InterLocal", "Segoe UI", system-ui, sans-serif;
 }
 body.shot .reveal { opacity: 1; transform: none; }
-body.shot .stage { margin: 0; max-width: 1140px; width: 100%; perspective: none; }
+body.shot .stage { margin: 0; width: 860px; max-width: 860px; zoom: 1.32; }
 body.shot .stage-glow { opacity: 0.5; }
 body.shot .app-frame { transform: none !important; }
 
