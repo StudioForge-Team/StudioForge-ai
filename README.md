@@ -93,7 +93,7 @@ Custom skills and four workspace themes let you tune the assistant to your workf
 
 ## Install
 
-Download the installer for your platform — every link below goes straight to the file.
+Download the build for your platform — every link below goes straight to the file.
 
 ### Windows
 
@@ -140,6 +140,9 @@ bridge, Luau editing, playtests, interface building and cloud saves all work on 
 - **macOS:** `StudioForge-0.1.16-arm64.dmg` (244,302,055 bytes) and `StudioForge-0.1.16-x64.dmg` (248,378,136 bytes), plus matching `.zip` files for the updater
 - **Checksums:** [SHA256SUMS.txt](SHA256SUMS.txt) covers the Windows installer; `latest.yml` and
   `latest-mac.yml` carry sha512 hashes for every file they list
+- **Both platforms:** the Windows installer and the macOS disk images are attached to the
+  [latest release](https://github.com/j9smilesss-spec/studioforge-ai/releases/tag/studioforge)
+- **Update 1 notes:** [release/update-1.md](release/update-1.md)
 - **License:** [Proprietary](LICENSE)
 
 ## Built with
