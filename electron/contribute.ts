@@ -46,6 +46,8 @@ export type ContributionValidation = {
   emaImage: number | null;
 };
 export type ContributionStatus = ContributionSettings & {
+  /** The Windows-only Python trainer is the only implementation of a contribution pass. */
+  supported: boolean;
   /** The lifecycle of the automatic loop, separate from the persisted on/off switch. */
   state: ContributionState;
   /** Epoch time of the next scheduled pass; 0 while a pass is running or training is off. */
@@ -99,6 +101,8 @@ const DEFAULTS: ContributionSettings = {
   batchSize: 0,
 };
 const MAX_SHARE = 80;
+/** The packaged trainer, its Python runtime and the Contribute launcher are Windows-only. */
+const TRAINER_SUPPORTED = process.platform === "win32";
 const DEVICE_MODES: TrainingDeviceMode[] = ["auto", "gpu", "cuda", "directml", "cpu"];
 const BATCH_SIZES = new Set([0, 4, 8, 16, 32]);
 
@@ -125,6 +129,7 @@ let nextRunAt = 0;
 let timer: NodeJS.Timeout | null = null;
 let status: ContributionStatus = {
   ...DEFAULTS,
+  supported: TRAINER_SUPPORTED,
   state: "off",
   nextRunAt: 0,
   lastPassAt: 0,
@@ -307,6 +312,7 @@ function removeLegacyLoginItems() {
 }
 
 function applyLoginItem() {
+  if (!TRAINER_SUPPORTED) return;
   try {
     // A development copy runs from node_modules; registering it at login would start a bare
     // Electron with no app loaded. Only the installed build may own the startup entry.
@@ -813,6 +819,11 @@ function stopRun() {
 export function registerContribution() {
   load();
   applyLoginItem();
+  if (!TRAINER_SUPPORTED) {
+    status.state = "off";
+    status.message = "Training on this PC is available on Windows only.";
+    return;
+  }
   // Enabled training is active for as long as StudioForge is open, not only after a button.
   if (settings.enabled) {
     status.state = "waiting";
@@ -825,7 +836,7 @@ export function registerContribution() {
 }
 
 export function contributionStatus(): ContributionStatus {
-  return { ...status, ...settings };
+  return { ...status, ...settings, supported: TRAINER_SUPPORTED };
 }
 
 /**
@@ -834,6 +845,10 @@ export function contributionStatus(): ContributionStatus {
  * training remains the fallback: the focus request is consumed by one pass and then cleared.
  */
 export function startFocusTraining(rawPrompt: string): ContributionStatus {
+  if (!TRAINER_SUPPORTED) {
+    status.message = "Training on this PC is available on Windows only.";
+    return contributionStatus();
+  }
   const prompt = normalizeFocusPrompt(rawPrompt);
   if (prompt.length < 3) {
     status.message = "Type a prompt with at least a subject.";
@@ -875,6 +890,10 @@ export function startFocusTraining(rawPrompt: string): ContributionStatus {
 }
 
 export function saveContribution(next: Partial<ContributionSettings>): ContributionStatus {
+  if (next.enabled === true && !TRAINER_SUPPORTED) {
+    status.message = "Training on this PC is available on Windows only.";
+    return contributionStatus();
+  }
   const wasEnabled = settings.enabled;
   const deviceChanged = next.deviceMode !== undefined && next.deviceMode !== settings.deviceMode;
   settings = {

@@ -181,6 +181,27 @@ export function TrainingMonitor() {
     );
   }
 
+  if (status.supported === false) {
+    return (
+      <section className="training-monitor" aria-label="Training">
+        <header className="tm-head">
+          <div>
+            <div className="tm-eyebrow">STUDIOFORGE LABS <span> / </span> TRAINING</div>
+            <h1 className="tm-title">Training</h1>
+            <p className="tm-sub">Training on this PC is available on Windows only.</p>
+          </div>
+        </header>
+        <section className="tm-card tm-live">
+          <h2 className="tm-card-title">Windows only</h2>
+          <p className="tm-live-copy">
+            The automatic trainer uses the bundled Windows Python runtime. The macOS build still supports the
+            Studio bridge, Luau editing, playtests, interface building and cloud saves.
+          </p>
+        </section>
+      </section>
+    );
+  }
+
   const running = status.running;
   const device = status.device === "GPU" ? status.gpu || "GPU" : "CPU";
   const lastPoint = status.history[status.history.length - 1] ?? null;

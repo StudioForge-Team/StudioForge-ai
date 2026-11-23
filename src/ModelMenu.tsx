@@ -349,7 +349,7 @@ export function ModelMenu({ onClose, onChanged }: { onClose: () => void; onChang
                 ) : (
                   <div className="key-saved-row">
                     <span className="chip free">Key saved</span>
-                    <span className="muted small">Encrypted for this Windows account. Paste a new key to replace it.</span>
+                    <span className="muted small">Encrypted on this computer. Paste a new key to replace it.</span>
                     <button className="btn ghost small-btn" type="button" onClick={() => setKeyFormOpen(true)}><Icon name="key" size={13} />Replace key</button>
                   </div>
                 )}

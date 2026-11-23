@@ -115,7 +115,7 @@ export function ContributionPrompt({
         if (!live) return;
         const prefs = rawPrefs as { showTips?: boolean };
         const contribution = status as ContributionStatus;
-        if (prefs.showTips === false || contribution.enabled) return;
+        if (prefs.showTips === false || contribution.enabled || contribution.supported === false) return;
         const remaining = Math.max(0, SESSION_STARTED_AT + SESSION_DELAY - Date.now());
         settleTimer = window.setTimeout(poll, remaining);
       })

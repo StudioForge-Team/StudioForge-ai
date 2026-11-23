@@ -89,7 +89,7 @@
   const os = detect();
   const labels = { windows: "Windows", macos: "macOS", other: "your system" };
 
-  const MAC_DMG = "https://github.com/j9smilesss-spec/studioforge-ai/releases/download/studioforge/StudioForge-0.1.16-arm64.dmg";
+  const MAC_DMG = "https://github.com/j9smilesss-spec/studioforge-ai/releases/download/studioforge/StudioForge-0.1.17-arm64.dmg";
   const WIN_EXE = "https://github.com/j9smilesss-spec/studioforge-ai/releases/download/studioforge/StudioForge.Installer.exe";
 
   const card = document.querySelector(`.platform[data-os="${os}"]`);

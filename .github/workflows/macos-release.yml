@@ -41,8 +41,9 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Compile the main process
-        run: npx tsc -p tsconfig.electron.json
+      - name: Build the main process
+        # build:electron also copies the bundled 40 MB model payload into dist-electron.
+        run: npm run build:electron
 
       - name: Build the renderer
         run: npx vite build

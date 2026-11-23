@@ -136,7 +136,10 @@ export function updateStatus(): UpdateStatus {
 export function initUpdates(): void {
   if (initialized) return;
   initialized = true;
-  enabled = hasUpdateConfig();
+  // Squirrel.Mac refuses to apply an unsigned build. Until the macOS app is signed and notarized,
+  // keep those users on the documented download-the-new-DMG path instead of offering an install
+  // that cannot finish.
+  enabled = process.platform !== "darwin" && hasUpdateConfig();
   status = initialUpdateStatus(app.getVersion(), enabled);
   record(`init version=${status.version} enabled=${enabled}`);
 
