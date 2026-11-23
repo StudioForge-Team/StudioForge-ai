@@ -16,6 +16,9 @@ const from = page.indexOf(START);
 const to = page.indexOf(END);
 if (from < 0 || to < 0) throw new Error("Mockup markers are missing from site/index.html");
 const mockup = page.slice(from + START.length, to).trim();
+const spriteStart = page.indexOf('<svg class="sprite"');
+const spriteEnd = page.indexOf("</svg>", spriteStart) + 6;
+const sprite = spriteStart >= 0 ? page.slice(spriteStart, spriteEnd) : "";
 
 /** First `:root { … }` block of a stylesheet: the base tokens and derived --theme-* values. */
 function baseTokens(css) {
@@ -62,15 +65,15 @@ body.shot .app-titlebar { background: linear-gradient(180deg, var(--panel-2), va
 body.shot .app-title, body.shot .app-live { color: var(--muted); }
 body.shot .traffic i { background: var(--border); }
 body.shot .app-rail { background: var(--bg); border-right-color: var(--border); }
-body.shot .rail-dot { background: var(--panel-2); }
-body.shot .rail-dot.active { background: var(--theme-selected); box-shadow: inset 2px 0 0 var(--accent); }
+body.shot .rail-dot { background: transparent; border-color: transparent; color: var(--muted); }
+body.shot .rail-dot.active { background: var(--theme-selected); border-color: var(--theme-selected-line); color: var(--accent); box-shadow: none; }
 body.shot .app-logo { background: var(--accent-grad, var(--accent)); color: var(--on-accent, #fff); }
 body.shot .app-side { background: var(--panel); border-right-color: var(--border); }
 body.shot .side-new { background: var(--theme-selected); border-color: var(--theme-selected-line); color: var(--text); }
 body.shot .side-new span { color: var(--accent); }
 body.shot .side-label { color: var(--muted); }
 body.shot .side-row { color: var(--text); }
-body.shot .side-row.on { background: var(--theme-selected); box-shadow: inset 2px 0 0 var(--accent); color: var(--text); }
+body.shot .side-row.on { background: var(--theme-selected); border-color: var(--theme-selected-line); box-shadow: none; color: var(--text); }
 body.shot .model-row { color: var(--muted); }
 body.shot .status-dot, body.shot .live-dot { background: var(--ok); }
 body.shot .app-chat { background: var(--bg); }
@@ -103,6 +106,7 @@ const html = `<!doctype html>
 <style>${shotCss}</style>
 </head>
 <body class="shot">
+${sprite}
 ${mockup}
 <script>
   const params = new URLSearchParams(location.search);
