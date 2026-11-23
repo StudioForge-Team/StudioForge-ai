@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import type { UpdateStatus } from "../electron/updateState";
-import { UpdateLogDialog, type UpdateLogTab } from "./UpdateLogDialog";
+import { UpdateLogDialog } from "./UpdateLogDialog";
+import { updateLabel } from "./releaseLog";
 import { Icon } from "./icons";
 import forgeBrand from "./assets/update/forge-brand.jpg";
 import studioforgeMark from "./assets/studioforge-icon.png";
@@ -21,10 +22,11 @@ function titleFor(status: UpdateStatus): string {
 }
 
 function subtitleFor(status: UpdateStatus, version: string): string {
-  if (status.phase === "ready") return `StudioForge AI ${version} has downloaded and is ready to install.`;
+  const label = updateLabel(version);
+  if (status.phase === "ready") return `StudioForge AI · ${label} has downloaded and is ready to install.`;
   if (status.phase === "installing") return "Restarting StudioForge AI to install the update…";
-  if (status.phase === "available") return `StudioForge AI ${version} is available. Preparing the download…`;
-  return `StudioForge AI ${version} is downloading in the background — keep working, or review what changed.`;
+  if (status.phase === "available") return `StudioForge AI · ${label} is available. Preparing the download…`;
+  return `StudioForge AI · ${label} is downloading in the background — keep working, or review what changed.`;
 }
 
 /** A launcher-style update window that keeps release information in one visual place. */
@@ -32,7 +34,6 @@ export function UpdateBanner() {
   const [status, setStatus] = useState<UpdateStatus | null>(null);
   const [busy, setBusy] = useState(false);
   const [logOpen, setLogOpen] = useState(false);
-  const [logTab, setLogTab] = useState<UpdateLogTab>("changelog");
   const [minimized, setMinimized] = useState(false);
   const [error, setError] = useState("");
 
@@ -53,7 +54,7 @@ export function UpdateBanner() {
     };
   }, []);
 
-  // Reset the old seen flags once, then show the changelog once per downloaded version. The
+  // Reset the old seen flags once, then show the release log once per downloaded version. The
   // footer and Settings keep it available after closing.
   useEffect(() => {
     try {
@@ -62,7 +63,7 @@ export function UpdateBanner() {
         if (key?.startsWith("sf.updateLogSeen.v2.")) localStorage.removeItem(key);
       }
     } catch {
-      // The session still works without storage; the next changelog simply opens again.
+      // The session still works without storage; the next release log simply opens again.
     }
   }, []);
 
@@ -74,9 +75,8 @@ export function UpdateBanner() {
       if (localStorage.getItem(key) === "1") return;
       localStorage.setItem(key, "1");
     } catch {
-      // If storage is unavailable, opening the changelog is still better than hiding it.
+      // If storage is unavailable, opening the release log is still better than hiding it.
     }
-    setLogTab("changelog");
     setLogOpen(true);
   }, [status?.phase, status?.availableVersion, status?.version]);
 
@@ -93,28 +93,12 @@ export function UpdateBanner() {
     }
   };
 
-  const check = async () => {
-    setBusy(true);
-    setError("");
-    try {
-      setStatus(await sf.updates.check());
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const openLog = (tab: UpdateLogTab) => {
-    setLogTab(tab);
-    setLogOpen(true);
-  };
-
   if (!status || !["available", "downloading", "ready", "installing"].includes(status.phase)) {
     return null;
   }
 
   const version = status.availableVersion ?? status.version;
+  const versionLabel = updateLabel(version);
   const percent = Math.max(0, Math.min(100, status.percent));
   const active = status.phase === "available" || status.phase === "downloading";
   const transfer = status.total > 0
@@ -129,9 +113,9 @@ export function UpdateBanner() {
           <div className="update-mini-art" aria-hidden="true"><img src={studioforgeMark} alt="" /></div>
           <div className="update-mini-copy">
             <strong>{titleFor(status)}</strong>
-            <span>{active ? `${percent}% · ${transfer || "Downloading"}` : `StudioForge AI ${version}`}</span>
+            <span>{active ? `${percent}% · ${transfer || "Downloading"}` : `StudioForge AI ${versionLabel}`}</span>
           </div>
-          <button type="button" className="btn small-btn" onClick={() => setMinimized(false)}>Open</button>
+          <button type="button" className="btn small-btn" onClick={() => setMinimized(false)}><Icon name="external" size={13} />Open</button>
         </div>
       ) : (
         <div className="update-launcher-stage">
@@ -190,29 +174,19 @@ export function UpdateBanner() {
 
             {status.phase === "ready" && (
               <button type="button" className="update-launcher-primary" onClick={() => void restart()} disabled={busy}>
-                {busy ? "Restarting…" : "Restart to update"}
+                <Icon name={busy ? "loader" : "download"} size={15} />{busy ? "Restarting…" : "Restart to update"}
               </button>
             )}
 
             <div className="update-launcher-footer">
-              <button type="button" onClick={() => openLog("changelog")}><Icon name="sparkles" size={14} /> Changelog</button>
-              <span className="update-launcher-footer-rule" aria-hidden="true" />
-              <button type="button" onClick={() => openLog("status")}><Icon name="activity" size={14} /> Status</button>
+              <button type="button" onClick={() => setLogOpen(true)}><Icon name="book" size={14} /> Release</button>
             </div>
-            <div className="update-launcher-version">StudioForge AI {version}</div>
+            <div className="update-launcher-version">StudioForge AI {versionLabel}</div>
           </section>
         </div>
       )}
 
-      <UpdateLogDialog
-        open={logOpen}
-        onClose={() => setLogOpen(false)}
-        status={status}
-        busy={busy}
-        onCheck={check}
-        onInstall={restart}
-        initialTab={logTab}
-      />
+      <UpdateLogDialog open={logOpen} onClose={() => setLogOpen(false)} />
     </>
   );
 }

@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { Icon } from "./icons";
 
 type Run = {
   id: string;
@@ -96,7 +97,7 @@ export function TrainingRunsCard({ onChanged }: { onChanged?: () => void }) {
               gridTemplateColumns: "minmax(0,1fr) auto auto",
               gap: 10,
               alignItems: "center",
-              border: "1px solid rgba(255,255,255,.08)",
+              border: "1px solid var(--theme-line-soft)",
               borderRadius: 10,
               padding: "9px 11px",
             }}
@@ -109,7 +110,7 @@ export function TrainingRunsCard({ onChanged }: { onChanged?: () => void }) {
                   height: 8,
                   borderRadius: 4,
                   flexShrink: 0,
-                  background: run.stale ? "var(--muted, #8a97a8)" : "#4ade80",
+                  background: run.stale ? "var(--muted)" : "var(--ok)",
                 }}
               />
               <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{nameOf(run)}</span>
@@ -125,7 +126,7 @@ export function TrainingRunsCard({ onChanged }: { onChanged?: () => void }) {
               disabled={busy === run.id || run.modelMB === 0}
               onClick={() => void importRun(run)}
             >
-              {busy === run.id ? "Importing…" : "Import"}
+              <Icon name={busy === run.id ? "loader" : "download"} size={13} />{busy === run.id ? "Importing…" : "Import"}
             </button>
           </div>
         ))}
@@ -133,8 +134,8 @@ export function TrainingRunsCard({ onChanged }: { onChanged?: () => void }) {
       </div>
 
       <div style={{ display: "flex", gap: 8, marginTop: 10 }}>
-        <button type="button" className="btn" onClick={() => void refresh()}>Refresh</button>
-        <button type="button" className="btn" onClick={() => void sf.trained.reveal()}>Show installed model</button>
+        <button type="button" className="btn" onClick={() => void refresh()}><Icon name="refresh" size={14} />Refresh</button>
+        <button type="button" className="btn" onClick={() => void sf.trained.reveal()}><Icon name="folder" size={14} />Show installed model</button>
       </div>
       {message && <p className={`localai-sub ${message.ok ? "" : "danger"}`}>{message.text}</p>}
     </section>

@@ -24,6 +24,8 @@ export type MeshShapeJob = {
   imageInput?: ArrayLike<number>;
   study?: StudyApplication | null;
   variationSeed?: number;
+  /** True for an uploaded image: trace its silhouette instead of a prompt archetype. */
+  referencePriority?: boolean;
 };
 
 export type MeshTextureJob = {

@@ -6,6 +6,7 @@
  * machine. Training runs in a worker in the main process, so the window stays usable.
  */
 import { useEffect, useState } from "react";
+import { Icon } from "./icons";
 
 type Status = {
   running: boolean;
@@ -98,9 +99,9 @@ export function TrainingCard() {
         </div>
         <div className="training-actions">
           {running ? (
-            <button type="button" onClick={() => void stop()}>Stop</button>
+            <button type="button" onClick={() => void stop()}><Icon name="stop" size={13} />Stop</button>
           ) : (
-            <button type="button" onClick={() => void start()}>Train on this PC</button>
+            <button type="button" onClick={() => void start()}><Icon name="play" size={13} />Train on this PC</button>
           )}
         </div>
       </header>

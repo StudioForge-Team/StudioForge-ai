@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { Icon } from "./icons";
 import type { ContributionStatus, TrainingDeviceMode } from "../electron/contribute";
 
 type TrainingStatus = ContributionStatus;
@@ -255,7 +256,7 @@ export function TrainingControlCard() {
           disabled={!status?.running || busy !== null}
           onClick={() => void stop()}
         >
-          {busy === "stop" ? "Stopping…" : "Stop current pass"}
+          <Icon name={busy === "stop" ? "loader" : "stop"} size={14} />{busy === "stop" ? "Stopping…" : "Stop current pass"}
         </button>
       </div>
 

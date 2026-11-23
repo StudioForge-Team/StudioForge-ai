@@ -724,16 +724,18 @@ export function silhouetteDepthField(reference: ArrayLike<number>, referenceSize
     }
   }
   const spanColumns = Math.max(1, maxColumn - minColumn + 1);
-  const spanRows = Math.max(1, maxRow - minRow + 1);
   const values = new Float32Array(grid ** 3);
   const centre = grid / 2;
+  const scale = side / grid;
   let filled = 0;
   for (let y = 0; y < grid; y += 1) {
-    const row = Math.max(minRow, Math.min(maxRow, Math.round(maxRow - (y / Math.max(1, grid - 1)) * spanRows)));
+    // Preserve the reference frame's aspect ratio. Stretching the subject's bounding box to
+    // fill the cube turned a short, wide object into a full-height slab.
+    const row = Math.max(0, Math.min(side - 1, Math.floor(y * scale)));
     const rowHalfWidth = Math.max(1, rowWidth[row] / 2);
     const maxDistance = Math.max(0.5, rowMax[row]);
     for (let x = 0; x < grid; x += 1) {
-      const column = Math.max(minColumn, Math.min(maxColumn, Math.round(minColumn + (x / Math.max(1, grid - 1)) * spanColumns)));
+      const column = Math.max(0, Math.min(side - 1, Math.floor(x * scale)));
       const index = row * side + column;
       if (!mask[index]) continue;
       const thicknessRatio = Math.max(0, Math.min(1, distance[index] / maxDistance));
@@ -836,6 +838,8 @@ export function generateOwnModel(
   study?: StudyApplication | null,
   /** Per-build variation seed. The app supplies a fresh one for every press. */
   variationSeed?: number,
+  /** The user's own image is the shape authority, not only a colour hint. */
+  referencePriority = false,
 ): MakerResult {
   const buildSeed = variationSeed && Number.isFinite(variationSeed)
     ? Math.abs(Math.trunc(variationSeed)) >>> 0
@@ -907,9 +911,13 @@ export function generateOwnModel(
   const imageChannels = active.image?.channels ?? 1;
   const imageCells = active.image ? active.image.size ** 2 * imageChannels : 0;
   const branchInput = imageInput ?? silhouette;
-  // The silhouette encoder lives in the checkpoint, so there is nothing to condition without one.
-  const usesImage = Boolean(out && active.image && branchInput && active.image.size > 0 && branchInput.length === imageCells);
+  // The image branch metadata is enough to trace an uploaded outline. The neural head adds
+  // surface detail, but an absent or untrained head must not make the image input disappear.
+  const usesImage = Boolean(active.image && branchInput && active.image.size > 0 && branchInput.length === imageCells);
   const reference = usesImage ? Array.from(silhouette ?? branchInput!).slice(0, active.image!.size ** 2) : undefined;
+  // An uploaded image is evidence of the actual subject; a prompt archetype is a guess. When the
+  // caller marks it as the priority, trace the image instead of letting the plan overrule it.
+  const imageFirst = Boolean(referencePriority && usesImage && reference);
   // A recognised subject already has a connected, intentional shape. Prefer that shape over a
   // silhouette-masked neural field: masking raw density by a photo outline produced disconnected
   // slabs in the real generator. The reference remains authoritative for colour and painting.
@@ -1020,6 +1028,17 @@ export function generateOwnModel(
       usedFrontVolume = true;
     }
   }
+  // Image-first builds trace the uploaded outline into a rounded volume. The plan still supplies
+  // materials, named details and the parts report, but it no longer overrides the user's subject.
+  let usedImageVolume = false;
+  if (imageFirst && reference) {
+    const frontVolume = silhouetteDepthField(reference, active.image!.size, planGrid);
+    if (frontVolume) {
+      field = frontVolume;
+      usedFrontVolume = true;
+      usedImageVolume = true;
+    }
+  }
   // The front mask only constrains X/Y. When independently painted rear and side views agree
   // on a depth, promote the intersection to a solid hull while keeping the trained field's
   // surface variation inside it. This is the difference between a relief and a volume.
@@ -1027,19 +1046,10 @@ export function generateOwnModel(
   // A planned subject already has deliberate depth. A noisy local hull would slice that solid
   // back into layers, so it only constrains prompts that have no planned shape.
   const resizedHull = hull ? resampleMask(hull, field.size) : null;
-  if (!plan && resizedHull) {
-    const values = new Float32Array(field.values.length);
-    let filled = 0;
-    for (let i = 0; i < values.length; i += 1) {
-      if (resizedHull[i] >= 0.5) {
-        values[i] = Math.max(field.values[i], 0.58);
-        if (values[i] > 0.5) filled += 1;
-      } else {
-        values[i] = Math.min(field.values[i], 0.42);
-      }
-    }
-    if (filled >= Math.max(64, Math.floor(values.length * 0.025))) {
-      field = { size: field.size, values };
+  if (resizedHull && (!plan || usedImageVolume)) {
+    const carved = carveWithHull(field, resizedHull);
+    if (carved) {
+      field = carved;
       usedHull = true;
     }
   }
@@ -1053,7 +1063,7 @@ export function generateOwnModel(
   // four shells, because depth from one silhouette is ambiguous. Authored archetypes therefore
   // keep their exact geometry; the trained field owns the subjects the tables do not know, which
   // is precisely where the app used to fall back to a stock prop.
-  const trainedRaw = style === "smooth" && !plan?.recognised
+  const trainedRaw = style === "smooth" && !imageFirst && !plan?.recognised
     ? ownTrainedField(silhouette ?? [], plan ? plan.size : 40)
     : null;
   // The network predicts at 16³ and is interpolated up, so a part that touches by one cell can
@@ -1104,7 +1114,9 @@ export function generateOwnModel(
     made.subject = plan.subject;
     made.family = plan.family;
     made.parts = plan.parts;
-    made.notes.unshift("Shape planned from the prompt and kept connected; the reference image supplies surface shading and paint over the planned materials.");
+    made.notes.unshift(usedImageVolume
+      ? "Shape traced from your uploaded image; the prompt plan supplied materials and named details. Add right/back views to carve the depth more tightly."
+      : "Shape planned from the prompt and kept connected; the reference image supplies surface shading and paint over the planned materials.");
   } else if (usesImage) {
     made.notes.unshift(usedFrontVolume
       ? "Multi-step silhouette sculpt: AI front outline → inward thickness map → rounded volume → surface relaxation. The reference's full-colour atlas covers the result."
@@ -1119,7 +1131,9 @@ export function generateOwnModel(
     made.notes.unshift(`Shape planned from the prompt (${plan.subject.toLowerCase()}, ${plan.parts} parts); the trained model supplies the smooth surface, and the plan supplies its materials.${referenceNote}`);
   }
   if (usedHull) {
-    made.notes.unshift("Depth constrained by the front, rear and side silhouettes; the trained field supplies the surface inside that hull.");
+    made.notes.unshift(usedImageVolume
+      ? "Depth constrained by your uploaded front, rear and side silhouettes; the traced image supplies the surface inside that hull."
+      : "Depth constrained by the front, rear and side silhouettes; the trained field supplies the surface inside that hull.");
   }
   if (study && plan?.studied?.length) {
     made.notes.unshift(
@@ -1131,6 +1145,22 @@ export function generateOwnModel(
     );
   }
   return made;
+}
+
+/** Keep the image volume inside the multi-view hull, leaving the field's own surface variation. */
+function carveWithHull(field: Field, hull: Float32Array): Field | null {
+  const values = new Float32Array(field.values.length);
+  let filled = 0;
+  for (let i = 0; i < values.length; i += 1) {
+    if (hull[i] >= 0.5) {
+      values[i] = Math.max(field.values[i], 0.58);
+      if (values[i] > 0.5) filled += 1;
+    } else {
+      values[i] = Math.min(field.values[i], 0.42);
+    }
+  }
+  if (filled < Math.max(64, Math.floor(values.length * 0.025))) return null;
+  return { size: field.size, values };
 }
 
 /** Nearest-neighbour resample of a cubic 0/1 mask onto the field's actual contour grid. */

@@ -31,6 +31,7 @@ from concurrent.futures import ProcessPoolExecutor
 
 import numpy as np
 import torch
+from scene_library import cache_summary, iter_colours, iter_occupancy, render_views
 import torch.distributed as dist
 import torch.nn as nn
 import torch.nn.functional as F
@@ -179,7 +180,8 @@ def process_member(job):
     result = voxelise(points, WORKER_GRID, WORKER_GRID // 2)
     if result is None:
         return None
-    return result[0], result[1], caption
+    # The source object id is the library identity: two objects may share a caption.
+    return result[0], result[1], caption, os.path.basename(member)[:-4]
 
 
 def download_shard(shard: int, folder: str) -> str:
@@ -255,7 +257,7 @@ def real_corpus():
                     jobs.append((zip_path, member, caption))
     print(f"{len(jobs):,} point clouds queued")
     started = time.time()
-    occupancies, colours, texts = [], [], []
+    occupancies, colours, texts, ids, views = [], [], [], [], []
     with ProcessPoolExecutor(max_workers=ARGS.workers, initializer=worker_init, initargs=(zips, ARGS.grid)) as pool:
         for done, result in enumerate(pool.map(process_member, jobs, chunksize=25), 1):
             if result is None:
@@ -263,11 +265,13 @@ def real_corpus():
             occupancies.append(result[0])
             colours.append(result[1])
             texts.append(result[2])
+            ids.append(result[3])
+            views.append(render_views(result[0], result[1]))
             if done % 1000 == 0:
                 print(f"  {done}/{len(jobs)} kept {len(texts)} {time.time() - started:.0f}s")
     occ = np.stack(occupancies)
     col = np.stack(colours)
-    save_cache(occ, col, texts)
+    save_cache(occ, col, texts, ids, np.stack(views))
     print(f"voxelised {occ.shape} in {time.time() - started:.0f}s, cached")
     if not ARGS.keep_zip:
         for zip_path in zips:
@@ -295,18 +299,26 @@ def load_cache():
     return occ, col, texts
 
 
-def save_cache(occ, col, texts) -> None:
+def save_cache(occ, col, texts, ids=None, views=None) -> None:
     """Storage-lean cache: occupancy packed to bits, colour as float16, then compressed.
 
     Decoding restores exact 0/1 occupancy; colours keep ~3 decimal places, far below what the
-    32³/16³ model can express, so nothing visible changes.
+    32³/16³ model can express, so nothing visible changes. Each row also stores the source
+    object id and four rendered reference angles, so the item has a description, a reference
+    image, several views and its matching voxel mesh.
     """
     packed = np.packbits(occ.reshape(len(occ), -1).astype(np.uint8), axis=1)
+    if views is None:
+        views = np.stack([render_views(occ[index], col[index]) for index in range(len(occ))])
+    if not ids:
+        ids = ["text:" + text for text in texts]
     np.savez_compressed(
         ARGS.cache,
         occ=packed,
         col=col.astype(np.float16),
         texts=np.array(texts),
+        ids=np.array(ids),
+        views=np.asarray(views, dtype=np.uint8),
         shape=np.array(occ.shape),
         packed=np.array([1]),
     )
@@ -524,24 +536,67 @@ def scene_store_path(cache: str) -> str:
     return os.path.splitext(cache)[0] + ".sqlite"
 
 
-def open_scene_store(cache: str, tokeniser: Tokeniser | None = None) -> SceneStore:
-    """Open the lazy corpus, building/replacing it when the source npz changed."""
-    path = scene_store_path(cache)
+def _append_scenes(path: str, cache: str, summary: dict, tokeniser: Tokeniser, start: int) -> bool:
+    """Append only the rows the store does not have yet. Memory stays flat."""
+    expected = summary["count"] - start
+    connection = sqlite3.connect(path)
     try:
-        store = SceneStore(path)
-        meta = dict(store.conn.execute("SELECT key, value FROM meta"))
-        if (int(meta.get("version", 0)) == store.VERSION
-                and int(meta.get("source_size", -1)) == os.path.getsize(cache)
-                and int(meta.get("source_mtime_ns", -1)) == os.stat(cache).st_mtime_ns
-                and store.count > 0):
-            return store
-        store.close()
-    except (sqlite3.Error, OSError, KeyError, ValueError):
-        pass
+        connection.execute("PRAGMA journal_mode = OFF")
+        connection.execute("PRAGMA synchronous = OFF")
+        # A previous interrupted append may have inserted part of this suffix. Replacing the
+        # suffix before inserting again makes the append idempotent.
+        connection.execute("DELETE FROM scenes WHERE id >= ?", (start,))
+        rows = []
+        written = 0
+        texts = summary["texts"][start:]
+        occupancy_rows = iter_occupancy(cache, skip=start, packed=summary["packed"])
+        colour_rows = iter_colours(cache, skip=start)
+        for occ_bytes, col_bytes, text in zip(occupancy_rows, colour_rows, texts):
+            index = start + written
+            token_bytes = np.asarray(tokeniser.encode(text), dtype=np.uint16).tobytes()
+            rows.append((index, zlib.compress(occ_bytes, 6), zlib.compress(col_bytes, 6),
+                         token_bytes, str(text)))
+            written += 1
+            if len(rows) >= 256:
+                connection.executemany("INSERT INTO scenes VALUES (?, ?, ?, ?, ?)", rows)
+                rows.clear()
+        if rows:
+            connection.executemany("INSERT INTO scenes VALUES (?, ?, ?, ?, ?)", rows)
+        if written != expected:
+            raise ValueError(f"read {written:,} new rows, expected {expected:,}")
+        connection.executemany("UPDATE meta SET value = ? WHERE key = ?", [
+            (str(summary["count"]), "count"),
+            (str(os.path.getsize(cache)), "source_size"),
+            (str(os.stat(cache).st_mtime_ns), "source_mtime_ns"),
+        ])
+        connection.commit()
+        print(f"scene store extended: {written:,} new rows ({summary['count']:,} total)", flush=True)
+        return True
+    except (sqlite3.Error, OSError, ValueError) as error:
+        print(f"scene store append failed ({error}); rebuilding", flush=True)
+        try:
+            connection.rollback()
+        except sqlite3.Error:
+            pass
+        return False
+    finally:
+        connection.close()
 
-    occupancy, colour, texts = load_cache()
-    if tokeniser is None:
-        tokeniser = Tokeniser(build_vocab(512), 512)
+
+def _touch_store(path: str, cache: str) -> None:
+    connection = sqlite3.connect(path)
+    try:
+        connection.executemany("UPDATE meta SET value = ? WHERE key = ?", [
+            (str(os.path.getsize(cache)), "source_size"),
+            (str(os.stat(cache).st_mtime_ns), "source_mtime_ns"),
+        ])
+        connection.commit()
+    finally:
+        connection.close()
+
+
+def _build_scene_store(path: str, cache: str, summary: dict, tokeniser: Tokeniser) -> SceneStore:
+    """Build the lazy corpus by streaming rows, so a large library never loads as arrays."""
     temporary = path + ".tmp"
     try:
         os.remove(temporary)
@@ -555,35 +610,91 @@ def open_scene_store(cache: str, tokeniser: Tokeniser | None = None) -> SceneSto
         "CREATE TABLE scenes (id INTEGER PRIMARY KEY, occ BLOB NOT NULL, col BLOB NOT NULL, "
         "tokens BLOB NOT NULL, caption TEXT NOT NULL);"
     )
-    source_size = os.path.getsize(cache)
-    source_mtime_ns = os.stat(cache).st_mtime_ns
     meta = {
         "version": str(SceneStore.VERSION),
-        "count": str(len(occupancy)),
-        "shape": ",".join(str(part) for part in occupancy.shape[1:]),
-        "colour_shape": ",".join(str(part) for part in colour.shape[1:]),
-        "source_size": str(source_size),
-        "source_mtime_ns": str(source_mtime_ns),
+        "count": str(summary["count"]),
+        "shape": ",".join(str(part) for part in summary["grid_shape"]),
+        "colour_shape": ",".join(str(part) for part in summary["colour_shape"]),
+        "source_size": str(os.path.getsize(cache)),
+        "source_mtime_ns": str(os.stat(cache).st_mtime_ns),
     }
     connection.executemany("INSERT INTO meta(key, value) VALUES (?, ?)", meta.items())
     rows = []
-    for index, text in enumerate(texts):
-        packed = np.packbits(np.asarray(occupancy[index], dtype=np.uint8).reshape(-1)).tobytes()
-        colour_bytes = np.asarray(colour[index], dtype=np.float16).tobytes()
+    written = 0
+    occupancy_rows = iter_occupancy(cache, packed=summary["packed"])
+    colour_rows = iter_colours(cache)
+    for index, (occ_bytes, col_bytes, text) in enumerate(zip(occupancy_rows, colour_rows, summary["texts"])):
         token_bytes = np.asarray(tokeniser.encode(text), dtype=np.uint16).tobytes()
-        rows.append((index, zlib.compress(packed, 6), zlib.compress(colour_bytes, 6),
+        rows.append((index, zlib.compress(occ_bytes, 6), zlib.compress(col_bytes, 6),
                      token_bytes, str(text)))
+        written += 1
         if len(rows) >= 256:
             connection.executemany("INSERT INTO scenes VALUES (?, ?, ?, ?, ?)", rows)
             rows.clear()
     if rows:
         connection.executemany("INSERT INTO scenes VALUES (?, ?, ?, ?, ?)", rows)
+    if written != summary["count"]:
+        connection.close()
+        raise ValueError(f"read {written:,} rows, expected {summary['count']:,}")
     connection.commit()
     connection.close()
     os.replace(temporary, path)
     print(f"scene store built: {path} ({os.path.getsize(path) / 1e6:.1f} MB for "
-          f"{len(occupancy):,} scenes)", flush=True)
+          f"{summary['count']:,} scenes)", flush=True)
     return SceneStore(path)
+
+
+def open_scene_store(cache: str, tokeniser: Tokeniser | None = None) -> SceneStore:
+    """Open the lazy corpus, extending it in place when new scenes were merged.
+
+    The old implementation rebuilt the whole SQLite mirror from a fully decoded npz whenever
+    the cache changed. That put a RAM ceiling on the library and re-read every scene after every
+    refresh. An append-only library only needs the new rows, so this keeps the existing rows and
+    streams the suffix in. A trim or a layout change still rebuilds, but that rebuild is streaming
+    too.
+    """
+    path = scene_store_path(cache)
+    if tokeniser is None:
+        tokeniser = Tokeniser(build_vocab(512), 512)
+    summary = cache_summary(cache)
+    if summary is None:
+        raise FileNotFoundError(cache)
+
+    store = None
+    try:
+        store = SceneStore(path)
+    except (sqlite3.Error, OSError, KeyError, ValueError):
+        store = None
+
+    if store is not None:
+        try:
+            meta = dict(store.conn.execute("SELECT key, value FROM meta"))
+            same_layout = (
+                int(meta.get("version", 0)) == store.VERSION
+                and store.shape == summary["grid_shape"]
+                and store.colour_shape == summary["colour_shape"]
+            )
+            first = store.conn.execute("SELECT caption FROM scenes WHERE id = 0").fetchone()
+            first_matches = first is not None and summary["texts"] and first[0] == summary["texts"][0]
+            if store.count > 0 and same_layout and first_matches:
+                if store.count == summary["count"]:
+                    if (int(meta.get("source_size", -1)) == os.path.getsize(cache)
+                            and int(meta.get("source_mtime_ns", -1)) == os.stat(cache).st_mtime_ns):
+                        return store
+                    store.close()
+                    _touch_store(path, cache)
+                    return SceneStore(path)
+                if store.count < summary["count"]:
+                    start = store.count
+                    store.close()
+                    if _append_scenes(path, cache, summary, tokeniser, start):
+                        return SceneStore(path)
+            else:
+                store.close()
+        except (sqlite3.Error, OSError, ValueError):
+            store.close()
+
+    return _build_scene_store(path, cache, summary, tokeniser)
 
 
 class Scenes(Dataset):

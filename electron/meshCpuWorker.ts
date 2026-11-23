@@ -65,6 +65,7 @@ function run(job: MeshCpuRequest): MeshCpuResponse {
         job.imageInput,
         job.study,
         job.variationSeed,
+        job.referencePriority,
       )),
     };
   }

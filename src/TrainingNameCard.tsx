@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { Icon } from "./icons";
 
 const sf = window.sf;
 
@@ -67,7 +68,7 @@ export function TrainingNameCard() {
           }}
         />
         <button className="btn primary" disabled={busy || name.trim() === saved} onClick={() => void save()}>
-          {busy ? "Saving…" : "Save"}
+          <Icon name={busy ? "loader" : "check"} size={14} />{busy ? "Saving…" : "Save"}
         </button>
       </div>
       {message && <p className={`localai-sub ${message.ok ? "" : "danger"}`}>{message.text}</p>}

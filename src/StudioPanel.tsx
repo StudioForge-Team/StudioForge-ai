@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { copyText } from "./clipboard";
+import { Icon } from "./icons";
 
 type StudioInstance = { id: string; name: string; placeId?: string };
 
@@ -252,10 +253,10 @@ export function StudioPanel({ onDevicePass }: { onDevicePass?: (labels: string[]
               </ol>
             </div>
             <button className="btn primary block" onClick={connect}>
-              Connect to Roblox Studio
+              <Icon name="plug" size={15} />Connect to Roblox Studio
             </button>
             <button className="studio-guide-link" onClick={openGuide}>
-              Official MCP setup guide ↗
+              <Icon name="book" size={12} />Official MCP setup guide<Icon name="external" size={11} />
             </button>
           </>
         )}
@@ -286,7 +287,7 @@ export function StudioPanel({ onDevicePass }: { onDevicePass?: (labels: string[]
               This usually takes a few seconds. Keep Studio open.
             </div>
             <button className="btn ghost small-btn" style={{ marginTop: 10 }} onClick={() => void sf.studio.disconnect()}>
-              Cancel
+              <Icon name="x" size={13} />Cancel
             </button>
           </div>
         )}
@@ -307,29 +308,29 @@ export function StudioPanel({ onDevicePass }: { onDevicePass?: (labels: string[]
             <div className="studio-actions">
               {FAILURES[state.code ?? "bridge"].action === "open-studio" && (
                 <button className="btn primary" onClick={() => void openStudioNow()} disabled={opening}>
-                  {opening ? "Opening…" : "Open Roblox Studio"}
+                  <Icon name={opening ? "loader" : "external"} size={14} />{opening ? "Opening…" : "Open Roblox Studio"}
                 </button>
               )}
               {FAILURES[state.code ?? "bridge"].action === "install" && (
                 <button className="btn primary" onClick={() => window.open("https://www.roblox.com/download/studio", "_blank", "noopener")}>
-                  Get Roblox Studio ↗
+                  <Icon name="download" size={14} />Get Roblox Studio<Icon name="external" size={12} />
                 </button>
               )}
               {FAILURES[state.code ?? "bridge"].action === "guide" && (
                 <button className="btn primary" onClick={openGuide}>
-                  Open setup guide
+                  <Icon name="book" size={14} />Open setup guide
                 </button>
               )}
               <button className={`btn ${FAILURES[state.code ?? "bridge"].action === "retry" ? "primary" : ""}`} onClick={connect}>
-                Retry
+                <Icon name="refresh" size={14} />Retry
               </button>
               <button className="btn ghost" onClick={() => void runDiagnostics()} disabled={diagBusy}>
-                {diagBusy ? "Checking…" : "Diagnostics"}
+                <Icon name={diagBusy ? "loader" : "wrench"} size={14} />{diagBusy ? "Checking…" : "Diagnostics"}
               </button>
             </div>
             {FAILURES[state.code ?? "bridge"].action !== "guide" && (
               <button className="studio-guide-link" onClick={openGuide}>
-                Official MCP setup guide ↗
+                <Icon name="book" size={12} />Official MCP setup guide<Icon name="external" size={11} />
               </button>
             )}
           </div>
@@ -378,7 +379,7 @@ export function StudioPanel({ onDevicePass }: { onDevicePass?: (labels: string[]
               </div>
               <div className="studio-actions compact-actions">
                 <button className="btn ghost small-btn" onClick={() => void refresh()} title="Re-read the open Studio windows">
-                  Refresh
+                  <Icon name="refresh" size={13} />Refresh
                 </button>
                 <button
                   className="btn ghost small-btn"
@@ -387,10 +388,10 @@ export function StudioPanel({ onDevicePass }: { onDevicePass?: (labels: string[]
                   title="Run a read-only connection check"
                   aria-label="Run diagnostics"
                 >
-                  {diagBusy ? "Checking…" : "Check"}
+                  <Icon name={diagBusy ? "loader" : "check"} size={13} />{diagBusy ? "Checking…" : "Check"}
                 </button>
                 <button className="btn ghost small-btn" onClick={() => void sf.studio.disconnect()} title="Close the MCP bridge">
-                  Disconnect
+                  <Icon name="x" size={13} />Disconnect
                 </button>
               </div>
             </div>
@@ -417,7 +418,7 @@ export function StudioPanel({ onDevicePass }: { onDevicePass?: (labels: string[]
                 title="Write the device pass request into the composer"
                 onClick={() => onDevicePass?.(devices.filter((d) => d.core).map((d) => d.label))}
               >
-                Set up a device pass
+                <Icon name="panel-right" size={13} />Set up a device pass
               </button>
               <div className="muted small">
                 {devices.length > 0
@@ -473,7 +474,7 @@ export function StudioPanel({ onDevicePass }: { onDevicePass?: (labels: string[]
                 Diagnostic report
               </span>
               <button className="btn ghost small-btn" onClick={copyReport}>
-                Copy
+                <Icon name="copy" size={13} />Copy
               </button>
             </div>
             <ul className="diag-list">
@@ -492,7 +493,7 @@ export function StudioPanel({ onDevicePass }: { onDevicePass?: (labels: string[]
             </ul>
             {state.status === "idle" && (
               <button className="btn small-btn" onClick={connect}>
-                Retry connection
+                <Icon name="refresh" size={13} />Retry connection
               </button>
             )}
           </div>

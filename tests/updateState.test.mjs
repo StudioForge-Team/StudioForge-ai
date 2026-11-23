@@ -30,7 +30,8 @@ test("checking, downloading and ready expose the right action", () => {
   status = reduceUpdateStatus(status, { type: "available", version: "0.1.2" });
   assert.equal(status.phase, "available");
   assert.equal(status.availableVersion, "0.1.2");
-  assert.match(status.message, /0\.1\.2/);
+  assert.match(status.message, /A new version is available/);
+  assert.doesNotMatch(status.message, /0\.1\.2/);
 
   status = reduceUpdateStatus(status, { type: "progress", percent: 42.6 });
   assert.equal(status.phase, "downloading");

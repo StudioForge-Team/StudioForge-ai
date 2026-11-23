@@ -60,11 +60,15 @@ export function LeaderboardCard() {
                 gap: 10,
                 padding: "8px 10px",
                 borderRadius: 10,
-                background: entry.me ? "rgba(124, 156, 255, 0.12)" : "rgba(255,255,255,.035)",
-                border: entry.me ? "1px solid rgba(124, 156, 255, 0.3)" : "1px solid rgba(255,255,255,.06)",
+                background: entry.me
+                  ? "color-mix(in srgb, var(--accent) 12%, transparent)"
+                  : "var(--theme-hover)",
+                border: entry.me
+                  ? "1px solid color-mix(in srgb, var(--accent) 30%, transparent)"
+                  : "1px solid var(--theme-line-soft)",
               }}
             >
-              <span style={{ width: 22, fontSize: 12.5, fontWeight: 700, color: index === 0 ? "#e6c46a" : "#93a1b8" }}>
+              <span style={{ width: 22, fontSize: 12.5, fontWeight: 700, color: index === 0 ? "var(--accent)" : "var(--muted)" }}>
                 {index === 0 ? "1" : index + 1}
               </span>
               <span style={{ flex: 1, minWidth: 0 }}>

@@ -108,9 +108,7 @@ export function reduceUpdateStatus(current: UpdateStatus, event: UpdateEvent): U
         releaseName: event.releaseName ?? null,
         releaseNotes: event.releaseNotes ?? "",
         releaseDate: event.releaseDate ?? null,
-        message: event.version
-          ? `StudioForge AI ${event.version} is available. Downloading in the background…`
-          : "A newer version is available. Downloading in the background…",
+        message: "A new version is available. Downloading in the background…",
         canCheck: false,
         canInstall: false,
       };
@@ -139,9 +137,7 @@ export function reduceUpdateStatus(current: UpdateStatus, event: UpdateEvent): U
         releaseName: event.releaseName ?? current.releaseName,
         releaseNotes: event.releaseNotes ?? current.releaseNotes,
         releaseDate: event.releaseDate ?? current.releaseDate,
-        message: event.version
-          ? `StudioForge AI ${event.version} is ready. Restart to install.`
-          : "The update is ready. Restart to install.",
+        message: "The update is ready. Restart to install.",
         canCheck: false,
         canInstall: true,
       };

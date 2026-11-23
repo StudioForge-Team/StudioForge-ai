@@ -11,6 +11,18 @@ import { trainerEnv, trainerPython } from "./trainerRuntime";
 import { contributeDir, downloadsDir, trainerDir, trainingDataDir } from "./storagePaths";
 
 export type TrainingImport = { file: string; added: number; dropped: number; scenes: number; at: string };
+/** Compact view of the last automatic quality report, shown in the Training monitor. */
+export type QualitySummary = {
+  passed: boolean;
+  at: string;
+  step: number;
+  geometryIou: number | null;
+  textOnlyIou: number | null;
+  colourMae: number | null;
+  viewIou: number | null;
+  meshOkRate: number | null;
+  failures: string[];
+};
 export type TrainingDataStatus = {
   folder: string;
   cache: string;
@@ -23,15 +35,18 @@ export type TrainingDataStatus = {
   lastRefreshAt: number;
   /** When the next automatic refresh is due. */
   nextRefreshAt: number;
+  /** Last pass's automatic quality report, or null before the first tested pass. */
+  quality: QualitySummary | null;
   message: string;
 };
 
-/** Default batch for one click; the monitor can request larger batches as the corpus grows. */
+/** Default batch for one refresh. The library is append-only, so the corpus has no cap. */
 export const MORE_SCENES = 1_000;
-export const MAX_MORE_SCENES = 50_000;
 
-/** Automatic rotation: fetch a fresh batch and replace the same number of oldest scenes. */
+/** Automatic growth: fetch a fresh batch and append every new object. */
 const AUTO_SCENES = 1_000;
+/** A shard can run out of unseen objects; try this many consecutive shards per refresh. */
+const AUTO_SCAN = 4;
 const AUTO_REFRESH_MS = 24 * 60 * 60_000;
 const AUTO_RETRY_MS = 6 * 60 * 60_000;
 const AUTO_POLL_MS = 10 * 60_000;
@@ -54,10 +69,13 @@ The pack must hold:
 
 Other .npz files are ignored until they have those arrays.
 
-StudioForge also refreshes the corpus automatically: it streams a fresh Cap3D Objaverse batch
-from Hugging Face, adds it, and drops the oldest scenes so the corpus keeps its size. Old scene
-packs are deleted after a successful refresh. About 1 GB is downloaded per 1,000 fresh scenes,
-and it never downloads a whole source shard.
+StudioForge also grows the library automatically: it streams a fresh Cap3D Objaverse batch
+from Hugging Face and appends every object the library does not already have. Nothing is
+dropped, so the library keeps growing. Old scene packs are deleted after a successful merge.
+About 1 GB is downloaded per 1,000 fresh scenes, and it never downloads a whole source shard.
+The source object id is the identity, so two different objects with the same caption are both
+kept. Each item carries its description, a reference image, four rendered angles and the
+voxel mesh it was built from.
 `;
 
 let status: TrainingDataStatus = {
@@ -70,6 +88,7 @@ let status: TrainingDataStatus = {
   lastImport: null,
   lastRefreshAt: 0,
   nextRefreshAt: 0,
+  quality: null,
   message: "",
 };
 let child: ChildProcessWithoutNullStreams | null = null;
@@ -88,6 +107,27 @@ function readJson(file: string): Record<string, unknown> | null {
   } catch {
     return null;
   }
+}
+
+function qualitySummary(): QualitySummary | null {
+  const report = readJson(path.join(contributeDir(), "quality-report.json"));
+  if (!report || report.kind !== "studioforge-quality-report") return null;
+  const metrics = report.metrics && typeof report.metrics === "object"
+    ? report.metrics as Record<string, unknown>
+    : {};
+  const numberOrNull = (value: unknown): number | null =>
+    Number.isFinite(Number(value)) ? Number(value) : null;
+  return {
+    passed: report.passed === true,
+    at: String(report.generatedAt ?? ""),
+    step: numberOrNull(report.step) ?? 0,
+    geometryIou: numberOrNull(metrics.geometryIou),
+    textOnlyIou: numberOrNull(metrics.textOnlyIou),
+    colourMae: numberOrNull(metrics.colourMae),
+    viewIou: numberOrNull(metrics.viewIou),
+    meshOkRate: numberOrNull(metrics.meshOkRate),
+    failures: Array.isArray(report.failures) ? report.failures.map(String) : [],
+  };
 }
 
 function corpusScenes(): number {
@@ -285,12 +325,14 @@ async function importAll(
 }
 
 type GrowOptions = {
-  /** Rolling-window size after the merge. 0/undefined keeps every old scene. */
+  /** Optional trim for a manual job. 0/undefined keeps every old scene (the default). */
   keep?: number;
   /** Automatic refresh bookkeeping and cleanup; manual drops never delete the user's files. */
   automatic?: boolean;
   shard?: number;
   seed?: number;
+  /** Consecutive shards to try when one has no unseen objects left. */
+  scan?: number;
 };
 
 function markRefresh(ok: boolean): void {
@@ -319,13 +361,8 @@ function pruneOldScenePacks(): void {
   } catch {
     // Nothing staged.
   }
-  // The SQLite mirror is derived from the npz. Removing it forces the next trainer pass to
-  // rebuild rows for the new corpus instead of retaining scenes that were just deleted.
-  try {
-    fs.rmSync(path.join(trainerDir(), "scenes_cache.sqlite"), { force: true });
-  } catch {
-    // A trainer may still hold it; the next open will notice the npz mtime change anyway.
-  }
+  // The SQLite mirror is kept: open_scene_store appends only the new rows, so a refresh does
+  // not rebuild the whole corpus. A trim still rebuilds because the row order changes.
 }
 
 function trainingEnabled(): boolean {
@@ -358,7 +395,7 @@ function trainerBusy(): boolean {
   }
 }
 
-/** Fetch a fresh pack, append it, and keep only the newest N scenes. */
+/** Fetch a fresh pack and append every object the library does not already have. */
 async function maybeAutoRefresh(onImported: (status: TrainingDataStatus) => void): Promise<void> {
   if (autoChecking || growth || child || importing) return;
   if (!trainingEnabled()) {
@@ -374,15 +411,15 @@ async function maybeAutoRefresh(onImported: (status: TrainingDataStatus) => void
   if (trainerBusy()) status.message = "Downloading fresh scenes while the current training pass finishes.";
   autoChecking = true;
   try {
-    const keep = Math.max(AUTO_SCENES, 5_000, status.scenes || 0);
     const shard = refreshShard;
     const seed = refreshSeed;
-    // Advance before downloading: a shard with no unseen captions must not wedge every future
+    // Advance before downloading: a shard with no unseen objects must not wedge every future
     // refresh on the same shard.
     refreshShard = (refreshShard + 1) % SHARD_COUNT;
     refreshSeed = refreshSeed + 1;
     persist();
-    await growMoreScenes(AUTO_SCENES, onImported, { keep, automatic: true, shard, seed });
+    // No keep: the corpus is the library, and the library never forgets a scene.
+    await growMoreScenes(AUTO_SCENES, onImported, { automatic: true, shard, seed, scan: AUTO_SCAN });
   } finally {
     autoChecking = false;
   }
@@ -391,7 +428,7 @@ async function maybeAutoRefresh(onImported: (status: TrainingDataStatus) => void
 /**
  * Fetch a fresh pack from Cap3D Objaverse and merge it. The source shards are ~48 GB, so the
  * Python helper reads the zip index over HTTP ranges and downloads only the PLY entries it
- * needs. Automatic refreshes pass a rolling `keep` size and remove the replaced packs.
+ * needs. Automatic refreshes append; only an explicit `keep` trims the oldest rows.
  */
 export function growMoreScenes(
   count = MORE_SCENES,
@@ -403,7 +440,7 @@ export function growMoreScenes(
     status.message = "another training-data job is already running";
     return Promise.resolve({ ...status });
   }
-  const wanted = Math.min(MAX_MORE_SCENES, Math.max(100, Math.round(Number(count) || MORE_SCENES)));
+  const wanted = Math.max(100, Math.round(Number(count) || MORE_SCENES));
   const script = fetchScriptPath();
   if (!fs.existsSync(script)) {
     status.message = `scene fetcher missing at ${script}`;
@@ -419,6 +456,7 @@ export function growMoreScenes(
       "--cache", status.cache,
       "--count", String(wanted),
       "--shard", String(options.shard ?? 0),
+      "--scan", String(Math.max(1, Math.round(options.scan ?? 1))),
       "--seed", String(options.seed ?? 17),
       "--data", path.join(trainerDir(), "data"),
       "--out", pack,
@@ -473,9 +511,9 @@ export function growMoreScenes(
           resolve({ ...status });
           return;
         }
-        status.message = `downloaded up to ${wanted.toLocaleString()} scenes; replacing the oldest scenes…`;
+        status.message = `downloaded up to ${wanted.toLocaleString()} scenes; appending them to the library…`;
         const beforeImportAt = status.lastImport?.at ?? "";
-        // No nudge until the old SQLite mirror and packs are gone.
+        // No nudge until the pack is merged and the old packs are pruned.
         await importAll(() => undefined, options.keep, pack);
         const fresh = status.lastImport?.at !== beforeImportAt && Number(status.lastImport?.added ?? 0) > 0;
         if (fresh) {
@@ -521,6 +559,7 @@ export function growMoreScenes(
 
 export function trainingDataStatus(): TrainingDataStatus {
   status.waiting = waitingFiles().length;
+  status.quality = qualitySummary();
   return { ...status };
 }
 

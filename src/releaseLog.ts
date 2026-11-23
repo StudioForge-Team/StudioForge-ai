@@ -2,12 +2,13 @@
  * Release notes that ship with the build. The updater only has notes while an update is being
  * offered, so the update center falls back to these; Settings can always open the log offline.
  *
- * Keep one entry for the current release: the update center renders it as a single release page,
- * and each bullet becomes one highlight, with the first sentence as its title. Markdown emphasis
- * is stripped by the parser.
+ * There is deliberately one entry: the StudioForge release. This copy is frozen after shipping:
+ * do not rewrite the title, date, tags or highlights unless the user explicitly asks. Do not add
+ * per-version entries until the user gives the next release a name.
  */
 export type ReleaseLogEntry = {
   version: string;
+  label: string;
   date: string;
   headline: string;
   summary: string;
@@ -15,26 +16,32 @@ export type ReleaseLogEntry = {
   notes: string;
 };
 
-const RELEASE_0_1_12: ReleaseLogEntry = {
+export const FIRST_RELEASE_LABEL = "StudioForge";
+
+const FIRST_RELEASE: ReleaseLogEntry = {
   version: "0.1.12",
+  label: FIRST_RELEASE_LABEL,
   date: "2026-11-22",
   headline: "Every theme, everywhere.",
   summary:
-    "StudioForge AI 0.1.12 takes the whole app into the theme gallery: four complete presets, visible locks, and hover notes that show how each one was earned.",
-  tags: ["Themes", "Classic Gold", "Four presets"],
+    "Four presets, visible locks, and short notes for how each one is earned.",
+  tags: ["Themes", "Gold", "Four presets"],
   notes: [
-    "- Four presets, one app. StudioForge Default, OG, The Classic and Classic Gold now reskin every screen, from chat and settings to the generator, model picker, training and updates.",
-    "- Locks you can see. Presets you do not own carry a lock over the preview and cannot be selected until you earn them.",
-    "- Know how you got it. Hover or focus any preset for its description plus how it was earned, or exactly what unlocks it.",
-    "- Classic Gold. The Classic family in brass and evergreen; turn on “Help train the 3D AI?” in Training monitor and the preset stays yours.",
+    "- Four presets, one app. StudioForge Default, OG, The Classic and Gold skin every screen.",
+    "- Locks you can see. Presets you do not own stay locked until you redeem or earn them.",
+    "- Know how you got it. Hover or focus a preset for a short description and how to get it.",
+    "- Gold. Parchment and espresso with brushed-gold actions; enable “Help train the 3D AI?” to unlock.",
   ].join("\n"),
 };
 
-export const RELEASE_LOG: ReleaseLogEntry[] = [RELEASE_0_1_12];
+export const RELEASE_LOG: ReleaseLogEntry[] = [FIRST_RELEASE];
 
-/** Exact version match; a blank version (status still loading) gets the newest bundled entry. */
-export function bundledRelease(version?: string): ReleaseLogEntry | null {
-  const target = (version ?? "").trim().replace(/^v/i, "");
-  if (!target) return RELEASE_LOG[0] ?? null;
-  return RELEASE_LOG.find((entry) => entry.version === target) ?? null;
+/** The StudioForge release is the only bundled release entry until the next name is chosen. */
+export function bundledRelease(_version?: string): ReleaseLogEntry {
+  return FIRST_RELEASE;
+}
+
+/** UI name for the release line; no version number until the user names the next update. */
+export function updateLabel(_version?: string): string {
+  return FIRST_RELEASE_LABEL;
 }

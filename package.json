@@ -13,6 +13,7 @@
     "directories": {
       "output": "release"
     },
+    "artifactName": "StudioForge Installer.${ext}",
     "publish": null,
     "compression": "maximum",
     "afterPack": "scripts/afterPack.cjs",
@@ -32,6 +33,18 @@
       {
         "from": "trainer/fetch_more_scenes.py",
         "to": "trainer/fetch_more_scenes.py"
+      },
+      {
+        "from": "trainer/scene_library.py",
+        "to": "trainer/scene_library.py"
+      },
+      {
+        "from": "trainer/test_generated.py",
+        "to": "trainer/test_generated.py"
+      },
+      {
+        "from": "trainer/library_item.py",
+        "to": "trainer/library_item.py"
       },
       {
         "from": "trainer/train_unet.py",
@@ -243,6 +256,7 @@
       "verifyUpdateCodeSignature": false
     },
     "nsis": {
+      "include": "installer.nsh",
       "oneClick": false,
       "perMachine": false,
       "allowToChangeInstallationDirectory": true,

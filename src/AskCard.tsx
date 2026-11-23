@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { Icon } from "./icons";
 
 export type AskQuestion = { questionId: string; question: string; options: string[] };
 
@@ -59,7 +60,7 @@ export function AskCard({
           }}
         />
         <button type="button" className="btn primary" disabled={!text.trim()} onClick={() => submit(text)}>
-          Answer
+          <Icon name="arrow-up" size={14} />Answer
         </button>
       </div>
     </div>

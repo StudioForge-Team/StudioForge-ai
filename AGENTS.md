@@ -11,6 +11,21 @@ renderer is a React UI that only streams events over IPC.
 - Never generate content with Roblox's own AI (Studio AI material/mesh tools, Assistant).
   Asset tools on this machine are local and offline-first on purpose.
 
+## Release naming and update log
+
+- This release is **StudioForge**. Do not use a version number in the installer filename or the
+  release-log label. The next release becomes **The Next Update** only after the user names it.
+- The installer artifact is `release/StudioForge Installer.exe`.
+- Keep one bundled release-log entry, for StudioForge. Do not add another update-log entry until
+  the user names the next update.
+- The GitHub landing page lives on the `installer` branch. Keep it in sync with the installer and
+  release whenever the product page or download changes.
+- The release page is frozen after shipping: do not rewrite its release title, date, tags or app
+  highlights unless the user explicitly asks. It shows only the release and its highlights, not
+  updater activity, and has a Release history button for older entries.
+- After packaging a new installer, remove the older installers from `release/` and old local
+  test installers from `artifacts/`.
+
 ## Commands
 
 | Task | Command |

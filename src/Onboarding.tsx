@@ -1,4 +1,5 @@
 import studioforgeIcon from "./assets/studioforge-icon.png";
+import { Icon } from "./icons";
 
 type StudioInfo = { status: string; step?: string; message?: string; hint?: string; count?: number };
 
@@ -45,7 +46,7 @@ export function Onboarding({ model, providerName, studio, onChooseModel, onConne
             {!modelDone && (
               <div className="onboard-actions">
                 <button className="btn primary small-btn" onClick={onChooseModel}>
-                  Choose a free model
+                  <Icon name="sparkles" size={14} />Choose a free model
                 </button>
               </div>
             )}
@@ -77,10 +78,10 @@ export function Onboarding({ model, providerName, studio, onChooseModel, onConne
             {!studioDone && (
               <div className="onboard-actions">
                 <button className="btn small-btn" onClick={onConnectStudio} disabled={connecting}>
-                  {connecting ? "Connecting…" : failed ? "Retry connection" : "Connect Studio"}
+                  <Icon name={connecting ? "loader" : failed ? "refresh" : "plug"} size={14} />{connecting ? "Connecting…" : failed ? "Retry connection" : "Connect Studio"}
                 </button>
                 <button className="btn ghost small-btn" onClick={onOpenStudio}>
-                  Open Studio panel
+                  <Icon name="panel-right" size={14} />Open Studio panel
                 </button>
               </div>
             )}
@@ -93,7 +94,7 @@ export function Onboarding({ model, providerName, studio, onChooseModel, onConne
           {modelDone && studioDone ? "All set — ask for a change below." : `${Number(modelDone) + Number(studioDone)} of 2 connected`}
         </span>
         <button className="btn ghost small-btn" onClick={onSkip}>
-          Skip for now
+          <Icon name="x" size={13} />Skip for now
         </button>
       </div>
     </div>

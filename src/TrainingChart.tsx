@@ -61,7 +61,7 @@ export function TrainingChart({ history, live = false, enabled = null }: Props) 
   return (
     <div className="tm-chart-wrap">
       <div className="tm-chart-legend">
-        <span><i style={{ background: "#6ea8fe" }} /> training loss</span>
+        <span><i style={{ background: "var(--accent)" }} /> training loss</span>
         <span className="grow" />
         <span className="muted">{points.length} points · step {lastStep.toLocaleString()}</span>
       </div>
@@ -74,8 +74,8 @@ export function TrainingChart({ history, live = false, enabled = null }: Props) 
       >
         <defs>
           <linearGradient id={`tm-area-${id}`} x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor="#6ea8fe" stopOpacity="0.28" />
-            <stop offset="100%" stopColor="#6ea8fe" stopOpacity="0" />
+            <stop offset="0%" stopColor="var(--accent)" stopOpacity="0.28" />
+            <stop offset="100%" stopColor="var(--accent)" stopOpacity="0" />
           </linearGradient>
         </defs>
         {ticks.map((tick) => (

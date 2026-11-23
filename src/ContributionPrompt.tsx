@@ -221,10 +221,10 @@ export function ContributionPrompt({
 
         <div className="contribution-popup-actions">
           <button type="button" className="btn primary" disabled={busy} onClick={() => void contribute()}>
-            {busy ? "Starting training…" : "Yes, contribute"}
+            <Icon name={busy ? "loader" : "upload"} size={14} />{busy ? "Starting training…" : "Yes, contribute"}
           </button>
           <button type="button" className="btn ghost" disabled={busy} onClick={dismiss}>
-            Not now
+            <Icon name="x" size={14} />Not now
           </button>
         </div>
 

@@ -86,14 +86,14 @@ function RunAudio({ tool }: { tool: ToolRun }) {
         <span className="run-audio-actions">
           {!src && (
             <button type="button" className="btn ghost small-btn" onClick={() => void load()} disabled={busy}>
-              {busy ? "Loading…" : "Preview"}
+              <Icon name="play" size={13} />{busy ? "Loading…" : "Preview"}
             </button>
           )}
           <button type="button" className="btn ghost small-btn" onClick={() => void window.sf.sound.open(tool.audioPath!)}>
-            Open player
+            <Icon name="external" size={13} />Open player
           </button>
           <button type="button" className="btn ghost small-btn" onClick={() => void window.sf.sound.reveal(tool.audioPath!)}>
-            Show file
+            <Icon name="folder" size={13} />Show file
           </button>
         </span>
       </div>
@@ -219,7 +219,7 @@ function TurnInner({ data, streaming, now, onRetry, onSwitchModel }: { data: Tur
           {stoppedCommand
             ? "A command may still be running — check its result before retrying."
             : "The reply ended early. Nothing is still running."}
-          {!streaming && onRetry && <button className="btn ghost small-btn" onClick={onRetry}>Continue safely</button>}
+          {!streaming && onRetry && <button className="btn ghost small-btn" onClick={onRetry}><Icon name="play" size={13} />Continue safely</button>}
         </div>
       )}
       {data.error && cause && (
@@ -240,12 +240,12 @@ function TurnInner({ data, streaming, now, onRetry, onSwitchModel }: { data: Tur
             <div className="turn-error-actions">
               {onRetry && (
                 <button className="btn small-btn" onClick={onRetry}>
-                  {data.tools?.length ? "Continue safely" : "Retry"}
+                  <Icon name={data.tools?.length ? "play" : "refresh"} size={13} />{data.tools?.length ? "Continue safely" : "Retry"}
                 </button>
               )}
               {onSwitchModel && (cause.source === "provider" || cause.source === "unknown") && (
                 <button className="btn ghost small-btn" onClick={onSwitchModel}>
-                  Switch free model
+                  <Icon name="sliders" size={13} />Switch free model
                 </button>
               )}
             </div>
@@ -274,11 +274,11 @@ function TurnInner({ data, streaming, now, onRetry, onSwitchModel }: { data: Tur
               window.setTimeout(() => setCopied(false), 1600);
             }}
           >
-            {copied ? "Copied" : "Copy reply"}
+            <Icon name={copied ? "check" : "copy"} size={13} />{copied ? "Copied" : "Copy reply"}
           </button>
           {onRetry && !data.stopped && !(data.tools?.length) && (
             <button className="btn ghost small-btn" onClick={onRetry}>
-              Regenerate
+              <Icon name="refresh" size={13} />Regenerate
             </button>
           )}
           {usageText && (

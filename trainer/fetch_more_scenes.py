@@ -33,10 +33,16 @@ if HERE not in sys.path:
 
 from train_anywhere import read_ascii_ply  # noqa: E402
 from import_training_data import save_scenes  # noqa: E402
+from scene_library import render_views  # noqa: E402
 
 SHARD_URL = "https://huggingface.co/datasets/tiange/Cap3D/resolve/main/PointCloud_zips/compressed_pcs_{shard:02d}.zip"
 CAPTIONS_URL = "https://huggingface.co/datasets/tiange/Cap3D/resolve/main/misc/Cap3D_automated_Objaverse.csv"
 PREFIXES = ("A 3D model of ", "3D model of ", "An image of ")
+SHARD_COUNT = 47
+
+
+class EmptyShard(RuntimeError):
+    """This shard has no captioned object that is not already in the library."""
 
 
 class HTTPRangeFile(io.RawIOBase):
@@ -202,19 +208,27 @@ def voxelise(points, grid: int, colour_grid: int):
     return solid, (coarse / 255.0).astype(np.float32)
 
 
-def known_captions(cache: str) -> set[str]:
+def known_items(cache: str) -> tuple[set[str], set[str]]:
+    """Object ids and captions already in the library."""
     if not os.path.exists(cache):
         raise RuntimeError(f"scene cache not found: {cache}")
-    saved = np.load(cache, allow_pickle=False)
-    if "texts" not in saved.files:
-        raise RuntimeError("scene cache has no captions")
-    return {str(text) for text in saved["texts"]}
+    with np.load(cache, allow_pickle=False) as saved:
+        if "texts" not in saved.files:
+            raise RuntimeError("scene cache has no captions")
+        texts = {str(text) for text in saved["texts"]}
+        ids = {str(value) for value in saved["ids"]} if "ids" in saved.files else set()
+    return ids, texts
 
 
 def fetch_pack(cache: str, data_dir: str, out: str, count: int, shard: int, seed: int) -> int:
     captions = download_captions(data_dir)
-    known = known_captions(cache)
-    print(f"cache: {len(known):,} captions already known", flush=True)
+    known_ids, known_texts = known_items(cache)
+    # Once the library carries object ids, a caption is no longer an identity: many
+    # different chairs can share the caption "a chair" and all of them are kept. A cache
+    # from before ids existed still falls back to caption filtering, so it never grows by
+    # re-adding the same scenes.
+    use_ids = bool(known_ids)
+    print(f"cache: {len(known_ids):,} ids / {len(known_texts):,} captions already known", flush=True)
 
     remote = HTTPRangeFile(SHARD_URL.format(shard=shard))
     print(f"shard {shard}: {remote.size / 1e9:.1f} GB, reading its index", flush=True)
@@ -222,25 +236,32 @@ def fetch_pack(cache: str, data_dir: str, out: str, count: int, shard: int, seed
     names = [name for name in archive.namelist() if name.lower().endswith(".ply")]
     print(f"shard {shard}: {len(names):,} point clouds available", flush=True)
 
-    candidates: list[tuple[str, str]] = []
+    candidates: list[tuple[str, str, str]] = []
     selected: set[str] = set()
     for name in names:
         uid = os.path.basename(name)[:-4]
         text = captions.get(uid)
-        if not text or text in known or text in selected:
+        if not text:
             continue
-        selected.add(text)
-        candidates.append((name, text))
+        identity = uid if use_ids else text
+        if identity in selected:
+            continue
+        if use_ids and uid in known_ids:
+            continue
+        if not use_ids and text in known_texts:
+            continue
+        selected.add(identity)
+        candidates.append((name, text, uid))
     if not candidates:
-        raise RuntimeError("no new captioned scenes remain in this shard")
+        raise EmptyShard("no new captioned scenes remain in this shard")
     random.Random(seed).shuffle(candidates)
-    print(f"new captions available: {len(candidates):,}; fetching {count:,}", flush=True)
+    print(f"new captioned objects available: {len(candidates):,}; fetching {count:,}", flush=True)
 
-    occupancies, colours, texts = [], [], []
+    occupancies, colours, texts, ids, views = [], [], [], [], []
     attempts = 0
     started = time.time()
     while len(texts) < count and attempts < min(len(candidates), count * 8):
-        name, text = candidates[attempts]
+        name, text, uid = candidates[attempts]
         attempts += 1
         try:
             raw = archive.read(name)
@@ -256,6 +277,8 @@ def fetch_pack(cache: str, data_dir: str, out: str, count: int, shard: int, seed
         occupancies.append(result[0])
         colours.append(result[1])
         texts.append(text)
+        ids.append(uid)
+        views.append(render_views(result[0], result[1]))
         if len(texts) % 10 == 0 or len(texts) == count:
             elapsed = max(0.001, time.time() - started)
             print(f"progress {len(texts)}/{count} · {len(texts) / elapsed:.2f} scenes/s", flush=True)
@@ -265,8 +288,8 @@ def fetch_pack(cache: str, data_dir: str, out: str, count: int, shard: int, seed
     occ = np.stack(occupancies)
     col = np.stack(colours)
     os.makedirs(os.path.dirname(os.path.abspath(out)) or ".", exist_ok=True)
-    save_scenes(out, occ, col, texts)
-    print(f"wrote {len(texts):,} scenes to {out}", flush=True)
+    save_scenes(out, occ, col, texts, ids, np.stack(views))
+    print(f"wrote {len(texts):,} scenes with a reference image and {views[0].shape[0]} angles to {out}", flush=True)
     return len(texts)
 
 
@@ -275,6 +298,7 @@ def main() -> int:
     parser.add_argument("--cache", required=True)
     parser.add_argument("--count", type=int, default=1000)
     parser.add_argument("--shard", type=int, default=0)
+    parser.add_argument("--scan", type=int, default=1, help="try up to N consecutive shards when one is exhausted")
     parser.add_argument("--seed", type=int, default=17)
     parser.add_argument(
         "--data",
@@ -283,8 +307,19 @@ def main() -> int:
     parser.add_argument("--out", required=True)
     args = parser.parse_args()
     try:
-        scenes = fetch_pack(args.cache, args.data, args.out, max(1, args.count), args.shard, args.seed)
-        print(json.dumps({"ok": True, "scenes": scenes, "path": os.path.abspath(args.out)}), flush=True)
+        scenes = 0
+        used = -1
+        for offset in range(min(max(1, args.scan), SHARD_COUNT)):
+            shard = (args.shard + offset) % SHARD_COUNT
+            try:
+                scenes = fetch_pack(args.cache, args.data, args.out, max(1, args.count), shard, args.seed + offset)
+                used = shard
+                break
+            except EmptyShard as empty:
+                print(f"shard {shard}: {empty}; trying the next one", flush=True)
+        if used < 0 or scenes < 1:
+            raise RuntimeError("no new captioned scenes remain in the scanned shards")
+        print(json.dumps({"ok": True, "scenes": scenes, "shard": used, "path": os.path.abspath(args.out)}), flush=True)
         return 0
     except Exception as error:
         print(json.dumps({"ok": False, "error": str(error)}), flush=True)

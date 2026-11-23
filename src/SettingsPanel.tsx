@@ -3,6 +3,7 @@ import { ModelImportCard } from "./ModelImportCard";
 import { ThemesCard } from "./ThemesCard";
 import { UninstallCard } from "./UninstallCard";
 import { UpdateCard } from "./UpdateCard";
+import { Icon } from "./icons";
 import type { ThemeId } from "./themes";
 
 type LocalModelId = "qwen3b" | "qwen7b";
@@ -36,13 +37,14 @@ function errorText(err: unknown): string {
 }
 
 /** Settings, themes, add-ons and uninstall controls in one dialog. */
-export function SettingsPanel({ onClose, onChanged, theme, themeId, ownedThemes, onThemeChange, onAppearanceChange }: {
+export function SettingsPanel({ onClose, onChanged, theme, themeId, ownedThemes, onThemeChange, onThemeRedeem, onAppearanceChange }: {
   onClose: () => void;
   onChanged: () => void;
   theme: "dark" | "light";
   themeId: ThemeId;
   ownedThemes: readonly ThemeId[];
   onThemeChange: (themeId: ThemeId) => void;
+  onThemeRedeem: (themeId: ThemeId) => void;
   onAppearanceChange: (appearance: "dark" | "light") => void;
 }) {
   const [tab, setTab] = useState<"settings" | "themes" | "addons" | "uninstall">("settings");
@@ -193,7 +195,7 @@ export function SettingsPanel({ onClose, onChanged, theme, themeId, ownedThemes,
             className={`btn small-btn ${tab === "settings" ? "primary" : "ghost"}`}
             onClick={() => setTab("settings")}
           >
-            Settings
+            <Icon name="settings" size={13} />Settings
           </button>
           <button
             type="button"
@@ -202,7 +204,7 @@ export function SettingsPanel({ onClose, onChanged, theme, themeId, ownedThemes,
             className={`btn small-btn ${tab === "themes" ? "primary" : "ghost"}`}
             onClick={() => setTab("themes")}
           >
-            Themes
+            <Icon name="sliders" size={13} />Themes
           </button>
           <button
             type="button"
@@ -211,7 +213,7 @@ export function SettingsPanel({ onClose, onChanged, theme, themeId, ownedThemes,
             className={`btn small-btn ${tab === "addons" ? "primary" : "ghost"}`}
             onClick={() => setTab("addons")}
           >
-            Add-ons
+            <Icon name="layers" size={13} />Add-ons
           </button>
           <button
             type="button"
@@ -220,7 +222,7 @@ export function SettingsPanel({ onClose, onChanged, theme, themeId, ownedThemes,
             className={`btn small-btn ${tab === "uninstall" ? "danger" : "ghost"}`}
             onClick={() => setTab("uninstall")}
           >
-            Uninstall
+            <Icon name="trash" size={13} />Uninstall
           </button>
         </div>
 
@@ -232,6 +234,7 @@ export function SettingsPanel({ onClose, onChanged, theme, themeId, ownedThemes,
               appearance={theme}
               ownedThemes={ownedThemes}
               onThemeChange={onThemeChange}
+              onThemeRedeem={onThemeRedeem}
               onAppearanceChange={onAppearanceChange}
             />
           )}
@@ -246,7 +249,7 @@ export function SettingsPanel({ onClose, onChanged, theme, themeId, ownedThemes,
           {tab !== "uninstall" && tab !== "themes" && status && (
             <>
               <div hidden={tab !== "addons"}>
-              <div className="section-head">Add-ons</div>
+              <div className="section-head"><Icon name="layers" size={14} />Add-ons</div>
               <section className={`localai-card ${installed ? "installed" : ""}`} aria-labelledby="localai-title">
                 <div className="localai-head">
                   <div className="localai-mark" aria-hidden="true">AI</div>
@@ -323,7 +326,7 @@ export function SettingsPanel({ onClose, onChanged, theme, themeId, ownedThemes,
                           : "The first install is the only large download."}
                       </span>
                       <button className="btn ghost small-btn" onClick={() => void cancel()}>
-                        Cancel
+                        <Icon name="x" size={13} />Cancel
                       </button>
                     </div>
                   </div>
@@ -344,7 +347,7 @@ export function SettingsPanel({ onClose, onChanged, theme, themeId, ownedThemes,
                       disabled={!status.supported || busy !== null}
                       title={status.supported ? `Download and install ${chosen?.name ?? "the model"}` : "Windows x64 only"}
                     >
-                      {busy === "install" ? "Installing…" : `Install ${chosen?.name ?? "Local AI"}`}
+                      <Icon name={busy === "install" ? "loader" : "download"} size={14} />{busy === "install" ? "Installing…" : `Install ${chosen?.name ?? "Local AI"}`}
                     </button>
                   )}
 
@@ -356,39 +359,39 @@ export function SettingsPanel({ onClose, onChanged, theme, themeId, ownedThemes,
                         disabled={busy !== null || status.starting}
                         title="Make this the model chat uses"
                       >
-                        {busy === "use" ? "Starting…" : running ? "Use for chat" : "Start and use"}
+                        <Icon name={busy === "use" ? "loader" : "play"} size={14} />{busy === "use" ? "Starting…" : running ? "Use for chat" : "Start and use"}
                       </button>
                       {!running && (
                         <button className="btn" onClick={() => void act("start")} disabled={busy !== null || status.starting}>
-                          {busy === "start" || status.starting ? "Starting…" : "Start"}
+                          <Icon name={busy === "start" || status.starting ? "loader" : "play"} size={14} />{busy === "start" || status.starting ? "Starting…" : "Start"}
                         </button>
                       )}
                       {running && (
                         <button className="btn" onClick={() => void act("stop")} disabled={busy !== null}>
-                          Stop
+                          <Icon name="stop" size={14} />Stop
                         </button>
                       )}
                       {switching && (
                         <button className="btn" onClick={() => void install()} disabled={busy !== null}>
-                          Install {chosen?.name} instead
+                          <Icon name={busy === "install" ? "loader" : "download"} size={14} />Install {chosen?.name} instead
                         </button>
                       )}
                       {confirmRemove ? (
                         <>
                           <button className="btn danger" onClick={() => void act("remove")} disabled={busy !== null}>
-                            {busy === "remove" ? "Removing…" : "Delete the files"}
+                            <Icon name={busy === "remove" ? "loader" : "trash"} size={14} />{busy === "remove" ? "Removing…" : "Delete the files"}
                           </button>
                           <button className="btn ghost" onClick={() => setConfirmRemove(false)} disabled={busy !== null}>
-                            Keep it
+                            <Icon name="check" size={14} />Keep it
                           </button>
                         </>
                       ) : (
                         <button className="btn ghost" onClick={() => setConfirmRemove(true)} disabled={busy !== null}>
-                          Remove
+                          <Icon name="trash" size={14} />Remove
                         </button>
                       )}
                       <button className="btn ghost small-btn" onClick={() => void sf.localAI.reveal()}>
-                        Open folder
+                        <Icon name="folder" size={13} />Open folder
                       </button>
                     </>
                   )}
@@ -404,13 +407,13 @@ export function SettingsPanel({ onClose, onChanged, theme, themeId, ownedThemes,
               </div>
 
               <div hidden={tab !== "settings"}>
-              <div className="section-head">3D model</div>
+              <div className="section-head"><Icon name="cube" size={14} />3D model</div>
               <ModelImportCard onChanged={onChanged} />
 
-              <div className="section-head">App updates</div>
+              <div className="section-head"><Icon name="download" size={14} />App updates</div>
               <UpdateCard />
 
-              <div className="section-head">Popups</div>
+              <div className="section-head"><Icon name="message" size={14} />Popups</div>
               <section className="localai-card" aria-labelledby="tips-title">
                 <div className="localai-head">
                   <div className="localai-mark" aria-hidden="true">TIP</div>
@@ -440,7 +443,7 @@ export function SettingsPanel({ onClose, onChanged, theme, themeId, ownedThemes,
                 </label>
               </section>
 
-              <div className="section-head">AI tools</div>
+              <div className="section-head"><Icon name="wrench" size={14} />AI tools</div>
               <section className="localai-card ai-tool-card" aria-labelledby="ai-tool-title">
                 <div className="localai-head">
                   <div className="localai-mark" aria-hidden="true">3D</div>

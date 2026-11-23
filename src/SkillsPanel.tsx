@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { copyText } from "./clipboard";
+import { Icon } from "./icons";
 
 type Studio = { name: string; summary: string; short: string };
 type Training = { name: string; summary: string; short: string; enabled: boolean; chars: number };
@@ -245,11 +246,11 @@ export function SkillsPanel({ onClose }: { onClose: () => void }) {
             <div className="skill-preview">
               <div className="skills-head-row" style={{ marginTop: 0 }}>
                 <div>
-                  <div className="section-head">{pack.name}</div>
+                  <div className="section-head"><Icon name="book" size={14} />{pack.name}</div>
                   <div className="muted small">{pack.summary}</div>
                 </div>
                 <button className="btn ghost" onClick={closeEditor}>
-                  Back to skills
+                  <Icon name="arrow-left" size={14} />Back to skills
                 </button>
               </div>
 
@@ -275,7 +276,7 @@ export function SkillsPanel({ onClose }: { onClose: () => void }) {
                       {packText.length.toLocaleString()} chars · ~{Math.ceil(packText.length / 4).toLocaleString()} tokens when attached
                     </span>
                     <button className="btn ghost small-btn" onClick={() => void copyPack()}>
-                      {copied ? "Copied" : "Copy reference"}
+                      <Icon name={copied ? "check" : "copy"} size={13} />{copied ? "Copied" : "Copy reference"}
                     </button>
                   </div>
                 </>
@@ -285,11 +286,11 @@ export function SkillsPanel({ onClose }: { onClose: () => void }) {
             <div className="skill-preview">
               <div className="skills-head-row" style={{ marginTop: 0 }}>
                 <div>
-                  <div className="section-head">{builtin.name}</div>
+                  <div className="section-head"><Icon name="cube" size={14} />{builtin.name}</div>
                   <div className="muted small">{builtin.summary}</div>
                 </div>
                 <button className="btn ghost" onClick={closeEditor}>
-                  Back to skills
+                  <Icon name="arrow-left" size={14} />Back to skills
                 </button>
               </div>
 
@@ -312,7 +313,7 @@ export function SkillsPanel({ onClose }: { onClose: () => void }) {
                     Open your place in Studio, enable Assistant ⟩ Manage MCP Servers, then load the skill again.
                   </div>
                   <button className="btn small-btn" style={{ marginTop: 10 }} onClick={() => void openBuiltin(builtin)}>
-                    Try again
+                    <Icon name="refresh" size={13} />Try again
                   </button>
                 </div>
               )}
@@ -328,7 +329,7 @@ export function SkillsPanel({ onClose }: { onClose: () => void }) {
                       className="btn ghost small-btn"
                       onClick={() => void copyBuiltin()}
                     >
-                      {copied ? "Copied" : "Copy instructions"}
+                      <Icon name={copied ? "check" : "copy"} size={13} />{copied ? "Copied" : "Copy instructions"}
                     </button>
                   </div>
                 </>
@@ -337,14 +338,17 @@ export function SkillsPanel({ onClose }: { onClose: () => void }) {
           ) : !draft ? (
             <>
               <div className="skills-toolbar">
-                <input
-                  className="input search"
-                  value={query}
-                  onChange={(e) => setQuery(e.target.value)}
-                  placeholder="Search skills"
-                  aria-label="Search skills"
-                  autoFocus
-                />
+                <div className="search-field">
+                  <Icon name="search" size={14} />
+                  <input
+                    className="input search"
+                    value={query}
+                    onChange={(e) => setQuery(e.target.value)}
+                    placeholder="Search skills"
+                    aria-label="Search skills"
+                    autoFocus
+                  />
+                </div>
                 <button
                   className="btn primary"
                   onClick={() => {
@@ -353,7 +357,7 @@ export function SkillsPanel({ onClose }: { onClose: () => void }) {
                     setTab("edit");
                   }}
                 >
-                  New skill
+                  <Icon name="plus" size={14} />New skill
                 </button>
               </div>
 
@@ -364,7 +368,7 @@ export function SkillsPanel({ onClose }: { onClose: () => void }) {
               </div>
 
               <div className="skills-head-row">
-                <div className="section-head">Built-in Studio skills</div>
+                <div className="section-head"><Icon name="cube" size={14} />Built-in Studio skills</div>
                 {!studioOk && (
                   <span className="chip warn" title="Built-in instructions are read from Studio; connect it to preview them">
                     Needs Studio
@@ -392,7 +396,7 @@ export function SkillsPanel({ onClose }: { onClose: () => void }) {
               </div>
 
               <div className="skills-head-row">
-                <div className="section-head">Training packs</div>
+                <div className="section-head"><Icon name="book" size={14} />Training packs</div>
                 <span className="chip" title="Bundled with StudioForge; no Studio connection needed">
                   Works offline
                 </span>
@@ -419,7 +423,7 @@ export function SkillsPanel({ onClose }: { onClose: () => void }) {
                 {shownTraining.length === 0 && <div className="muted small pad">No training pack matches.</div>}
               </div>
 
-              <div className="section-head" style={{ marginTop: 6 }}>Your skills</div>
+              <div className="section-head" style={{ marginTop: 6 }}><Icon name="sparkles" size={14} />Your skills</div>
               {shownCustom.length === 0 && (
                 <div className="skill-empty muted small">
                   {custom.length === 0 ? "No skills of your own yet. Add one to teach the AI your project's rules." : "No skill of yours matches that search."}
@@ -438,15 +442,15 @@ export function SkillsPanel({ onClose }: { onClose: () => void }) {
                         <span>{c.enabled ? "On" : "Off"}</span>
                       </label>
                       <button className="btn ghost" onClick={() => { setDraft({ ...c }); setMsg(null); setTab("edit"); }}>
-                        Edit
+                        <Icon name="pencil" size={13} />Edit
                       </button>
                       {confirmDelete === c.id ? (
                         <>
-                          <button className="btn danger small-btn" onClick={() => void remove(c.id)}>Confirm delete</button>
-                          <button className="btn ghost small-btn" onClick={() => setConfirmDelete(null)}>Cancel</button>
+                          <button className="btn danger small-btn" onClick={() => void remove(c.id)}><Icon name="trash" size={13} />Confirm delete</button>
+                          <button className="btn ghost small-btn" onClick={() => setConfirmDelete(null)}><Icon name="x" size={13} />Cancel</button>
                         </>
                       ) : (
-                        <button className="btn ghost danger" onClick={() => setConfirmDelete(c.id)}>Delete</button>
+                        <button className="btn ghost danger" onClick={() => setConfirmDelete(c.id)}><Icon name="trash" size={13} />Delete</button>
                       )}
                     </div>
                   </div>
@@ -456,10 +460,10 @@ export function SkillsPanel({ onClose }: { onClose: () => void }) {
           ) : (
             <div className="skill-editor">
               <div className="skills-head-row" style={{ marginTop: 0 }}>
-                <div className="section-head">{draft.id ? `Edit ${original?.name ?? draft.name}` : "New skill"}</div>
+                <div className="section-head"><Icon name={draft.id ? "pencil" : "plus"} size={14} />{draft.id ? `Edit ${original?.name ?? draft.name}` : "New skill"}</div>
                 <div className="seg" role="tablist" aria-label="Editor mode">
-                  <button role="tab" aria-selected={tab === "edit"} className={tab === "edit" ? "on" : ""} onClick={() => setTab("edit")}>Edit</button>
-                  <button role="tab" aria-selected={tab === "preview"} className={tab === "preview" ? "on" : ""} onClick={() => setTab("preview")}>Preview</button>
+                  <button role="tab" aria-selected={tab === "edit"} className={tab === "edit" ? "on" : ""} onClick={() => setTab("edit")}><Icon name="pencil" size={12} />Edit</button>
+                  <button role="tab" aria-selected={tab === "preview"} className={tab === "preview" ? "on" : ""} onClick={() => setTab("preview")}><Icon name="eye" size={12} />Preview</button>
                 </div>
               </div>
 
@@ -512,7 +516,7 @@ export function SkillsPanel({ onClose }: { onClose: () => void }) {
 
                   <div className="skill-editor-tools">
                     <button className="btn ghost small-btn" onClick={() => setDraft({ ...draft, body: draft.body ? `${draft.body}\n${TEMPLATE}` : TEMPLATE })}>
-                      Insert template
+                      <Icon name="file" size={13} />Insert template
                     </button>
                     <span className="muted small">Only loaded when the AI asks for this skill.</span>
                   </div>
@@ -537,10 +541,10 @@ export function SkillsPanel({ onClose }: { onClose: () => void }) {
                 <div className="confirm-row">
                   <span className="muted small">Discard your unsaved changes?</span>
                   <button className="btn danger small-btn" onClick={() => { setDraft(null); setConfirmDiscard(false); setMsg(null); }}>
-                    Discard
+                    <Icon name="trash" size={13} />Discard
                   </button>
                   <button className="btn ghost small-btn" onClick={() => setConfirmDiscard(false)}>
-                    Keep editing
+                    <Icon name="pencil" size={13} />Keep editing
                   </button>
                 </div>
               )}
@@ -550,9 +554,9 @@ export function SkillsPanel({ onClose }: { onClose: () => void }) {
                   <input type="checkbox" checked={draft.enabled} onChange={(e) => setDraft({ ...draft, enabled: e.target.checked })} />
                   <span>{draft.enabled ? "Enabled" : "Disabled"}</span>
                 </label>
-                <button className="btn ghost" onClick={closeEditor}>Cancel</button>
+                <button className="btn ghost" onClick={closeEditor}><Icon name="x" size={14} />Cancel</button>
                 <button className="btn primary" onClick={() => void save()} disabled={busy || !!problem} title="Ctrl+S">
-                  {busy ? "Saving…" : draft.id ? "Save changes" : "Add skill"}
+                  <Icon name={busy ? "loader" : "check"} size={14} />{busy ? "Saving…" : draft.id ? "Save changes" : "Add skill"}
                 </button>
               </div>
             </div>

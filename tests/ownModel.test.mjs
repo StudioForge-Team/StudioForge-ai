@@ -584,3 +584,31 @@ test("a stock noun outside the family table still gets a planned object", () => 
   assert.match(coin.notes.join(" "), /shape planned from the prompt/i);
   assert.ok(coin.triangles > 2_000, `the coin had only ${coin.triangles} triangles`);
 });
+
+test("an uploaded image becomes the shape authority when the caller prioritises it", () => {
+  // The image branch metadata is present but the neural head is not trained. The outline must
+  // still be traced, and it must beat the prompt plan when the two disagree.
+  setActiveModel({
+    trained: false, grid: 32, colourGrid: 16, hidden: 8, embed: 4, vocab: [], weights: "",
+    image: { size: 32, channels: 3 },
+  });
+  const side = 32;
+  const silhouette = Array(side * side).fill(0);
+  // A wide, short bar against a prompt that plans a tall sword.
+  for (let y = 12; y < 20; y += 1) for (let x = 3; x < 29; x += 1) silhouette[y * side + x] = 1;
+  const imageInput = [...silhouette, ...silhouette, ...silhouette];
+  const texture = Array(32 * 16 * 3).fill(0.4);
+  const traced = generateOwnModel(
+    "a golden sword with a ruby gem", "Balanced", "smooth",
+    silhouette, [220, 180, 70], texture, undefined, imageInput, null, 1234, true,
+  );
+  const planned = generateOwnModel(
+    "a golden sword with a ruby gem", "Balanced", "smooth",
+    silhouette, [220, 180, 70], texture, undefined, imageInput, null, 1234, false,
+  );
+  assert.match(traced.notes.join(" "), /traced from your uploaded image/i);
+  assert.match(planned.notes.join(" "), /shape planned from the prompt/i);
+  assert.ok(traced.size.x > traced.size.y * 1.5, `the uploaded outline was not followed: ${JSON.stringify(traced.size)}`);
+  assert.ok(planned.size.y > planned.size.x, `the sword plan lost its proportions: ${JSON.stringify(planned.size)}`);
+  setActiveModel(null);
+});

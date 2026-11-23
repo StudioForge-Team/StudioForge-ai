@@ -1,4 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
+import { updateLabel } from "./releaseLog";
+import { Icon } from "./icons";
 
 type DataChoice = "preferences" | "chats" | "models" | "training" | "updates";
 type UninstallInfo = {
@@ -144,7 +146,7 @@ export function UninstallCard() {
         <div className="grow-min">
           <div className="localai-title-row">
             <h3 id="uninstall-title" className="localai-title">Uninstall StudioForge AI</h3>
-            {info.version && <span className="chip">v{info.version}</span>}
+            {info.version && <span className="chip">{updateLabel(info.version)}</span>}
           </div>
           <p className="localai-sub">
             Removes the app, its Start menu entry and desktop shortcut. Choose what else should be
@@ -171,7 +173,7 @@ export function UninstallCard() {
       <div className="uninstall-section-row">
         <strong>Also remove</strong>
         <button type="button" className="btn ghost small-btn" onClick={toggleAll} disabled={busy}>
-          {allSelected ? "Clear all" : "Select all"}
+          <Icon name={allSelected ? "x" : "check"} size={13} />{allSelected ? "Clear all" : "Select all"}
         </button>
       </div>
 
@@ -211,7 +213,7 @@ export function UninstallCard() {
             onClick={() => setConfirming(true)}
             disabled={busy}
           >
-            Uninstall StudioForge AI
+            <Icon name="trash" size={14} />Uninstall StudioForge AI
           </button>
         </div>
       )}
@@ -232,7 +234,7 @@ export function UninstallCard() {
           </div>
           <div className="uninstall-actions">
             <button type="button" className="btn danger" onClick={() => void run()} disabled={busy}>
-              {busy ? "Uninstalling…" : "Yes, uninstall"}
+              <Icon name={busy ? "loader" : "trash"} size={14} />{busy ? "Uninstalling…" : "Yes, uninstall"}
             </button>
             <button
               type="button"
@@ -240,7 +242,7 @@ export function UninstallCard() {
               onClick={() => setConfirming(false)}
               disabled={busy}
             >
-              Cancel
+              <Icon name="x" size={14} />Cancel
             </button>
           </div>
         </div>

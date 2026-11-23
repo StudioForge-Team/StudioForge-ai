@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { Icon } from "./icons";
 
 type ModelStatus = {
   installed: boolean;
@@ -114,18 +115,18 @@ export function ModelImportCard({ onChange, onChanged }: { onChange?: () => void
 
       <div className="localai-actions" style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 10 }}>
         <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void run("import")}>
-          {busy ? "Working…" : "Import model file"}
+          <Icon name={busy ? "loader" : "upload"} size={14} />{busy ? "Working…" : "Import model file"}
         </button>
         <button type="button" className="btn" disabled={busy} onClick={() => void sf.trained.revealImports()}>
-          Open imports folder
+          <Icon name="folder" size={14} />Open imports folder
         </button>
         {status?.installed && (
           <>
             <button type="button" className="btn" disabled={busy} onClick={() => void sf.trained.reveal()}>
-              Show file
+              <Icon name="file" size={14} />Show file
             </button>
             <button type="button" className="btn" disabled={busy} onClick={() => void run("remove")}>
-              Remove
+              <Icon name="trash" size={14} />Remove
             </button>
           </>
         )}

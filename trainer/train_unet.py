@@ -331,6 +331,11 @@ def main() -> int:
     parser.add_argument("--focus-scenes", type=int, default=96, help="matching corpus scenes to mix with the planned target")
     parser.add_argument("--focus-rehearsal", type=float, default=0.6, help="share of general scenes kept in a focused pass")
     parser.add_argument("--focus-guard", type=float, default=0.002, help="largest general-IoU drop a focused pass may accept")
+    parser.add_argument("--test-report", default="", help="write automatic quality checks after the pass")
+    parser.add_argument("--test-samples", type=int, default=8)
+    parser.add_argument("--test-min-iou", type=float, default=0.45)
+    parser.add_argument("--test-min-view-iou", type=float, default=0.45)
+    parser.add_argument("--test-max-colour", type=float, default=0.30)
     parser.add_argument("--seed", type=int, default=1234)
     parser.add_argument("--smoke", action="store_true")
     args = parser.parse_args()
@@ -904,6 +909,29 @@ def main() -> int:
         export_checkpoint_json(args.out, args.export_json, best_iou, best_text, args.vocab)
     elif args.export_json:
         print("no better checkpoint; skipped the JSON export", flush=True)
+
+    # Automatic testing: the pass is not finished until the generated models have been
+    # measured against real held-out items. A diagnostic failure does not turn a successful
+    # training pass into a crash; the JSON report carries the verdict to the app.
+    if args.test_report and os.path.exists(args.out):
+        try:
+            from test_generated import evaluate_checkpoint
+            report = evaluate_checkpoint(
+                args.out, args.cache, args.test_report,
+                samples=args.test_samples, seed=args.seed, threads=args.threads,
+                min_iou=args.test_min_iou, min_view_iou=args.test_min_view_iou,
+                max_colour_mae=args.test_max_colour,
+            )
+            metrics = report["metrics"]
+            geometry = metrics["geometryIou"] if metrics["geometryIou"] is not None else 0.0
+            print(
+                f"quality checks {'passed' if report['passed'] else 'failed'} · "
+                f"geometry {geometry:.4f} · mesh ok {metrics['meshOkRate'] * 100:.0f}% · "
+                f"{'; '.join(report['failures']) if report['failures'] else 'all checks met'}",
+                flush=True,
+            )
+        except Exception as error:
+            print(f"quality checks could not run: {error}", flush=True)
     return 0
 
 

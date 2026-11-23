@@ -21,7 +21,29 @@ type IconName =
   | "download"
   | "image"
   | "chevron-down"
-  | "lock";
+  | "lock"
+  | "search"
+  | "folder"
+  | "refresh"
+  | "copy"
+  | "check"
+  | "x"
+  | "play"
+  | "stop"
+  | "plug"
+  | "pencil"
+  | "eye"
+  | "upload"
+  | "arrow-left"
+  | "external"
+  | "wrench"
+  | "file"
+  | "clock"
+  | "book"
+  | "layers"
+  | "key"
+  | "message"
+  | "chevron-right";
 
 const paths: Record<IconName, ReactNode> = {
   plus: <path d="M12 5v14M5 12h14" />,
@@ -115,6 +137,95 @@ const paths: Record<IconName, ReactNode> = {
       <path d="M8 10V7a4 4 0 0 1 8 0v3" />
     </>
   ),
+  search: (
+    <>
+      <circle cx="10.5" cy="10.5" r="6.5" />
+      <path d="m15.5 15.5 5 5" />
+    </>
+  ),
+  folder: <path d="M3.5 7.5h6l2 2h9v9.5a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2V7.5Zm0 0v-1a2 2 0 0 1 2-2h3.5l2 2H18a2 2 0 0 1 2 2" />,
+  refresh: (
+    <>
+      <path d="M20 11a8 8 0 0 0-14.5-4.6L3 9" />
+      <path d="M3 4v5h5M4 13a8 8 0 0 0 14.5 4.6L21 15" />
+      <path d="M21 20v-5h-5" />
+    </>
+  ),
+  copy: (
+    <>
+      <rect x="8" y="8" width="11" height="11" rx="2" />
+      <path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2" />
+    </>
+  ),
+  check: <path d="m5 12.5 4.5 4.5L19 7" />,
+  x: <path d="M6 6l12 12M18 6 6 18" />,
+  play: <path d="M8 5.5v13l10-6.5-10-6.5Z" />,
+  stop: <rect x="6" y="6" width="12" height="12" rx="1.5" />,
+  plug: (
+    <>
+      <path d="M9 3v5M15 3v5M6 8h12v3a6 6 0 0 1-6 6v4" />
+      <path d="M9 17h6" />
+    </>
+  ),
+  pencil: (
+    <>
+      <path d="m4 20 4.5-1 10-10a2.1 2.1 0 0 0-3-3l-10 10L4 20Z" />
+      <path d="m14 7 3 3" />
+    </>
+  ),
+  eye: (
+    <>
+      <path d="M2.5 12s3.5-6 9.5-6 9.5 6 9.5 6-3.5 6-9.5 6-9.5-6-9.5-6Z" />
+      <circle cx="12" cy="12" r="2.5" />
+    </>
+  ),
+  upload: (
+    <>
+      <path d="M12 16V4" />
+      <path d="m7 9 5-5 5 5" />
+      <path d="M5 20h14" />
+    </>
+  ),
+  "arrow-left": <path d="M19 12H5M11 6l-6 6 6 6" />,
+  external: (
+    <>
+      <path d="M14 4h6v6M20 4l-9 9" />
+      <path d="M18 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4" />
+    </>
+  ),
+  wrench: <path d="M14.7 6.3a4.5 4.5 0 0 0-5.9 5.9L3.5 17.5a2.1 2.1 0 0 0 3 3l5.3-5.3a4.5 4.5 0 0 0 5.9-5.9l-2.8 2.8-2.9-.7-.7-2.9 2.8-2.8Z" />,
+  file: (
+    <>
+      <path d="M6 3h8l4 4v14H6V3Z" />
+      <path d="M14 3v5h4M9 13h6M9 17h6" />
+    </>
+  ),
+  clock: (
+    <>
+      <circle cx="12" cy="12" r="8.5" />
+      <path d="M12 7v5.5l3.5 2" />
+    </>
+  ),
+  book: (
+    <>
+      <path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H11v18H6.5A2.5 2.5 0 0 0 4 23V5.5Z" />
+      <path d="M20 5.5A2.5 2.5 0 0 0 17.5 3H13v18h4.5A2.5 2.5 0 0 1 20 23V5.5Z" />
+    </>
+  ),
+  layers: (
+    <>
+      <path d="m12 3 9 5-9 5-9-5 9-5Z" />
+      <path d="m3 12 9 5 9-5M3 16l9 5 9-5" />
+    </>
+  ),
+  key: (
+    <>
+      <circle cx="8" cy="12" r="3.5" />
+      <path d="M11.5 12H21M18 12v3M15 12v2" />
+    </>
+  ),
+  message: <path d="M4 5.5h16v10.5H9l-5 4V5.5Z" />,
+  "chevron-right": <path d="m9 6 6 6-6 6" />,
 };
 
 export function Icon({ name, size = 18 }: { name: IconName; size?: number }) {

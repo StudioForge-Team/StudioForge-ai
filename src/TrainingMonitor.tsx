@@ -4,6 +4,7 @@ import type { TrainingDataStatus } from "../electron/trainingData";
 import { TrainingChart } from "./TrainingChart";
 import { LeaderboardCard } from "./LeaderboardCard";
 import { PromptTrainingCard } from "./PromptTrainingCard";
+import { Icon } from "./icons";
 import { TrainingNameCard } from "./TrainingNameCard";
 
 const sf = window.sf;
@@ -66,6 +67,10 @@ function statusText(status: ContributionStatus, now: number): string {
       : `Last pass ${result}. Waiting for the next pass.`;
   }
   return next > 0 ? `Training is on. The first pass starts in ${next}s.` : status.message || "Training is on. Waiting for the next pass.";
+}
+
+function score(value: number | null | undefined): string {
+  return value == null ? "—" : value.toFixed(3);
 }
 
 function when(iso: string): string {
@@ -212,7 +217,7 @@ export function TrainingMonitor() {
         </div>
         <div className="tm-actions">
           <button type="button" className="btn" onClick={() => void sf.monitor.reveal("contribute")}>
-            Training folder
+            <Icon name="folder" size={14} />Training folder
           </button>
         </div>
       </header>
@@ -437,16 +442,26 @@ export function TrainingMonitor() {
         </div>
         <div className="tm-data-actions">
           <button type="button" className="btn" disabled={busy !== null || data?.running || data?.growing} onClick={() => void importData()}>
-            {busy === "data" || data?.running ? "Importing…" : "Check for dropped data now"}
+            <Icon name={busy === "data" || data?.running ? "loader" : "refresh"} size={14} />{busy === "data" || data?.running ? "Importing…" : "Check for dropped data now"}
           </button>
           <button type="button" className="btn ghost" onClick={() => void sf.training.reveal()}>
-            Open data folder
+            <Icon name="folder" size={14} />Open data folder
           </button>
         </div>
         <p className="tm-card-sub">
-          Fresh captioned scenes are fetched automatically. Each refresh adds a new batch and removes the
-          oldest scenes, so the corpus keeps its size and old scene packs are deleted after the swap.
+          Fresh captioned scenes are fetched automatically. Each refresh appends every new object, so the
+          library grows without a limit; old scene packs are deleted after the merge.
         </p>
+        {data?.quality && (
+          <p className="tm-card-sub">
+            <span className={`tm-chip ${data.quality.passed ? "on" : ""}`}>
+              {data.quality.passed ? "Quality passed" : "Quality failed"}
+            </span>{" "}
+            Geometry {score(data.quality.geometryIou)} · views {score(data.quality.viewIou)} · mesh{" "}
+            {data.quality.meshOkRate == null ? "—" : `${Math.round(data.quality.meshOkRate * 100)}%`}
+            {data.quality.failures.length > 0 ? ` · ${data.quality.failures.join("; ")}` : ""}
+          </p>
+        )}
         {data?.message && <p className="tm-card-sub">{data.message}</p>}
       </section>
 

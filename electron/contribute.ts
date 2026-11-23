@@ -416,6 +416,27 @@ export async function startRun() {
   }
 }
 
+/**
+ * Policy A: a pass inherits only the best accepted checkpoint, never an unfinished
+ * experiment. Snapshot that checkpoint first so a bad pass, a crash or a corrupted write can
+ * always be rolled back. The three newest snapshots are kept.
+ */
+function snapshotRecoveryCheckpoint(checkpoint: string): void {
+  try {
+    const folder = path.join(trainerDir(), "recovery");
+    fs.mkdirSync(folder, { recursive: true });
+    const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+    fs.copyFileSync(checkpoint, path.join(folder, `own-unet-${stamp}.pt`));
+    const snapshots = fs.readdirSync(folder)
+      .filter((name) => name.endsWith(".pt"))
+      .sort()
+      .reverse();
+    for (const stale of snapshots.slice(3)) fs.rmSync(path.join(folder, stale), { force: true });
+  } catch {
+    // A recovery copy is insurance; a read-only trainer folder must not stop the pass.
+  }
+}
+
 async function runPass(epoch: number) {
   if (epoch !== runEpoch || (!settings.enabled && !manualFocus) || child) return;
   if (Date.now() < nextRunAt) {
@@ -451,6 +472,7 @@ async function runPass(epoch: number) {
   try { fs.rmSync(stopFile, { force: true }); } catch { /* The folder may be new. */ }
   const runMarker = path.join(outDir, "background-pass.json");
   const out = path.join(outDir, "own-model.json");
+  const qualityReport = path.join(outDir, "quality-report.json");
   const exportBefore = fs.existsSync(out) ? fs.statSync(out).mtimeMs : 0;
   const checkpoint = path.join(trainerDir(), "own-unet.pt");
   const installed = path.join(process.env.APPDATA ?? "", "StudioForge AI", "own-model", "model.json");
@@ -494,6 +516,9 @@ async function runPass(epoch: number) {
         : "auto";
   const python = runtime?.python ?? trainerPython();
   const resume = fs.existsSync(checkpoint);
+  // The checkpoint is the best accepted model. Starting from it is the whole of Policy A:
+  // failed experiments never accumulate, and the previous accepted model is recoverable.
+  if (resume) snapshotRecoveryCheckpoint(checkpoint);
   const args = preparing
     ? [
         prepareScript,
@@ -549,6 +574,10 @@ async function runPass(epoch: number) {
         "--minutes", "15",
         "--run-marker", runMarker,
         "--export-json", out,
+        // Automatic quality checks after the pass: geometry, texture, prompt/reference
+        // agreement and whether the generated mesh is actually usable.
+        "--test-report", qualityReport,
+        "--test-samples", "8",
       ];
   if (!preparing) {
     if (resume) args.push("--resume", checkpoint);

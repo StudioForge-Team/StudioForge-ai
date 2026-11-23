@@ -4,6 +4,7 @@ import { RECOMMENDED } from "./modelInfo";
 import { modelLabel, mentionsFree } from "./modelNames";
 import { PROVIDER_HINTS } from "./providerHints";
 import type { ReasoningCapability } from "./thinking";
+import { Icon } from "./icons";
 
 type ModelInfo = { id: string; name?: string; streaming: boolean; toolCalls: boolean; free?: boolean; vision?: boolean; reasoning?: ReasoningCapability };
 const sf = window.sf;
@@ -124,14 +125,17 @@ export function ModelPicker({ providerId, model, onClose, onManage, onPicked }: 
         {(
           <>
             {models.length > 5 && (
-              <input
-                className="input picker-search"
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                placeholder="Search models"
-                aria-label="Search models"
-                autoFocus
-              />
+              <div className="search-field picker-search-field">
+                <Icon name="search" size={14} />
+                <input
+                  className="input picker-search"
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  placeholder="Search models"
+                  aria-label="Search models"
+                  autoFocus
+                />
+              </div>
             )}
             <div className="picker-models" role="listbox" aria-label="Models">
               {loading && models.length === 0 && <div className="muted small pad-x">Loading models…</div>}
@@ -140,8 +144,8 @@ export function ModelPicker({ providerId, model, onClose, onManage, onPicked }: 
                   <div className="error-text small">{error.text}</div>
                   {error.code && PROVIDER_HINTS[error.code] && <div className="muted small">{PROVIDER_HINTS[error.code]}</div>}
                   <div className="picker-error-actions">
-                    <button className="btn small-btn" onClick={() => void load()}>Retry</button>
-                    <button className="btn ghost small-btn" onClick={() => onManage()}>Manage provider</button>
+                    <button className="btn small-btn" onClick={() => void load()}><Icon name="refresh" size={13} />Retry</button>
+                    <button className="btn ghost small-btn" onClick={() => onManage()}><Icon name="sliders" size={13} />Manage provider</button>
                   </div>
                 </div>
               )}
@@ -188,10 +192,10 @@ export function ModelPicker({ providerId, model, onClose, onManage, onPicked }: 
             </div>
             <div className="picker-foot">
               <button className="picker-action" onClick={() => onManage()}>
-                <span aria-hidden="true">⚙</span> Manage models
+                <Icon name="settings" size={14} /> Manage models
               </button>
               <button className="picker-action" onClick={() => onManage(true)}>
-                <span aria-hidden="true">＋</span> Switch free provider
+                <Icon name="plus" size={14} /> Switch free provider
               </button>
             </div>
           </>

@@ -2,13 +2,16 @@
 
 Two commands. Everything else on this page is detail for when something goes wrong.
 
+The installer is always `StudioForge Installer.exe`; a version bump does not change the artifact
+name. The installed application is still StudioForge AI.
+
 ```bash
-npm run bump     # optional: move the version so two builds are told apart
+npm run bump     # optional: move the internal version so two builds are told apart
 npm run ship     # typecheck + tests + package + install over this PC's copy + reopen
 ```
 
 `npm run ship` runs, in order: `typecheck` → `test` → `electron-builder` (writes
-`release/StudioForge AI Setup <version>.exe`) → `node scripts/install.mjs`, which stops the installed
+`release/StudioForge Installer.exe`) → `node scripts/install.mjs`, which stops the installed
 copy by full exe path, installs silently, waits for the payload to land, and reopens the app. It
 exits non-zero and says which step failed, so a broken change never looks shipped.
 
@@ -90,7 +93,7 @@ publish. `npm run publish:watch` runs the watcher in the foreground for diagnost
 - **Silent installs from Git Bash need care.** Git Bash rewrites a bare `/S` into a path, which makes
   the installer open its welcome page and wait. `scripts/install.mjs` avoids this by passing the
   switch through Node; if you ever run the installer by hand, use
-  `MSYS2_ARG_CONV_EXCL="*" MSYS_NO_PATHCONV=1 "./release/StudioForge AI Setup <version>.exe" /S`.
+  `MSYS2_ARG_CONV_EXCL="*" MSYS_NO_PATHCONV=1 "./release/StudioForge Installer.exe" /S`.
 - **Verify an update actually landed** by checking the payload's timestamp:
   `ls -la "$LOCALAPPDATA/Programs/StudioForge AI/resources/app.asar"`.
 - **Studio behaviour can only be verified in Studio.** The suite covers the MCP protocol against

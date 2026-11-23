@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { Icon } from "./icons";
 import type { ContributionStatus } from "../electron/contribute";
 
 const sf = window.sf;
@@ -78,7 +79,7 @@ export function PromptTrainingCard({ status, onStatus, onMessage }: Props) {
           disabled={busy || prompt.trim().length < 3}
           onClick={() => void start()}
         >
-          {busy ? "Preparing…" : status.running ? "Restart for this prompt" : "Train this prompt"}
+          <Icon name={busy ? "loader" : status.running ? "refresh" : "play"} size={14} />{busy ? "Preparing…" : status.running ? "Restart for this prompt" : "Train this prompt"}
         </button>
       </div>
 

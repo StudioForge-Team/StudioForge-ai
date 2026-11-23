@@ -4,6 +4,7 @@ import { RECOMMENDED, infoFor } from "./modelInfo";
 import { modelLabel, mentionsFree } from "./modelNames";
 import { PROVIDER_HINTS } from "./providerHints";
 import { levelLabel, thinkingView, type ReasoningCapability } from "./thinking";
+import { Icon } from "./icons";
 
 type ModelInfo = { id: string; name?: string; streaming: boolean; toolCalls: boolean; free?: boolean; vision?: boolean; reasoning?: ReasoningCapability };
 type Settings = {
@@ -335,11 +336,11 @@ export function ModelMenu({ onClose, onChanged }: { onClose: () => void; onChang
                         spellCheck={false}
                       />
                       <button className="btn primary small-btn" type="button" onClick={() => void saveKey()} disabled={savingKey || !keyInput.trim()}>
-                        {savingKey ? "Saving…" : "Save key"}
+                        <Icon name={savingKey ? "loader" : "key"} size={13} />{savingKey ? "Saving…" : "Save key"}
                       </button>
                       {hasKey && (
                         <button className="btn ghost small-btn" type="button" onClick={() => { setKeyFormOpen(false); setKeyInput(""); setKeyError(""); }}>
-                          Cancel
+                          <Icon name="x" size={13} />Cancel
                         </button>
                       )}
                     </div>
@@ -349,15 +350,18 @@ export function ModelMenu({ onClose, onChanged }: { onClose: () => void; onChang
                   <div className="key-saved-row">
                     <span className="chip free">Key saved</span>
                     <span className="muted small">Encrypted for this Windows account. Paste a new key to replace it.</span>
-                    <button className="btn ghost small-btn" type="button" onClick={() => setKeyFormOpen(true)}>Replace key</button>
+                    <button className="btn ghost small-btn" type="button" onClick={() => setKeyFormOpen(true)}><Icon name="key" size={13} />Replace key</button>
                   </div>
                 )}
               </div>
             )}
 
             <div className="menu-toolbar">
-              <input className="input search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search models" aria-label="Search models" />
-              <button className="btn" onClick={() => void loadModels()} disabled={busy || (preset.requiresKey && !hasKey)}>{busy ? "Loading…" : "Refresh"}</button>
+              <div className="search-field">
+                <Icon name="search" size={14} />
+                <input className="input search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search models" aria-label="Search models" />
+              </div>
+              <button className="btn" onClick={() => void loadModels()} disabled={busy || (preset.requiresKey && !hasKey)}><Icon name={busy ? "loader" : "refresh"} size={14} />{busy ? "Loading…" : "Refresh"}</button>
               <button
                 type="button"
                 className={`btn ${freeOnly ? "on" : ""}`}
@@ -366,7 +370,7 @@ export function ModelMenu({ onClose, onChanged }: { onClose: () => void; onChang
                 title={preset.requiresKey && !hasKey ? "Save a free key to load models" : freeCount === 0 ? "This provider's list has no free models" : "Show only free models"}
                 onClick={() => setFreeOnly((v) => !v)}
               >
-                Free                {freeCount > 0 ? ` (${freeCount})` : ""}
+                <Icon name="sparkles" size={13} />Free                {freeCount > 0 ? ` (${freeCount})` : ""}
               </button>
             </div>
 
@@ -405,8 +409,8 @@ export function ModelMenu({ onClose, onChanged }: { onClose: () => void; onChang
                       <div className="error-text small">{modelError.text}</div>
                       {modelError.code && PROVIDER_HINTS[modelError.code] && <div className="muted small">{PROVIDER_HINTS[modelError.code]}</div>}
                       <div className="model-error-actions">
-                        <button type="button" className="btn small-btn" onClick={() => void loadModels()} disabled={busy || (preset.requiresKey && !hasKey)}>Retry</button>
-                        {preset.requiresKey && <button type="button" className="btn ghost small-btn" onClick={() => setKeyFormOpen(true)}>Replace key</button>}
+                        <button type="button" className="btn small-btn" onClick={() => void loadModels()} disabled={busy || (preset.requiresKey && !hasKey)}><Icon name="refresh" size={13} />Retry</button>
+                        {preset.requiresKey && <button type="button" className="btn ghost small-btn" onClick={() => setKeyFormOpen(true)}><Icon name="key" size={13} />Replace key</button>}
                       </div>
                     </div>
                   )}
@@ -471,7 +475,7 @@ export function ModelMenu({ onClose, onChanged }: { onClose: () => void; onChang
                 disabled={testState.busy || !model || (preset.requiresKey && !hasKey)}
                 title={model ? `Send one small request with ${model}` : "Pick a model first"}
               >
-                {testState.busy ? "Testing…" : "Test model"}
+                <Icon name={testState.busy ? "loader" : "activity"} size={13} />{testState.busy ? "Testing…" : "Test model"}
               </button>
             </div>
           </div>

@@ -1,25 +1,38 @@
-import { defaultOwnedThemeIds, isThemeId, type ThemeId } from "./themes";
+import { CLASSIC_THEME_ID, defaultOwnedThemeIds, isThemeId, type ThemeId } from "./themes";
 
-const OWNED_KEY = "sf.themes.owned.v1";
+const OWNED_KEY = "sf.themes.owned.v2";
+const LEGACY_OWNED_KEY = "sf.themes.owned.v1";
 
-/** Included presets are always owned, even after an old or damaged ownership record. */
+function readOwned(key: string): ThemeId[] | null {
+  try {
+    const raw: unknown = JSON.parse(localStorage.getItem(key) ?? "null");
+    if (!Array.isArray(raw)) return null;
+    return raw.filter(isThemeId);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Included presets are always owned. The Classic was included in the v1 record, but it is
+ * redeemable again until the user claims it; a v2 record keeps it only after that redemption.
+ */
 export function loadOwnedThemes(): ThemeId[] {
   const included = defaultOwnedThemeIds();
-  try {
-    const raw: unknown = JSON.parse(localStorage.getItem(OWNED_KEY) ?? "[]");
-    if (!Array.isArray(raw)) return included;
-    const earned = raw.filter(isThemeId).filter((id) => !included.includes(id));
-    return [...new Set([...included, ...earned])];
-  } catch {
-    return included;
-  }
+  const current = readOwned(OWNED_KEY);
+  const legacy = current === null ? readOwned(LEGACY_OWNED_KEY) : null;
+  const stored = current ?? legacy ?? [];
+  const earned = stored.filter(
+    (id) => !included.includes(id) && !(legacy !== null && id === CLASSIC_THEME_ID),
+  );
+  return [...new Set([...included, ...earned])];
 }
 
 export function saveOwnedThemes(ids: readonly ThemeId[]): void {
   try {
     localStorage.setItem(OWNED_KEY, JSON.stringify(ids));
   } catch {
-    // A lost ownership record only re-locks the earned preset; it must never break the app.
+    // A lost ownership record only re-locks an earned preset; it must never break the app.
   }
 }
 

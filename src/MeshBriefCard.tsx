@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { Icon } from "./icons";
 
 export type MeshReasoningData = {
   status: "ready" | "needs-clarification";
@@ -134,10 +135,10 @@ export function MeshBriefCard({ brief, meshId }: { brief: MeshBriefData; meshId?
             <span>Optional correction</span>
             <div className="mesh-brief-actions">
               <button type="button" className="mesh-brief-approve" disabled={!!saving || status?.ok} onClick={() => void teach("approved")}>
-                {saving === "approved" ? "Saving…" : "This is right"}
+                <Icon name={saving === "approved" ? "loader" : "check"} size={13} />{saving === "approved" ? "Saving…" : "This is right"}
               </button>
               <button type="button" className="mesh-brief-correct" disabled={!!saving || status?.ok} onClick={() => setMode(mode === "correct" ? "idle" : "correct")}>
-                Needs changes
+                <Icon name="pencil" size={13} />Needs changes
               </button>
             </div>
           </div>
@@ -153,7 +154,7 @@ export function MeshBriefCard({ brief, meshId }: { brief: MeshBriefData; meshId?
                 disabled={!!saving}
               />
               <button type="button" disabled={!notes.trim() || !!saving} onClick={() => void teach("corrected")}>
-                {saving === "corrected" ? "Teaching…" : "Teach correction"}
+                <Icon name={saving === "corrected" ? "loader" : "upload"} size={13} />{saving === "corrected" ? "Teaching…" : "Teach correction"}
               </button>
             </div>
           )}

@@ -18,7 +18,7 @@ const installedAsar = path.join(process.env.LOCALAPPDATA ?? "", "Programs", "Stu
 const version = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8")).version;
 const setup = fs
   .readdirSync(releaseDir)
-  .filter((f) => /^StudioForge AI Setup .*\.exe$/.test(f))
+  .filter((f) => /\.exe$/i.test(f) && !/__uninstaller\.exe$/i.test(f))
   .map((f) => ({ f, at: fs.statSync(path.join(releaseDir, f)).mtimeMs }))
   .sort((a, b) => b.at - a.at)[0];
 

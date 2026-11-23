@@ -2,6 +2,8 @@ import { useEffect, useState } from "react";
 import type { UpdateStatus } from "../electron/updateState";
 import { updatePhaseLabel } from "../electron/updateState";
 import { UpdateLogDialog } from "./UpdateLogDialog";
+import { Icon } from "./icons";
+import { updateLabel } from "./releaseLog";
 import studioforgeMark from "./assets/studioforge-icon.png";
 
 const sf = window.sf;
@@ -97,7 +99,7 @@ export function UpdateCard() {
               {status && <span className={`chip ${tone(status)}`}>{updatePhaseLabel(status)}</span>}
             </div>
             <p className="localai-sub">
-              {status ? `StudioForge AI ${status.version}` : "Reading this build's version…"} · downloaded over
+              {status ? `StudioForge AI · ${updateLabel(status.version)}` : "Reading this build's update…"} · downloaded over
               HTTPS and verified against the installer's SHA-512. Updates install only when you choose Restart.
             </p>
           </div>
@@ -151,11 +153,11 @@ export function UpdateCard() {
             disabled={!status?.canCheck || busy}
             title={status?.canCheck ? "Check the configured update feed now" : "This build has no update feed"}
           >
-            {busy ? "Working…" : status?.phase === "error" ? "Retry check" : "Check for updates"}
+            <Icon name={busy ? "loader" : "refresh"} size={14} />{busy ? "Working…" : status?.phase === "error" ? "Retry check" : "Check for updates"}
           </button>
           {status?.canInstall && (
             <button type="button" className="btn primary" onClick={() => void restart()} disabled={busy}>
-              {busy ? "Restarting…" : "Restart to update"}
+              <Icon name={busy ? "loader" : "download"} size={14} />{busy ? "Restarting…" : "Restart to update"}
             </button>
           )}
           <button
@@ -165,7 +167,7 @@ export function UpdateCard() {
             aria-haspopup="dialog"
             title="Browse the release log bundled with this build"
           >
-            View release log
+            <Icon name="book" size={14} />View release log
           </button>
         </div>
 
@@ -176,14 +178,7 @@ export function UpdateCard() {
         )}
       </section>
 
-      <UpdateLogDialog
-        open={logOpen}
-        onClose={() => setLogOpen(false)}
-        status={status}
-        busy={busy}
-        onCheck={check}
-        onInstall={restart}
-      />
+      <UpdateLogDialog open={logOpen} onClose={() => setLogOpen(false)} />
     </>
   );
 }

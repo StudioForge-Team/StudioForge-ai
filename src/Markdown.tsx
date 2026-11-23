@@ -2,6 +2,7 @@ import { Lexer, type Token, type Tokens } from "marked";
 import { useMemo, useState } from "react";
 import { highlight, langLabel } from "./highlight";
 import { copyText } from "./clipboard";
+import { Icon } from "./icons";
 
 /** Renders assistant Markdown as React elements: no raw HTML, no innerHTML. */
 export function Markdown({ text }: { text: string }) {
@@ -140,10 +141,10 @@ function CodeBlock({ lang, code }: { lang?: string; code: string }) {
         </span>
         <span className="grow" />
         <button type="button" className="code-btn" onClick={() => setWrap((v) => !v)} aria-pressed={wrap}>
-          {wrap ? "No wrap" : "Wrap"}
+          <Icon name="file" size={12} />{wrap ? "No wrap" : "Wrap"}
         </button>
         <button type="button" className="code-btn" onClick={() => void copy()}>
-          {copyState === "ok" ? "Copied" : copyState === "failed" ? "Copy failed" : "Copy"}
+          <Icon name={copyState === "ok" ? "check" : "copy"} size={12} />{copyState === "ok" ? "Copied" : copyState === "failed" ? "Copy failed" : "Copy"}
         </button>
       </div>
       <pre className={wrap ? "wrap" : undefined}>

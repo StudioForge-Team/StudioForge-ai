@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { decodeBase64, parseGlb } from "./glb";
+import { Icon } from "./icons";
 import { createMeshViewer, type MeshViewer } from "./meshViewer";
 
 type Props = {
@@ -145,8 +146,8 @@ export function MeshPreview({ glb, buildKey, family, size }: Props) {
         {family && <span className="mesh-chip quiet">{family}</span>}
       </div>
       <div className="mesh-viewport-actions">
-        <button type="button" onClick={() => viewerRef.current?.replay()} disabled={phase === "mounting"}>Replay build</button>
-        <button type="button" onClick={() => viewerRef.current?.resetView()} disabled={phase === "mounting"}>Reset view</button>
+        <button type="button" onClick={() => viewerRef.current?.replay()} disabled={phase === "mounting"}><Icon name="play" size={12} />Replay build</button>
+        <button type="button" onClick={() => viewerRef.current?.resetView()} disabled={phase === "mounting"}><Icon name="refresh" size={12} />Reset view</button>
       </div>
       {phase === "building" && (
         <div className="mesh-build-track" aria-hidden="true">

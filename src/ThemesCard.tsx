@@ -12,12 +12,14 @@ export function ThemesCard({
   appearance,
   ownedThemes,
   onThemeChange,
+  onThemeRedeem,
   onAppearanceChange,
 }: {
   themeId: ThemeId;
   appearance: ThemeAppearance;
   ownedThemes: readonly ThemeId[];
   onThemeChange: (themeId: ThemeId) => void;
+  onThemeRedeem: (themeId: ThemeId) => void;
   onAppearanceChange: (appearance: ThemeAppearance) => void;
 }) {
   const owned = new Set(ownedThemes);
@@ -55,6 +57,7 @@ export function ThemesCard({
       <div className="theme-preset-grid">
         {THEMES.map((theme) => {
           const unlocked = owned.has(theme.id);
+          const canRedeem = !unlocked && theme.acquisition.source === "redeemable";
           const active = unlocked && theme.id === themeId;
           const preview = theme.preview[appearance];
           const tipId = `theme-tip-${theme.id}`;
@@ -76,13 +79,14 @@ export function ThemesCard({
             <button
               key={theme.id}
               type="button"
-              className={`theme-preset ${active ? "active" : ""} ${unlocked ? "owned" : "locked"}`}
+              className={`theme-preset ${active ? "active" : ""} ${unlocked ? "owned" : canRedeem ? "locked redeemable" : "locked"}`}
               aria-pressed={active}
-              aria-disabled={!unlocked}
-              aria-label={unlocked ? `Use ${theme.name}` : `${theme.name}, locked`}
+              aria-disabled={!unlocked && !canRedeem}
+              aria-label={unlocked ? `Use ${theme.name}` : canRedeem ? `Redeem ${theme.name}` : `${theme.name}, locked`}
               aria-describedby={tipId}
               onClick={() => {
                 if (unlocked) onThemeChange(theme.id);
+                else if (canRedeem) onThemeRedeem(theme.id);
               }}
               style={previewStyle}
             >
@@ -115,7 +119,7 @@ export function ThemesCard({
               </span>
               <span className="theme-preset-modes">
                 {modes}
-                {!unlocked && <span className="theme-preset-modes-lock"> · Locked</span>}
+                {!unlocked && <span className="theme-preset-modes-lock">{canRedeem ? " · Redeemable" : " · Locked"}</span>}
               </span>
             </button>
           );
@@ -125,7 +129,7 @@ export function ThemesCard({
       <div className="theme-picker-foot">
         <span className="chip free">{THEMES.find((theme) => theme.id === DEFAULT_THEME_ID)?.name ?? "StudioForge Default"} is default</span>
         <span className="muted small">
-          {unlockedCount} of {THEMES.length} presets unlocked. Hover or focus a preset to see how you got it or how to unlock it.
+          {unlockedCount} of {THEMES.length} presets unlocked. Hover or focus for a short note on how to get it.
         </span>
       </div>
     </div>

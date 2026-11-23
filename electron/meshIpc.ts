@@ -81,6 +81,34 @@ function uploadedReference(raw: unknown): { image?: UploadedReference; error?: s
   return { image: { bytes, mimeType, name } };
 }
 
+const REFERENCE_VIEWS = ["front", "right", "back", "left"] as const;
+type ReferenceView = (typeof REFERENCE_VIEWS)[number];
+type UploadedView = { view: ReferenceView; image: UploadedReference };
+
+/** Validate the ordered front/right/back/left upload list without trusting any field. */
+function uploadedReferenceViews(raw: unknown): { views: UploadedView[]; error?: string } {
+  if (raw === undefined || raw === null) return { views: [] };
+  if (!Array.isArray(raw)) return { views: [], error: "The uploaded reference views were not understood." };
+  const views: UploadedView[] = [];
+  for (let index = 0; index < Math.min(raw.length, REFERENCE_VIEWS.length); index += 1) {
+    const parsed = uploadedReference(raw[index]);
+    if (parsed.error) return { views: [], error: `Reference view ${index + 1}: ${parsed.error}` };
+    if (!parsed.image) continue;
+    const value = raw[index] as { view?: unknown } | null;
+    const fallbackView = REFERENCE_VIEWS[index] ?? "front";
+    const requested = value && typeof value.view === "string" && (REFERENCE_VIEWS as readonly string[]).includes(value.view)
+      ? value.view as ReferenceView
+      : fallbackView;
+    const view = views.some((entry) => entry.view === requested)
+      ? REFERENCE_VIEWS.find((candidate) => !views.some((entry) => entry.view === candidate)) ?? "front"
+      : requested;
+    views.push({ view, image: parsed.image });
+  }
+  const first = views[0];
+  if (first && !views.some((entry) => entry.view === "front")) views[0] = { ...first, view: "front" };
+  return { views };
+}
+
 function engineOf(_value: unknown): MeshEngine {
   return "local";
 }
@@ -232,7 +260,7 @@ export function registerMeshIpc(settings: MeshSettings, studio: MeshStudioBridge
    */
   ipcMain.handle("mesh:build", async (event, rawInput: unknown) => {
     if (!rawInput || typeof rawInput !== "object") return { ok: false, message: "Those mesh settings were not understood." };
-    const input = rawInput as { prompt?: unknown; detail?: unknown; engine?: unknown; referenceImage?: unknown; style?: unknown; skipReference?: unknown };
+    const input = rawInput as { prompt?: unknown; detail?: unknown; engine?: unknown; referenceImage?: unknown; referenceImages?: unknown; texture?: unknown; style?: unknown; skipReference?: unknown };
     const prompt = typeof input.prompt === "string" ? input.prompt.trim() : "";
     const reference = input.referenceImage as { dataUrl?: unknown } | undefined;
     const referenceUrl = typeof reference?.dataUrl === "string" ? reference.dataUrl : "";
@@ -246,8 +274,17 @@ export function registerMeshIpc(settings: MeshSettings, studio: MeshStudioBridge
     const report = (stage: string, progress: number, message: string) => {
       if (!event.sender.isDestroyed()) event.sender.send("mesh:progress", { stage, progress, message });
     };
-    const uploaded = uploadedReference(input.referenceImage);
-    if (uploaded.error) return { ok: false, message: uploaded.error };
+    const uploadedFront = uploadedReference(input.referenceImage);
+    if (uploadedFront.error) return { ok: false, message: uploadedFront.error };
+    const uploadedList = uploadedReferenceViews(input.referenceImages);
+    if (uploadedList.error) return { ok: false, message: uploadedList.error };
+    // `referenceImages` is the multi-view request; `referenceImage` remains the single-image
+    // contract older callers use. The first view is always the front authority.
+    const uploadedViews: UploadedView[] = uploadedList.views.length
+      ? uploadedList.views
+      : uploadedFront.image ? [{ view: "front", image: uploadedFront.image }] : [];
+    const uploaded = { image: uploadedViews.find((entry) => entry.view === "front")?.image ?? uploadedFront.image };
+    const textureEnabled = input.texture !== false;
     // Internal verification path: build the prompt-only result without invoking either 2D
     // painter. The normal UI never sends this; it exists so the offline fallback can be
     // exercised deterministically when the reference service happens to be available.
@@ -342,10 +379,61 @@ export function registerMeshIpc(settings: MeshSettings, studio: MeshStudioBridge
         ...mirrorSilhouette(front, imageSize),
       ];
     }
+    // The user's own multi-view upload is stronger evidence than any painted rear view: it
+    // supplies a real visual hull and the actual pixels for every side of the texture.
+    let hasUploadedOrbit = false;
+    if (conditioning?.image && uploadedViews.length > 1) {
+      const views360: Texture360Views = { front: conditioning.image };
+      const masks = new Map<ReferenceView, number[]>();
+      masks.set("front", conditioning.silhouette);
+      for (const entry of uploadedViews) {
+        if (entry.view === "front") continue;
+        const parsed = await conditioningFromUpload(entry.image.bytes, imageSize);
+        if (!parsed?.image) continue;
+        views360[entry.view] = parsed.image;
+        masks.set(entry.view, parsed.silhouette);
+      }
+      hasUploadedOrbit = Object.keys(views360).length > 1;
+      if (hasUploadedOrbit) {
+        conditioning.views360 = views360;
+        if (textureSize) {
+          const values = textureFromViews(views360, textureSize.width, textureSize.height);
+          conditioning.texture = values.values;
+          conditioning.textureWidth = values.width;
+          conditioning.textureHeight = values.height;
+        }
+        const hullSize = 80;
+        const high: { front?: number[]; back?: number[]; right?: number[]; left?: number[] } = {};
+        for (const view of REFERENCE_VIEWS) {
+          const image = views360[view];
+          if (!image) continue;
+          const parsed = silhouetteFromImage(image, hullSize);
+          if (parsed) high[view] = parsed.silhouette;
+        }
+        if (high.front) {
+          const hull = visualHullFromViews({
+            front: high.front,
+            back: high.back,
+            right: high.right,
+            left: high.left,
+          }, hullSize);
+          if (hull) conditioning.hull = hull;
+        }
+        if ((activeModel.image?.channels ?? 1) > 1) {
+          const front = conditioning.silhouette;
+          conditioning.imageInput = [
+            ...front,
+            ...(masks.get("right") ?? front),
+            ...(masks.get("back") ?? mirrorSilhouette(front, imageSize)),
+          ];
+        }
+        report("texture", 56, `Using ${Object.keys(views360).length} uploaded views; ${conditioning.hull ? "depth hull and " : ""}colour texture ready.`);
+      }
+    }
     // A painted text reference can be extended into real rear and profile views locally. Those
     // views do two jobs: they constrain depth through a visual hull, and they supply the rear /
     // side pixels for the 360° texture. This is still the StudioForge field doing the 3D surface.
-    if (conditioning?.image && sdxsAvailable()) {
+    if (conditioning?.image && sdxsAvailable() && !hasUploadedOrbit) {
       try {
         report("texture", 16, "Painting rear and side references on this PC…");
         const generated = await generateTextureViews({
@@ -394,7 +482,7 @@ export function registerMeshIpc(settings: MeshSettings, studio: MeshStudioBridge
     // workaround for not having a billion-parameter reconstruction model: actual views instead of
     // a learned guess, at a resolution high enough to preserve the silhouette.
     let multiViewMade: ReturnType<typeof meshFromField> | null = null;
-    if (conditioning?.image && prompt && !uploaded.image && !conditioning.views360) {
+    if (conditioning?.image && prompt && !conditioning.views360) {
       const hullSize = 80;
       const views: Texture360Views = { front: conditioning.image };
       const masks: { right?: number[]; back?: number[] } = {};
@@ -491,6 +579,7 @@ export function registerMeshIpc(settings: MeshSettings, studio: MeshStudioBridge
           imageInput: conditioning?.imageInput,
           study: studied,
           variationSeed,
+          referencePriority: Boolean(uploaded.image),
         });
         shapePasses = 1;
       } catch (error) {
@@ -533,6 +622,7 @@ export function registerMeshIpc(settings: MeshSettings, studio: MeshStudioBridge
             imageInput: conditioning?.imageInput,
             study: studied,
             variationSeed,
+            referencePriority: Boolean(uploaded.image),
           });
           candidates.push({ made: refined, kind: "local" });
         } catch {
@@ -608,14 +698,14 @@ export function registerMeshIpc(settings: MeshSettings, studio: MeshStudioBridge
       // uploaded reference is still allowed to colour the plan because it is the user's own
       // single, consistent image.
       const paintReferenceColours = !plannedShape || Boolean(uploaded.image);
-      if (conditioning?.image && paintReferenceColours) {
+      if (textureEnabled && conditioning?.image && paintReferenceColours) {
         report("texture", 88, "Painting the front, rear and side references onto the surface…");
         const paintedMesh = paintMeshFromViews(
           made.glb,
           conditioning.views360 ?? { front: conditioning.image },
-          // Keep most of the planned steel/leather/fur palette; the reference contributes surface
-          // variation, not a wholesale repaint. The maps below carry the small-scale detail.
-          { baseWeight: plannedShape ? 0.82 : 0.1, wrapMissingFromFront: plannedShape },
+          // An uploaded image is the user's subject, so let its colour carry the surface. A
+          // painted prompt reference stays a minority accent over the planned materials.
+          { baseWeight: uploaded.image ? 0.42 : plannedShape ? 0.82 : 0.1, wrapMissingFromFront: plannedShape },
         );
         if (paintedMesh.changed) {
           output = paintedMesh.glb;
@@ -631,36 +721,39 @@ export function registerMeshIpc(settings: MeshSettings, studio: MeshStudioBridge
       // Every build gets material maps, including reference-painted ones. The painted vertex
       // colours stay as the albedo; the grayscale detail, normal, ORM and emission maps are
       // layered over them so the viewport matches the exported GLB instead of plain clay.
-      report("texture", 92, "Baking surface colour, normals, occlusion and roughness maps…");
-      try {
-        const surfaceBase = output;
-        const textureOptions = {
-          materialSeed: variationSeed,
-          ...(conditioning?.views360 ? { views360: conditioning.views360 } : {}),
-          ...(conditioning?.image ? { reference: conditioning.image } : {}),
-          // The designed parts already carry deliberate materials. Use the reference's
-          // luminance and normal detail over those colours instead of repainting the whole
-          // prop with one projected image, which banded badly on curved teapot bodies.
-          atlasColor: (plannedShape ? "detail" : "full") as "detail" | "full",
-        };
-        // One final-resolution bake instead of the old 512 draft plus a 1024 revision: the
-        // quality tier supersamples this bake, so a second pass at the same size only repeated
-        // the work. The tier comes from the machine's cores and memory (quality.ts).
-        const quality = detectQuality();
-        report("texture", 95, `Resolving the surface maps at ${quality.textureSize} px…`);
-        const surface = await generateMeshSurfaceInWorker(surfaceBase, prompt, {
-          ...textureOptions,
-          size: quality.textureSize,
-          supersample: quality.supersample,
-        });
-        output = surface.glb;
-        baseGlb = surfaceBase;
-        textured = true;
-        surfaceKind = surface.kind;
-        texturePasses = 1;
-        made.notes.push(`Surface maps: ${surface.method} · ${surface.aiPainted ? (surface.method.includes("-detail") ? "AI-painted view detail over the authored materials" : surface.method.startsWith("ai-360") ? "AI-painted 360° albedo" : "AI-painted front albedo wrapped around the mesh") : "material albedo"} · ${surface.uv} UV · ${describeQuality(quality)}${surface.emissive ? " + emission" : ""}.`);
-      } catch (error) {
-        made.notes.push(`Surface maps were unavailable (${error instanceof Error ? error.message : String(error)}); keeping vertex colours.`);
+      if (textureEnabled) {
+        report("texture", 92, "Baking surface colour, normals, occlusion and roughness maps…");
+        try {
+          const surfaceBase = output;
+          const textureOptions = {
+            materialSeed: variationSeed,
+            ...(conditioning?.views360 ? { views360: conditioning.views360 } : {}),
+            ...(conditioning?.image ? { reference: conditioning.image } : {}),
+            // Planned subjects use the reference as fine detail over their authored materials.
+            // An uploaded image is the subject itself, so its full colour becomes the atlas.
+            atlasColor: (plannedShape && !uploaded.image ? "detail" : "full") as "detail" | "full",
+          };
+          // One final-resolution bake instead of the old 512 draft plus a 1024 revision: the
+          // quality tier supersamples this bake, so a second pass at the same size only repeated
+          // the work. The tier comes from the machine's cores and memory (quality.ts).
+          const quality = detectQuality();
+          report("texture", 95, `Resolving the surface maps at ${quality.textureSize} px…`);
+          const surface = await generateMeshSurfaceInWorker(surfaceBase, prompt, {
+            ...textureOptions,
+            size: quality.textureSize,
+            supersample: quality.supersample,
+          });
+          output = surface.glb;
+          baseGlb = surfaceBase;
+          textured = true;
+          surfaceKind = surface.kind;
+          texturePasses = 1;
+          made.notes.push(`Surface maps: ${surface.method} · ${surface.aiPainted ? (surface.method.includes("-detail") ? "AI-painted view detail over the authored materials" : surface.method.startsWith("ai-360") ? "AI-painted 360° albedo" : "AI-painted front albedo wrapped around the mesh") : "material albedo"} · ${surface.uv} UV · ${describeQuality(quality)}${surface.emissive ? " + emission" : ""}.`);
+        } catch (error) {
+          made.notes.push(`Surface maps were unavailable (${error instanceof Error ? error.message : String(error)}); keeping vertex colours.`);
+        }
+      } else {
+        made.notes.push("Texture is off for this build; the GLB keeps its vertex colours. Turn Texture back on in Mesh settings to bake the maps.");
       }
       const id = randomUUID();
       keepBuilt(id, output, prompt, {
@@ -692,7 +785,7 @@ export function registerMeshIpc(settings: MeshSettings, studio: MeshStudioBridge
         ok: true,
         id,
         engine: "offline",
-        model: `StudioForge Model · Multi-step${imageDriven ? " Image" : style === "block" ? " Brick" : " Smooth"}${made.family === "humanoid" ? " · Humanoid" : ""} · ${made.subject} · ${shapePasses} shape/${texturePasses || 1} texture passes · ${stepsOf(getActiveModel()).toLocaleString()} steps`,
+        model: `StudioForge Model · Multi-step${imageDriven ? " Image" : style === "block" ? " Brick" : " Smooth"}${made.family === "humanoid" ? " · Humanoid" : ""} · ${made.subject} · ${shapePasses} shape/${textureEnabled ? texturePasses || 1 : 0} texture passes · ${stepsOf(getActiveModel()).toLocaleString()} steps`,
         modelSteps: stepsOf(getActiveModel()),
         preview: output.toString("base64"),
         bytes: output.length,
@@ -719,7 +812,9 @@ export function registerMeshIpc(settings: MeshSettings, studio: MeshStudioBridge
    * is replaced in place, so the existing preview, insert and save actions all use the new mesh.
    */
   ipcMain.handle("mesh:humanoid", async (event, rawInput: unknown) => {
-    const id = rawInput && typeof rawInput === "object" ? String((rawInput as { id?: unknown }).id ?? "") : "";
+    const humanoidInput = rawInput && typeof rawInput === "object" ? rawInput as { id?: unknown; texture?: unknown } : {};
+    const id = String(humanoidInput.id ?? "");
+    const textureEnabled = humanoidInput.texture !== false;
     const held = builtMeshes.get(id);
     if (!held) return { ok: false, message: "That mesh is no longer in memory. Build it again before converting it." };
     const prompt = withHumanoidIntent(held.prompt);
@@ -768,6 +863,7 @@ export function registerMeshIpc(settings: MeshSettings, studio: MeshStudioBridge
     let humanoidGlb = made.glb;
     let humanoidTextured = false;
     let humanoidTexturePasses = 0;
+    if (textureEnabled) {
     try {
       const humanoidTextureOptions = {
         materialSeed: variationSeed,
@@ -786,6 +882,8 @@ export function registerMeshIpc(settings: MeshSettings, studio: MeshStudioBridge
     } catch {
       // Keep the valid sculpt even if a map bake fails.
     }
+    }
+    const texturePasses = textureEnabled ? humanoidTexturePasses || 1 : 0;
     const output = humanoidGlb;
     // The old studio payload and base texture describe the previous silhouette; insert and
     // retexture must rebuild from the converted GLB instead of silently using those.
@@ -799,7 +897,7 @@ export function registerMeshIpc(settings: MeshSettings, studio: MeshStudioBridge
       ok: true,
       id,
       engine: "offline",
-      model: `StudioForge Model · Multi-step${trained ? (held.style === "block" ? " Brick" : " Smooth") : " Local"} · Humanoid · ${made.subject} · ${humanoidShapePasses} shape/${humanoidTexturePasses || 1} texture passes${trained ? ` · ${stepsOf(getActiveModel()).toLocaleString()} steps` : ""}`,
+      model: `StudioForge Model · Multi-step${trained ? (held.style === "block" ? " Brick" : " Smooth") : " Local"} · Humanoid · ${made.subject} · ${humanoidShapePasses} shape/${texturePasses} texture passes${trained ? ` · ${stepsOf(getActiveModel()).toLocaleString()} steps` : ""}`,
       preview: output.toString("base64"),
       bytes: output.length,
       parts: made.parts,
@@ -814,7 +912,8 @@ export function registerMeshIpc(settings: MeshSettings, studio: MeshStudioBridge
       size: made.size,
       notes: [
         `Humanoid conversion of “${held.prompt || "this model"}”: head, torso, two arms and two legs, using the prompt's colours and material cues.`,
-        `Multi-step conversion: ${humanoidShapePasses} shape pass${humanoidShapePasses === 1 ? "" : "es"}, ${humanoidTexturePasses || 1} texture pass${humanoidTexturePasses === 1 ? "" : "es"}.`,
+        `Multi-step conversion: ${humanoidShapePasses} shape pass${humanoidShapePasses === 1 ? "" : "es"}, ${texturePasses} texture pass${texturePasses === 1 ? "" : "es"}.`,
+        ...(textureEnabled ? [] : ["Texture is off for this conversion; the GLB keeps its vertex colours."]),
         ...made.notes,
       ],
     };

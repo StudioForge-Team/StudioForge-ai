@@ -204,7 +204,7 @@ const api = {
         /** Bounding size in studs, for models the local builder placed for us. */
         size?: { x: number; y: number; z: number };
       }>,
-    build: (input: { prompt: string; detail: "Balanced" | "Game-ready" | "Detailed"; engine?: "local" | "offline"; style?: "smooth" | "block"; referenceImage?: { name: string; dataUrl: string }; skipReference?: boolean }) =>
+    build: (input: { prompt: string; detail: "Balanced" | "Game-ready" | "Detailed"; engine?: "local" | "offline"; style?: "smooth" | "block"; referenceImage?: { name: string; dataUrl: string }; referenceImages?: Array<{ name: string; dataUrl: string; view?: "front" | "right" | "back" | "left" }>; texture?: boolean; skipReference?: boolean }) =>
       ipcRenderer.invoke("mesh:build", input) as Promise<{
         ok: boolean;
         canceled?: boolean;
@@ -237,7 +237,7 @@ const api = {
         warnings?: string[];
       }>,
     /** Rebuilds the held model as a humanoid and replaces the previewed GLB in place. */
-    humanoid: (input: { id: string }) =>
+    humanoid: (input: { id: string; texture?: boolean }) =>
       ipcRenderer.invoke("mesh:humanoid", input) as Promise<{
         ok: boolean;
         message?: string;

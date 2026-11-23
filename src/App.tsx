@@ -32,6 +32,8 @@ type ModelCategory = (typeof MODEL_CATEGORIES)[number];
 
 type Msg = { role: "user" | "assistant"; image?: { name: string; dataUrl: string } } & TurnData;
 type Attachment = { name: string; dataUrl: string };
+type MeshReference = { id: string; name: string; dataUrl: string; view: "front" | "right" | "back" | "left" };
+const MESH_VIEWS = ["front", "right", "back", "left"] as const;
 type Draft = { text: string; image: Attachment | null };
 /** A message written while a reply was streaming. It is sent the moment that reply finishes. */
 type QueuedMessage = { id: string; text: string; image?: Attachment; mode: Mode };
@@ -372,8 +374,29 @@ export function App() {
   const [settings, setSettings] = useState<Settings | null>(null);
   const [view, setView] = useState<"chat" | "models" | "skills" | "generator" | "training" | "settings">("chat");
   const [modelDescription, setModelDescription] = useState("");
-  const [meshReference, setMeshReference] = useState<{ id: string; name: string; dataUrl: string } | null>(null);
+  const [meshReferences, setMeshReferences] = useState<MeshReference[]>([]);
+  // Texture is on unless the user deliberately turned it off. Keep that choice across launches;
+  // a transient session-only switch would silently turn textures back on after a restart.
+  const [meshTexture, setMeshTexture] = useState(() => {
+    try {
+      return localStorage.getItem("studioforge.mesh.texture") !== "off";
+    } catch {
+      return true;
+    }
+  });
+  const toggleMeshTexture = () => {
+    setMeshTexture((value) => {
+      const next = !value;
+      try {
+        localStorage.setItem("studioforge.mesh.texture", next ? "on" : "off");
+      } catch {
+        // A locked-down renderer can refuse storage; the switch still works for this session.
+      }
+      return next;
+    });
+  };
   const [pickingMeshReference, setPickingMeshReference] = useState(false);
+  const meshReference = meshReferences[0] ?? null;
   // Balanced is the measured default on a 4 GB card; Detailed remains available for a final pass.
   const [modelDetail, setModelDetail] = useState<ModelDetail>("Balanced");
   const [meshStyle, setMeshStyle] = useState<"smooth" | "block">("smooth");
@@ -392,6 +415,12 @@ export function App() {
   const toggleTheme = () => patchShell({ theme: theme === "dark" ? "light" : "dark" });
   const setTheme = (nextThemeId: ThemeId) => {
     if (!ownedThemes.includes(nextThemeId)) return;
+    patchShell({ themeId: nextThemeId });
+  };
+  // The Classic is redeemable for now: claiming it also applies it so the change is visible.
+  const redeemTheme = (nextThemeId: ThemeId) => {
+    if (themeById(nextThemeId).acquisition.source !== "redeemable") return;
+    setOwnedThemes((current) => current.includes(nextThemeId) ? current : [...current, nextThemeId]);
     patchShell({ themeId: nextThemeId });
   };
   const setThemeAppearance = (appearance: "dark" | "light") => patchShell({ theme: appearance });
@@ -967,7 +996,9 @@ export function App() {
     reference?: { title: string; extract: string; description?: string; url?: string; source: string };
     brief?: MeshBriefData;
     referenceId?: string;
+    referenceIds?: string;
     referenceName?: string;
+    textureRequested?: boolean;
     subject?: string;
     category?: string;
     insertAs?: "tool" | "accessory" | "model";
@@ -1029,18 +1060,28 @@ export function App() {
     if (meshProgressTimer.current !== null) window.clearTimeout(meshProgressTimer.current);
   }, []);
   const attachMeshReference = async () => {
-    if (generatingMesh || pickingMeshReference) return;
+    if (generatingMesh || pickingMeshReference || meshReferences.length >= MESH_VIEWS.length) return;
     setGeneratorError("");
     setPickingMeshReference(true);
     try {
       const picked = await sf.files.pickImage();
-      if (picked) setMeshReference({ ...picked, id: crypto.randomUUID() });
+      if (picked) {
+        setMeshReferences((refs) => refs.length >= MESH_VIEWS.length ? refs : [
+          ...refs,
+          { ...picked, id: crypto.randomUUID(), view: MESH_VIEWS[refs.length] ?? "front" },
+        ]);
+      }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       setGeneratorError(message);
     } finally {
       setPickingMeshReference(false);
     }
+  };
+  const removeMeshReference = (id: string) => {
+    setMeshReferences((refs) => refs
+      .filter((ref) => ref.id !== id)
+      .map((ref, index) => ({ ...ref, view: MESH_VIEWS[index] ?? "front" })));
   };
 
   const buildMesh = async () => {
@@ -1066,6 +1107,10 @@ export function App() {
         engine: meshEngine,
         style: meshStyle,
         referenceImage: meshReference ? { name: meshReference.name, dataUrl: meshReference.dataUrl } : undefined,
+        referenceImages: meshReferences.length
+          ? meshReferences.map((ref) => ({ name: ref.name, dataUrl: ref.dataUrl, view: ref.view }))
+          : undefined,
+        texture: meshTexture,
       });
       if (!built.ok) {
         if (built.canceled) {
@@ -1089,7 +1134,9 @@ export function App() {
         reference: built.reference ?? undefined,
         brief: built.brief ?? undefined,
         referenceId: meshReference?.id,
+        referenceIds: meshReferences.map((ref) => ref.id).join(","),
         referenceName: meshReference?.name,
+        textureRequested: meshTexture,
         subject: built.subject,
         category: built.category,
         insertAs: built.insertAs ?? "model",
@@ -1135,7 +1182,7 @@ export function App() {
     setHumanizingMesh(true);
     setMeshProgress({ progress: 14, message: `Turning ${meshResult.subject ?? "this model"} into a humanoid…` });
     try {
-      const made = await sf.mesh.humanoid({ id: meshResult.id });
+      const made = await sf.mesh.humanoid({ id: meshResult.id, texture: meshTexture });
       if (!made.ok) throw new Error(made.message || "The humanoid version was not built.");
       if (!made.preview) throw new Error("The humanoid version was built without a preview. Rebuild the mesh and try again.");
       setMeshPreview({ glb: made.preview, buildKey: Date.now(), family: made.family ?? "humanoid", size: made.size });
@@ -1155,6 +1202,7 @@ export function App() {
         size: made.size ?? current.size,
         painted: false,
         textured: made.textured ?? false,
+        textureRequested: meshTexture,
         brief: undefined,
         inserted: false,
         message: undefined,
@@ -1348,7 +1396,7 @@ export function App() {
   // The composer's thinking control follows the selected model's published capability.
   const think = thinkingView(settings?.modelReasoning, settings?.thinking);
   // A preview is only insertable while it still describes the current prompt and detail.
-  const meshIsStale = !!meshResult && (meshResult.prompt !== meshPrompt || meshResult.detail !== modelDetail || meshResult.style !== meshStyle || meshResult.engine !== meshEngine || meshResult.referenceId !== meshReference?.id);
+  const meshIsStale = !!meshResult && (meshResult.prompt !== meshPrompt || meshResult.detail !== modelDetail || meshResult.style !== meshStyle || meshResult.engine !== meshEngine || meshResult.referenceIds !== meshReferences.map((ref) => ref.id).join(",") || meshResult.textureRequested !== meshTexture);
   const robloxClass = meshResult?.insertAs === "tool" ? "Tool" : meshResult?.insertAs === "accessory" ? "Accessory" : "Model";
   const trainedSource = trainedInfo?.source?.includes("bundled") ? "bundled trainer" : "trained on this PC";
   const meshStuds = meshResult
@@ -1408,15 +1456,18 @@ export function App() {
 
       {showSidebarNow && <aside className="sidebar" aria-label="Sidebar">
         <button className="side-item primary new-chat" onClick={newChat}><Icon name="plus" size={15} />New chat</button>
-        <div className="side-label">Chats</div>
+        <div className="side-label"><Icon name="message" size={11} />Chats</div>
         {chats.length > 3 && (
-          <input
-            className="input chat-search"
-            value={chatQuery}
-            onChange={(e) => setChatQuery(e.target.value)}
-            placeholder="Search chats"
-            aria-label="Search chats"
-          />
+          <div className="search-field chat-search-field">
+            <Icon name="search" size={13} />
+            <input
+              className="input chat-search"
+              value={chatQuery}
+              onChange={(e) => setChatQuery(e.target.value)}
+              placeholder="Search chats"
+              aria-label="Search chats"
+            />
+          </div>
         )}
         {chats.length === 0 && <div className="muted small pad-x">No chats yet</div>}
         <div className="chat-list">
@@ -1426,8 +1477,8 @@ export function App() {
                 {confirmDelete === c.id ? (
                   <div className="chat-confirm" role="group" aria-label={`Delete ${c.title}`}>
                     <span className="truncate">Delete this chat?</span>
-                    <button className="btn danger small-btn" onClick={() => removeChat(c.id)}>Delete</button>
-                    <button className="btn ghost small-btn" onClick={() => setConfirmDelete(null)}>Cancel</button>
+                    <button className="btn danger small-btn" onClick={() => removeChat(c.id)}><Icon name="trash" size={13} />Delete</button>
+                    <button className="btn ghost small-btn" onClick={() => setConfirmDelete(null)}><Icon name="x" size={13} />Cancel</button>
                   </div>
                 ) : (
                   <>
@@ -1449,17 +1500,17 @@ export function App() {
             <div className="muted small pad-x">No chat matches.</div>
           )}
         </div>
-        <div className="side-label">Model</div>
+        <div className="side-label"><Icon name="sliders" size={11} />Model</div>
         <div className="side-item static">
           <span className={`dot ${settings?.model ? "ok" : "warn"}`} />
           <span className="truncate">{settings?.model ? modelLabel : "Choose a free model"}</span>
         </div>
-        <button className="side-item" onClick={() => openModels()}>Free models</button>
+        <button className="side-item" onClick={() => openModels()}><Icon name="sliders" size={15} />Free models</button>
         <button className="side-item" onClick={() => { setGeneratorError(""); setView("generator"); }}><Icon name="cube" size={15} />3D Model Generator</button>
         <button className="side-item" onClick={() => setView("training")}><Icon name="activity" size={15} />Training monitor</button>
-        <button className="side-item" onClick={() => setView("skills")}>Skills</button>
+        <button className="side-item" onClick={() => setView("skills")}><Icon name="sparkles" size={15} />Skills</button>
         <button className="side-item" onClick={() => setView("settings")}><Icon name="settings" size={15} />Settings & add-ons</button>
-        <div className="side-label">Roblox Studio</div>
+        <div className="side-label"><Icon name="plug" size={11} />Roblox Studio</div>
         <div className="side-item static" title={studioOk ? studioInfo.name ?? "Connected" : studioInfo.message ?? "Not connected"}>
           <span className={`dot ${studioOk ? "ok" : studioInfo.status === "connecting" ? "warn" : ""}`} />
           <span className="truncate">
@@ -1478,6 +1529,7 @@ export function App() {
         {view === "settings" && (
           <SettingsPanel
             ownedThemes={ownedThemes}
+            onThemeRedeem={redeemTheme}
             onClose={() => {
               setView("chat");
               reload();
@@ -1544,24 +1596,38 @@ export function App() {
                   </label>
                   <div className="generator-reference">
                     <div className="generator-reference-head">
-                        <span><Icon name="image" size={13} /> Reference image <small>optional</small></span>
-                        <span>{meshReference ? "Shapes the mesh" : "PNG, JPG, WebP or GIF · 8 MB max"}</span>
+                        <span><Icon name="image" size={13} /> Reference views <small>optional · up to 4</small></span>
+                        <span>{meshReferences.length ? `${meshReferences.length}/4 · ${meshReferences.length === 1 ? "front view" : "front, right, back, left in order"}` : "PNG, JPG, WebP or GIF · 8 MB max each"}</span>
                     </div>
-                    {meshReference ? (
-                      <div className="generator-reference-card">
-                        <img className="generator-reference-thumb" src={meshReference.dataUrl} alt={`Uploaded reference: ${meshReference.name}`} />
-                        <div className="generator-reference-copy">
-                          <strong title={meshReference.name}>{meshReference.name}</strong>
-                          <small>The StudioForge model traces its front silhouette and colour, then builds the mesh around it.</small>
-                        </div>
-                        <button type="button" className="generator-reference-remove" onClick={() => setMeshReference(null)} disabled={generatingMesh}>Remove</button>
+                    {meshReferences.length > 0 ? (
+                      <div className="generator-reference-list">
+                        {meshReferences.map((ref) => (
+                          <div className="generator-reference-card" key={ref.id}>
+                            <img className="generator-reference-thumb" src={ref.dataUrl} alt={`${ref.view} reference: ${ref.name}`} />
+                            <div className="generator-reference-copy">
+                              <strong>{ref.view.charAt(0).toUpperCase() + ref.view.slice(1)} view</strong>
+                              <small title={ref.name}>{ref.view === "front" ? "Traces the outline first; its colour is projected onto the surface." : "Carves depth through the visual hull and paints this side."}</small>
+                            </div>
+                            <button type="button" className="generator-reference-remove" onClick={() => removeMeshReference(ref.id)} disabled={generatingMesh}><Icon name="x" size={12} />Remove</button>
+                          </div>
+                        ))}
+                        {meshReferences.length < MESH_VIEWS.length && (
+                          <button type="button" className="generator-reference-add" onClick={() => void attachMeshReference()} disabled={generatingMesh || pickingMeshReference}>
+                            <span className="generator-reference-icon"><Icon name="plus" size={18} /></span>
+                            <span className="generator-reference-copy">
+                              <strong>{pickingMeshReference ? "Opening the image picker…" : `Add ${MESH_VIEWS[meshReferences.length] ?? "another"} view`}</strong>
+                              <small>Right, back and left views carve a tighter depth hull and texture every side.</small>
+                            </span>
+                            <span className="generator-reference-browse">{pickingMeshReference ? "…" : "Browse"}</span>
+                          </button>
+                        )}
                       </div>
                     ) : (
                       <button type="button" className="generator-reference-add" onClick={() => void attachMeshReference()} disabled={generatingMesh || pickingMeshReference}>
                         <span className="generator-reference-icon"><Icon name="image" size={18} /></span>
                         <span className="generator-reference-copy">
                           <strong>{pickingMeshReference ? "Opening the image picker…" : "Upload a reference image"}</strong>
-                          <small>Trains the StudioForge build on its outline and colour. Use a clear front or three-quarter view.</small>
+                          <small>Front view first. Add right, back and left views next; the model traces your outline instead of guessing from the prompt alone.</small>
                         </span>
                         <span className="generator-reference-browse">{pickingMeshReference ? "…" : "Browse"}</span>
                       </button>
@@ -1647,6 +1713,11 @@ export function App() {
                         : meshResult.engine === "offline"
                           ? <div className="generator-result-warning">{meshResult.painted ? "Built and painted from all sides on this PC" : "Built on this PC"}{meshResult.textured ? ", with base colour, normal, AO and metallic-roughness maps." : "."} Press “Insert {robloxClass} in Studio” to place it with no upload, or save the .glb.</div>
                           : <div className="generator-result-warning">Saved to your output folder. Press “Insert {robloxClass} in Studio”, or run the matching .luau script.</div>}
+                      {meshResult.engine === "offline" && meshResult.textureRequested && !meshResult.textured && (
+                        <div className="generator-result-warning">
+                          Texture was requested, but the local surface bake did not produce maps. The GLB keeps its vertex colours; rebuild or check the texture runtime.
+                        </div>
+                      )}
                       {meshResult.insertAs === "accessory" && meshResult.triangles > 4_000 && (
                         <div className="generator-result-warning">
                           UGC accessories cap at 4,000 triangles. Use Game-ready or retopologize before publishing as UGC.
@@ -1667,9 +1738,9 @@ export function App() {
                         <div className="generator-result-output">
                           <div className="generator-result-path" title={meshResult.outputPath}>Saved automatically · {meshResult.outputPath}</div>
                           <div className="generator-result-actions">
-                            <button type="button" className="generator-reveal" onClick={() => void sf.mesh.reveal(meshResult.outputPath!)}>Show output</button>
+                            <button type="button" className="generator-reveal" onClick={() => void sf.mesh.reveal(meshResult.outputPath!)}><Icon name="folder" size={12} />Show output</button>
                             {meshResult.scriptPath && (
-                              <button type="button" className="generator-reveal" onClick={() => void sf.mesh.reveal(meshResult.scriptPath!)}>Show Studio script</button>
+                              <button type="button" className="generator-reveal" onClick={() => void sf.mesh.reveal(meshResult.scriptPath!)}><Icon name="file" size={12} />Show Studio script</button>
                             )}
                           </div>
                         </div>
@@ -1735,6 +1806,18 @@ export function App() {
                   </fieldset>
 
                   <fieldset className="generator-setting-group">
+                    <legend>Texture</legend>
+                    <p className="generator-setting-hint">On by default. Bakes base colour, normal, AO and metallic-roughness maps so the mesh does not export as plain vertex colour.</p>
+                    <div className="generator-option-list">
+                      <button type="button" role="switch" aria-checked={meshTexture} className={`generator-option ${meshTexture ? "selected" : ""}`} disabled={generatingMesh} onClick={toggleMeshTexture}>
+                        <span className="generator-radio" aria-hidden="true" />
+                        <span className="generator-option-copy"><strong>{meshTexture ? "Textured" : "Texture off"}</strong><small>{meshTexture ? "Full PBR surface bake · click to turn off" : "Vertex colours only · click to turn back on"}</small></span>
+                        <span className="generator-recommended">{meshTexture ? "ON" : "OFF"}</span>
+                      </button>
+                    </div>
+                  </fieldset>
+
+                  <fieldset className="generator-setting-group">
                     <legend>Topology detail</legend>
                     <p className="generator-setting-hint">Game-ready is fastest; Detailed adds surface detail and time.</p>
                     <div className="generator-option-list" role="radiogroup" aria-label="Mesh detail">
@@ -1788,7 +1871,7 @@ export function App() {
                 </aside>
               </div>
               <footer className="generator-footer">
-                <button className="generator-back" onClick={() => setView("chat")}>← Back to chat</button>
+                <button className="generator-back" onClick={() => setView("chat")}><Icon name="arrow-left" size={13} />Back to chat</button>
                 <span>StudioForge 3D AI · this PC · local inference + painted reference · no upload</span>
               </footer>
             </div>
@@ -1827,7 +1910,7 @@ export function App() {
                   </div>
                   {!studioOk && (
                     <button className="btn ghost small-btn" onClick={connectStudio}>
-                      Connect Roblox Studio
+                      <Icon name="plug" size={14} />Connect Roblox Studio
                     </button>
                   )}
                 </div>
@@ -1860,7 +1943,7 @@ export function App() {
 
             {!atBottom && messages.length > 0 && (
               <button type="button" className="jump-btn" onClick={jumpToLatest} aria-label="Jump to latest message">
-                ↓ Latest
+                <Icon name="chevron-down" size={13} />Latest
               </button>
             )}
 
@@ -1884,10 +1967,10 @@ export function App() {
                     <div className="approval-note">Nothing in Studio changes until you approve.</div>
                     <div className="approval-actions">
                       <button className="btn primary small-btn" onClick={() => void answerApproval(a, true)}>
-                        Approve
+                        <Icon name="check" size={14} />Approve
                       </button>
                       <button className="btn ghost small-btn" onClick={() => void answerApproval(a, false)}>
-                        Decline
+                        <Icon name="x" size={14} />Decline
                       </button>
                     </div>
                   </div>
@@ -1924,9 +2007,9 @@ export function App() {
                     </span>
                     <span className="grow" />
                     {queuePaused && (
-                      <button className="btn ghost small-btn" onClick={() => setQueuePaused(false)}>Send next now</button>
+                      <button className="btn ghost small-btn" onClick={() => setQueuePaused(false)}><Icon name="arrow-up" size={13} />Send next now</button>
                     )}
-                    <button className="btn ghost small-btn" onClick={() => setQueue([])}>Clear</button>
+                    <button className="btn ghost small-btn" onClick={() => setQueue([])}><Icon name="x" size={13} />Clear</button>
                   </div>
                   <ol className="queue-list">
                     {queue.map((q, i) => (
@@ -2001,6 +2084,7 @@ export function App() {
                         title={m === "Plan" ? "Inspect and plan without changing Studio" : "Make changes in Studio"}
                         onClick={() => setMode(m)}
                       >
+                        <Icon name={m === "Plan" ? "eye" : "wrench"} size={12} />
                         {m}
                       </button>
                     ))}
@@ -2058,10 +2142,10 @@ export function App() {
                     <>
                       {input.trim() && (
                         <button className="btn queue-send" onClick={() => void send()} aria-label="Queue message" title="Queue this message (Enter)">
-                          Queue
+                          <Icon name="clock" size={14} />Queue
                         </button>
                       )}
-                      <button className="btn stop" onClick={stop} aria-label="Stop">Stop</button>
+                      <button className="btn stop" onClick={stop} aria-label="Stop"><Icon name="stop" size={14} />Stop</button>
                     </>
                   ) : (
                     <button

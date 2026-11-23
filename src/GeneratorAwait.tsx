@@ -23,6 +23,29 @@ type OrbitDot = { angle: number; radius: number; y: number; weight: number };
 const TAU = Math.PI * 2;
 const clamp = (value: number, low: number, high: number) => Math.min(high, Math.max(low, value));
 
+type Rgb = [number, number, number];
+
+/** Custom properties are hex colours in every preset; keep a safe fallback for a missing theme. */
+function readColor(value: string, fallback: Rgb): Rgb {
+  const hex = value.trim().replace(/^#/, "");
+  if (!/^[0-9a-f]{3}([0-9a-f]{3})?$/i.test(hex)) return fallback;
+  const full = hex.length === 3 ? hex.split("").map((part) => part + part).join("") : hex;
+  return [
+    Number.parseInt(full.slice(0, 2), 16),
+    Number.parseInt(full.slice(2, 4), 16),
+    Number.parseInt(full.slice(4, 6), 16),
+  ];
+}
+
+function blend(from: Rgb, to: Rgb, amount: number): Rgb {
+  const mix = clamp(amount, 0, 1);
+  return [
+    Math.round(from[0] + (to[0] - from[0]) * mix),
+    Math.round(from[1] + (to[1] - from[1]) * mix),
+    Math.round(from[2] + (to[2] - from[2]) * mix),
+  ];
+}
+
 /** Deterministic randomness: the cloud looks the same each time the panel opens. */
 function mulberry(seed: number) {
   let a = seed >>> 0;
@@ -116,6 +139,30 @@ export function GeneratorAwait({ message, progress, engine }: Props) {
     let width = 0;
     let height = 0;
     let focused = document.hasFocus();
+    let paletteKey = "";
+    let palette: { ink: Rgb; bright: Rgb; floor: Rgb } = {
+      ink: [128, 166, 255],
+      bright: [206, 224, 255],
+      floor: [62, 82, 116],
+    };
+
+    const readThemePalette = () => {
+      const root = document.documentElement;
+      const key = `${root.dataset.themeId ?? ""}|${root.dataset.theme ?? ""}`;
+      if (key === paletteKey) return palette;
+      paletteKey = key;
+      const styles = getComputedStyle(root);
+      const accent = readColor(styles.getPropertyValue("--accent"), [128, 166, 255]);
+      const text = readColor(styles.getPropertyValue("--text"), [206, 224, 255]);
+      const background = readColor(styles.getPropertyValue("--bg"), [9, 12, 17]);
+      const muted = readColor(styles.getPropertyValue("--muted"), [62, 82, 116]);
+      palette = {
+        ink: accent,
+        bright: blend(accent, text, 0.55),
+        floor: blend(muted, background, 0.35),
+      };
+      return palette;
+    };
 
     const resize = () => {
       const ratio = Math.min(1.5, window.devicePixelRatio || 1);
@@ -147,9 +194,7 @@ export function GeneratorAwait({ message, progress, engine }: Props) {
 
       const t = elapsed;
       const light = document.documentElement.dataset.theme === "light";
-      const ink = light ? [58, 92, 186] : [128, 166, 255];
-      const bright = light ? [32, 66, 158] : [206, 224, 255];
-      const floor = light ? [151, 170, 204] : [62, 82, 116];
+      const { ink, bright, floor } = readThemePalette();
 
       ctx.setTransform(1, 0, 0, 1, 0, 0);
       ctx.clearRect(0, 0, canvas.width, canvas.height);

@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { Icon } from "./icons";
 
 type ImportStatus = {
   folder: string;
@@ -77,10 +78,11 @@ export function TrainingDataCard() {
             </span>
           </div>
           <p className="localai-sub">
-            StudioForge refreshes the corpus by itself: it downloads a fresh captioned batch, adds it, then
-            removes the oldest scenes so the corpus keeps its size. Old packs are deleted after a successful
-            swap. You can still drop a scene pack (<code>.npz</code> with <code>occ</code>, <code>col</code> and
-            <code>texts</code>) into the app's training data folder; it merges with no dialog or restart.
+            StudioForge grows the 3D library by itself: it downloads a fresh captioned batch and keeps every
+            object the library does not already have. Nothing is dropped, so the library has no size limit.
+            Old packs are deleted after a successful merge. Each item keeps its description, a reference
+            image and four rendered angles. You can still drop a scene pack (<code>.npz</code> with
+            <code>occ</code>, <code>col</code> and <code>texts</code>) into the training data folder.
           </p>
         </div>
       </div>
@@ -94,10 +96,10 @@ export function TrainingDataCard() {
 
       <div className="localai-actions" style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 10 }}>
         <button type="button" className="btn" disabled={busy || status?.running === true} onClick={() => void run()}>
-          {busy || status?.running ? "Importing…" : "Check for data now"}
+          <Icon name={busy || status?.running ? "loader" : "refresh"} size={14} />{busy || status?.running ? "Importing…" : "Check for data now"}
         </button>
         <button type="button" className="btn ghost" onClick={() => void sf.training.reveal()}>
-          Open data folder
+          <Icon name="folder" size={14} />Open data folder
         </button>
       </div>
       {status?.message && <p className="localai-sub">{status.message}</p>}
