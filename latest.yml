@@ -1,8 +1,8 @@
-version: 0.1.14
+version: 0.1.15
 files:
   - url: StudioForge.Installer.exe
-    sha512: sEZTjiu5xtZlWb5CknAFe7pQaSUOxC8DkOnO/iDJ2XAmK2VW5TlfGlhZyMDGY2U1pQ6vGLt9Ei2pBRrRMT21dQ==
-    size: 1087056472
+    sha512: 3yiYJlugJ23PoKqWYNsVCGzFjFAnShBIeZw2oPWDVy0svgBDY3QycXvKcWFkZ9IAjFc2z0ruEse8oKRRMe/urA==
+    size: 1087055108
 path: StudioForge.Installer.exe
-sha512: sEZTjiu5xtZlWb5CknAFe7pQaSUOxC8DkOnO/iDJ2XAmK2VW5TlfGlhZyMDGY2U1pQ6vGLt9Ei2pBRrRMT21dQ==
-releaseDate: 2026-11-23T12:55:56.417Z
+sha512: 3yiYJlugJ23PoKqWYNsVCGzFjFAnShBIeZw2oPWDVy0svgBDY3QycXvKcWFkZ9IAjFc2z0ruEse8oKRRMe/urA==
+releaseDate: 2026-11-23T13:19:45.473Z
