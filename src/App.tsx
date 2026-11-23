@@ -1,0 +1,2568 @@
+import { startTransition, useEffect, useRef, useState, type DragEvent as ReactDragEvent } from "react";
+import { StudioPanel } from "./StudioPanel";
+import { ModelMenu } from "./ModelMenu";
+import { TrainingCard } from "./TrainingCard";
+import { ModelPicker } from "./ModelPicker";
+import { prettyModel } from "./modelNames";
+import { SkillsPanel } from "./SkillsPanel";
+import { SettingsPanel } from "./SettingsPanel";
+import { UpdateBanner } from "./UpdateBanner";
+import { TrainingMonitor } from "./TrainingMonitor";
+import { Turn, formatDuration, type TurnData, type Usage } from "./Turn";
+import { Resizer } from "./Resizer";
+import { Shortcuts } from "./Shortcuts";
+import { CLASSIC_GOLD_THEME_ID, DEFAULT_THEME_ID, isThemeId, themeById, type ThemeId } from "./themes";
+import { contributionUnlocksTheme, loadOwnedThemes, saveOwnedThemes } from "./themeOwnership";
+import { Onboarding } from "./Onboarding";
+import { ContributionPrompt } from "./ContributionPrompt";
+import { AskCard, type AskQuestion } from "./AskCard";
+import { PROVIDERS } from "./providers";
+import { thinkingView, type ReasoningCapability } from "./thinking";
+import { Icon } from "./icons";
+import { MeshPreview } from "./MeshPreview";
+import { MeshBriefCard, type MeshBriefData } from "./MeshBriefCard";
+import { SAVE_REQUEST, SAVE_SYNC, reportSave } from "./saveEvents";
+import type { CloudChat, CloudPayload } from "../electron/saveData";
+import studioforgeIcon from "./assets/studioforge-icon.png";
+
+type ModelDetail = "Balanced" | "Game-ready" | "Detailed";
+type MeshEngine = "offline";
+type Mode = "Build" | "Plan";
+type MeshProgress = { progress: number; message: string };
+const MODEL_CATEGORIES = ["Auto", "House", "Vehicle", "Tree", "Sword", "Robot", "Mushroom", "Crate", "Chair", "Prop"] as const;
+type ModelCategory = (typeof MODEL_CATEGORIES)[number];
+
+type Msg = { role: "user" | "assistant"; image?: { name: string; dataUrl: string } } & TurnData;
+type Attachment = { name: string; dataUrl: string };
+const MESH_VIEWS = ["front", "right", "back", "left"] as const;
+type MeshView = (typeof MESH_VIEWS)[number];
+type MeshReference = { id: string; name: string; dataUrl: string; view: MeshView };
+/** The reference panel accepts the same formats as the StudioForge image picker. */
+const MAX_MESH_REFERENCE_BYTES = 20 * 1024 * 1024;
+const MESH_REFERENCE_TYPES = /^image\/(?:png|jpe?g|webp|gif)$/i;
+const MESH_REFERENCE_EXTENSIONS = /\.(?:png|jpe?g|webp|gif)$/i;
+/** Read a dropped or pasted image in the window; the main process validates it again. */
+function readMeshReferenceFile(file: File): Promise<{ name: string; dataUrl: string }> {
+  if ((!MESH_REFERENCE_TYPES.test(file.type) && !MESH_REFERENCE_EXTENSIONS.test(file.name)) || file.size < 1) {
+    return Promise.reject(new Error(`${file.name || "That file"} is not a PNG, JPEG, WebP or GIF image.`));
+  }
+  if (file.size > MAX_MESH_REFERENCE_BYTES) {
+    return Promise.reject(new Error(`${file.name || "That image"} is larger than 20 MB.`));
+  }
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const dataUrl = typeof reader.result === "string" ? reader.result : "";
+      if (!dataUrl.startsWith("data:image/")) {
+        reject(new Error(`${file.name || "That image"} could not be read.`));
+        return;
+      }
+      resolve({ name: file.name || "pasted image", dataUrl });
+    };
+    reader.onerror = () => reject(new Error(`${file.name || "That image"} could not be read.`));
+    reader.readAsDataURL(file);
+  });
+}
+type Draft = { text: string; image: Attachment | null };
+/** A message written while a reply was streaming. It is sent the moment that reply finishes. */
+type QueuedMessage = { id: string; text: string; image?: Attachment; mode: Mode };
+type Approval = { approvalId: string; tool: string; label: string; summary: string };
+type Settings = {
+  baseUrl: string;
+  model: string;
+  modelName?: string;
+  providerId: string;
+  thinking: string;
+  modelReasoning?: ReasoningCapability;
+  /** The model's own answer on image input, computed in the main process. */
+  imageInput?: boolean;
+  allowAiMeshTool?: boolean;
+  aiMeshToolAvailable?: boolean;
+};
+
+const sf = window.sf;
+
+type Chat = { id: string; title: string; updatedAt: number; messages: Msg[] };
+type ToolRun = NonNullable<TurnData["tools"]>[number];
+const CHATS_KEY = "sf.chats.v1";
+const ACTIVE_CHAT_KEY = "sf.activeChat.v1";
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
+}
+
+/** Storage can be unavailable or full; a preference must never take the chat down with it. */
+function readStorage(key: string): string | null {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function writeStorage(key: string, value: string | null): void {
+  try {
+    if (value === null) localStorage.removeItem(key);
+    else localStorage.setItem(key, value);
+  } catch {
+    // The chat itself has a quota fallback; a lost shell preference is harmless.
+  }
+}
+
+function readSession(key: string): string | null {
+  try {
+    return sessionStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function writeSession(key: string, value: string): void {
+  try {
+    sessionStorage.setItem(key, value);
+  } catch {
+    // A skipped onboarding card may return; the chat still works.
+  }
+}
+
+/** Old transcripts are untrusted data: a bad or partial record must not break the whole chat list. */
+function normalizeStoredTools(value: unknown): ToolRun[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const tools: ToolRun[] = [];
+  for (const raw of value) {
+    if (!isRecord(raw)) continue;
+    const id = raw.id;
+    const name = raw.name;
+    const status = raw.status;
+    if (typeof id !== "string" || typeof name !== "string") continue;
+    if (status !== "running" && status !== "ok" && status !== "failed") continue;
+    tools.push({
+      id,
+      name,
+      status,
+      label: typeof raw.label === "string" ? raw.label : undefined,
+      detail: typeof raw.detail === "string" ? raw.detail.slice(0, 2_000) : undefined,
+      image: typeof raw.image === "string" ? raw.image : undefined,
+      audioPath: typeof raw.audioPath === "string" ? raw.audioPath : undefined,
+      audioKind: typeof raw.audioKind === "string" ? raw.audioKind : undefined,
+      audioDuration: typeof raw.audioDuration === "number" ? raw.audioDuration : undefined,
+      startedAt: typeof raw.startedAt === "number" ? raw.startedAt : undefined,
+      endedAt: typeof raw.endedAt === "number" ? raw.endedAt : undefined,
+    });
+  }
+  return tools;
+}
+
+function normalizeStoredMessage(value: unknown): Msg | null {
+  if (!isRecord(value)) return null;
+  const role = value.role;
+  if ((role !== "user" && role !== "assistant") || typeof value.content !== "string") return null;
+  const image = isRecord(value.image)
+    && typeof value.image.name === "string"
+    && typeof value.image.dataUrl === "string"
+    ? { name: value.image.name, dataUrl: value.image.dataUrl }
+    : undefined;
+  return {
+    role,
+    content: value.content,
+    image,
+    tools: normalizeStoredTools(value.tools),
+    error: value.error === true,
+    errorMessage: typeof value.errorMessage === "string" ? value.errorMessage : undefined,
+    stopped: value.stopped === true,
+    reasoning: typeof value.reasoning === "string" ? value.reasoning : undefined,
+    usage: isRecord(value.usage) ? value.usage as unknown as Usage : undefined,
+    startedAt: typeof value.startedAt === "number" ? value.startedAt : undefined,
+    endedAt: typeof value.endedAt === "number" ? value.endedAt : undefined,
+  };
+}
+
+/** An app killed mid-turn leaves running tools behind; show that honestly, never a forever spinner. */
+function recoverStoredMessages(messages: Msg[]): Msg[] {
+  const closedAt = Date.now();
+  return messages.map((m, index) => {
+    if (m.role !== "assistant") return m;
+    const last = index === messages.length - 1;
+    const interrupted = (m.tools ?? []).some((t) => t.status === "running") || (last && !m.endedAt);
+    if (!interrupted) return m;
+    return {
+      ...m,
+      stopped: true,
+      endedAt: m.endedAt ?? closedAt,
+      tools: m.tools?.map((t) => t.status === "running"
+        ? { ...t, status: "failed" as const, detail: "The app closed before this step reported a result. Check Studio before retrying.", endedAt: closedAt }
+        : t),
+    };
+  });
+}
+
+function loadChats(): Chat[] {
+  try {
+    const raw: unknown = JSON.parse(readStorage(CHATS_KEY) ?? "[]");
+    if (!Array.isArray(raw)) return [];
+    const chats: Chat[] = [];
+    const ids = new Set<string>();
+    for (const value of raw) {
+      if (!isRecord(value)) continue;
+      const id = value.id;
+      if (typeof id !== "string" || ids.has(id) || !Array.isArray(value.messages)) continue;
+      const messages = value.messages
+        .map(normalizeStoredMessage)
+        .filter((m): m is Msg => m !== null);
+      if (messages.length === 0) continue;
+      ids.add(id);
+      chats.push({
+        id,
+        title: typeof value.title === "string" && value.title.trim() ? value.title.trim().slice(0, 120) : "Chat",
+        updatedAt: typeof value.updatedAt === "number" && Number.isFinite(value.updatedAt) ? value.updatedAt : Date.now(),
+        messages: recoverStoredMessages(messages),
+      });
+    }
+    return chats.sort((a, b) => b.updatedAt - a.updatedAt);
+  } catch {
+    return [];
+  }
+}
+
+const initialChats = loadChats();
+
+function loadActiveChat(chats: Chat[]): string | null {
+  const id = readStorage(ACTIVE_CHAT_KEY);
+  return id && chats.some((chat) => chat.id === id) ? id : chats[0]?.id ?? null;
+}
+
+const initialActiveChat = loadActiveChat(initialChats);
+
+/**
+ * What an earlier turn actually did, appended to its answer.
+ * Without it the model sees its own conclusions but not the scripts it read or the edits it made.
+ */
+function withSteps(m: Msg): string {
+  const done = m.role === "assistant" ? (m.tools ?? []).filter((t) => t.status !== "running").slice(-12) : [];
+  const steps = done
+    .map((t) => `- ${t.label ?? t.name}${t.detail ? `: ${t.detail.slice(0, 160)}` : ""}${t.status === "failed" ? " (failed or outcome unknown)" : ""}`)
+    .join("\n");
+  const failure = m.errorMessage ?? (m.error ? m.content : "");
+  const status = m.role === "assistant" && (m.error || m.stopped)
+    ? `\n\n[Turn interrupted${failure ? `: ${failure}` : ""}. Some commands may still have been running; inspect the result before repeating.]`
+    : "";
+  const response = m.error && !m.errorMessage ? "" : m.content;
+  return `${response}${done.length ? `\n\n[Steps this turn]\n${steps}` : ""}${status}`;
+}
+
+/** The exact messages sent to the model: visible text plus each turn's step record, plus any image. */
+function outgoing(messages: Msg[]) {
+  return messages.map((m) => {
+    const text = withSteps(m);
+    if (m.role === "user" && m.image?.dataUrl) {
+      return {
+        role: m.role,
+        content: [
+          { type: "text", text },
+          { type: "image_url", image_url: { url: m.image.dataUrl } },
+        ],
+      };
+    }
+    return { role: m.role, content: text };
+  });
+}
+
+/** Rough size of the next request at four characters per token, plus a little per message. */
+function contextTokens(messages: Msg[]): number {
+  return Math.ceil(messages.reduce((n, m) => n + withSteps(m).length + 8, 0) / 4);
+}
+
+function tokenCount(n: number): string {
+  return n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n);
+}
+
+function prettyBytes(n: number): string {
+  return n >= 1024 * 1024 ? `${(n / (1024 * 1024)).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`;
+}
+
+/** Saved chats keep the attachment's name, never its base64 payload, which would blow the storage quota. */
+function forStorage(messages: Msg[]): Msg[] {
+  return messages.map((m) => {
+    const tools = m.tools?.slice(-40).map((t) => {
+      const stored: ToolRun = { ...t, detail: t.detail?.slice(0, 600) };
+      // A viewport capture is a base64 image. Keeping it in localStorage can exceed the quota
+      // after only a few tool calls; the detail still carries its file path.
+      delete stored.image;
+      return stored;
+    });
+    return {
+      ...m,
+      errorMessage: m.errorMessage?.slice(0, 2_000),
+      image: m.image ? { name: m.image.name, dataUrl: "" } : undefined,
+      tools,
+    };
+  });
+}
+
+function shrinkChat(chat: Chat): Chat {
+  return {
+    ...chat,
+    messages: chat.messages.slice(-40).map((m) => ({
+      ...m,
+      content: m.content.slice(0, 4_000),
+      reasoning: m.reasoning?.slice(0, 2_000),
+      errorMessage: m.errorMessage?.slice(0, 800),
+      image: m.image ? { name: m.image.name, dataUrl: "" } : undefined,
+      tools: m.tools?.slice(-20).map((t) => {
+        const stored: ToolRun = { ...t, detail: t.detail?.slice(0, 300) };
+        delete stored.image;
+        return stored;
+      }),
+    })),
+  };
+}
+
+/**
+ * localStorage is small and its quota is shared with the rest of the app. A full quota must
+ * never throw inside a React state updater: keep the newest transcript, then shed old history.
+ */
+function persistChats(chats: Chat[]): Chat[] {
+  let next = [...chats];
+  for (let attempt = 0; attempt < 5; attempt++) {
+    try {
+      localStorage.setItem(CHATS_KEY, JSON.stringify(next));
+      return next;
+    } catch {
+      // Reduce the newest chat, then drop older chats, and try once more.
+    }
+    next = next.map((chat, index) => index === 0 ? shrinkChat(chat) : chat);
+    if (next.length > 1) next = next.slice(0, Math.max(1, Math.floor(next.length / 2)));
+    if (attempt >= 3) next = next.slice(0, 1).map((chat) => ({ ...chat, messages: chat.messages.slice(-20) }));
+  }
+  return next;
+}
+
+/** A cloud transcript has no attachment bytes, only the attachment's name. */
+function chatFromCloud(chat: CloudChat): Chat {
+  return {
+    id: chat.id,
+    title: chat.title,
+    updatedAt: chat.updatedAt,
+    messages: chat.messages.map((message) => ({
+      role: message.role,
+      content: message.content,
+      error: message.error,
+      errorMessage: message.errorMessage,
+      stopped: message.stopped,
+      reasoning: message.reasoning,
+      image: message.imageName ? { name: message.imageName, dataUrl: "" } : undefined,
+      tools: message.tools?.map((tool) => ({
+        id: tool.id,
+        name: tool.name,
+        status: tool.status,
+        label: tool.label,
+        detail: tool.detail,
+        startedAt: tool.startedAt,
+        endedAt: tool.endedAt,
+      })),
+      startedAt: message.startedAt,
+      endedAt: message.endedAt,
+    })),
+  };
+}
+
+/** Newest transcript wins per chat id; the union keeps every conversation from both PCs. */
+function mergeCloudChats(local: Chat[], remote: CloudChat[]): Chat[] {
+  const merged = new Map<string, Chat>();
+  for (const chat of [...remote.map(chatFromCloud), ...local]) {
+    const current = merged.get(chat.id);
+    if (!current || chat.updatedAt >= current.updatedAt) merged.set(chat.id, chat);
+  }
+  return [...merged.values()].sort((a, b) => b.updatedAt - a.updatedAt);
+}
+
+function titleFrom(text: string) {
+  const t = text.trim().replace(/\s+/g, " ");
+  return t.length > 48 ? `${t.slice(0, 48)}…` : t;
+}
+
+/** Short relative time for the chat list. */
+function timeAgo(ts: number): string {
+  const s = Math.max(0, Math.round((Date.now() - ts) / 1000));
+  if (s < 60) return "now";
+  if (s < 3600) return `${Math.floor(s / 60)}m`;
+  if (s < 86_400) return `${Math.floor(s / 3600)}h`;
+  if (s < 604_800) return `${Math.floor(s / 86_400)}d`;
+  return new Date(ts).toLocaleDateString();
+}
+const MODES: Mode[] = ["Build", "Plan"];
+
+type ShellPrefs = {
+  sidebarW: number;
+  studioW: number;
+  showSidebar: boolean;
+  showStudio: boolean;
+  theme: "dark" | "light";
+  themeId: ThemeId;
+};
+const SHELL_KEY = "sf.shell.v1";
+
+function loadShell(): ShellPrefs {
+  const base: ShellPrefs = { sidebarW: 240, studioW: 320, showSidebar: true, showStudio: true, theme: "dark", themeId: DEFAULT_THEME_ID };
+  try {
+    const stored = JSON.parse(readStorage(SHELL_KEY) ?? "{}") as Partial<ShellPrefs>;
+    const prefersLight = window.matchMedia?.("(prefers-color-scheme: light)").matches ?? false;
+    return {
+      ...base,
+      ...stored,
+      theme: stored.theme === "light" || stored.theme === "dark" ? stored.theme : prefersLight ? "light" : "dark",
+      themeId: isThemeId(stored.themeId) ? stored.themeId : DEFAULT_THEME_ID,
+    };
+  } catch {
+    return base;
+  }
+}
+// Models whose image input has been verified against the provider. Empty until verified.
+
+export function App() {
+  const [mode, setMode] = useState<Mode>("Build");
+  const [pendingImage, setPendingImage] = useState<{ name: string; dataUrl: string } | null>(null);
+  const [queue, setQueue] = useState<QueuedMessage[]>([]);
+  // Stop pauses the queue instead of firing the next message at a user who asked for quiet.
+  const [queuePaused, setQueuePaused] = useState(false);
+  // Text that arrived but has not been drawn yet; Stop uses this to show every received word.
+  const flushPendingText = useRef<() => void>(() => {});
+  const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
+  const [messages, setMessages] = useState<Msg[]>(() => initialChats.find((c) => c.id === initialActiveChat)?.messages ?? []);
+  const [input, setInput] = useState("");
+  const [streaming, setStreaming] = useState(false);
+  const [workNote, setWorkNote] = useState("");
+  // Writes and code execution pause here until the user answers in the window.
+  const [approvals, setApprovals] = useState<Approval[]>([]);
+  // Questions the AI asked mid-task; answering resumes the paused tool call.
+  const [questions, setQuestions] = useState<AskQuestion[]>([]);
+  const [settings, setSettings] = useState<Settings | null>(null);
+  const [view, setView] = useState<"chat" | "models" | "skills" | "generator" | "training" | "settings">("chat");
+  const [modelDescription, setModelDescription] = useState("");
+  const [meshReferences, setMeshReferences] = useState<MeshReference[]>([]);
+  // A normal image is a single reference. Multi-view is deliberately opt-in: opening the
+  // generator must not move an uploaded Back image into the Front slot or show four empty views.
+  const [meshMultiView, setMeshMultiView] = useState(false);
+  const [meshDragActive, setMeshDragActive] = useState(false);
+  // Texture is on unless the user deliberately turned it off. Keep that choice across launches;
+  // a transient session-only switch would silently turn textures back on after a restart.
+  const [meshTexture, setMeshTexture] = useState(() => {
+    try {
+      return localStorage.getItem("studioforge.mesh.texture") !== "off";
+    } catch {
+      return true;
+    }
+  });
+  const toggleMeshTexture = () => {
+    setMeshTexture((value) => {
+      const next = !value;
+      try {
+        localStorage.setItem("studioforge.mesh.texture", next ? "on" : "off");
+      } catch {
+        // A locked-down renderer can refuse storage; the switch still works for this session.
+      }
+      return next;
+    });
+  };
+  // A reference is the user's own material. Turning it into a build without the texture pass
+  // was the fastest way to get a grey mesh, so accepting an image restores texturing explicitly.
+  const enableMeshTexture = () => {
+    setMeshTexture(true);
+    try {
+      localStorage.setItem("studioforge.mesh.texture", "on");
+    } catch {
+      // The texture is still on for this session.
+    }
+  };
+  const [pickingMeshReference, setPickingMeshReference] = useState(false);
+  const visibleMeshViews: MeshView[] = meshMultiView ? [...MESH_VIEWS] : ["front"];
+  // In single-view mode the extra images stay available when the switch is turned back on, but
+  // they are not sent to the builder. The first front image is the single-image authority.
+  const activeMeshReferences = meshMultiView
+    ? meshReferences
+    : meshReferences.filter((ref) => ref.view === "front");
+  const meshReference = activeMeshReferences.find((ref) => ref.view === "front") ?? activeMeshReferences[0] ?? null;
+  const meshReferenceSignature = `${meshMultiView ? "multi" : "single"}:${activeMeshReferences.map((ref) => `${ref.id}:${ref.view}`).join(",")}`;
+  // Balanced is the measured default on a 4 GB card; Detailed remains available for a final pass.
+  const [modelDetail, setModelDetail] = useState<ModelDetail>("Balanced");
+  const [meshStyle, setMeshStyle] = useState<"smooth" | "block">("smooth");
+  // The generator always runs the StudioForge model trained on this PC. There is no downloaded
+  // model catalogue: the prompt and the locally trained model decide every build.
+  const meshEngine: MeshEngine = "offline";
+  const [trainedInfo, setTrainedInfo] = useState<{ installed: boolean; steps: number; source: string; summary: string } | null>(null);
+  const [generatorError, setGeneratorError] = useState("");
+  const [showPicker, setShowPicker] = useState(false);
+  const [shell, setShell] = useState<ShellPrefs>(loadShell);
+  const [ownedThemes, setOwnedThemes] = useState<ThemeId[]>(loadOwnedThemes);
+  const ownedThemesRef = useRef(ownedThemes);
+  const [showShortcuts, setShowShortcuts] = useState(false);
+  const { sidebarW, studioW, showSidebar, showStudio, theme, themeId } = shell;
+  const patchShell = (patch: Partial<ShellPrefs>) => setShell((s) => ({ ...s, ...patch }));
+  const toggleTheme = () => patchShell({ theme: theme === "dark" ? "light" : "dark" });
+  const setTheme = (nextThemeId: ThemeId) => {
+    if (!ownedThemes.includes(nextThemeId)) return;
+    patchShell({ themeId: nextThemeId });
+  };
+  // Redeemable presets claim once and apply immediately. Aurora additionally needs an account,
+  // which the gallery only offers while signed in.
+  const redeemTheme = (nextThemeId: ThemeId) => {
+    const source = themeById(nextThemeId).acquisition.source;
+    if (source !== "redeemable" && source !== "account") return;
+    setOwnedThemes((current) => current.includes(nextThemeId) ? current : [...current, nextThemeId]);
+    patchShell({ themeId: nextThemeId });
+  };
+  const setThemeAppearance = (appearance: "dark" | "light") => patchShell({ theme: appearance });
+
+  // Remember panel sizes, visibility and theme between launches.
+  useEffect(() => {
+    writeStorage(SHELL_KEY, JSON.stringify(shell));
+  }, [shell]);
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    document.documentElement.dataset.themeId = themeId;
+    document.documentElement.dataset.themeFamily = themeById(themeId).family;
+  }, [theme, themeId]);
+
+  // Local ownership is additive: included presets always stay owned, and an earned preset is
+  // written once so turning training off later cannot take it away again.
+  useEffect(() => {
+    ownedThemesRef.current = ownedThemes;
+    saveOwnedThemes(ownedThemes);
+  }, [ownedThemes]);
+
+  useEffect(() => {
+    if (ownedThemes.includes(themeId)) return;
+    setShell((current) => ({ ...current, themeId: DEFAULT_THEME_ID }));
+  }, [ownedThemes, themeId]);
+
+  useEffect(() => {
+    let live = true;
+    const check = async () => {
+      if (ownedThemesRef.current.includes(CLASSIC_GOLD_THEME_ID)) return;
+      try {
+        const status = await sf.contribute.status();
+        if (!live || !contributionUnlocksTheme(status)) return;
+        setOwnedThemes((current) => current.includes(CLASSIC_GOLD_THEME_ID) ? current : [...current, CLASSIC_GOLD_THEME_ID]);
+      } catch {
+        // Training status is optional; the gallery simply stays locked when it cannot be read.
+      }
+    };
+    void check();
+    const timer = window.setInterval(() => void check(), 30_000);
+    const onFocus = () => void check();
+    window.addEventListener("focus", onFocus);
+    return () => {
+      live = false;
+      window.clearInterval(timer);
+      window.removeEventListener("focus", onFocus);
+    };
+  }, []);
+
+  // The generator runs the weights installed on this PC. Poll while it is open so a fresh
+  // trainer export is shown as soon as the main process adopts it, not on the next launch.
+  useEffect(() => {
+    if (view !== "generator") return;
+    let live = true;
+    		const refreshTrained = () => {
+      void sf.trained.status().then((status) => {
+        if (!live) return;
+        setTrainedInfo({ installed: status.installed, steps: status.steps, source: status.source, summary: status.summary });
+      }).catch(() => { if (live) setTrainedInfo(null); });
+    };
+    refreshTrained();
+    const timer = window.setInterval(refreshTrained, 5_000);
+    return () => {
+      live = false;
+      window.clearInterval(timer);
+    };
+  }, [view]);
+
+  // Window width drives which side panels can fit. The saved preference is kept, so
+  // widening the window brings them back instead of silently forgetting the layout.
+  const [winW, setWinW] = useState(() => window.innerWidth);
+  useEffect(() => {
+    const onResize = () => setWinW(window.innerWidth);
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+  const [studioInfo, setStudioInfo] = useState<{ status: string; step?: string; message?: string; hint?: string; count?: number; name?: string }>({ status: "idle" });
+  const studioOk = studioInfo.status === "connected";
+  const [skipOnboarding, setSkipOnboarding] = useState(() => readSession("sf.skipOnboarding") === "1");
+  const reqId = useRef<string | null>(null);
+  const [chats, setChats] = useState<Chat[]>(initialChats);
+  const [activeChat, setActiveChat] = useState<string | null>(initialActiveChat);
+  // The shell and the save dialog need the latest list without re-subscribing on every token.
+  const chatsRef = useRef(chats);
+  const shellRef = useRef(shell);
+  const cloudReady = useRef(false);
+  const lastPullAt = useRef(0);
+  useEffect(() => { chatsRef.current = chats; }, [chats]);
+  useEffect(() => { shellRef.current = shell; }, [shell]);
+  // Drafts stay with the conversation they were written in. Switching chats must never send
+  // one conversation's text or attachment into another one.
+  const draftKey = useRef(initialActiveChat ?? "__new__");
+  const drafts = useRef(new Map<string, Draft>());
+  const saveDraft = () => {
+    drafts.current.set(draftKey.current, { text: input, image: pendingImage });
+  };
+  const loadDraft = (key: string) => {
+    draftKey.current = key;
+    const draft = drafts.current.get(key);
+    setInput(draft?.text ?? "");
+    setPendingImage(draft?.image ?? null);
+  };
+  useEffect(() => {
+    drafts.current.set(draftKey.current, { text: input, image: pendingImage });
+  }, [input, pendingImage]);
+  useEffect(() => {
+    writeStorage(ACTIVE_CHAT_KEY, activeChat);
+  }, [activeChat]);
+  // Drives the live "Working for …" timer while a reply streams.
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => {
+    if (!streaming) return;
+    const t = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(t);
+  }, [streaming]);
+
+  // Grow the composer with its content, up to a readable height. Re-run on resize: the
+  // placeholder wraps differently at other widths and would otherwise leave a scrollbar.
+  useEffect(() => {
+    const fit = () => {
+      const el = taRef.current;
+      if (!el) return;
+      el.style.height = "auto";
+      el.style.height = `${Math.min(el.scrollHeight, 200)}px`;
+    };
+    fit();
+    window.addEventListener("resize", fit);
+    return () => window.removeEventListener("resize", fit);
+  }, [input]);
+
+  /**
+   * Write the open conversation immediately. The debounce below is good while typing, but a chat
+   * switch or a new chat would otherwise cancel the pending write and lose a just-sent message.
+   */
+  const persistActiveChat = () => {
+    if (!activeChat || messages.length === 0) return;
+    const stored = forStorage(messages);
+    const title = titleFrom(messages.find((m) => m.role === "user")?.content ?? "New chat");
+    const last = messages[messages.length - 1];
+    const updatedAt = last.endedAt ?? last.startedAt ?? Date.now();
+    setChats((prev) => {
+      const next = [
+        { id: activeChat, title, updatedAt, messages: stored },
+        ...prev.filter((c) => c.id !== activeChat),
+      ].sort((a, b) => b.updatedAt - a.updatedAt);
+      return persistChats(next);
+    });
+  };
+
+  // Persist shortly after the conversation settles: streaming would otherwise rewrite storage on every token.
+  useEffect(() => {
+    if (!activeChat || messages.length === 0) return;
+    const t = window.setTimeout(persistActiveChat, 300);
+    return () => window.clearTimeout(t);
+    // The current closure already carries this render's messages and active chat.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [messages, activeChat]);
+
+  /** Apply the decrypted cloud save: merge transcripts, and only adopt preferences on a new PC. */
+  const applyCloudPayload = (payload: CloudPayload) => {
+    const local = chatsRef.current;
+    const merged = mergeCloudChats(local, payload.chats);
+    const signature = (list: Chat[]) => list.map((chat) => `${chat.id}:${chat.updatedAt}`).join("|");
+    if (signature(merged) !== signature(local)) {
+      // Keep the ref current for the push that follows a sign-in sync; React updates it only after a render.
+      chatsRef.current = merged;
+      setChats(merged);
+      persistChats(merged);
+      setActiveChat((current) => current && merged.some((chat) => chat.id === current) ? current : merged[0]?.id ?? null);
+    }
+    // A PC with no history is a fresh install: adopt the saved shell and the settings subset.
+    if (local.length === 0) {
+      const saved = payload.shell;
+      if (saved) {
+        patchShell({
+          ...(saved.themeId && isThemeId(saved.themeId) ? { themeId: saved.themeId } : {}),
+          ...(saved.theme === "dark" || saved.theme === "light" ? { theme: saved.theme } : {}),
+          ...(typeof saved.showSidebar === "boolean" ? { showSidebar: saved.showSidebar } : {}),
+          ...(typeof saved.showStudio === "boolean" ? { showStudio: saved.showStudio } : {}),
+          ...(typeof saved.sidebarW === "number" ? { sidebarW: saved.sidebarW } : {}),
+          ...(typeof saved.studioW === "number" ? { studioW: saved.studioW } : {}),
+        });
+      }
+      if (payload.themes) setOwnedThemes(payload.themes.filter(isThemeId));
+      void sf.save.restoreSettings();
+    }
+  };
+
+  const pushNow = async () => {
+    if (!cloudReady.current) return;
+    try {
+      const result = await sf.save.push({
+        chats: chatsRef.current,
+        themes: ownedThemesRef.current,
+        shell: shellRef.current,
+      });
+      if (result.ok && result.payload) applyCloudPayload(result.payload);
+      reportSave({
+        ok: result.ok,
+        message: result.message,
+        savedAt: result.savedAt ?? null,
+        merged: result.merged,
+      });
+    } catch (error) {
+      reportSave({ ok: false, message: error instanceof Error ? error.message : "The save could not be uploaded." });
+    }
+  };
+
+  const syncNow = async (pushAfter: boolean) => {
+    try {
+      const status = await sf.save.status();
+      if (!status.signedIn) return;
+      cloudReady.current = true;
+      lastPullAt.current = Date.now();
+      const pulled = await sf.save.pull(chatsRef.current.map((chat) => ({ id: chat.id, updatedAt: chat.updatedAt })));
+      if (pulled.ok && pulled.payload) applyCloudPayload(pulled.payload);
+      if (pushAfter) {
+        // Let the renderer and settings restore settle so this PC does not push stale shell defaults.
+        await new Promise((resolve) => setTimeout(resolve, 250));
+        await pushNow();
+      }
+    } catch (error) {
+      // A failed sync leaves the local save untouched; the next focus retries.
+      reportSave({
+        ok: false,
+        message: error instanceof Error ? error.message : "The save could not be reached.",
+      });
+    }
+  };
+
+  // Pull once at launch. The account card and the save dialog drive later sign-ins.
+  useEffect(() => {
+    void syncNow(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    const onFocus = () => {
+      if (!cloudReady.current || Date.now() - lastPullAt.current < 90_000) return;
+      void syncNow(false);
+    };
+    const onRequest = () => {
+      if (cloudReady.current) void pushNow();
+      else void syncNow(true);
+    };
+    const onSync = () => void syncNow(true);
+    window.addEventListener("focus", onFocus);
+    window.addEventListener(SAVE_REQUEST, onRequest);
+    window.addEventListener(SAVE_SYNC, onSync);
+    return () => {
+      window.removeEventListener("focus", onFocus);
+      window.removeEventListener(SAVE_REQUEST, onRequest);
+      window.removeEventListener(SAVE_SYNC, onSync);
+    };
+    // Ref-based handlers deliberately do not re-subscribe as chats change.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Chats, theme and layout changes are uploaded a few seconds after they settle, never mid-token.
+  useEffect(() => {
+    if (streaming) return;
+    const timer = window.setTimeout(() => { void pushNow(); }, 7000);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [chats, shell, ownedThemes, streaming]);
+  const threadRef = useRef<HTMLDivElement>(null);
+  const endRef = useRef<HTMLDivElement>(null);
+  const taRef = useRef<HTMLTextAreaElement>(null);
+  const [chatQuery, setChatQuery] = useState("");
+
+  const reload = () => void sf.settings.get().then((v) => setSettings(v as Settings));
+
+  useEffect(() => {
+    reload();
+    const apply = (raw: unknown) => {
+      const s = raw as {
+        status: string;
+        step?: string;
+        message?: string;
+        hint?: string;
+        instances?: Array<{ id: string; name: string }>;
+        activeId?: string | null;
+      };
+      const active = s.instances?.find((i) => i.id === s.activeId) ?? s.instances?.[0];
+      setStudioInfo({
+        status: s.status,
+        step: s.step,
+        message: s.message,
+        hint: s.hint,
+        count: s.instances?.length,
+        name: active?.name,
+      });
+    };
+    void sf.studio.state().then(apply);
+    return sf.studio.onState(apply);
+  }, []);
+
+  useEffect(() => {
+    // Tokens arrive hundreds of times a second. Appending each one re-renders the whole thread, which
+    // is what makes a reply stutter and the scroll jump, so text is collected and applied once per
+    // animation frame instead.
+    // Tokens arrive in bursts that are sometimes far larger than a person can read, so received
+    // text waits in a buffer and is revealed at a steady pace. The pace grows with the backlog:
+    // a large burst drains in a fraction of a second, a trickle still types smoothly, and the
+    // caret never freezes with a whole paragraph queued behind it.
+    let textBuffer = "";
+    let thoughtBuffer = "";
+    let frame: number | null = null;
+    const paint = (everything: boolean) => {
+      frame = null;
+      const budget = everything ? textBuffer.length : Math.min(150, Math.max(6, Math.ceil(textBuffer.length / 20)));
+      const text = textBuffer.slice(0, budget);
+      textBuffer = textBuffer.slice(budget);
+      const thought = thoughtBuffer;
+      thoughtBuffer = "";
+      if (text || thought) {
+        setMessages((all) => {
+          const copy = [...all];
+          const last = copy[copy.length - 1];
+          if (!last || last.role !== "assistant") return all;
+          copy[copy.length - 1] = {
+            ...last,
+            content: text ? last.content + text : last.content,
+            reasoning: thought ? (last.reasoning ?? "") + thought : last.reasoning,
+          };
+          return copy;
+        });
+      }
+      // Whatever is still queued gets its own frame, so the text keeps moving without new tokens.
+      if (textBuffer) schedule();
+    };
+    const schedule = () => {
+      if (frame === null) frame = window.requestAnimationFrame(() => paint(false));
+    };
+    // Anything that is not text (a tool, an approval, the end) must land after the text before it.
+    const flushNow = () => {
+      if (frame !== null) {
+        window.cancelAnimationFrame(frame);
+        paint(true);
+      }
+    };
+    flushPendingText.current = () => {
+      if (frame !== null) window.cancelAnimationFrame(frame);
+      paint(true);
+    };
+    const off = sf.chat.onEvent((raw) => {
+      const e = raw as {
+        requestId: string;
+        type: string;
+        text?: string;
+        message?: string;
+        id?: string;
+        name?: string;
+        label?: string;
+        status?: string;
+        detail?: string;
+        at?: number;
+        usage?: Usage;
+        approvalId?: string;
+        tool?: string;
+        summary?: string;
+        questionId?: string;
+        question?: string;
+        options?: string[];
+        /** A viewport capture the tool returned, shown in the step log. */
+        image?: string;
+        /** A generated WAV the step log can preview locally. */
+        audioPath?: string;
+        audioKind?: string;
+        audioDuration?: number;
+      };
+      if (e.requestId !== reqId.current) return;
+      if (e.type !== "delta" && e.type !== "reasoning") flushNow();
+      const patchLast = (patch: (m: Msg) => Msg) =>
+        setMessages((all) => {
+          const copy = [...all];
+          const last = copy[copy.length - 1];
+          // A late event from a stopped turn must not invent an assistant message in a new chat.
+          if (!last || last.role !== "assistant") return all;
+          copy[copy.length - 1] = { ...patch(last), role: "assistant" };
+          return copy;
+        });
+      if (e.type === "delta" && e.text) {
+        textBuffer += e.text;
+        schedule();
+      } else if (e.type === "retract") {
+        // The model wrote a tool call as text; it is being run for real, so drop the raw copy.
+        patchLast((m) => ({ ...m, content: "" }));
+      } else if (e.type === "reasoning" && e.text) {
+        thoughtBuffer += e.text;
+        schedule();
+      } else if (e.type === "status" && e.message) {
+        setWorkNote(e.message);
+      } else if (e.type === "tool" && e.name) {
+        setWorkNote("");
+        const name = e.name;
+        const status: "running" | "ok" | "failed" = e.status === "loaded" ? "ok" : e.status === "failed" ? "failed" : "running";
+        const at = e.at ?? Date.now();
+        patchLast((m) => {
+          const tools = m.tools ?? [];
+          // Runs are keyed by the model's call id: the same skill can be loaded more than once.
+          const id = e.id ?? `${name}-${tools.length}`;
+          const known = tools.some((t) => t.id === id);
+          return {
+            ...m,
+            tools: known
+              ? tools.map((t) =>
+                  t.id === id                      ? {
+                        ...t,
+                        status,
+                        label: e.label ?? t.label,
+                        detail: e.detail ?? t.detail,
+                        image: e.image ?? t.image,
+                        audioPath: e.audioPath ?? t.audioPath,
+                        audioKind: e.audioKind ?? t.audioKind,
+                        audioDuration: e.audioDuration ?? t.audioDuration,
+                        startedAt: t.startedAt ?? (status === "running" ? at : undefined),
+                        endedAt: status === "running" ? undefined : at,
+                      }
+                    : t,
+                )
+              : [
+                  ...tools,
+                  {
+                    id,
+                    name,
+                    label: e.label,
+                    status,
+                    detail: e.detail,
+                    image: e.image,
+                    audioPath: e.audioPath,
+                    audioKind: e.audioKind,
+                    audioDuration: e.audioDuration,
+                    startedAt: status === "running" ? at : undefined,
+                    endedAt: status === "running" ? undefined : at,
+                  },
+                ],
+          };
+        });
+      } else if (e.type === "approval" && e.approvalId) {
+        const approvalId = e.approvalId;
+        setApprovals((prev) =>
+          prev.some((a) => a.approvalId === approvalId)
+            ? prev
+            : [...prev, { approvalId, tool: e.tool ?? "tool", label: e.label ?? "Needs approval", summary: e.summary ?? "" }],
+        );
+      } else if (e.type === "question" && e.questionId && e.question) {
+        const q: AskQuestion = { questionId: e.questionId, question: e.question, options: e.options ?? [] };
+        setQuestions((prev) => (prev.some((x) => x.questionId === q.questionId) ? prev : [...prev, q]));
+      } else if (e.type === "usage" && e.usage) {
+        const usage = e.usage;
+        patchLast((m) => ({ ...m, usage }));
+      } else if (e.type === "error") {
+        reqId.current = null;
+        patchLast((m) => ({ ...m, errorMessage: e.message ?? "Request failed.", error: true, endedAt: Date.now(), tools: m.tools?.map((t) => t.status === "running" ? { ...t, status: "failed", detail: "The request ended while this step was running; check Studio before retrying.", endedAt: Date.now() } : t) }));
+        setQueuePaused(true);
+        setApprovals([]);
+        setQuestions([]);
+        setStreaming(false);
+        setWorkNote("");
+        // A shared key's counters moved, so the allowance on screen has to move with them.
+        reload();
+      } else if (e.type === "stopped") {
+        reqId.current = null;
+        patchLast((m) => ({ ...m, stopped: true, endedAt: Date.now(), tools: m.tools?.map((t) => t.status === "running" ? { ...t, status: "failed", detail: "Stopped; a command already running may still finish.", endedAt: Date.now() } : t) }));
+        setApprovals([]);
+        setQuestions([]);
+        setStreaming(false);
+        setWorkNote("");
+        reload();
+      } else if (e.type === "done") {
+        reqId.current = null;
+        patchLast((m) => ({
+          ...m,
+          endedAt: Date.now(),
+          tools: m.tools?.map((t) => t.status === "running"
+            ? { ...t, status: "failed", detail: "The turn ended before this step reported a result.", endedAt: Date.now() }
+            : t),
+        }));
+        setApprovals([]);
+        setQuestions([]);
+        setStreaming(false);
+        setWorkNote("");
+        reload();
+      }
+    });
+    return () => {
+      if (frame !== null) window.cancelAnimationFrame(frame);
+      off();
+    };
+  }, []);
+
+  // Follow new output only while the reader is at the bottom; scrolling up is respected.
+  const stick = useRef(true);
+  const [atBottom, setAtBottom] = useState(true);
+  useEffect(() => {
+    const el = threadRef.current;
+    if (!el || !stick.current) return;
+    // An empty thread holds the welcome/onboarding card: keep its heading in view instead of the bottom.
+    el.scrollTop = messages.length === 0 ? 0 : el.scrollHeight;
+  }, [messages]);
+
+  const jumpToLatest = () => {
+    stick.current = true;
+    setAtBottom(true);
+    const el = threadRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  };
+
+  const onThreadScroll = () => {
+    const el = threadRef.current;
+    if (!el) return;
+    const near = el.scrollHeight - el.scrollTop - el.clientHeight < 60;
+    stick.current = near;
+    setAtBottom(near);
+  };
+
+  /** Send a conversation to the model and append an empty assistant turn for it to fill. */
+  const dispatch = async (history: Msg[], requestMode: Mode = mode) => {
+    if (reqId.current) return;
+    setMessages([...history, { role: "assistant", content: "", startedAt: Date.now(), tools: [] }]);
+    stick.current = true;
+    setAtBottom(true);
+    setStreaming(true);
+    setWorkNote("");
+    const id = crypto.randomUUID();
+    reqId.current = id;
+    try {
+      await sf.chat.send(outgoing(history), id, requestMode);
+    } catch (err) {
+      // An IPC failure has no chat:event to end the turn; clear the spinner and show the reason.
+      if (reqId.current !== id) return;
+      reqId.current = null;
+      const message = err instanceof Error ? err.message : String(err);
+      setMessages((all) => {
+        const copy = [...all];
+        const last = copy[copy.length - 1];
+        if (last?.role === "assistant") {
+          copy[copy.length - 1] = { ...last, error: true, errorMessage: message, endedAt: Date.now() };
+        }
+        return copy;
+      });
+      setStreaming(false);
+      setQueuePaused(true);
+      setWorkNote("");
+      reload();
+    }
+  };
+
+  const send = async (requestedText?: string) => {
+    const text = (requestedText ?? input).trim();
+    const image = requestedText === undefined ? pendingImage ?? undefined : undefined;
+    if (!text) return;
+    // A message written while a reply streams waits its turn instead of being dropped.
+    if (streaming || reqId.current) {
+      setQueue((prev) => [...prev, { id: crypto.randomUUID(), text, image, mode }]);
+      setQueuePaused(false);
+      drafts.current.delete(draftKey.current);
+      setInput("");
+      if (requestedText === undefined) setPendingImage(null);
+      return;
+    }
+    const chatId = activeChat ?? crypto.randomUUID();
+    if (!activeChat) setActiveChat(chatId);
+    // The draft belonged to this send, not to the conversation's next visit.
+    draftKey.current = chatId;
+    drafts.current.delete(chatId);
+    setQueuePaused(false);
+    setInput("");
+    // The image rides with a normal composer message, then that attachment is cleared.
+    await dispatch([...messages, { role: "user", content: text, image }], mode);
+    if (requestedText === undefined) setPendingImage(null);
+  };
+
+  // The queue drains as soon as the streaming turn ends, so a burst of instructions runs in order.
+  const dispatchRef = useRef(dispatch);
+  const draining = useRef(false);
+  useEffect(() => {
+    dispatchRef.current = dispatch;
+  });
+  useEffect(() => {
+    if (streaming) {
+      draining.current = false;
+      return;
+    }
+    if (queuePaused || queue.length === 0 || draining.current || reqId.current) return;
+    draining.current = true;
+    const [next, ...rest] = queue;
+    setQueue(rest);
+    void dispatchRef.current([...messages, { role: "user", content: next.text, image: next.image }], next.mode);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [streaming, queue, queuePaused, messages]);
+
+  /** Continue an interrupted turn with its activity record; never replay possible edits blindly. */
+  const retry = async () => {
+    if (streaming) return;
+    const last = messages[messages.length - 1];
+    if (!last || last.role !== "assistant") return;
+    if ((last.error || last.stopped) && (last.tools?.length ?? 0) > 0) {
+      setQueuePaused(true);
+      await dispatch([...messages, { role: "user", content: "Continue the previous request. Inspect the current Studio state and the recorded steps first; an interrupted operation may have partially applied. Do not repeat completed changes blindly." }], mode);
+      return;
+    }
+    let lastUser = -1;
+    messages.forEach((m, i) => {
+      if (m.role === "user") lastUser = i;
+    });
+    if (lastUser >= 0) await dispatch(messages.slice(0, lastUser + 1), mode);
+  };
+
+  const stop = () => {
+    if (!streaming && !reqId.current) return;
+    // Invalidate the request before sending stop: a late delta from it must never land in the
+    // next chat after the user switches conversations.
+    const requestId = reqId.current;
+    reqId.current = null;
+    // Everything already received is shown before the turn is marked stopped.
+    flushPendingText.current();
+    if (requestId) void sf.chat.stop(requestId).catch(() => {});
+    setMessages((all) => all.map((m, i) => i === all.length - 1 && m.role === "assistant" ? { ...m, stopped: true, endedAt: Date.now(), tools: m.tools?.map((t) => t.status === "running" ? { ...t, status: "failed", detail: "Stopped; a command already running may still finish.", endedAt: Date.now() } : t) } : m));
+    setApprovals([]);
+    setQuestions([]);
+    setStreaming(false);
+    // Stop means stop: the queued messages stay visible and wait for a deliberate send.
+    setQueuePaused(true);
+  };
+
+  /** Answering unblocks the tool call that is waiting in the main process. */
+  const answerApproval = async (a: Approval, approved: boolean) => {
+    setApprovals((prev) => prev.filter((x) => x.approvalId !== a.approvalId));
+    try {
+      await sf.chat.approve(a.approvalId, approved);
+    } catch {
+      // Put the card back instead of leaving the tool waiting with no way to answer it.
+      setApprovals((prev) => (prev.some((x) => x.approvalId === a.approvalId) ? prev : [...prev, a]));
+    }
+  };
+
+  /** The answer becomes the tool result, so the model can continue the same task. */
+  const answerQuestion = async (q: AskQuestion, answer: string) => {
+    setQuestions((prev) => prev.filter((x) => x.questionId !== q.questionId));
+    try {
+      await sf.chat.answer(q.questionId, answer);
+    } catch {
+      setQuestions((prev) => (prev.some((x) => x.questionId === q.questionId) ? prev : [...prev, q]));
+    }
+  };
+
+  const changeThinking = async (thinking: string) => {
+    if (!settings) return;
+    await sf.settings.save({ baseUrl: settings.baseUrl, model: settings.model, thinking });
+    reload();
+  };
+
+  const resetChat = (persistCurrent: boolean) => {
+    if (persistCurrent) persistActiveChat();
+    saveDraft();
+    stop();
+    setApprovals([]);
+    setQuestions([]);
+    setMessages([]);
+    setActiveChat(null);
+    loadDraft("__new__");
+    // A queue belongs to the conversation it was written in.
+    setQueue([]);
+    setQueuePaused(false);
+    setConfirmDelete(null);
+    setView("chat");
+    requestAnimationFrame(() => taRef.current?.focus());
+  };
+
+  const newChat = () => resetChat(true);
+
+  /**
+   * The local mesh modeler: the prompt builds a real indexed mesh with welded vertices and
+   * authored quad/triangle topology. The same geometry is previewed here and inserted into
+   * Studio as a MeshPart. Nothing claims to be in the place until Studio returns its own
+   * confirmation from the Luau that created it.
+   */
+  type MeshResult = {
+    id?: string;
+    prompt: string;
+    detail: ModelDetail;
+    style?: "smooth" | "block";
+    engine: "local" | "offline";
+    model?: string;
+    reference?: { title: string; extract: string; description?: string; url?: string; source: string };
+    brief?: MeshBriefData;
+    referenceId?: string;
+    referenceIds?: string;
+    referenceName?: string;
+    textureRequested?: boolean;
+    subject?: string;
+    category?: string;
+    insertAs?: "tool" | "accessory" | "model";
+    palette?: string;
+    materials?: Array<{ material: string; parts: number }>;
+    notes?: string[];
+    attachments?: string[];
+    family: string;
+    parts: number;
+    painted?: boolean;
+    textured?: boolean;
+    triangles: number;
+    bytes: number;
+    size: { x: number; y: number; z: number };
+    quads?: number;
+    vertices?: number;
+    faces?: number;
+    inserted: boolean;
+    message?: string;
+    savedPath?: string;
+    outputPath?: string;
+    scriptPath?: string;
+  };
+  const [generatingMesh, setGeneratingMesh] = useState(false);
+  const [humanizingMesh, setHumanizingMesh] = useState(false);
+  const [meshStopping, setMeshStopping] = useState(false);
+  const [meshCanceled, setMeshCanceled] = useState(false);
+  const [insertingMesh, setInsertingMesh] = useState(false);
+  const [meshProgress, setMeshProgress] = useState<MeshProgress | null>(null);
+  const [meshPreview, setMeshPreview] = useState<{ glb: string; buildKey: number; family: string; size?: { x: number; y: number; z: number } } | null>(null);
+  const [meshResult, setMeshResult] = useState<MeshResult | null>(null);
+  const [meshBlockedBrief, setMeshBlockedBrief] = useState<MeshBriefData | null>(null);
+  const [meshApiBlocked, setMeshApiBlocked] = useState(false);
+  const meshPrompt = modelDescription.trim() || (meshReference ? meshReference.name.replace(/\.[^.]+$/, "").trim() || "uploaded reference" : "");
+  const meshProgressTimer = useRef<number | null>(null);
+  const pendingMeshProgress = useRef<MeshProgress | null>(null);
+  // Progress arrives from a worker that can emit several updates in one burst. Repainting the
+  // whole generator for each one competes with the build; keep only the latest and paint at a
+  // readable rate. startTransition keeps typing, scrolling and dragging responsive.
+  const publishMeshProgress = (next: MeshProgress) => {
+    pendingMeshProgress.current = next;
+    if (meshProgressTimer.current !== null) return;
+    meshProgressTimer.current = window.setTimeout(() => {
+      meshProgressTimer.current = null;
+      const latest = pendingMeshProgress.current;
+      pendingMeshProgress.current = null;
+      if (latest) startTransition(() => setMeshProgress(latest));
+    }, 90);
+  };
+  const clearMeshProgress = () => {
+    if (meshProgressTimer.current !== null) {
+      window.clearTimeout(meshProgressTimer.current);
+      meshProgressTimer.current = null;
+    }
+    pendingMeshProgress.current = null;
+    setMeshProgress(null);
+  };
+  useEffect(() => () => {
+    if (meshProgressTimer.current !== null) window.clearTimeout(meshProgressTimer.current);
+  }, []);
+  const allVisibleSlotsFilled = visibleMeshViews.every((view) => meshReferences.some((ref) => ref.view === view));
+  const addMeshReferenceImages = (images: Array<{ name: string; dataUrl: string }>, preferredView?: MeshView) => {
+    if (!images.length) return;
+    setMeshReferences((refs) => {
+      let next = [...refs];
+      // A slot click replaces that slot. A drop or paste fills the first free view.
+      let target: MeshView | null = preferredView && visibleMeshViews.includes(preferredView) ? preferredView : null;
+      for (const image of images) {
+        if (!target) target = visibleMeshViews.find((view) => !next.some((ref) => ref.view === view)) ?? null;
+        if (!target) break;
+        const existing = next.find((ref) => ref.view === target);
+        // A replacement gets a new id so a preview built from the old image is marked stale.
+        const reference = { ...image, id: crypto.randomUUID(), view: target };
+        next = existing
+          ? next.map((ref) => ref.id === existing.id ? reference : ref)
+          : [...next, reference];
+        target = null;
+      }
+      // Keep the chosen labels exactly as they are. A Back-only upload must stay Back.
+      return next;
+    });
+  };
+  const addMeshReferenceFiles = async (files: File[], preferredView?: MeshView) => {
+    if (generatingMesh || pickingMeshReference || !files.length) return;
+    if (!preferredView && allVisibleSlotsFilled) {
+      setGeneratorError("All view slots are filled. Click a view to replace its image.");
+      return;
+    }
+    const images: Array<{ name: string; dataUrl: string }> = [];
+    const failures: string[] = [];
+    for (const file of files.slice(0, visibleMeshViews.length)) {
+      try {
+        images.push(await readMeshReferenceFile(file));
+      } catch (error) {
+        failures.push(error instanceof Error ? error.message : String(error));
+      }
+    }
+    if (failures.length) setGeneratorError(failures.join(" "));
+    if (!images.length) return;
+    addMeshReferenceImages(images, preferredView);
+    enableMeshTexture();
+    if (!failures.length) setGeneratorError("");
+  };
+  const attachMeshReference = async (preferredView?: MeshView) => {
+    if (generatingMesh || pickingMeshReference) return;
+    if (!preferredView && allVisibleSlotsFilled) {
+      setGeneratorError("All view slots are filled. Click a view to replace its image.");
+      return;
+    }
+    setGeneratorError("");
+    setPickingMeshReference(true);
+    try {
+      const picked = await sf.files.pickImage();
+      if (picked) {
+        addMeshReferenceImages([picked], preferredView);
+        enableMeshTexture();
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      setGeneratorError(message);
+    } finally {
+      setPickingMeshReference(false);
+    }
+  };
+  const dropMeshReferences = (event: ReactDragEvent<HTMLElement>, preferredView?: MeshView) => {
+    event.preventDefault();
+    event.stopPropagation();
+    setMeshDragActive(false);
+    const files = Array.from(event.dataTransfer?.files ?? []);
+    void addMeshReferenceFiles(files, preferredView);
+  };
+  const dragMeshReferences = (event: ReactDragEvent<HTMLElement>) => {
+    event.preventDefault();
+    if (event.dataTransfer) event.dataTransfer.dropEffect = "copy";
+    setMeshDragActive(true);
+  };
+  const leaveMeshReferences = (event: ReactDragEvent<HTMLElement>) => {
+    const next = event.relatedTarget;
+    if (!(next instanceof Node) || !event.currentTarget.contains(next)) setMeshDragActive(false);
+  };
+  const removeMeshReference = (id: string) => {
+    // Removing one view must not silently promote another view into Front.
+    setMeshReferences((refs) => refs.filter((ref) => ref.id !== id));
+  };
+  useEffect(() => {
+    if (view !== "generator" || generatingMesh || pickingMeshReference) return;
+    const onPaste = (event: ClipboardEvent) => {
+      const files = Array.from(event.clipboardData?.files ?? []).filter((file) =>
+        MESH_REFERENCE_TYPES.test(file.type) || MESH_REFERENCE_EXTENSIONS.test(file.name),
+      );
+      if (!files.length) return;
+      event.preventDefault();
+      void addMeshReferenceFiles(files);
+    };
+    window.addEventListener("paste", onPaste);
+    return () => window.removeEventListener("paste", onPaste);
+  }, [view, generatingMesh, pickingMeshReference, meshMultiView, allVisibleSlotsFilled]);
+
+  const buildMesh = async () => {
+    const description = meshPrompt;
+    if ((!description && !meshReference) || generatingMesh) return;
+    setGeneratorError("");
+    setMeshCanceled(false);
+    setMeshStopping(false);
+    setMeshApiBlocked(false);
+    setMeshPreview(null);
+    setMeshResult(null);
+    setMeshBlockedBrief(null);
+    setMeshProgress({
+      progress: 2,
+      message: "Looking up what this is…",
+    });
+    setGeneratingMesh(true);
+    const off = sf.mesh.onProgress((p) => publishMeshProgress({ progress: p.progress, message: p.message }));
+    try {
+      const built = await sf.mesh.build({
+        prompt: description,
+        detail: modelDetail,
+        engine: meshEngine,
+        style: meshStyle,
+        referenceImage: meshReference ? { name: meshReference.name, dataUrl: meshReference.dataUrl } : undefined,
+        referenceImages: activeMeshReferences.length
+          ? activeMeshReferences.map((ref) => ({ name: ref.name, dataUrl: ref.dataUrl, view: ref.view }))
+          : undefined,
+        texture: meshTexture,
+      });
+      if (!built.ok) {
+        if (built.canceled) {
+          setMeshBlockedBrief(null);
+          setGeneratorError("");
+          setMeshCanceled(true);
+          clearMeshProgress();
+          return;
+        }
+        setMeshBlockedBrief(built.brief ?? null);
+        throw new Error(built.message || "The mesh was not built.");
+      }
+      setMeshPreview(built.preview ? { glb: built.preview, buildKey: Date.now(), family: built.family ?? "mesh", size: built.size } : null);
+      setMeshResult({
+        id: built.id,
+        prompt: description,
+        detail: modelDetail,
+        style: meshStyle,
+        engine: built.engine ?? "local",
+        model: built.model,
+        reference: built.reference ?? undefined,
+        brief: built.brief ?? undefined,
+        referenceId: meshReference?.id,
+        referenceIds: meshReferenceSignature,
+        referenceName: meshReference?.name,
+        textureRequested: meshTexture,
+        subject: built.subject,
+        category: built.category,
+        insertAs: built.insertAs ?? "model",
+        palette: built.palette,
+        materials: built.materials,
+        // The main process reports the build's authored notes (including what the study applied)
+        // as `warnings`; the old line read `notes`, which the handler never returns, so nothing
+        // about the study or the materials ever reached the panel.
+        notes: built.notes ?? built.warnings,
+        attachments: built.attachments,
+        family: built.family ?? "mesh",
+        parts: built.parts ?? 0,
+        painted: built.painted,
+        textured: built.textured,
+        triangles: built.triangles ?? 0,
+        vertices: built.vertices,
+        faces: built.faces,
+        quads: built.quads,
+        bytes: built.bytes ?? 0,
+        size: built.size ?? { x: 0, y: 0, z: 0 },
+        inserted: false,
+        outputPath: built.path,
+        scriptPath: built.scriptPath,
+      });
+    } catch (error) {
+      setGeneratorError(error instanceof Error ? error.message : String(error));
+    } finally {
+      off();
+      setGeneratingMesh(false);
+      setMeshStopping(false);
+      clearMeshProgress();
+    }
+  };
+
+  /**
+   * Rebuilds the held model with the same subject and materials but a humanoid body plan. The
+   * main process replaces the held GLB, so preview, insert and save keep pointing at this model.
+   */
+  const makeHumanoid = async () => {
+    if (!meshResult?.id || generatingMesh || humanizingMesh) return;
+    setGeneratorError("");
+    setMeshApiBlocked(false);
+    setHumanizingMesh(true);
+    setMeshProgress({ progress: 14, message: `Turning ${meshResult.subject ?? "this model"} into a humanoid…` });
+    try {
+      const made = await sf.mesh.humanoid({ id: meshResult.id, texture: meshTexture });
+      if (!made.ok) throw new Error(made.message || "The humanoid version was not built.");
+      if (!made.preview) throw new Error("The humanoid version was built without a preview. Rebuild the mesh and try again.");
+      setMeshPreview({ glb: made.preview, buildKey: Date.now(), family: made.family ?? "humanoid", size: made.size });
+      setMeshResult((current) => current && {
+        ...current,
+        engine: made.engine ?? "offline",
+        model: made.model,
+        subject: made.subject ?? current.subject,
+        family: made.family ?? "humanoid",
+        category: made.category ?? "Character",
+        insertAs: made.insertAs ?? "model",
+        parts: made.parts ?? current.parts,
+        triangles: made.triangles ?? current.triangles,
+        vertices: made.vertices ?? current.vertices,
+        quads: made.quads ?? current.quads,
+        bytes: made.bytes ?? current.bytes,
+        size: made.size ?? current.size,
+        painted: false,
+        textured: made.textured ?? false,
+        textureRequested: meshTexture,
+        brief: undefined,
+        inserted: false,
+        message: undefined,
+        savedPath: undefined,
+        outputPath: undefined,
+        scriptPath: undefined,
+        notes: made.notes ?? [],
+      });
+    } catch (error) {
+      setGeneratorError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setHumanizingMesh(false);
+      setMeshProgress(null);
+    }
+  };
+
+  const stopMesh = async () => {
+    if (!generatingMesh || meshStopping) return;
+    setMeshStopping(true);
+    setGeneratorError("");
+    try {
+      const stopped = await sf.mesh.cancel();
+      if (!stopped.ok) {
+        setMeshStopping(false);
+        setGeneratorError(stopped.message || "The local build could not be stopped.");
+      }
+    } catch (error) {
+      setMeshStopping(false);
+      setGeneratorError(error instanceof Error ? error.message : String(error));
+    }
+  };
+
+  const insertMesh = async () => {
+    if (!meshResult?.id || insertingMesh) return;
+    setGeneratorError("");
+    setMeshApiBlocked(false);
+    setInsertingMesh(true);
+    setMeshProgress({ progress: 55, message: `Sending the welded quad payload to Studio and creating the Roblox ${meshResult.insertAs ?? "model"}…` });
+    try {
+      const inserted = await sf.mesh.insert({ id: meshResult.id });
+      if (!inserted.ok) {
+        setMeshApiBlocked(!!inserted.needsMeshApi);
+        throw new Error(inserted.message || "Studio did not create the MeshPart.");
+      }
+      setMeshResult((current) => current && {
+        ...current,
+        inserted: true,
+        message: inserted.message,
+        subject: inserted.subject ?? current.subject,
+        category: inserted.category ?? current.category,
+        insertAs: inserted.insertAs ?? current.insertAs,
+        triangles: inserted.triangles ?? current.triangles,
+        quads: inserted.quads,
+        vertices: inserted.vertices,
+        faces: inserted.faces,
+        size: inserted.size ?? current.size,
+      });
+    } catch (error) {
+      setGeneratorError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setInsertingMesh(false);
+      setMeshProgress(null);
+    }
+  };
+
+  const saveMesh = async () => {
+    if (!meshResult?.id) return;
+    setGeneratorError("");
+    try {
+      const saved = await sf.mesh.save(meshResult.id);
+      if (saved.canceled) return;
+      if (!saved.ok || !saved.path) throw new Error(saved.message || "The mesh file was not saved.");
+      setMeshResult((current) => current && { ...current, savedPath: saved.path });
+    } catch (error) {
+      setGeneratorError(error instanceof Error ? error.message : String(error));
+    }
+  };
+
+  /** Puts a ready-made device pass request in the composer; the user sends it, nothing is spent silently. */
+  const startDevicePass = (labels: string[]) => {
+    const list = labels.length > 0 ? labels : ["phone", "tablet", "laptop", "4K desktop", "console"];
+    setView("chat");
+    setInput(
+      `Run a full device pass on the interface we have been working on.\n\nCover these profiles through Studio's device simulator: ${list.join(", ")}.\nFor each one: set the device, run the layout audit in the client, take a capture and actually look at it, fix what is wrong, then re-audit that size before moving on. Then run the interaction checks and repeat on the smallest phone and the laptop size.\nFinish with a per-profile table: what you measured, what the capture showed, what you changed and what is still unverified. Put Studio's device simulator back when you are done.`,
+    );
+    requestAnimationFrame(() => taRef.current?.focus());
+  };
+
+  /** Open the free model menu. */
+  const openModels = () => {
+    setShowPicker(false);
+    setView("models");
+  };
+
+  const connectStudio = () => {
+    patchShell({ showStudio: true });
+    void sf.studio.connect();
+  };
+
+  const openChat = (c: Chat) => {
+    persistActiveChat();
+    saveDraft();
+    stop();
+    stick.current = true;
+    setAtBottom(true);
+    setActiveChat(c.id);
+    setMessages(c.messages);
+    loadDraft(c.id);
+    setQueue([]);
+    setQueuePaused(false);
+    setConfirmDelete(null);
+    setView("chat");
+  };
+
+  const removeChat = (id: string) => {
+    setChats((prev) => persistChats(prev.filter((c) => c.id !== id)));
+    drafts.current.delete(id);
+    setConfirmDelete(null);
+    // Deleting the open conversation stops its work and clears the thread, not just the row.
+    // It must not be written back while resetting, which is why this path does not persist.
+    if (activeChat === id) {
+      resetChat(false);
+      drafts.current.delete(id);
+    }
+  };
+
+  // Global shortcuts. Ctrl/Cmd combinations work while typing; single-key ones do not.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const mod = e.ctrlKey || e.metaKey;
+      const el = e.target as HTMLElement | null;
+      const typing = !!el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable);
+      const key = e.key.toLowerCase();
+      if (mod && key === "k") {
+        e.preventDefault();
+        if (settings) setShowPicker(true);
+        else openModels();
+        return;
+      }
+      if (mod && key === "n") {
+        e.preventDefault();
+        newChat();
+        return;
+      }
+      if (mod && key === "b") {
+        e.preventDefault();
+        patchShell({ showSidebar: !showSidebar });
+        return;
+      }
+      if (mod && e.shiftKey && key === "s") {
+        e.preventDefault();
+        patchShell({ showStudio: !showStudio });
+        return;
+      }
+      if (mod && e.shiftKey && key === "l") {
+        e.preventDefault();
+        toggleTheme();
+        return;
+      }
+      if (!typing && e.key === "?") {
+        e.preventDefault();
+        setShowShortcuts(true);
+        return;
+      }
+      if (e.key === "Escape") {
+        if (showShortcuts) setShowShortcuts(false);
+        else if (showPicker) setShowPicker(false);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [settings, showSidebar, showStudio, showShortcuts, showPicker]);
+
+  const modelLabel = settings?.model
+    ? settings.modelName || prettyModel(settings.model)
+    : "Choose a free model";
+  // Image input follows the provider's answer for the selected model, computed in the main process.
+  const imageInput = settings?.imageInput === true;
+
+  const attachImage = async () => {
+    const picked = await sf.files.pickImage();
+    if (picked) setPendingImage(picked);
+  };
+
+  // A compact status line above the composer keeps progress visible even when the reply is scrolled away.
+  const liveTurn = streaming ? messages[messages.length - 1] : undefined;
+  const liveTool = liveTurn?.tools?.find((t) => t.status === "running") ?? liveTurn?.tools?.[liveTurn.tools.length - 1];
+  const liveElapsed = liveTurn?.startedAt ? (liveTurn.endedAt ?? now) - liveTurn.startedAt : 0;
+  const liveSeconds = liveElapsed >= 1000 ? formatDuration(liveElapsed) : null;
+  // The composer's thinking control follows the selected model's published capability.
+  const think = thinkingView(settings?.modelReasoning, settings?.thinking);
+  // A preview is only insertable while it still describes the current prompt and detail.
+  const meshIsStale = !!meshResult && (meshResult.prompt !== meshPrompt || meshResult.detail !== modelDetail || meshResult.style !== meshStyle || meshResult.engine !== meshEngine || meshResult.referenceIds !== meshReferenceSignature || meshResult.textureRequested !== meshTexture);
+  const robloxClass = meshResult?.insertAs === "tool" ? "Tool" : meshResult?.insertAs === "accessory" ? "Accessory" : "Model";
+  const trainedSource = trainedInfo?.source?.includes("bundled") ? "bundled trainer" : "trained on this PC";
+  const meshStuds = meshResult
+    ? `${meshResult.size.x.toFixed(1)} × ${meshResult.size.y.toFixed(1)} × ${meshResult.size.z.toFixed(1)}`
+    : "";
+
+  // Leave the chat at least 380px before giving it more neighbours, hiding the Studio
+  // panel first and then the sidebar. Preferences are untouched, so both return on resize.
+  const CHAT_MIN = 380;
+  const studioHasRoom = winW - 52 - (showSidebar ? sidebarW : 0) - studioW >= CHAT_MIN;
+  const sidebarHasRoom = winW - 52 - sidebarW - (studioHasRoom ? studioW : 0) >= CHAT_MIN;
+  const showStudioNow = showStudio && studioHasRoom;
+  const showSidebarNow = showSidebar && sidebarHasRoom;
+  const chatTerm = chatQuery.trim().toLowerCase();
+  const visibleChats = chatTerm
+    ? chats.filter((c) => {
+        const messages = c.messages.map((m) => `${m.content}\n${m.errorMessage ?? ""}\n${(m.tools ?? []).map((t) => `${t.label ?? ""} ${t.name} ${t.detail ?? ""}`).join("\n")}`).join("\n");
+        return `${c.title}\n${messages}`.toLowerCase().includes(chatTerm);
+      })
+    : chats;
+
+  return (
+    <div
+      className="shell"
+      style={
+        {
+          gridTemplateColumns: `52px ${showSidebarNow ? sidebarW : 0}px 1fr ${showStudioNow ? studioW : 0}px`,
+          "--sidebar-w": `${sidebarW}px`,
+          "--studio-w": `${studioW}px`,
+        } as React.CSSProperties
+      }
+    >
+      <nav className="rail" aria-label="Main">
+        <div className="rail-logo" title="StudioForge AI"><img src={studioforgeIcon} alt="" /></div>
+        <button className={`rail-btn ${view === "chat" ? "active" : ""}`} onClick={newChat} aria-label="New chat" title="New chat (Ctrl+N)"><Icon name="plus" /></button>
+        <button className={`rail-btn ${view === "models" ? "active" : ""}`} onClick={() => openModels()} aria-label="Free models" title="Free models (Ctrl+K)"><Icon name="sliders" /></button>
+        <button className={`rail-btn ${view === "skills" ? "active" : ""}`} onClick={() => setView("skills")} aria-label="Skills" title="Skills"><Icon name="sparkles" /></button>
+        <button className={`rail-btn ${view === "training" ? "active" : ""}`} onClick={() => setView("training")} aria-label="Training monitor" title="Training monitor"><Icon name="activity" /></button>
+        <span className="rail-gap" />
+        <button
+          className={`rail-btn ${showSidebarNow ? "active" : ""}`}
+          onClick={() => patchShell({ showSidebar: !showSidebar })}
+          aria-label="Toggle sidebar"
+          disabled={!sidebarHasRoom}
+          title={sidebarHasRoom ? "Show or hide the sidebar (Ctrl+B)" : "Widen the window to show the sidebar"}
+        ><Icon name="panel-left" /></button>
+        <button
+          className={`rail-btn ${showStudioNow ? "active" : ""}`}
+          onClick={() => patchShell({ showStudio: !showStudio })}
+          aria-label="Toggle Studio panel"
+          disabled={!studioHasRoom}
+          title={studioHasRoom ? "Show or hide the Studio panel (Ctrl+Shift+S)" : "Widen the window to show the Studio panel"}
+        ><Icon name="panel-right" /></button>
+        <button className={`rail-btn ${view === "settings" ? "active" : ""}`} onClick={() => setView("settings")} aria-label="Settings" title="Settings"><Icon name="settings" /></button>
+        <button className="rail-btn" onClick={() => setShowShortcuts(true)} aria-label="Keyboard shortcuts" title="Keyboard shortcuts (?)"><Icon name="keyboard" /></button>
+      </nav>
+
+      {showSidebarNow && <aside className="sidebar" aria-label="Sidebar">
+        <button className="side-item primary new-chat" onClick={newChat}><Icon name="plus" size={15} />New chat</button>
+        <div className="side-label"><Icon name="message" size={11} />Chats</div>
+        {chats.length > 3 && (
+          <div className="search-field chat-search-field">
+            <Icon name="search" size={13} />
+            <input
+              className="input chat-search"
+              value={chatQuery}
+              onChange={(e) => setChatQuery(e.target.value)}
+              placeholder="Search chats"
+              aria-label="Search chats"
+            />
+          </div>
+        )}
+        {chats.length === 0 && <div className="muted small pad-x">No chats yet</div>}
+        <div className="chat-list">
+          {visibleChats
+            .map((c) => (
+              <div key={c.id} className={`chat-item ${activeChat === c.id ? "on" : ""} ${confirmDelete === c.id ? "confirming" : ""}`}>
+                {confirmDelete === c.id ? (
+                  <div className="chat-confirm" role="group" aria-label={`Delete ${c.title}`}>
+                    <span className="truncate">Delete this chat?</span>
+                    <button className="btn danger small-btn" onClick={() => removeChat(c.id)}><Icon name="trash" size={13} />Delete</button>
+                    <button className="btn ghost small-btn" onClick={() => setConfirmDelete(null)}><Icon name="x" size={13} />Cancel</button>
+                  </div>
+                ) : (
+                  <>
+                    <button className="chat-open" onClick={() => openChat(c)} title={c.title}>{c.title}</button>
+                    <span className="chat-time">{timeAgo(c.updatedAt)}</span>
+                    <button
+                      className="chat-del"
+                      aria-label={`Delete chat ${c.title}`}
+                      title="Delete chat"
+                      onClick={() => setConfirmDelete(c.id)}
+                    >
+                      <Icon name="trash" size={13} />
+                    </button>
+                  </>
+                )}
+              </div>
+            ))}
+          {chats.length > 0 && visibleChats.length === 0 && (
+            <div className="muted small pad-x">No chat matches.</div>
+          )}
+        </div>
+        <div className="side-label"><Icon name="sliders" size={11} />Model</div>
+        <div className="side-item static">
+          <span className={`dot ${settings?.model ? "ok" : "warn"}`} />
+          <span className="truncate">{settings?.model ? modelLabel : "Choose a free model"}</span>
+        </div>
+        <button className="side-item" onClick={() => openModels()}><Icon name="sliders" size={15} />Free models</button>
+        <button className="side-item" onClick={() => { setGeneratorError(""); setView("generator"); }}><Icon name="cube" size={15} />3D Model Generator</button>
+        <button className="side-item" onClick={() => setView("training")}><Icon name="activity" size={15} />Training monitor</button>
+        <button className="side-item" onClick={() => setView("skills")}><Icon name="sparkles" size={15} />Skills</button>
+        <button className="side-item" onClick={() => setView("settings")}><Icon name="settings" size={15} />Settings & add-ons</button>
+        <div className="side-label"><Icon name="plug" size={11} />Roblox Studio</div>
+        <div className="side-item static" title={studioOk ? studioInfo.name ?? "Connected" : studioInfo.message ?? "Not connected"}>
+          <span className={`dot ${studioOk ? "ok" : studioInfo.status === "connecting" ? "warn" : ""}`} />
+          <span className="truncate">
+            {studioOk ? studioInfo.name ?? "Connected" : studioInfo.status === "connecting" ? "Connecting…" : "Not connected"}
+          </span>
+        </div>
+      </aside>}
+
+      <main className="chat">
+        {view === "models" && <><TrainingCard /><ModelMenu onClose={() => { setView("chat"); reload(); }} onChanged={reload} /></>}
+
+        {view === "skills" && <SkillsPanel onClose={() => setView("chat")} />}
+
+        {view === "training" && <TrainingMonitor />}
+
+        {view === "settings" && (
+          <SettingsPanel
+            ownedThemes={ownedThemes}
+            onThemeRedeem={redeemTheme}
+            onClose={() => {
+              setView("chat");
+              reload();
+            }}
+            onChanged={reload}
+            theme={theme}
+            themeId={themeId}
+            onThemeChange={setTheme}
+            onAppearanceChange={setThemeAppearance}
+          />
+        )}
+
+        {view === "generator" && (
+          <section className="model-generator" aria-labelledby="generator-title">
+            <div className="generator-workspace">
+              <header className="generator-header">
+                <div>
+                  <div className="generator-eyebrow">STUDIOFORGE LABS <span> / </span> ROBLOX MESH STUDIO</div>
+                  <h1 id="generator-title">Sculpt a Roblox mesh</h1>
+                  <p className="muted">One modeler, built in. The prompt is read into a deliberate part plan — proportions, layered materials, a closed surface — then meshed and texture-baked on this PC. No download, no API key and no training: a subject outside the built-in knowledge still gets a planned object rather than a blob. Ask for any subject “as a humanoid”, or press Make humanoid after a build.</p>
+                </div>
+                <div className="generator-engine generator-engine-single" role="status" aria-label="Mesh engine: StudioForge modeler">
+                  <span className="generator-engine-active">StudioForge modeler</span>
+                  <span className="generator-engine-runtime">
+                    {trainedInfo?.installed ? `${trainedInfo.steps.toLocaleString()} steps · ${trainedSource}` : "built in · no training needed"}
+                  </span>
+                </div>
+              </header>
+
+              {meshPreview ? (
+                <MeshPreview
+                  glb={meshPreview.glb}
+                  buildKey={meshPreview.buildKey}
+                  family={meshPreview.family}
+                  size={meshPreview.size}
+                />
+              ) : (
+                <div className="generator-preview-empty">
+                  <span className="generator-preview-icon"><Icon name="cube" size={30} /></span>
+                  <strong>{meshResult ? "Your mesh is ready to save" : "Your mesh will appear here"}</strong>
+                  <span>{meshResult ? "Too large to preview here. Use Save a copy, then open the .glb in Studio." : "Describe a model to start."}</span>
+                </div>
+              )}
+
+              <div className="generator-layout">
+                <div className="generator-create-panel">
+                  <div className="generator-panel-head">
+                    <div><span className="generator-step">01</span><h2>Describe your mesh</h2></div>
+                    <span className="generator-text-mode"><Icon name={meshReference ? "image" : "sparkles"} size={14} /> {meshReference ? "Image to mesh" : "Text to mesh"}</span>
+                  </div>
+                  <label className="generator-field">
+                    <span className="sr-only">Mesh description</span>
+                    <textarea
+                      className="textarea generator-input"
+                      value={modelDescription}
+                      onChange={(event) => { setModelDescription(event.target.value); setGeneratorError(""); setMeshBlockedBrief(null); }}
+                      placeholder="Describe a Roblox asset: a golden sword, a red dragon, or a sword as a humanoid…"
+                      maxLength={800}
+                      rows={7}
+                      disabled={generatingMesh}
+                      aria-label="Describe the 3D mesh to create"
+                    />
+                    <span className="generator-prompt-meta"><span>Include the silhouette, materials and defining features.</span><span>{modelDescription.length}/800</span></span>
+                  </label>
+                  <div className="generator-reference">
+                    <div className="generator-reference-head">
+                      <span><Icon name="image" size={13} /> Image <small>{meshMultiView ? "optional · up to 4 views" : "optional · single image"}</small></span>
+                      <span>{meshMultiView && meshReferences.length ? `${meshReferences.length}/4 views · 20 MB max each` : "PNG, JPG, WebP or GIF · 20 MB max each"}</span>
+                    </div>
+                    {meshMultiView ? (
+                      <>
+                        <button
+                          type="button"
+                          className={`generator-dropzone ${meshDragActive ? "is-dragging" : ""}`}
+                          onClick={() => void attachMeshReference()}
+                          onDragOver={dragMeshReferences}
+                          onDragEnter={dragMeshReferences}
+                          onDragLeave={leaveMeshReferences}
+                          onDrop={dropMeshReferences}
+                          disabled={generatingMesh || pickingMeshReference}
+                          aria-label="Add reference views by clicking, dropping or pasting"
+                        >
+                          <span className="generator-dropzone-icon"><Icon name="image" size={24} /></span>
+                          <strong>{pickingMeshReference ? "Opening the image picker…" : "Click / Drag & Drop / Paste Image"}</strong>
+                          <span>Supported formats: .png, .jpg, .jpeg, .webp, .gif</span>
+                          <span>Max size: 20MB</span>
+                        </button>
+                        <div className="generator-reference-slots" data-single="false">
+                          {MESH_VIEWS.map((view) => {
+                            const ref = meshReferences.find((entry) => entry.view === view) ?? null;
+                            const label = view.charAt(0).toUpperCase() + view.slice(1);
+                            return ref ? (
+                              <div
+                                className="generator-reference-slot is-filled"
+                                key={view}
+                                onDragOver={dragMeshReferences}
+                                onDragEnter={dragMeshReferences}
+                                onDragLeave={leaveMeshReferences}
+                                onDrop={(event) => dropMeshReferences(event, view)}
+                              >
+                                <button
+                                  type="button"
+                                  className="generator-reference-slot-pick"
+                                  onClick={() => void attachMeshReference(view)}
+                                  disabled={generatingMesh || pickingMeshReference}
+                                  title={`Replace the ${label.toLowerCase()} view`}
+                                >
+                                  <img src={ref.dataUrl} alt={`${label} reference: ${ref.name}`} />
+                                </button>
+                                <div className="generator-reference-slot-meta">
+                                  <span className="generator-reference-slot-label">{label}</span>
+                                  <button
+                                    type="button"
+                                    className="generator-reference-slot-remove"
+                                    onClick={() => removeMeshReference(ref.id)}
+                                    disabled={generatingMesh}
+                                    aria-label={`Remove the ${label.toLowerCase()} reference`}
+                                    title="Remove this image"
+                                  ><Icon name="x" size={11} /></button>
+                                </div>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                className="generator-reference-slot-empty"
+                                key={view}
+                                onClick={() => void attachMeshReference(view)}
+                                onDragOver={dragMeshReferences}
+                                onDragEnter={dragMeshReferences}
+                                onDragLeave={leaveMeshReferences}
+                                onDrop={(event) => dropMeshReferences(event, view)}
+                                disabled={generatingMesh || pickingMeshReference}
+                                title={`Add the ${label.toLowerCase()} view`}
+                              >
+                                <span className="generator-reference-slot-plus"><Icon name="plus" size={16} /></span>
+                                <span className="generator-reference-slot-label">{label}</span>
+                                <small>Add view</small>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </>
+                    ) : (
+                      <div
+                        className={`generator-reference-single ${meshDragActive ? "is-dragging" : ""}`}
+                        onDragOver={dragMeshReferences}
+                        onDragEnter={dragMeshReferences}
+                        onDragLeave={leaveMeshReferences}
+                        onDrop={(event) => dropMeshReferences(event, "front")}
+                      >
+                        {meshReference ? (
+                          <>
+                            <button
+                              type="button"
+                              className="generator-reference-single-pick"
+                              onClick={() => void attachMeshReference("front")}
+                              disabled={generatingMesh || pickingMeshReference}
+                              title="Replace the reference image"
+                            >
+                              <img src={meshReference.dataUrl} alt={`Image reference: ${meshReference.name}`} />
+                            </button>
+                            <span className="generator-reference-single-copy">
+                              <strong title={meshReference.name}>{meshReference.name}</strong>
+                              <small>Click, drop or paste to replace · 20 MB max</small>
+                            </span>
+                            <button
+                              type="button"
+                              className="generator-reference-slot-remove"
+                              onClick={() => removeMeshReference(meshReference.id)}
+                              disabled={generatingMesh}
+                              aria-label="Remove the reference image"
+                              title="Remove this image"
+                            ><Icon name="x" size={11} /></button>
+                          </>
+                        ) : (
+                          <button
+                            type="button"
+                            className="generator-reference-single-add"
+                            onClick={() => void attachMeshReference()}
+                            disabled={generatingMesh || pickingMeshReference}
+                          >
+                            <span className="generator-reference-slot-plus"><Icon name="plus" size={16} /></span>
+                            <span className="generator-reference-single-copy">
+                              <strong>{pickingMeshReference ? "Opening the image picker…" : "Add a reference image"}</strong>
+                              <small>Click, drag & drop or paste · PNG, JPG, WebP, GIF · 20 MB</small>
+                            </span>
+                          </button>
+                        )}
+                      </div>
+                    )}
+                    <div className="generator-reference-foot">
+                      <span className="generator-multiview-copy">
+                        <strong>Multi-view</strong>
+                        <small>
+                          {meshMultiView
+                            ? "Front, right, back and left carve the depth and paint each side."
+                            : "Single image. Turn Multi-view on to add front, right, back and left views."}
+                        </small>
+                      </span>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={meshMultiView}
+                        aria-label="Use multiple reference views"
+                        className={`generator-multiview-switch ${meshMultiView ? "is-on" : ""}`}
+                        onClick={() => setMeshMultiView((value) => !value)}
+                        disabled={generatingMesh}
+                      ><span /></button>
+                    </div>
+                  </div>
+                  <div className="generator-examples">
+                    <div className="generator-examples-head"><span>Need inspiration?</span><span>Try a prompt</span></div>
+                    <div className="generator-example-list">
+                      {[
+                        "a golden sword with a ruby gem",
+                        "a red dragon with horns and folded wings",
+                        "a cozy wooden cottage with a red roof and lanterns",
+                        "a stone golem with mossy shoulders",
+                      ].map((example, index) => (
+                        <button key={example} className="generator-example" disabled={generatingMesh} onClick={() => { setModelDescription(example); setGeneratorError(""); setMeshCanceled(false); }}>
+                          <span className="generator-example-index">0{index + 1}</span><span>{example}</span><span aria-hidden="true">↗</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="generator-result-note">
+                    <span className="generator-info-mark">i</span>
+                    <span>Built and painted on this PC. Save the .glb, or insert it into the open place with no upload.</span>
+                  </div>
+                  <div className="generator-ai-note">
+                    <span className="muted small">
+                      {trainedInfo?.installed
+                        ? `StudioForge 3D AI · ${trainedInfo.steps.toLocaleString()} trained steps · local inference`
+                        : "StudioForge 3D AI · bundled local weights"}
+                    </span>
+                    <span className="generator-badge">StudioForge Model</span>
+                  </div>
+                  {meshProgress && (
+                    <div className="generator-progress" role="status" aria-live="polite">
+                      <div className="generator-progress-head">
+                        <span>{meshProgress.message}</span>
+                        <span>{Math.round(meshProgress.progress)}%</span>
+                      </div>
+                      <div className="generator-progress-track">
+                        <span style={{ width: `${Math.max(4, Math.min(100, meshProgress.progress))}%` }} />
+                      </div>
+                    </div>
+                  )}
+                  {generatorError && <div className="generator-error" role="status">{generatorError}</div>}
+                  {meshCanceled && (
+                    <div className="generator-result-note" role="status">
+                      <span className="generator-info-mark">i</span>
+                      <span>Build stopped. Nothing was saved.</span>
+                    </div>
+                  )}
+                  {meshApiBlocked && (
+                    <div className="generator-result-note">
+                      <span className="generator-info-mark">!</span>
+                      <span>Studio's EditableMesh API is off. Enable <strong>Allow Mesh / Image APIs</strong> in Game Settings → Security, then retry. Or save the .glb and import it.</span>
+                    </div>
+                  )}
+                  {meshResult && (
+                    <div className={`generator-result ${meshResult.inserted ? "" : "generator-result-partial"}`}>
+                      <div className="generator-result-head">
+                        <Icon name="cube" size={16} />
+                        <strong>{meshResult.inserted ? `Roblox ${robloxClass} created` : meshResult.engine === "offline" ? "StudioForge model ready" : "Roblox mesh ready"}</strong>
+                      </div>
+                      <div className="generator-result-path">
+                        {meshResult.message ?? `${meshResult.subject ?? "StudioForge model"} · ${meshResult.triangles.toLocaleString()} triangles · ${Math.round(meshResult.bytes / 1024)} KB`}
+                      </div>
+                      <div className="generator-result-meta">
+                        <span>{meshResult.subject ?? "StudioForge model"}</span>
+                        <span>{meshResult.category ?? robloxClass}</span>
+                        <span>{meshResult.triangles.toLocaleString()} / 20k tris</span>
+                        {meshResult.quads !== undefined && <span>{meshResult.quads.toLocaleString()} quads</span>}
+                        {meshResult.vertices !== undefined && <span>{meshResult.vertices.toLocaleString()} verts</span>}
+                        {meshResult.model && <span>{meshResult.model}</span>}
+                        {meshResult.size.x > 0 && <span>{meshStuds} studs</span>}
+                        {meshResult.materials?.[0] && <span>{meshResult.materials[0].material}</span>}
+                      </div>
+                      {meshResult.notes && meshResult.notes.length > 0 && (
+                        <ul className="generator-result-notes">
+                          {meshResult.notes.map((note, index) => <li key={index}>{note}</li>)}
+                        </ul>
+                      )}
+                      {meshResult.inserted
+                        ? <div className="generator-result-warning">Find it in {meshResult.insertAs === "tool" ? "StarterPack — equip it from the Backpack" : "Workspace.GeneratedMeshes"}. One MeshPart, welded topology{meshResult.attachments?.length ? `, ${meshResult.attachments.join(" + ")}` : ""}.</div>
+                        : meshResult.engine === "offline"
+                          ? <div className="generator-result-warning">{meshResult.painted ? "Built and painted from all sides on this PC" : "Built on this PC"}{meshResult.textured ? ", with base colour, normal, AO and metallic-roughness maps." : "."} Press “Insert {robloxClass} in Studio” to place it with no upload, or save the .glb.</div>
+                          : <div className="generator-result-warning">Saved to your output folder. Press “Insert {robloxClass} in Studio”, or run the matching .luau script.</div>}
+                      {meshResult.engine === "offline" && meshResult.textureRequested && !meshResult.textured && (
+                        <div className="generator-result-warning">
+                          Texture was requested, but the local surface bake did not produce maps. The GLB keeps its vertex colours; rebuild or check the texture runtime.
+                        </div>
+                      )}
+                      {meshResult.insertAs === "accessory" && meshResult.triangles > 4_000 && (
+                        <div className="generator-result-warning">
+                          UGC accessories cap at 4,000 triangles. Use Game-ready or retopologize before publishing as UGC.
+                        </div>
+                      )}
+                      {meshResult.referenceName && (
+                        <div className="generator-result-warning">
+                          Uploaded reference: <strong>{meshResult.referenceName}</strong> — used to shape this build's silhouette and colour.
+                        </div>
+                      )}
+                      {meshResult.reference && (
+                        <div className="generator-result-warning">
+                          Reference: {meshResult.reference.title} ({meshResult.reference.source}) — {meshResult.reference.description || meshResult.reference.extract.slice(0, 180)}
+                        </div>
+                      )}
+                      {meshResult.savedPath && <div className="generator-result-path">Saved {meshResult.savedPath}</div>}
+                      {meshResult.outputPath && (
+                        <div className="generator-result-output">
+                          <div className="generator-result-path" title={meshResult.outputPath}>Saved automatically · {meshResult.outputPath}</div>
+                          <div className="generator-result-actions">
+                            <button type="button" className="generator-reveal" onClick={() => void sf.mesh.reveal(meshResult.outputPath!)}><Icon name="folder" size={12} />Show output</button>
+                            {meshResult.scriptPath && (
+                              <button type="button" className="generator-reveal" onClick={() => void sf.mesh.reveal(meshResult.scriptPath!)}><Icon name="file" size={12} />Show Studio script</button>
+                            )}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                  {meshResult?.brief && meshResult.id && meshResult.engine === "offline" && (
+                    <MeshBriefCard brief={meshResult.brief} meshId={meshResult.id} />
+                  )}
+                  {meshBlockedBrief && <MeshBriefCard brief={meshBlockedBrief} />}
+                  <div className="generator-actions">
+                    <button className="btn primary generator-submit" onClick={() => void buildMesh()} disabled={(!meshPrompt && !meshReference) || generatingMesh}>
+                      <Icon name={generatingMesh ? "loader" : "cube"} size={16} />
+                      {generatingMesh
+                        ? "Running the draft, revision and texture passes…"
+                        : meshResult ? "Rebuild mesh" : meshReference ? "Build from image" : "Build mesh"}
+                      <span aria-hidden="true">→</span>
+                    </button>
+                    {meshResult && !meshResult.inserted && (meshResult.engine === "local" || meshResult.engine === "offline") && (
+                      <button className="btn primary generator-submit" onClick={() => void insertMesh()} disabled={insertingMesh || meshIsStale}>
+                        <Icon name={insertingMesh ? "loader" : "cube"} size={16} />
+                        {insertingMesh ? `Creating ${robloxClass}…` : `Insert ${robloxClass} in Studio`}
+                      </button>
+                    )}
+                    {meshResult?.id && meshResult.family !== "humanoid" && (
+                      <button
+                        className="btn generator-submit generator-humanoid"
+                        onClick={() => void makeHumanoid()}
+                        disabled={generatingMesh || insertingMesh || humanizingMesh}
+                        title="Rebuild this subject with a head, torso, arms and legs"
+                      >
+                        <Icon name={humanizingMesh ? "loader" : "sparkles"} size={16} />
+                        {humanizingMesh ? "Sculpting humanoid…" : "Make humanoid"}
+                      </button>
+                    )}
+                    {meshResult?.id && (
+                      <button className="btn generator-submit generator-save" onClick={() => void saveMesh()}>
+                        <Icon name="download" size={16} /> Save a copy
+                      </button>
+                    )}
+                  </div>
+                  {meshIsStale && <div className="generator-result-note"><span className="generator-info-mark">i</span><span>The prompt, detail or engine changed since this preview. Rebuild the mesh before using it.</span></div>}
+                </div>
+
+                <aside className="generator-settings" aria-label="Mesh settings">
+                  <div className="generator-panel-head"><div><span className="generator-step">02</span><h2>Mesh settings</h2></div></div>
+
+                  <fieldset className="generator-setting-group">
+                    <legend>Model style</legend>
+                    <p className="generator-setting-hint">Smooth is the trained surface model; Brick is the block head, built from merged cubes.</p>
+                    <div className="generator-option-list" role="radiogroup" aria-label="Model style">
+                      {([
+                        ["smooth", "Smooth", "Trained surface · the main model"],
+                        ["block", "Brick", "Trained block head · Brick Maker look"],
+                      ] as const).map(([style, label, hint]) => (
+                        <button key={style} type="button" role="radio" aria-checked={meshStyle === style} className={`generator-option ${meshStyle === style ? "selected" : ""}`} disabled={generatingMesh} onClick={() => setMeshStyle(style)}>
+                          <span className="generator-radio" aria-hidden="true" />
+                          <span className="generator-option-copy"><strong>{label}</strong><small>{hint}</small></span>
+                          {style === "smooth" && <span className="generator-recommended">DEFAULT</span>}
+                        </button>
+                      ))}
+                    </div>
+                  </fieldset>
+
+                  <fieldset className="generator-setting-group">
+                    <legend>Texture</legend>
+                    <p className="generator-setting-hint">On by default. Bakes base colour, normal, AO and metallic-roughness maps so the mesh does not export as plain vertex colour.</p>
+                    <div className="generator-option-list">
+                      <button type="button" role="switch" aria-checked={meshTexture} className={`generator-option ${meshTexture ? "selected" : ""}`} disabled={generatingMesh} onClick={toggleMeshTexture}>
+                        <span className="generator-radio" aria-hidden="true" />
+                        <span className="generator-option-copy"><strong>{meshTexture ? "Textured" : "Texture off"}</strong><small>{meshTexture ? "Full PBR surface bake · click to turn off" : "Vertex colours only · click to turn back on"}</small></span>
+                        <span className="generator-recommended">{meshTexture ? "ON" : "OFF"}</span>
+                      </button>
+                    </div>
+                  </fieldset>
+
+                  <fieldset className="generator-setting-group">
+                    <legend>Topology detail</legend>
+                    <p className="generator-setting-hint">Game-ready is fastest; Detailed adds surface detail and time.</p>
+                    <div className="generator-option-list" role="radiogroup" aria-label="Mesh detail">
+                      {([
+                        ["Game-ready", "Fastest build · lower detail"],
+                        ["Balanced", "Default · 160³ scan · 20k triangle aware"],
+                        ["Detailed", "Maximum surface detail · 192³ scan"],
+                      ] as const).map(([detail, hint]) => (
+                        <button key={detail} type="button" role="radio" aria-checked={modelDetail === detail} className={`generator-option ${modelDetail === detail ? "selected" : ""}`} disabled={generatingMesh} onClick={() => setModelDetail(detail)}>
+                          <span className="generator-radio" aria-hidden="true" />
+                          <span className="generator-option-copy"><strong>{detail}</strong><small>{hint}</small></span>
+                          {detail === "Balanced" && <span className="generator-recommended">DEFAULT</span>}
+                          {detail === "Game-ready" && <span className="generator-recommended">FASTEST</span>}
+                        </button>
+                      ))}
+                    </div>
+                  </fieldset>
+
+                  <div className="generator-destination">
+                    <div className="generator-destination-icon"><Icon name="cube" size={17} /></div>
+                    <div>
+                      <strong>Topology</strong>
+                      <span>
+                        {meshResult?.engine === "offline"
+                            ? `${meshResult.parts.toLocaleString()} parts · ${meshResult.triangles.toLocaleString()} tris · ${meshResult.painted && meshResult.textured ? "painted + PBR maps" : meshResult.painted ? "painted" : meshResult.textured ? "textured + PBR maps" : "vertex-coloured"} GLB`
+                            : meshResult
+                              ? `${(meshResult.vertices ?? 0).toLocaleString()} welded verts · ${(meshResult.faces ?? meshResult.triangles).toLocaleString()} faces${meshResult.quads !== undefined ? ` · ${meshResult.quads.toLocaleString()} quads` : ""}`
+                              : "Welded quads · baked vertex colours"}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="generator-destination">
+                    <div className="generator-destination-icon"><Icon name="panel-right" size={17} /></div>
+                    <div><strong>Output</strong><span>{meshResult ? (meshResult.insertAs === "tool" ? "StarterPack · Tool" : meshResult.insertAs === "accessory" ? "Workspace.GeneratedMeshes · Accessory" : "Workspace.GeneratedMeshes · Model") : "Tool / Accessory / Model"}</span></div>
+                  </div>
+
+                  <div className="generator-settings-foot">
+                    <span className="generator-info-mark">i</span>
+                    <div>
+                      <span>Everything stays on this PC: the parts, the block grid and the colours.</span>
+                      <details className="ui-more">
+                        <summary>Pipeline and limits</summary>
+                        <div>
+                          {"Prompt → trained model on this PC (surface and colours) + subject plan (parts and proportions) → connected blocks → one quad per merged face, with corner occlusion → a coloured GLB."}{" "}
+                          Every face is painted from the part that owns it, so the model is coloured all the way around. Detail steps down automatically below Roblox's 20,000 triangle limit.
+                        </div>
+                      </details>
+                    </div>
+                  </div>
+                </aside>
+              </div>
+              <footer className="generator-footer">
+                <button className="generator-back" onClick={() => setView("chat")}><Icon name="arrow-left" size={13} />Back to chat</button>
+                <span>StudioForge 3D AI · this PC · local inference + painted reference · no upload</span>
+              </footer>
+            </div>
+          </section>
+        )}
+
+        {view === "chat" && (
+          <>
+            <div className="thread" ref={threadRef} onScroll={onThreadScroll}>
+              {messages.length === 0 && !skipOnboarding && !settings?.model && (
+                <Onboarding
+                  model={settings?.model ? settings.modelName || prettyModel(settings.model) : ""}
+                  providerName={PROVIDERS.find((p) => p.id === settings?.providerId)?.name ?? "Free provider"}
+                  studio={studioInfo}
+                  onChooseModel={openModels}
+                  onConnectStudio={connectStudio}
+                  onOpenStudio={() => patchShell({ showStudio: true })}
+                  onSkip={() => {
+                    setSkipOnboarding(true);
+                    writeSession("sf.skipOnboarding", "1");
+                  }}
+                />
+              )}
+
+              {messages.length === 0 && (skipOnboarding || !!settings?.model) && (
+                <div className="empty">
+                  <div className="empty-mark" aria-hidden="true"><Icon name="sparkles" size={22} /></div>
+                  <div className="empty-title">What should we build in your game?</div>
+                  <div className="muted">Free models, keyless or free API key. No billing. Ask a question or request a change.</div>
+                  <div className="suggest">
+                    {["Find why this script errors", "Design a shop UI for phones", "Review my DataStore code"].map((s) => (
+                      <button key={s} type="button" className="suggest-chip" onClick={() => setInput(s)}>
+                        {s}
+                      </button>
+                    ))}
+                  </div>
+                  {!studioOk && (
+                    <button className="btn ghost small-btn" onClick={connectStudio}>
+                      <Icon name="plug" size={14} />Connect Roblox Studio
+                    </button>
+                  )}
+                </div>
+              )}
+              {messages.map((m, i) =>
+                m.role === "user" ? (
+                  <div key={i} className="bubble-row user">
+                    <div className="bubble">
+                      {m.image && (m.image.dataUrl
+                        ? <img className="bubble-image" src={m.image.dataUrl} alt={m.image.name} />
+                        : <span className="bubble-attachment"><Icon name="image" size={13} /> {m.image.name}</span>)}
+                      {m.content}
+                    </div>
+                  </div>
+                ) : (
+                  <div key={i} className="turn-row">
+                    <Turn
+                      data={m}
+                      streaming={streaming && i === messages.length - 1}
+                      now={now}
+                      // Only the latest reply can be retried without losing later conversation.
+                      onRetry={!streaming && i === messages.length - 1 ? retry : undefined}
+                      onSwitchModel={!streaming && i === messages.length - 1 ? openModels : undefined}
+                    />
+                  </div>
+                ),
+              )}
+              <div ref={endRef} />
+            </div>
+
+            {!atBottom && messages.length > 0 && (
+              <button type="button" className="jump-btn" onClick={jumpToLatest} aria-label="Jump to latest message">
+                <Icon name="chevron-down" size={13} />Latest
+              </button>
+            )}
+
+            {(approvals.length > 0 || questions.length > 0) && (
+              <div className="approval-stack" aria-live="assertive">
+                {questions.map((q) => (
+                  <AskCard
+                    key={q.questionId}
+                    q={q}
+                    onAnswer={(answer) => void answerQuestion(q, answer)}
+                    onDismiss={() => void answerQuestion(q, "")}
+                  />
+                ))}
+                {approvals.map((a) => (
+                  <div className="approval-card" role="alert" key={a.approvalId}>
+                    <div className="approval-head">
+                      <span className="approval-title">Needs your approval</span>
+                      <span className="chip warn">{a.label}</span>
+                    </div>
+                    <div className="approval-summary">{a.summary}</div>
+                    <div className="approval-note">Nothing in Studio changes until you approve.</div>
+                    <div className="approval-actions">
+                      <button className="btn primary small-btn" onClick={() => void answerApproval(a, true)}>
+                        <Icon name="check" size={14} />Approve
+                      </button>
+                      <button className="btn ghost small-btn" onClick={() => void answerApproval(a, false)}>
+                        <Icon name="x" size={14} />Decline
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <div className="composer-wrap">
+              {streaming && (
+                <div className="work-strip" role="status" aria-live="polite">
+                  <span className="work-pulse" aria-hidden="true" />
+                  <span className="work-time">{liveSeconds ? `Working for ${liveSeconds}` : "Working…"}</span>
+                  {liveTool ? (
+                    <span className="work-step truncate">
+                      {liveTool.status === "running"
+                        ? liveTool.detail ?? liveTool.label ?? liveTool.name
+                        : liveTool.status === "failed"
+                          ? `Failed: ${liveTool.detail ?? liveTool.label ?? liveTool.name}`
+                          : `Used ${liveTool.label ?? liveTool.name}`}
+                    </span>
+                  ) : workNote && !liveTurn?.content && !liveTurn?.reasoning ? (
+                    <span className="work-step truncate">{workNote}</span>
+                  ) : null}
+                </div>
+              )}
+              {queue.length > 0 && (
+                <div className="queue-strip" aria-label="Queued messages">
+                  <div className="queue-head">
+                    <span className="queue-title">
+                      {queue.length} queued{queuePaused ? " · paused" : ""}
+                    </span>
+                    <span className="muted small">
+                      {queuePaused ? "Paused — send when you are ready" : "Sends when this reply finishes"}
+                    </span>
+                    <span className="grow" />
+                    {queuePaused && (
+                      <button className="btn ghost small-btn" onClick={() => setQueuePaused(false)}><Icon name="arrow-up" size={13} />Send next now</button>
+                    )}
+                    <button className="btn ghost small-btn" onClick={() => setQueue([])}><Icon name="x" size={13} />Clear</button>
+                  </div>
+                  <ol className="queue-list">
+                    {queue.map((q, i) => (
+                      <li key={q.id} className="queue-item">
+                        <span className="queue-num" aria-hidden="true">{i + 1}</span>
+                        {q.image && <span className="chip">image</span>}
+                        {q.mode === "Plan" && <span className="chip">plan</span>}
+                        <span className="truncate" title={q.text}>{q.text}</span>
+                        <button
+                          className="icon-btn queue-remove"
+                          aria-label={`Remove queued message ${i + 1}`}
+                          title="Remove from queue"
+                          onClick={() => setQueue((prev) => prev.filter((x) => x.id !== q.id))}
+                        >
+                          ×
+                        </button>
+                      </li>
+                    ))}
+                  </ol>
+                </div>
+              )}
+              <div className="composer">
+                <textarea
+                  ref={taRef}
+                  className="composer-input"
+                  rows={2}
+                  aria-label="Message"
+                  placeholder={streaming
+                    ? "Reply is streaming — Enter queues your next message"
+                    : mode === "Plan"
+                      ? "Ask what to inspect and plan — no Studio changes will be made"
+                      : "Ask about your game, or request a change…"}
+                  value={input}
+                  onChange={(e) => setInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    // Enter while an IME is composing belongs to the IME, not the composer.
+                    if (e.nativeEvent.isComposing) return;
+                    if (e.key === "Enter" && !e.shiftKey) {
+                      e.preventDefault();
+                      void send();
+                    } else if (e.key === "Escape" && streaming) {
+                      e.preventDefault();
+                      stop();
+                    }
+                  }}
+                />
+                {pendingImage && (
+                  <div className="pill" style={{ alignSelf: "flex-start", display: "flex", gap: 8, alignItems: "center" }}>
+                    <img src={pendingImage.dataUrl} alt="" style={{ width: 28, height: 28, objectFit: "cover", borderRadius: 4 }} />
+                    {pendingImage.name}
+                    <button className="btn ghost" aria-label="Remove image" onClick={() => setPendingImage(null)}>×</button>
+                  </div>
+                )}
+                <div className="composer-bar">
+                  <button
+                    type="button"
+                    className="plus-btn"
+                    disabled={!imageInput}
+                    title={imageInput ? "Attach an image" : "The selected model does not accept images"}
+                    aria-label="Attach image"
+                    onClick={() => void attachImage()}
+                  >
+                    <Icon name="paperclip" size={17} />
+                  </button>
+                  <div className="seg" role="group" aria-label="Mode">
+                    {(MODES).map((m) => (
+                      <button
+                        key={m}
+                        type="button"
+                        className={mode === m ? "on" : ""}
+                        aria-pressed={mode === m}
+                        title={m === "Plan" ? "Inspect and plan without changing Studio" : "Make changes in Studio"}
+                        onClick={() => setMode(m)}
+                      >
+                        <Icon name={m === "Plan" ? "eye" : "wrench"} size={12} />
+                        {m}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="picker-wrap">
+                    <button
+                      type="button"
+                      className="pill select"
+                      onClick={() => (settings ? setShowPicker((v) => !v) : setView("models"))}
+                      aria-haspopup="dialog"
+                      aria-expanded={showPicker}
+                      aria-label={settings?.model ? `Choose model, currently ${modelLabel}` : "Choose model"}
+                      title={settings?.model || undefined}
+                    >
+                      {modelLabel} ▾
+                    </button>
+                    {showPicker && settings && (
+                      <ModelPicker
+                        providerId={settings.providerId}
+                        model={settings.model}
+                        onClose={() => setShowPicker(false)}
+                        onManage={() => openModels()}
+                        onPicked={(pid, url, id, name, reasoning, vision) => {
+                          setShowPicker(false);
+                          void sf.settings.select({ providerId: pid, baseUrl: url, model: id, name, reasoning, vision }).then(reload);
+                        }}
+                      />
+                    )}
+                  </div>
+
+                  <select
+                    className={`pill select think-select ${think.unknown ? "unverified" : ""}`}
+                    aria-label="Thinking level"
+                    title={think.note}
+                    value={think.value}
+                    disabled={!settings?.model || think.disabled}
+                    onChange={(e) => void changeThinking(e.target.value)}
+                  >
+                    {think.options.map((o) => (
+                      <option key={o.value} value={o.value}>
+                        {o.label}
+                      </option>
+                    ))}
+                  </select>
+                  {messages.length > 0 && (
+                    <span
+                      className="muted small ctx-meter"
+                      title={`${messages.length} message${messages.length === 1 ? "" : "s"} are sent with your next request, about ${contextTokens(messages).toLocaleString()} tokens. Older turns are trimmed automatically if a model's window runs out.`}
+                    >
+                      context ≈{tokenCount(contextTokens(messages))}
+                    </span>
+                  )}
+                  <span className="grow" />
+                  {streaming ? (
+                    <>
+                      {input.trim() && (
+                        <button className="btn queue-send" onClick={() => void send()} aria-label="Queue message" title="Queue this message (Enter)">
+                          <Icon name="clock" size={14} />Queue
+                        </button>
+                      )}
+                      <button className="btn stop" onClick={stop} aria-label="Stop"><Icon name="stop" size={14} />Stop</button>
+                    </>
+                  ) : (
+                    <button
+                      className="btn primary send send-icon"
+                      onClick={() => void send()}
+                      disabled={!input.trim()}
+                      aria-label="Send"
+                      title="Send (Enter)"
+                    ><Icon name="arrow-up" size={17} /></button>
+                  )}
+                </div>
+              </div>
+            </div>
+          </>
+        )}
+      </main>
+
+      {showStudioNow && <StudioPanel onDevicePass={startDevicePass} />}
+
+      {showSidebarNow && (
+        <Resizer side="sidebar" width={sidebarW} setWidth={(w) => patchShell({ sidebarW: w })} min={160} max={380} />
+      )}
+      {showStudioNow && (
+        <Resizer side="studio" width={studioW} setWidth={(w) => patchShell({ studioW: w })} min={240} max={520} />
+      )}
+
+      <UpdateBanner />
+      {showShortcuts && <Shortcuts onClose={() => setShowShortcuts(false)} />}
+      {view === "chat" && (skipOnboarding || Boolean(settings?.model)) && (
+        <ContributionPrompt
+          onOpenTraining={() => setView("training")}
+          blocked={streaming || Boolean(input.trim()) || showPicker || showShortcuts}
+        />
+      )}
+    </div>
+  );
+}

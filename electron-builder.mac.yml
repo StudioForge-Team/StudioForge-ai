@@ -1,0 +1,49 @@
+# macOS packaging. Kept separate from package.json because the macOS bundle must not copy the
+# Windows-only resources there: the bundled Python trainer runtime, the Contribute launcher and
+# the staged build/bundle payload. Those stay in the Windows packaging path.
+appId: com.studioforge.ai
+productName: StudioForge AI
+artifactName: StudioForge-${version}-${arch}.${ext}
+directories:
+  output: release-mac
+  buildResources: build
+asarUnpack:
+  - dist-electron/soundWorker.js
+  - dist-electron/soundDesign.js
+extraResources:
+  - from: electron/model
+    to: model
+  - from: trainer
+    to: trainer
+    filter:
+      - "*.py"
+      - "*.json"
+publish:
+  provider: github
+  owner: j9smilesss-spec
+  repo: studioforge-ai
+mac:
+  category: public.app-category.developer-tools
+  # Unsigned for now: signing needs an Apple Developer certificate and notarization credentials.
+  identity: null
+  hardenedRuntime: false
+  gatekeeperAssess: false
+  target:
+    - target: dmg
+      arch:
+        - x64
+        - arm64
+    - target: zip
+      arch:
+        - x64
+        - arm64
+dmg:
+  title: StudioForge AI
+  contents:
+    - x: 140
+      y: 180
+      type: file
+    - x: 400
+      y: 180
+      type: link
+      path: /Applications

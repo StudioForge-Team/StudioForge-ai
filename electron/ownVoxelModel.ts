@@ -1,0 +1,1199 @@
+import { meshFromBlocks } from "./blockMesh";
+import { headsOf, outputSize } from "./modelFile";
+import { ownTrainedField } from "./ownTrainer";
+import { planPromptField, type MakerDetail, type MakerResult, type PromptPlan } from "./meshMaker";
+import type { StudyApplication } from "./subjectStudy";
+import { meshFromField, upsample, type ColourSampler, type Field } from "./surfaceNets";
+import { getTextModel } from "./ownTextModelRuntime";
+import { SPATIAL_UNET } from "./ownUnetWeights";
+import { spatialForward } from "./ownUnetInference";
+
+/**
+ * StudioForge's own model: text in, a density field out.
+ *
+ * One shared trunk (word embeddings + hidden layer) feeds two style heads:
+ *  - smooth: a 32³ field meshed with surface nets into a continuous surface
+ *  - block:  a coarse occupancy grid meshed into merged cubes, the Brick Maker look
+ * The trainer weights the smooth head far more heavily; the app picks the head per build.
+ */
+
+export type ModelStyle = "smooth" | "block";
+
+export type OwnHead = { style: ModelStyle; grid: number; colourGrid: number };
+
+export type OwnModel = {
+  trained?: boolean;
+  version?: number;
+  /** "attn-residual" adds learned token attention and a residual hidden layer (v4). */
+  arch?: string;
+  grid: number;
+  colourGrid: number;
+  hidden: number;
+  embed: number;
+  /** Exact float count for architectures whose layout is not the MLP formula. */
+  weightCount?: number;
+  vocab: string[];
+  weights: string;
+  /** How many hashed sub-word buckets sit at the start of the vocabulary (after <unk>). */
+  subwords?: number;
+  heads?: OwnHead[];
+  /** Optional silhouette encoder trained from the same scenes. */
+  image?: { size: number; channels?: number };
+  /** Optional 360° colour panorama encoder (RGB, row-major). */
+  texture?: { width: number; height: number };
+  meta?: { steps?: number; loss?: number; scenes?: number; trainedAt?: string; source?: string; styles?: string; image?: string; texture?: string; valLoss?: number; bestStep?: number; imageIou?: number; textIou?: number; focusPrompt?: string; focusIou?: number };
+};
+
+export class ModelNotTrainedError extends Error {
+  constructor() {
+    super("No trained 3D model is installed yet. Let the trainer run, then import its export in Settings.");
+  }
+}
+
+let active: OwnModel = SPATIAL_UNET;
+// Both the spatial model and the text model stay decoded at once: the app runs them together as
+// an ensemble, so a single-entry cache would re-decode 39 MB of weights on every build.
+const decodes = new Map<OwnModel, Float32Array>();
+let lookup: Map<string, number> = new Map();
+
+function index(): Map<string, number> {
+  if (lookup.size !== active.vocab.length) {
+    lookup = new Map();
+    active.vocab.forEach((word, position) => lookup.set(word, position));
+  }
+  return lookup;
+}
+
+export function setActiveModel(model: OwnModel | null): void {
+  active = model ?? getTextModel();
+  decodes.clear();
+  lookup = new Map();
+}
+
+export function getActiveModel(): OwnModel {
+  return active;
+}
+
+export function isOwnModelTrained(): boolean {
+  return active.trained !== false && active.weights.length > 0 && active.vocab.length > 0;
+}
+
+/** Which styles the installed model can build. */
+export function availableStyles(): ModelStyle[] {
+  // Both styles are always offered: without a checkpoint the plan shapes the smooth surface and
+  // the block maker still has a field to voxelise.
+  if (!isOwnModelTrained()) return ["smooth", "block"];
+  return [...new Set(headsOf(active).map((head) => head.style))];
+}
+
+export function headFor(style: ModelStyle): OwnHead | null {
+  return headsOf(active).find((head) => head.style === style) ?? null;
+}
+
+function decoded(model: OwnModel = active): Float32Array {
+  const cached = decodes.get(model);
+  if (cached) return cached;
+  if (model.trained === false || !model.weights) throw new ModelNotTrainedError();
+  const binary = Buffer.from(model.weights, "base64");
+  const copy = new ArrayBuffer(binary.byteLength - (binary.byteLength % 4));
+  new Uint8Array(copy).set(binary.subarray(0, copy.byteLength));
+  const data = new Float32Array(copy);
+  decodes.set(model, data);
+  return data;
+}
+
+/** The same style head on another model, or null when that model does not have one. */
+function headForModel(model: OwnModel, style: ModelStyle): OwnHead | null {
+  return headsOf(model).find((head) => head.style === style) ?? null;
+}
+
+/** FNV-1a: the trainer hashes sub-words with exactly this, so both sides agree. */
+export function fnv1a(text: string): number {
+  let hash = 0x811c9dc5;
+  for (const byte of Buffer.from(text, "utf8")) {
+    hash ^= byte;
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return hash >>> 0;
+}
+
+/** Character trigrams of an unseen word, hashed into the vocabulary's sub-word buckets. */
+export function subwordIds(word: string, buckets: number): number[] {
+  if (buckets <= 0) return [];
+  const padded = `^${word}$`;
+  const ids = new Set<number>();
+  for (let i = 0; i + 3 <= padded.length; i += 1) ids.add(1 + (fnv1a(padded.slice(i, i + 3)) % buckets));
+  return [...ids];
+}
+
+/** Index 0 is <unk>; the trainer reserves it the same way. */
+export function tokenise(prompt: string): number[] {
+  const map = index();
+  const buckets = active.subwords ?? 0;
+  const words = prompt.toLowerCase().split(/[^a-z0-9]+/).filter((word) => word.length >= 2);
+  const tokens: number[] = [];
+  for (const word of words) {
+    if (tokens.length >= 16) break;
+    const known = map.get(word);
+    if (known !== undefined) {
+      tokens.push(known);
+      continue;
+    }
+    // Unseen words are not just <unk>: their trigrams give each one its own vector.
+    const pieces = subwordIds(word, buckets);
+    if (pieces.length) tokens.push(...pieces.slice(0, Math.max(1, 16 - tokens.length)));
+    else tokens.push(0);
+  }
+  if (!tokens.length) tokens.push(0);
+  return tokens.slice(0, 16);
+}
+
+const sigmoid = (value: number): number => 1 / (1 + Math.exp(-value));
+
+/**
+ * Forward pass: word embeddings -> learned token attention -> hidden -> residual block
+ * -> image residual -> selected style head. The attention/residual layers only exist in v4
+ * models; older files keep their exact original layout and behaviour.
+ */
+function forward(prompt: string, head: OwnHead, silhouette?: ArrayLike<number>, textureInput?: ArrayLike<number>): Float32Array {
+  if (active.arch === "spatial-unet") {
+    return ensembleField(spatialForward(active, tokenise(prompt), silhouette), prompt, head, silhouette, textureInput);
+  }
+  return textModelForward(active, prompt, head, silhouette, textureInput);
+}
+
+/**
+ * Share of the text model in the ensemble; the spatial U-Net supplies the rest. The U-Net keeps
+ * improving while the bundled text model is fixed, so a large text share becomes a drag. On the
+ * current held-out split the text model at 10% scored 0.7616 against 0.7578 at 40% and 0.7614
+ * for the U-Net alone.
+ */
+const ENSEMBLE_WEIGHT = 0.1;
+
+/**
+ * Averages the spatial U-Net with the installed text model, cell by cell.
+ *
+ * The two models fail differently. The U-Net follows the reference silhouette but loses thin
+ * parts through its 4³ bottleneck; the text model keeps a subject's canonical layout but only
+ * weakly places it. Blending their probabilities measured 0.7515 held-out occupancy IoU on 393
+ * unseen scenes with the bundled text model, against 0.6948 for that text model alone and 0.7412
+ * for the U-Net alone (trainer/eval_models.py). A later U-Net continuation reached 0.7614 on the
+ * validation slices, so the text share is kept small. The blend is done in probability space and
+ * returned as logits, which is what every caller below expects.
+ */
+function ensembleField(spatial: Float32Array, prompt: string, head: OwnHead, silhouette?: ArrayLike<number>, textureInput?: ArrayLike<number>): Float32Array {
+  const text = getTextModel();
+  const partner = headForModel(text, head.style);
+  // Without a reference view the U-Net is reading text alone (0.22 held-out text IoU) and the
+  // text model is better on its own, so nothing is averaged in.
+  if (!partner || !silhouette || silhouette.length < 32 * 32) return spatial;
+  if (partner.grid !== head.grid || partner.colourGrid !== head.colourGrid) return spatial;
+  const blended = textModelForward(text, prompt, partner, silhouette, textureInput);
+  if (blended.length !== spatial.length) return spatial;
+  const out = new Float32Array(spatial.length);
+  for (let i = 0; i < out.length; i += 1) {
+    const probability = Math.min(1 - 1e-6, Math.max(1e-6,
+      sigmoid(spatial[i]) * (1 - ENSEMBLE_WEIGHT) + sigmoid(blended[i]) * ENSEMBLE_WEIGHT));
+    out[i] = Math.log(probability / (1 - probability));
+  }
+  return out;
+}
+
+function textModelForward(model: OwnModel, prompt: string, head: OwnHead, silhouette?: ArrayLike<number>, textureInput?: ArrayLike<number>): Float32Array {
+  // This body predates the ensemble and reads the installed model throughout; name the model it
+  // was given `active` so the layout below stays readable against the file format.
+  const active = model;
+  const all = decoded(model);
+  const { hidden, embed, vocab } = model;
+  const heads = headsOf(model);
+  const output = outputSize(head);
+  const attentionResidual = active.arch === "attn-residual";
+
+  let cursor = 0;
+  const embedding = cursor;
+  cursor += vocab.length * embed;
+  const attention = cursor;
+  if (attentionResidual) cursor += embed + 1; // attention weight + bias
+  const w1 = cursor;
+  cursor += embed * hidden + hidden;
+  const fc2 = cursor;
+  if (attentionResidual) cursor += hidden * hidden + hidden;
+  const headOffsets = new Map<ModelStyle, { w: number; b: number }>();
+  for (const candidate of heads) {
+    const size = outputSize(candidate);
+    const w = cursor;
+    cursor += hidden * size + size;
+    headOffsets.set(candidate.style, { w, b: w + hidden * size });
+  }
+  const imageStart = cursor;
+  const imageChannels = active.image?.channels ?? 1;
+  const imageCells = active.image ? active.image.size ** 2 * imageChannels : 0;
+  const textureStart = imageStart + (active.image ? imageCells * hidden + hidden : 0);
+
+  const tokens = tokenise(prompt);
+  const pooled = new Float32Array(embed);
+  if (attentionResidual) {
+    const valid = tokens.filter((token) => token > 0);
+    if (valid.length) {
+      const scores = valid.map((token) => {
+        let score = all[attention + embed]; // bias sits after the attention weight
+        for (let i = 0; i < embed; i += 1) score += all[embedding + token * embed + i] * all[attention + i];
+        return score;
+      });
+      const top = Math.max(...scores);
+      let total = 0;
+      const weights = scores.map((score) => {
+        const weight = Math.exp(score - top);
+        total += weight;
+        return weight;
+      });
+      for (let token = 0; token < valid.length; token += 1) {
+        const weight = weights[token] / total;
+        const base = embedding + valid[token] * embed;
+        for (let i = 0; i < embed; i += 1) pooled[i] += all[base + i] * weight;
+      }
+    }
+  } else {
+    for (const token of tokens) {
+      const base = embedding + token * embed;
+      for (let i = 0; i < embed; i += 1) pooled[i] += all[base + i];
+    }
+    for (let i = 0; i < embed; i += 1) pooled[i] /= tokens.length;
+  }
+
+  const units = new Float32Array(hidden);
+  for (let unit = 0; unit < hidden; unit += 1) {
+    let sum = all[w1 + embed * hidden + unit]; // b1 sits after W1
+    const row = w1 + unit * embed;
+    for (let i = 0; i < embed; i += 1) sum += pooled[i] * all[row + i];
+    units[unit] = sum > 0 ? sum : 0;
+  }
+  if (attentionResidual) {
+    const residual = new Float32Array(hidden);
+    const bias = fc2 + hidden * hidden;
+    for (let unit = 0; unit < hidden; unit += 1) {
+      let sum = all[bias + unit];
+      const row = fc2 + unit * hidden;
+      for (let i = 0; i < hidden; i += 1) sum += units[i] * all[row + i];
+      residual[unit] = sum > 0 ? sum : 0;
+    }
+    for (let unit = 0; unit < hidden; unit += 1) units[unit] += residual[unit];
+  }
+  // The image branch is appended after every text weight, so an older model without it loads
+  // unchanged. It adds a silhouette-derived residual to the text units.
+  const image = active.image;
+  if (image && silhouette && image.size > 0 && silhouette.length === imageCells) {
+    const cells = imageCells;
+    const bias = imageStart + hidden * cells;
+    for (let unit = 0; unit < hidden; unit += 1) {
+      let sum = all[bias + unit];
+      const row = imageStart + unit * cells;
+      for (let i = 0; i < cells; i += 1) sum += silhouette[i] * all[row + i];
+      units[unit] += sum;
+    }
+  }
+  // 360° colour is appended after the silhouette branch, so a v4 model keeps its exact layout.
+  // It carries material and colour all around the subject; absent input means the branch is
+  // skipped entirely, including its bias, exactly like the image branch.
+  const texture = active.texture;
+  if (texture && textureInput && texture.width > 0 && texture.height > 0
+    && textureInput.length === texture.width * texture.height * 3) {
+    const cells = texture.width * texture.height * 3;
+    const bias = textureStart + hidden * cells;
+    for (let unit = 0; unit < hidden; unit += 1) {
+      let sum = all[bias + unit];
+      const row = textureStart + unit * cells;
+      for (let i = 0; i < cells; i += 1) sum += textureInput[i] * all[row + i];
+      units[unit] += sum;
+    }
+  }
+  const target = headOffsets.get(head.style);
+  if (!target) throw new Error(`This model has no ${head.style} head.`);
+  const out = new Float32Array(output);
+  for (let unit = 0; unit < output; unit += 1) {
+    let sum = all[target.b + unit];
+    const row = target.w + unit * hidden;
+    for (let i = 0; i < hidden; i += 1) sum += units[i] * all[row + i];
+    out[unit] = sum;
+  }
+  return out;
+}
+
+/** Box blur: raw logits are noisy at the threshold, which tears holes in the surface. */
+export function smoothField(field: Field, rounds: number): Field {
+  const size = field.size;
+  let values = field.values;
+  for (let round = 0; round < rounds; round += 1) {
+    const next = new Float32Array(values.length);
+    for (let z = 0; z < size; z += 1) {
+      for (let y = 0; y < size; y += 1) {
+        for (let x = 0; x < size; x += 1) {
+          let sum = 0, count = 0;
+          for (let dz = -1; dz <= 1; dz += 1) {
+            for (let dy = -1; dy <= 1; dy += 1) {
+              for (let dx = -1; dx <= 1; dx += 1) {
+                const nx = x + dx, ny = y + dy, nz = z + dz;
+                if (nx < 0 || ny < 0 || nz < 0 || nx >= size || ny >= size || nz >= size) continue;
+                sum += values[nx + ny * size + nz * size * size];
+                count += 1;
+              }
+            }
+          }
+          next[x + y * size + z * size * size] = sum / count;
+        }
+      }
+    }
+    values = next;
+  }
+  return { size, values };
+}
+
+/**
+ * Some prompts come back under the fixed 0.5 threshold and mesh to nothing at all. When that
+ * happens, promote the model's densest connected cluster to a surface, keeping its shape.
+ * Scattered specks are left alone: growing them into a blob is how every quiet prompt used to
+ * come out as the same lump. No fallback shape: it is still this model's own field.
+ */
+export function ensureSurface(field: Field, targetFraction = 0.1): Field {
+  let filled = 0;
+  for (const value of field.values) if (value > 0.5) filled += 1;
+  const minimum = Math.max(64, Math.floor(field.values.length * 0.01));
+  if (filled >= minimum) return field;
+
+  // Quiet prompts are mostly exact zeros, so the percentile over all cells can be zero while real
+  // signal exists. Take the top slice of the cells that actually respond.
+  const positive: number[] = [];
+  for (const value of field.values) if (value > 0.001) positive.push(value);
+  if (positive.length < 32) return field;
+  positive.sort((a, b) => a - b);
+  const cut = positive[Math.min(positive.length - 1, Math.floor(positive.length * (1 - targetFraction)))];
+  // No signal at all: nothing can be recovered from a flat field.
+  if (!(cut > 0.001)) return field;
+
+  const size = field.size;
+  const mask = new Uint8Array(field.values.length);
+  for (let i = 0; i < mask.length; i += 1) mask[i] = field.values[i] >= cut ? 1 : 0;
+  const at = (x: number, y: number, z: number): number => x + y * size + z * size * size;
+
+  // Only the largest connected cluster is a shape; the rest is threshold noise.
+  const seen = new Uint8Array(mask.length);
+  let best: number[] = [];
+  const stack: number[] = [];
+  for (let start = 0; start < mask.length; start += 1) {
+    if (!mask[start] || seen[start]) continue;
+    const cluster: number[] = [];
+    seen[start] = 1;
+    stack.length = 0;
+    stack.push(start);
+    while (stack.length) {
+      const index = stack.pop()!;
+      cluster.push(index);
+      const x = index % size;
+      const y = Math.floor(index / size) % size;
+      const z = Math.floor(index / (size * size));
+      const visit = (nx: number, ny: number, nz: number) => {
+        if (nx < 0 || ny < 0 || nz < 0 || nx >= size || ny >= size || nz >= size) return;
+        const next = at(nx, ny, nz);
+        if (!mask[next] || seen[next]) return;
+        seen[next] = 1;
+        stack.push(next);
+      };
+      visit(x + 1, y, z); visit(x - 1, y, z);
+      visit(x, y + 1, z); visit(x, y - 1, z);
+      visit(x, y, z + 1); visit(x, y, z - 1);
+    }
+    if (cluster.length > best.length) best = cluster;
+  }
+  // A cluster too small to carry a silhouette is not worth manufacturing a shape around.
+  if (best.length < Math.max(32, Math.floor(field.values.length * 0.002))) return field;
+
+  const keep = new Uint8Array(mask.length);
+  for (const index of best) keep[index] = 1;
+  // One dilation round closes pinholes in the cluster without inflating its silhouette.
+  const grown = keep.slice();
+  for (let z = 0; z < size; z += 1) {
+    for (let y = 0; y < size; y += 1) {
+      for (let x = 0; x < size; x += 1) {
+        if (keep[at(x, y, z)]) continue;
+        if ((x > 0 && keep[at(x - 1, y, z)]) || (x < size - 1 && keep[at(x + 1, y, z)])
+          || (y > 0 && keep[at(x, y - 1, z)]) || (y < size - 1 && keep[at(x, y + 1, z)])
+          || (z > 0 && keep[at(x, y, z - 1)]) || (z < size - 1 && keep[at(x, y, z + 1)])) grown[at(x, y, z)] = 1;
+      }
+    }
+  }
+  const values = new Float32Array(field.values.length);
+  for (let i = 0; i < values.length; i += 1) {
+    values[i] = grown[i] ? 0.85 : Math.min(0.45, field.values[i]);
+  }
+  return { size, values };
+}
+
+/**
+ * Turns the raw prediction into an object rather than a soft lump:
+ *  - mirror across X (the corpus and its augmentation are symmetric, so an asymmetric blob is noise),
+ *  - push probabilities away from 0.5 so the surface is crisp at the threshold,
+ *  - keep only the largest connected piece, so stray specks do not become floating shards.
+ */
+/**
+ * A one-cell closing pass: grow every solid cell into empty neighbours, then take that growth
+ * back. Two parts that meet at exactly the same coordinate survive the plan's maths but can leave
+ * an empty cell row between them once sampled, which is why a lighthouse's four shaft tiers and a
+ * noob's head arrived as a pile of separate shells. The closing bridges those hairline seams and
+ * leaves flat surfaces where they were.
+ */
+export function closeField(field: Field, passes = 1): Field {
+  const { size } = field;
+  const neighbours: Array<[number, number, number]> = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
+  const step = (source: Float32Array<ArrayBuffer>, grow: boolean): Float32Array<ArrayBuffer> => {
+    const next = new Float32Array(source.length);
+    next.set(source);
+    for (let z = 0; z < size; z += 1) {
+      for (let y = 0; y < size; y += 1) {
+        for (let x = 0; x < size; x += 1) {
+          const index = x + y * size + z * size * size;
+          if (grow ? source[index] >= 0.5 : source[index] < 0.5) continue;
+          for (const [dx, dy, dz] of neighbours) {
+            const nx = x + dx, ny = y + dy, nz = z + dz;
+            if (nx < 0 || ny < 0 || nz < 0 || nx >= size || ny >= size || nz >= size) continue;
+            const at = nx + ny * size + nz * size * size;
+            if (grow ? source[at] >= 0.5 : source[at] < 0.5) {
+              next[index] = grow ? Math.max(source[index], 0.52) : Math.min(source[index], 0.48);
+              break;
+            }
+          }
+        }
+      }
+    }
+    return next;
+  };
+  let values: Float32Array<ArrayBuffer> = new Float32Array(field.values);
+  for (let pass = 0; pass < passes; pass += 1) {
+    values = step(values, true);
+    values = step(values, false);
+  }
+  return { size, values };
+}
+
+export function cleanField(field: Field): Field {
+  const { size } = field;
+  const values = new Float32Array(field.values);
+  const at = (x: number, y: number, z: number): number => x + y * size + z * size * size;
+
+  for (let z = 0; z < size; z += 1) {
+    for (let y = 0; y < size; y += 1) {
+      for (let x = 0; x < size >> 1; x += 1) {
+        const left = at(x, y, z);
+        const right = at(size - 1 - x, y, z);
+        const mean = (values[left] + values[right]) / 2;
+        values[left] = mean;
+        values[right] = mean;
+      }
+    }
+  }
+
+  for (let i = 0; i < values.length; i += 1) {
+    values[i] = Math.min(1, Math.max(0, 0.5 + (values[i] - 0.5) * 1.9));
+  }
+
+  const filled = new Uint8Array(values.length);
+  for (let i = 0; i < values.length; i += 1) filled[i] = values[i] > 0.5 ? 1 : 0;
+  const seen = new Uint8Array(values.length);
+  let best: number[] = [];
+  const stack: number[] = [];
+  for (let start = 0; start < filled.length; start += 1) {
+    if (!filled[start] || seen[start]) continue;
+    const component: number[] = [];
+    seen[start] = 1;
+    stack.length = 0;
+    stack.push(start);
+    while (stack.length) {
+      const index = stack.pop()!;
+      component.push(index);
+      const x = index % size;
+      const y = Math.floor(index / size) % size;
+      const z = Math.floor(index / (size * size));
+      const visit = (nx: number, ny: number, nz: number) => {
+        if (nx < 0 || ny < 0 || nz < 0 || nx >= size || ny >= size || nz >= size) return;
+        const next = at(nx, ny, nz);
+        if (!filled[next] || seen[next]) return;
+        seen[next] = 1;
+        stack.push(next);
+      };
+      visit(x + 1, y, z);
+      visit(x - 1, y, z);
+      visit(x, y + 1, z);
+      visit(x, y - 1, z);
+      visit(x, y, z + 1);
+      visit(x, y, z - 1);
+    }
+    if (component.length > best.length) best = component;
+  }
+  if (best.length) {
+    const keep = new Uint8Array(values.length);
+    for (const index of best) keep[index] = 1;
+    for (let i = 0; i < values.length; i += 1) if (!keep[i]) values[i] = Math.min(values[i], 0.499);
+  }
+  return { size, values };
+}
+
+export function fieldFromPrompt(prompt: string, style: ModelStyle = "smooth"): Field {
+  const head = headFor(style);
+  if (!head) throw new Error(`This model has no ${style} head. Retrain or import one that does.`);
+  const out = forward(prompt, head);
+  const occ = head.grid ** 3;
+  const values = new Float32Array(occ);
+  for (let i = 0; i < occ; i += 1) values[i] = sigmoid(out[i]);
+  return { size: head.grid, values };
+}
+
+/** Colours are predicted on a coarser grid and sampled trilinearly onto the surface. */
+const PROMPT_COLOURS: Record<string, [number, number, number]> = {
+  red: [200, 45, 45], orange: [230, 130, 40], yellow: [235, 210, 70], green: [70, 165, 80],
+  teal: [55, 160, 165], blue: [55, 95, 200], purple: [130, 75, 185], pink: [225, 130, 175],
+  white: [235, 235, 235], grey: [145, 145, 150], gray: [145, 145, 150], black: [45, 45, 50],
+  brown: [125, 85, 55], gold: [220, 175, 60], golden: [220, 175, 60], silver: [195, 200, 210],
+};
+
+/** The colour head averages to neutral beige, so a named colour in the prompt sets the hue. */
+function promptTint(prompt: string): [number, number, number] | null {
+  const words = prompt.toLowerCase().split(/[^a-z]+/);
+  for (const word of words) {
+    const colour = PROMPT_COLOURS[word];
+    if (colour) return colour;
+  }
+  return null;
+}
+
+function colourSampler(out: Float32Array, head: OwnHead, tint: [number, number, number] | null = null): ColourSampler {
+  const grid = head.grid;
+  const colourGrid = head.colourGrid;
+  const base = grid ** 3;
+  const cells = colourGrid ** 3;
+  // Auto-exposure: the colour head is trained on dark point-cloud albedo, so raw predictions land
+  // near black and every model reads as grey. The gain must be shared by all three channels and
+  // based on luminance: per-channel gains amplified each channel independently, so a cell that was
+  // barely redder than its neighbour was pushed to saturated red while the next went cyan, which
+  // is what painted models with rainbow speckle. One shared gain keeps the learned hue intact.
+  const lum: number[] = [];
+  let meanR = 0, meanG = 0, meanB = 0, occupied = 0;
+  for (let cell = 0; cell < cells; cell += 1) {
+    if (sigmoid(out[cell]) <= 0.5) continue;
+    const r = sigmoid(out[base + cell * 3]);
+    const g = sigmoid(out[base + cell * 3 + 1]);
+    const b = sigmoid(out[base + cell * 3 + 2]);
+    lum.push(0.2126 * r + 0.7152 * g + 0.0722 * b);
+    meanR += r; meanG += g; meanB += b; occupied += 1;
+  }
+  lum.sort((a, b) => a - b);
+  const p90 = lum.length ? lum[Math.floor(lum.length * 0.9)] : 0.2;
+  // Capped at 6: beyond that a near-uniform head is amplified into flat, oversaturated blocks.
+  const sharedGain = Math.min(6, Math.max(1, 0.85 / Math.max(0.02, p90)));
+  const meanHue: [number, number, number] = occupied
+    ? [(meanR / occupied) * 255, (meanG / occupied) * 255, (meanB / occupied) * 255]
+    : [188, 190, 188];
+  const gain = (_offset: number): number => sharedGain;
+  return (x: number, y: number, z: number): [number, number, number] => {
+    const fx = Math.min(colourGrid - 1, Math.max(0, x * colourGrid - 0.5));
+    const fy = Math.min(colourGrid - 1, Math.max(0, y * colourGrid - 0.5));
+    const fz = Math.min(colourGrid - 1, Math.max(0, z * colourGrid - 0.5));
+    const x0 = Math.floor(fx), x1 = Math.min(colourGrid - 1, x0 + 1);
+    const y0 = Math.floor(fy), y1 = Math.min(colourGrid - 1, y0 + 1);
+    const z0 = Math.floor(fz), z1 = Math.min(colourGrid - 1, z0 + 1);
+    const tx = fx - x0, ty = fy - y0, tz = fz - z0;
+    const channel = (offset: number): number => {
+      const at = (ix: number, iy: number, iz: number): number =>
+        sigmoid(out[base + (ix + iy * colourGrid + iz * colourGrid * colourGrid) * 3 + offset]) * 255;
+      const c00 = at(x0, y0, z0) * (1 - tx) + at(x1, y0, z0) * tx;
+      const c10 = at(x0, y1, z0) * (1 - tx) + at(x1, y1, z0) * tx;
+      const c01 = at(x0, y0, z1) * (1 - tx) + at(x1, y0, z1) * tx;
+      const c11 = at(x0, y1, z1) * (1 - tx) + at(x1, y1, z1) * tx;
+      return (c00 * (1 - ty) + c10 * ty) * (1 - tz) + (c01 * (1 - ty) + c11 * ty) * tz;
+    };
+          // Pull each cell toward the surface's mean colour so the head's per-cell noise reads as
+      // material variation instead of confetti, while the exposed brightness still comes through.
+      // 0.55 (was 0.35) because the leftover cell-to-cell flicker showed up as dark flecks on
+      // otherwise smooth stone; the mean keeps the hue, the clamp keeps cells from dropping to
+      // near-black pits when the head predicts a very dark cell inside a lit area.
+      const mix = 0.55;
+      const floor = 0.55;
+      const meanExposed: [number, number, number] = [
+        meanHue[0] * sharedGain, meanHue[1] * sharedGain, meanHue[2] * sharedGain,
+      ];
+      const shaded: [number, number, number] = [0, 1, 2].map((c) => {
+        const blended = channel(c) * gain(c) * (1 - mix) + meanExposed[c] * mix;
+        return Math.min(255, Math.max(meanExposed[c] * floor, blended));
+      }) as [number, number, number];
+      if (!tint) return shaded;
+      // Keep the model's light/dark structure, move the hue most of the way to the named colour.
+      const shade = (shaded[0] + shaded[1] + shaded[2]) / (3 * 255);
+      const strength = 0.65;
+      return [
+        Math.min(255, shaded[0] * (1 - strength) + tint[0] * strength * (0.55 + shade * 0.9)),
+        Math.min(255, shaded[1] * (1 - strength) + tint[1] * strength * (0.55 + shade * 0.9)),
+        Math.min(255, shaded[2] * (1 - strength) + tint[2] * strength * (0.55 + shade * 0.9)),
+      ];
+  };
+}
+
+/**
+ * Lets the planned parts define the silhouette while the model's field still decides the surface.
+ * The trained field alone averages over the corpus and turns every prompt into a ball; a subject
+ * the family table recognises gets its real proportions instead.
+ */
+export function guidedField(neural: Field, plan: PromptPlan, creativity = 0.12): Field {
+  if (plan.size !== neural.size) return neural;
+  const values = new Float32Array(neural.values.length);
+  const imagined = Math.max(0, Math.min(0.35, creativity));
+  for (let i = 0; i < values.length; i += 1) {
+    const planned = Math.min(1, Math.max(0, plan.values[i]));
+    const density = Math.min(1, Math.max(0, neural.values[i]));
+    // The plan supplies the readable anatomy, but the trained field still gets a real say in
+    // the contour. The old ±0.045 nudge was too small to see; a direct 12% mix lets the model
+    // invent an asymmetric shoulder, a fuller cheek or a drooping wing while the plan keeps the
+    // subject recognisable. Detailed builds give the model a little more freedom.
+    //
+    // The mix may move the contour, but it must never change the plan's inside/outside decision:
+    // an 88/12 mix of a boundary cell (0.50) with empty neural space (0.0) lands at 0.44, which
+    // erased hairline joins. That is what floated an avatar's head off its neck and lost a
+    // chair's legs.
+    const blended = planned * (1 - imagined) + density * imagined;
+    values[i] = planned >= 0.5 ? Math.max(0.55, Math.min(1, blended)) : Math.min(0.45, Math.max(0, blended));
+  }
+  return { size: neural.size, values };
+}
+
+/**
+ * A multi-step fallback for subjects the prompt planner does not recognise.
+ *
+ * A front silhouette alone has no depth. The old path intersected it with the trained field,
+ * which often left a flat relief. This builds a rounded volume instead: a distance transform
+ * across the reference silhouette supplies a local thickness, each row gets a rounded profile,
+ * and a relaxation pass removes the voxel stair-step. The result is still a real volume, not a
+ * textured card, and the AI's full-colour front atlas can then cover it at full UV resolution.
+ */
+export function silhouetteDepthField(reference: ArrayLike<number>, referenceSize: number, target: number): Field | null {
+  const side = Math.max(8, Math.floor(referenceSize));
+  const grid = Math.max(24, Math.floor(target));
+  if (reference.length < side * side) return null;
+  const mask = new Uint8Array(side * side);
+  let minRow = side, maxRow = -1, minColumn = side, maxColumn = -1;
+  for (let row = 0; row < side; row += 1) {
+    for (let column = 0; column < side; column += 1) {
+      if (reference[row * side + column] < 0.5) continue;
+      mask[row * side + column] = 1;
+      minRow = Math.min(minRow, row);
+      maxRow = Math.max(maxRow, row);
+      minColumn = Math.min(minColumn, column);
+      maxColumn = Math.max(maxColumn, column);
+    }
+  }
+  if (maxRow < minRow || maxColumn < minColumn) return null;
+
+  // Distance from each foreground pixel to the nearest empty pixel. This is the thickness
+  // budget: a thin blade stays thin, while a head or torso can round out.
+  const distance = new Float32Array(mask.length);
+  const queue: number[] = [];
+  for (let index = 0; index < mask.length; index += 1) {
+    if (mask[index]) distance[index] = Infinity;
+    else queue.push(index);
+  }
+  for (let head = 0; head < queue.length; head += 1) {
+    const index = queue[head];
+    const row = Math.floor(index / side);
+    const column = index % side;
+    const nextDistance = distance[index] + 1;
+    const visit = (r: number, c: number) => {
+      if (r < 0 || c < 0 || r >= side || c >= side) return;
+      const next = r * side + c;
+      if (!mask[next] || distance[next] <= nextDistance) return;
+      distance[next] = nextDistance;
+      queue.push(next);
+    };
+    visit(row + 1, column); visit(row - 1, column);
+    visit(row, column + 1); visit(row, column - 1);
+  }
+
+  const rowMax = new Float32Array(side);
+  const rowWidth = new Float32Array(side);
+  for (let row = minRow; row <= maxRow; row += 1) {
+    for (let column = minColumn; column <= maxColumn; column += 1) {
+      const index = row * side + column;
+      if (!mask[index]) continue;
+      rowMax[row] = Math.max(rowMax[row], distance[index]);
+      rowWidth[row] += 1;
+    }
+  }
+  const spanColumns = Math.max(1, maxColumn - minColumn + 1);
+  const values = new Float32Array(grid ** 3);
+  const centre = grid / 2;
+  const scale = side / grid;
+  let filled = 0;
+  for (let y = 0; y < grid; y += 1) {
+    // Preserve the reference frame's aspect ratio. Stretching the subject's bounding box to
+    // fill the cube turned a short, wide object into a full-height slab.
+    const row = Math.max(0, Math.min(side - 1, Math.floor(y * scale)));
+    const rowHalfWidth = Math.max(1, rowWidth[row] / 2);
+    const maxDistance = Math.max(0.5, rowMax[row]);
+    for (let x = 0; x < grid; x += 1) {
+      const column = Math.max(0, Math.min(side - 1, Math.floor(x * scale)));
+      const index = row * side + column;
+      if (!mask[index]) continue;
+      const thicknessRatio = Math.max(0, Math.min(1, distance[index] / maxDistance));
+      // A row's own width decides its maximum depth. The square root gives a rounded cross
+      // section instead of a flat extrusion, and the centre slice is always solid.
+      const widthFraction = rowHalfWidth / spanColumns;
+      const halfDepth = Math.max(0.8, Math.min(grid * 0.24, grid * 0.9 * widthFraction) * Math.sqrt(thicknessRatio));
+      const low = Math.max(0, Math.floor(centre - halfDepth));
+      const high = Math.min(grid - 1, Math.ceil(centre + halfDepth));
+      for (let z = low; z <= high; z += 1) {
+        const edge = Math.abs(z + 0.5 - centre) / Math.max(0.8, halfDepth);
+        if (edge > 1) continue;
+        const at = x + y * grid + z * grid * grid;
+        values[at] = 0.5 + 0.4 * Math.sqrt(Math.max(0, 1 - edge * edge));
+        filled += 1;
+      }
+    }
+  }
+  if (filled < Math.max(64, grid * grid * 0.01)) return null;
+  // Two rounds remove the stair-step of the low-resolution mask; one left visible bands in the
+  // finished surface when the reference was a smooth object such as a plush or a figurine.
+  return smoothField({ size: grid, values }, 2);
+}
+
+/**
+ * The planned parts already carry deliberate materials. Sample that colour field instead of the
+ * text-only colour head, which predicts high-frequency hues and turns a red dragon's wings into
+ * rainbow noise. Surface vertices sit on the boundary, so look a little further than the exact
+ * cell to find the owning part.
+ */
+/**
+ * The surface code of the part under a point, using the same grid lookup as the colour sampler.
+ * Returns 0 ("plain") outside the plan so a vertex in a gap falls back to the model's own
+ * material instead of picking up a neighbour's.
+ */
+export function planMaterialSampler(plan: PromptPlan): ((x: number, y: number, z: number) => number) | null {
+  const materials = plan.materials;
+  const size = plan.size;
+  if (!materials || materials.length !== size ** 3) return null;
+  const at = (x: number, y: number, z: number): number => x + y * size + z * size * size;
+  return (x: number, y: number, z: number): number => {
+    const gx = Math.max(0, Math.min(size - 1, Math.round(x * size - 0.5)));
+    const gy = Math.max(0, Math.min(size - 1, Math.round(y * size - 0.5)));
+    const gz = Math.max(0, Math.min(size - 1, Math.round(z * size - 0.5)));
+    for (let radius = 0; radius <= 2; radius += 1) {
+      for (let dz = -radius; dz <= radius; dz += 1) {
+        for (let dy = -radius; dy <= radius; dy += 1) {
+          for (let dx = -radius; dx <= radius; dx += 1) {
+            if (Math.max(Math.abs(dx), Math.abs(dy), Math.abs(dz)) !== radius) continue;
+            const nx = gx + dx, ny = gy + dy, nz = gz + dz;
+            if (nx < 0 || ny < 0 || nz < 0 || nx >= size || ny >= size || nz >= size) continue;
+            const index = at(nx, ny, nz);
+            if (plan.values[index] > 0.5) return materials[index];
+          }
+        }
+      }
+    }
+    return 0;
+  };
+}
+
+export function planColourSampler(plan: PromptPlan): ColourSampler | null {
+  const colours = plan.colours;
+  const size = plan.size;
+  if (!colours || colours.length !== size ** 3 * 3) return null;
+  const at = (x: number, y: number, z: number): number => x + y * size + z * size * size;
+  const rgbAt = (index: number): [number, number, number] => [
+    colours[index * 3] * 255,
+    colours[index * 3 + 1] * 255,
+    colours[index * 3 + 2] * 255,
+  ];
+  return (x: number, y: number, z: number): [number, number, number] => {
+    const gx = Math.max(0, Math.min(size - 1, Math.round(x * size - 0.5)));
+    const gy = Math.max(0, Math.min(size - 1, Math.round(y * size - 0.5)));
+    const gz = Math.max(0, Math.min(size - 1, Math.round(z * size - 0.5)));
+    for (let radius = 0; radius <= 2; radius += 1) {
+      for (let dz = -radius; dz <= radius; dz += 1) {
+        for (let dy = -radius; dy <= radius; dy += 1) {
+          for (let dx = -radius; dx <= radius; dx += 1) {
+            if (Math.max(Math.abs(dx), Math.abs(dy), Math.abs(dz)) !== radius) continue;
+            const nx = gx + dx, ny = gy + dy, nz = gz + dz;
+            if (nx < 0 || ny < 0 || nz < 0 || nx >= size || ny >= size || nz >= size) continue;
+            const index = at(nx, ny, nz);
+            if (plan.values[index] > 0.5) return rgbAt(index);
+          }
+        }
+      }
+    }
+    return [188, 190, 188];
+  };
+}
+
+export function generateOwnModel(
+  prompt: string,
+  detail: string = "Balanced",
+  style: ModelStyle = "smooth",
+  silhouette?: ArrayLike<number>,
+  imageTint?: [number, number, number] | null,
+  textureInput?: ArrayLike<number>,
+  hull?: ArrayLike<number>,
+  imageInput?: ArrayLike<number>,
+  study?: StudyApplication | null,
+  /** Per-build variation seed. The app supplies a fresh one for every press. */
+  variationSeed?: number,
+  /** The user's own image is the shape authority, not only a colour hint. */
+  referencePriority = false,
+  /** A higher-resolution copy of the front mask for the silhouette volume. */
+  shapeSilhouette?: ArrayLike<number>,
+  shapeSilhouetteSize?: number,
+): MakerResult {
+  const buildSeed = variationSeed && Number.isFinite(variationSeed)
+    ? Math.abs(Math.trunc(variationSeed)) >>> 0
+    : 0;
+  // The modeler works with or without a trained checkpoint. The shape is planned from the prompt's
+  // own subject knowledge either way; the learned head, when one is installed, only adds its read
+  // on the contour. With no head the plan is the whole shape, which is why no training step is
+  // required to use this.
+  const trained = isOwnModelTrained();
+  const head = trained ? headFor(style) : null;
+  const out = head ? forward(prompt, head, imageInput ?? silhouette, textureInput) : null;
+  // A colour named in the prompt is a deliberate instruction; the reference's average colour is
+  // only the fallback for a prompt that does not name one. Otherwise a grey reference would turn
+  // "a golden sword" white.
+  const neuralSampler = out && head
+    ? colourSampler(out, head, promptTint(prompt) ?? imageTint ?? null)
+    : null;
+  const neuralGrid = head?.grid ?? 32;
+  const occupancy = new Float32Array(neuralGrid ** 3);
+  if (out) for (let i = 0; i < occupancy.length; i += 1) occupancy[i] = sigmoid(out[i]);
+  // Re-level after smoothing: the blur dilutes a thin peak below the threshold again.
+  const neural = out
+    ? smoothField(cleanField({ size: neuralGrid, values: occupancy }), 1)
+    : { size: neuralGrid, values: occupancy };
+  // The plan used to be sampled at the neural head's 32³ resolution and then upsampled: the
+  // extractor had more triangles, but no more silhouette. Sampling it at the actual surface
+  // resolution preserves thin guards, fingers, horns and facial planes. Brick keeps its original
+  // grid because its cubes are deliberately coarse.
+  // The plan is sampled where the surface is actually extracted. 64³ was the trained head's own
+  // resolution: thin parts were averaged away and the extractor interpolated the coarse field up,
+  // which is why every model read as a soft lump. Sampling at 96–112³ was measured at ~5× the
+  // cost (4–8 s per build), so it is the Detailed path's job, not the default one: a Detailed
+  // build pays for the long bake and gets the resolved silhouette, Balanced stays fast.
+  const planGrid = style === "smooth"
+    ? (detail === "Detailed" ? Math.min(112, neuralGrid + 80) : Math.min(80, neuralGrid + 32))
+    : neuralGrid;
+  // Every build gets a plan, not only the subjects the word lists name. A noun outside the tables
+  // is classified from the reference description, and anything still unknown gets the deliberate
+  // generic object. Asking for no plan on an unrecognised subject is what let the trained field
+  // return an unsupported lump with a painted face.
+  const plan = planPromptField(prompt, detail as MakerDetail, planGrid, {
+    generic: true,
+    variationSeed: buildSeed,
+    ...(study ? { study, description: study.study.extract } : {}),
+  });
+  // Planned subjects keep their coherent materials, but the model's colour head contributes a
+  // deliberate minority accent instead of being silenced. That is the difference between a
+  // recoloured plan and a model with its own read on the subject; Detailed builds get a little
+  // more latitude for markings, cloth variation and accidental-but-useful hues.
+  const planSampler = plan ? planColourSampler(plan) : null;
+  const materialAt = plan ? planMaterialSampler(plan) ?? undefined : undefined;
+  const meshOptions = materialAt ? { materialAt } : {};
+  const colourCreativity = detail === "Detailed" ? 0.2 : 0.14;
+  const sampler: ColourSampler = planSampler && neuralSampler
+    ? (x, y, z) => {
+      const authored = planSampler(x, y, z);
+      const imagined = neuralSampler(x, y, z);
+      // Transfer the model's hue without letting its auto-exposed palette lift the planned
+      // dark leather or navy tabard into a flat mid-tone. Matching luminance keeps the knight
+      // readable while the AI still contributes its own colour choices.
+      const authoredLum = authored[0] * 0.2126 + authored[1] * 0.7152 + authored[2] * 0.0722;
+      const imaginedLum = imagined[0] * 0.2126 + imagined[1] * 0.7152 + imagined[2] * 0.0722;
+      const scale = imaginedLum > 0.5 ? authoredLum / imaginedLum : 1;
+      return [0, 1, 2].map((channel) => Math.min(255, Math.max(0,
+        authored[channel] * (1 - colourCreativity) + imagined[channel] * scale * colourCreativity,
+      ))) as [number, number, number];
+    }
+    : planSampler ?? neuralSampler ?? ((_x, _y, _z): [number, number, number] => [188, 190, 188]);
+  const imageChannels = active.image?.channels ?? 1;
+  const imageCells = active.image ? active.image.size ** 2 * imageChannels : 0;
+  const branchInput = imageInput ?? silhouette;
+  // The image branch metadata is enough to trace an uploaded outline. The neural head adds
+  // surface detail, but an absent or untrained head must not make the image input disappear.
+  const shapeMask = shapeSilhouette ?? silhouette;
+  const shapeSide = shapeMask
+    ? (shapeSilhouetteSize && Number.isFinite(shapeSilhouetteSize)
+      ? Math.max(8, Math.floor(shapeSilhouetteSize))
+      : Math.round(Math.sqrt(shapeMask.length)))
+    : active.image?.size ?? 32;
+  const hasImageBranch = Boolean(active.image && branchInput && active.image.size > 0 && branchInput.length === imageCells);
+  // A user's uploaded outline must also work with a text-only checkpoint: the image branch adds
+  // detail, but it was previously the only way an uploaded silhouette could shape the mesh.
+  const hasShapeReference = Boolean(shapeMask && shapeSide >= 8 && shapeMask.length >= shapeSide * shapeSide);
+  const usesImage = hasImageBranch || Boolean(referencePriority && hasShapeReference);
+  const referenceSource = shapeMask ?? silhouette ?? branchInput;
+  const reference = usesImage && referenceSource ? Array.from(referenceSource).slice(0, shapeSide * shapeSide) : undefined;
+  // An uploaded image is evidence of the actual subject; a prompt archetype is a guess. When the
+  // caller marks it as the priority, trace the image instead of letting the plan overrule it.
+  const imageFirst = Boolean(referencePriority && usesImage && reference);
+  // A recognised subject already has a connected, intentional shape. Prefer that shape over a
+  // silhouette-masked neural field: masking raw density by a photo outline produced disconnected
+  // slabs in the real generator. The reference remains authoritative for colour and painting.
+  const neuralAtPlan = plan && plan.size !== neural.size ? upsample(neural, plan.size) : neural;
+  // The trained field smooths whatever it is given toward an average blob, which is fine for a
+  // subject the plan knows precisely but erased the appendages of a prompt the app invented. An
+  // unrecognised subject therefore keeps almost all of its plan, so the words the reader typed
+  // still decide the silhouette.
+  const creativeShape = plan && !plan.recognised
+    ? 0.04
+    : detail === "Detailed" ? 0.18 : 0.12;
+  // Without a trained head the plan is the field: it is already a soft signed-distance volume, and
+  // blending it with a zero grid would only erode the shape by the creativity share.
+  let field = plan
+    ? (out ? guidedField(neuralAtPlan, plan, creativeShape) : { size: plan.size, values: plan.values })
+    : ensureSurface(neural);
+  if (usesImage && !plan) {
+    // Use the connected neural surface as the image geometry. The prompt plan is made of
+    // separately placed parts; masking those parts to a silhouette produced a pile of floating
+    // slabs. The reference outline is the authority here, while the trained field supplies the
+    // depth and surface inside it.
+    const base = ensureSurface(neural);
+    const side = shapeSide;
+    const size = base.size;
+    let minX = size, maxX = -1, minY = size, maxY = -1;
+    for (let z = 0; z < size; z += 1) {
+      for (let y = 0; y < size; y += 1) {
+        for (let x = 0; x < size; x += 1) {
+          if (base.values[x + y * size + z * size * size] <= 0.5) continue;
+          if (x < minX) minX = x;
+          if (x > maxX) maxX = x;
+          if (y < minY) minY = y;
+          if (y > maxY) maxY = y;
+        }
+      }
+    }
+    if (maxX >= minX && maxY >= minY && reference) {
+      const spanX = Math.max(1, maxX - minX);
+      const spanY = Math.max(1, maxY - minY);
+      // The encoder centres the whole subject in a square frame with empty margins. Map the plan's
+      // own bounds onto the silhouette's foreground bounds, not the padded frame, or a wide
+      // crossguard maps outside the narrow subject and is trimmed away.
+      let refMinRow = side, refMaxRow = -1, refMinColumn = side, refMaxColumn = -1;
+      for (let row = 0; row < side; row += 1) {
+        for (let column = 0; column < side; column += 1) {
+          if (reference[row * side + column] < 0.5) continue;
+          if (row < refMinRow) refMinRow = row;
+          if (row > refMaxRow) refMaxRow = row;
+          if (column < refMinColumn) refMinColumn = column;
+          if (column > refMaxColumn) refMaxColumn = column;
+        }
+      }
+      if (refMaxRow < refMinRow || refMaxColumn < refMinColumn) {
+        refMinRow = 0;
+        refMaxRow = side - 1;
+        refMinColumn = 0;
+        refMaxColumn = side - 1;
+      }
+      const refSpanRow = Math.max(1, refMaxRow - refMinRow);
+      const refSpanColumn = Math.max(1, refMaxColumn - refMinColumn);
+      const masked = new Float32Array(base.values.length);
+      // A 32-cell silhouette is coarse: a crossguard can occupy three rows, and the plan's own
+      // proportions can put it a few rows away from the reference's. Allow a small tolerance so
+      // thin features in the plan survive while the outline still follows the reference.
+      const tolerance = Math.max(1, Math.round(side / 8));
+      const covered = (row: number, column: number): boolean => {
+        if (!reference) return false;
+        for (let dy = -tolerance; dy <= tolerance; dy += 1) {
+          for (let dx = -tolerance; dx <= tolerance; dx += 1) {
+            const r = row + dy;
+            const c = column + dx;
+            if (r >= 0 && r < side && c >= 0 && c < side && reference[r * side + c] >= 0.5) return true;
+          }
+        }
+        return false;
+      };
+      let filled = 0;
+      for (let z = 0; z < size; z += 1) {
+        for (let y = 0; y < size; y += 1) {
+          const row = Math.max(0, Math.min(side - 1, Math.round(refMaxRow - ((y - minY) / spanY) * refSpanRow)));
+          for (let x = 0; x < size; x += 1) {
+            const column = Math.max(0, Math.min(side - 1, Math.round(refMinColumn + ((x - minX) / spanX) * refSpanColumn)));
+            if (!covered(row, column)) continue;
+            const at = x + y * size + z * size * size;
+            masked[at] = base.values[at];
+            if (masked[at] > 0.5) filled += 1;
+          }
+        }
+      }
+      // A very tight outline can erase a thin plan. Keep the planned shape in that case.
+      if (filled >= 64) field = { size, values: masked };
+    }
+    // A silhouette from a nearly flat surface can leave the field empty. Fall back to the text
+    // plan rather than showing nothing.
+    let filled = 0;
+    for (const value of field.values) if (value > 0.5) filled += 1;
+    if (filled < 64 && plan) field = guidedField(neuralAtPlan, plan, creativeShape);
+  }
+  // Unrecognised prompts used to stop at the silhouette mask above: a flat relief with the
+  // trained field's depth, which is why only planned subjects looked sculpted. Build a rounded
+  // volume from the same front reference instead. This is the multi-step path: read the outline,
+  // measure thickness inward from its edge, round each row, relax the voxel surface, then mesh.
+  let usedFrontVolume = false;
+  if (usesImage && !plan && reference) {
+    const frontVolume = silhouetteDepthField(reference, shapeSide, planGrid);
+    if (frontVolume) {
+      field = frontVolume;
+      usedFrontVolume = true;
+    }
+  }
+  // Image-first builds trace the uploaded outline into a rounded volume. The plan still supplies
+  // materials, named details and the parts report, but it no longer overrides the user's subject.
+  let usedImageVolume = false;
+  if (imageFirst && reference) {
+    const frontVolume = silhouetteDepthField(reference, shapeSide, planGrid);
+    if (frontVolume) {
+      field = frontVolume;
+      usedFrontVolume = true;
+      usedImageVolume = true;
+    }
+  }
+  // The front mask only constrains X/Y. When independently painted rear and side views agree
+  // on a depth, promote the intersection to a solid hull while keeping the trained field's
+  // surface variation inside it. This is the difference between a relief and a volume.
+  let usedHull = false;
+  // A planned subject already has deliberate depth. A noisy local hull would slice that solid
+  // back into layers, so it only constrains prompts that have no planned shape.
+  const resizedHull = hull ? resampleMask(hull, field.size) : null;
+  if (resizedHull && (!plan || usedImageVolume)) {
+    const carved = carveWithHull(field, resizedHull);
+    if (carved) {
+      field = carved;
+      usedHull = true;
+    }
+  }
+
+  // The trained field is the default shape source when the shipped weights and a reference
+  // silhouette are both present. The authored plan still owns colour and materials, so a build
+  // keeps its palette while the network owns the silhouette. Missing or unreadable weights fall
+  // back to the plan with no error, which is why this is a value and not a try/catch.
+  // Which subjects may use the trained field is a measured decision, not a preference. At 16³ the
+  // network reconstructs a sword's thin guard as an 0.84-deep slab and split a planned body into
+  // four shells, because depth from one silhouette is ambiguous. Authored archetypes therefore
+  // keep their exact geometry; the trained field owns the subjects the tables do not know, which
+  // is precisely where the app used to fall back to a stock prop.
+  const trainedRaw = style === "smooth" && !imageFirst && !plan?.recognised
+    ? ownTrainedField(silhouette ?? [], plan ? plan.size : 40)
+    : null;
+  // The network predicts at 16³ and is interpolated up, so a part that touches by one cell can
+  // come apart at the iso-surface. The plan already encodes which parts join, so the trained
+  // silhouette is unioned with it: the network owns the outline, the plan guarantees that thin
+  // limbs and lanterns stay attached. A closing pass was tried first and split more parts than
+  // it joined (a knight went from 1 component to 3).
+  const trainedField = trainedRaw
+    ? {
+      ...trainedRaw,
+      values: plan && plan.size === trainedRaw.size
+        ? trainedRaw.values.map((value, i) => Math.max(value, plan.values[i]))
+        : trainedRaw.values,
+    }
+    : null;
+  const source = trainedField ?? field;
+
+  let made: MakerResult;
+  if (style === "block") {
+    made = meshFromBlocks(field, sampler, prompt);
+  } else {
+    // Planned fields already have the new high-resolution contour. Unplanned fields keep the
+    // previous extraction ladder so an unrecognised subject does not lose detail. Detail steps
+    // down only when Roblox's 20k triangle budget is actually exceeded.
+    const base = source.size;
+    const targets = plan
+      ? (detail === "Detailed"
+        ? [Math.min(88, base + 24), base + 16, base + 8, base, base - 8, base - 16, base - 24, 32]
+        : [base + 8, base, base - 8, base - 16, base - 24, 32])
+      : (detail === "Detailed"
+        ? [base * 2, base + 16, base + 8, base]
+        : [base + 16, base + 8, base, base - 8]);
+    let surface: MakerResult | null = null;
+    for (const target of targets.filter((value) => value > 12)) {
+      try {
+        surface = meshFromField(upsample(source, target), sampler, prompt, meshOptions);
+        break;
+      } catch (error) {
+        if ((error as Error).message !== "too detailed") throw error;
+      }
+    }
+    made = surface ?? meshFromField(upsample(source, 24), sampler, prompt, meshOptions);
+    if (trainedField) {
+      made.notes.unshift(`Shape reconstructed by the trained StudioForge field (own-field.bin, ${Math.round(trainedField.iou * 100)}% held-out IoU); the plan supplied its colours and materials.`);
+    }
+  }
+  if (usesImage && plan) {
+    made.subject = plan.subject;
+    made.family = plan.family;
+    made.parts = plan.parts;
+    made.notes.unshift(usedImageVolume
+      ? "Shape traced from your uploaded image; the prompt plan supplied materials and named details. Add right/back views to carve the depth more tightly."
+      : "Shape planned from the prompt and kept connected; the reference image supplies surface shading and paint over the planned materials.");
+  } else if (usesImage) {
+    made.notes.unshift(usedFrontVolume
+      ? "Multi-step silhouette sculpt: AI front outline → inward thickness map → rounded volume → surface relaxation. The reference's full-colour atlas covers the result."
+      : "Shape conditioned on the reference image (front silhouette); the trained model supplies the depth and surface.");
+  } else if (plan) {
+    made.subject = plan.subject;
+    made.family = plan.family;
+    made.parts = plan.parts;
+    const referenceNote = silhouette && !usesImage
+      ? " The reference image silhouette was read, but the planned body stayed authoritative so it could not split the model into parts."
+      : "";
+    made.notes.unshift(`Shape planned from the prompt (${plan.subject.toLowerCase()}, ${plan.parts} parts); the trained model supplies the smooth surface, and the plan supplies its materials.${referenceNote}`);
+  }
+  if (usedHull) {
+    made.notes.unshift(usedImageVolume
+      ? "Depth constrained by your uploaded front, rear and side silhouettes; the traced image supplies the surface inside that hull."
+      : "Depth constrained by the front, rear and side silhouettes; the trained field supplies the surface inside that hull.");
+  }
+  if (study && plan?.studied?.length) {
+    made.notes.unshift(
+      `Studied ${study.study.title} on ${study.study.source} first, and applied it to the parts: ${plan.studied.join(", ")}.`,
+    );
+  } else if (study) {
+    made.notes.unshift(
+      `Studied ${study.study.title} on ${study.study.source} first; the description named no part-level change for this build.`,
+    );
+  }
+  return made;
+}
+
+/** Keep the image volume inside the multi-view hull, leaving the field's own surface variation. */
+function carveWithHull(field: Field, hull: Float32Array): Field | null {
+  const values = new Float32Array(field.values.length);
+  let filled = 0;
+  for (let i = 0; i < values.length; i += 1) {
+    if (hull[i] >= 0.5) {
+      values[i] = Math.max(field.values[i], 0.58);
+      if (values[i] > 0.5) filled += 1;
+    } else {
+      values[i] = Math.min(field.values[i], 0.42);
+    }
+  }
+  if (filled < Math.max(64, Math.floor(values.length * 0.025))) return null;
+  return { size: field.size, values };
+}
+
+/** Nearest-neighbour resample of a cubic 0/1 mask onto the field's actual contour grid. */
+function resampleMask(mask: ArrayLike<number>, size: number): Float32Array | null {
+  const sourceSize = Math.round(Math.cbrt(mask.length));
+  if (sourceSize < 2 || sourceSize ** 3 !== mask.length) return null;
+  if (sourceSize === size) return Float32Array.from(mask);
+  const values = new Float32Array(size ** 3);
+  for (let z = 0; z < size; z += 1) {
+    const sourceZ = Math.min(sourceSize - 1, Math.floor(((z + 0.5) / size) * sourceSize));
+    for (let y = 0; y < size; y += 1) {
+      const sourceY = Math.min(sourceSize - 1, Math.floor(((y + 0.5) / size) * sourceSize));
+      for (let x = 0; x < size; x += 1) {
+        const sourceX = Math.min(sourceSize - 1, Math.floor(((x + 0.5) / size) * sourceSize));
+        values[x + y * size + z * size * size] = mask[sourceX + sourceY * sourceSize + sourceZ * sourceSize * sourceSize];
+      }
+    }
+  }
+  return values;
+}
