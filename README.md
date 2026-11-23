@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="assets/banner.svg" alt="StudioForge — AI for Roblox Studio" width="100%" />
+<img src="assets/banner.svg" alt="StudioForge — AI game maker for Roblox Studio" width="100%" />
 
 <br />
 
@@ -9,8 +9,8 @@
 [![Version](https://img.shields.io/badge/version-0.1.12-6b8cff)](#release-details)
 [![Status](https://img.shields.io/badge/status-active-2ea043)](#)
 
-**An AI assistant for Roblox Studio.**  
-Describe what you want. StudioForge builds it, textures it, and helps you place it — without leaving Studio.
+**The AI game maker for Roblox Studio.**<br />
+Describe the game, system, interface, or asset you want. StudioForge plans it, writes the Luau, builds it inside Studio, generates assets locally, and checks its own work.
 
 [**Download for Windows**](https://github.com/j9smilesss-spec/studioforge-ai/releases/latest/download/StudioForge.Installer.exe)
 &nbsp;·&nbsp;
@@ -22,22 +22,41 @@ Describe what you want. StudioForge builds it, textures it, and helps you place 
 
 ---
 
-## What is StudioForge?
+## More than a modeler
 
-StudioForge is a desktop assistant that works alongside Roblox Studio through its MCP bridge. It can plan a build, call Studio tools, generate local assets, inspect the result, and keep working until the scene matches the brief.
+StudioForge is a game-making agent that works alongside Roblox Studio through its MCP bridge. It can read your place and scripts, edit code, run Luau, build interfaces, arrange scenes, start playtests, and inspect the result — then keep going until the work matches the brief.
 
-The installer is self-contained: the 3D model, texture model, portable runtime, and training cache are included. There is no separate model download and no cloud 3D service required.
+The 3D modeler, texture and sound tools, and local training are part of the kit. The rest of the assistant is built for the whole game.
 
-## Highlights
+## Game maker capabilities
 
-- **Studio-aware chat.** A multi-step turn loop with write approval, read-back verification, and recovery when a Studio call is interrupted.
-- **Local 3D generation.** A StudioForge-owned 35,666-step voxel model turns text, image references, or multiple views into a Roblox-ready mesh.
-- **Texture and sound tools.** Bake surfaces, design sounds, and preview results locally. Roblox Studio AI is never used.
-- **Training that stays yours.** Opt in to local 3D training, choose a resource budget, pause any time, or run a focused prompt-training pass.
-- **Four themes.** StudioForge Default, OG, The Classic, and Gold — with visible ownership and unlock notes.
-- **Privacy by default.** Provider keys are encrypted with Windows DPAPI. No telemetry is sent by the app.
+- **Gameplay and Luau.** Search the game tree, find scripts by name or contents, edit modules, and run Luau in Edit, Client, or Server mode to build and test mechanics.
+- **Worlds and scenes.** Inspect instances, insert Creator Store assets, and use Luau or script edits to build and arrange levels.
+- **Interfaces.** Generate HUDs, menus, shops, inventories, settings screens, dialogue, leaderboards, and panels with responsive sizing, interaction states, and device-size testing.
+- **Playtesting and debugging.** Start and stop playtests, read Studio's console, capture the viewport, simulate mouse and keyboard input, use the Luau debugger, write and run unit tests, profile frame time, and audit the scene.
+- **Asset studio.** Generate a Roblox-ready mesh from text or reference views, bake surfaces, create image assets, design sounds, and rig characters — all locally.
+- **Skills and training.** Add your own skills, opt into local 3D training, or run a focused prompt-training pass. Models and training data stay on your PC.
+- **Studio-aware safety.** Place-changing tools can require your approval, writes are checked by reading them back, and Roblox's generative AI tools are never used.
+
+## From prompt to playable
+
+1. **Describe the outcome.** A feature, a fix, a scene, a UI, or a whole game loop. Chat asks a focused question only when it needs one.
+2. **StudioForge reads the place.** It searches the game tree, opens the relevant scripts, and checks Studio output before changing anything.
+3. **It builds.** It edits scripts, runs Luau, creates interfaces, places assets, and generates local meshes, textures, images, or sounds when needed.
+4. **It verifies.** It reads changes back, starts a playtest, inspects output and the viewport, and fixes what it finds.
+
+## What you can ask for
+
+- “Build a round-based sword fighting game with a lobby, shop, and leaderboard.”
+- “Make a tycoon loop with droppers, upgrades, and a cash HUD.”
+- “Design a settings menu that works on phone, desktop, and gamepad.”
+- “Add a dialogue system and a quest tracker to this place.”
+- “Find out why the shop errors on mobile and fix it.”
+- “Generate a low-poly pirate ship with a matching texture.”
 
 ## 3D asset showcase
+
+The asset studio is one part of StudioForge, not the whole product. These are representative StudioForge-style renders of what the local modeler can produce.
 
 <table>
   <tr>
@@ -62,6 +81,12 @@ The installer is self-contained: the 3D model, texture model, portable runtime, 
 </table>
 
 <p align="center"><sub>Representative StudioForge-style 3D renders. The training dialog is from the app.</sub></p>
+
+## Studio-aware by design
+
+StudioForge connects through Studio's official MCP bridge. It can read the game tree, scripts, and console; write code; run Luau; start playtests; and capture the viewport. Place-changing tools can require approval, and blocked Roblox AI tools are never offered. Provider keys are encrypted with Windows DPAPI, and the app sends no telemetry.
+
+Custom skills and four workspace themes let you tune the assistant to your workflow.
 
 ## Install
 
@@ -88,6 +113,8 @@ The installer is unsigned, so Windows may show a SmartScreen prompt on first run
 ## Built with
 
 Electron, React, TypeScript, and the Model Context Protocol. The Studio integration runs through a local bridge; asset generation and training run on this PC.
+
+The installer is self-contained: the 3D model, texture model, portable runtime, and training cache are included. No separate model download or cloud 3D service is required.
 
 The source lives on the [`main` branch](https://github.com/j9smilesss-spec/studioforge-ai/tree/main).
 
