@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 320" role="img" aria-label="StudioForge — AI for Roblox Studio">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#05070d"/>
+      <stop offset="0.55" stop-color="#08101f"/>
+      <stop offset="1" stop-color="#0b1530"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#62a8ff"/>
+      <stop offset="1" stop-color="#8b7cff"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="50%" cy="50%" r="50%">
+      <stop offset="0" stop-color="#3d6dff" stop-opacity="0.34"/>
+      <stop offset="1" stop-color="#3d6dff" stop-opacity="0"/>
+    </radialGradient>
+    <pattern id="grid" width="48" height="48" patternUnits="userSpaceOnUse">
+      <path d="M48 0H0V48" fill="none" stroke="#1b2c49" stroke-width="1"/>
+    </pattern>
+  </defs>
+
+  <rect width="1280" height="320" fill="url(#bg)"/>
+  <rect width="1280" height="320" fill="url(#grid)" opacity="0.5"/>
+  <ellipse cx="1055" cy="110" rx="280" ry="190" fill="url(#glow)"/>
+
+  <g transform="translate(88 84)">
+    <rect width="152" height="152" rx="36" fill="#0a1222" stroke="#35527f" stroke-width="2"/>
+    <rect x="10" y="10" width="132" height="132" rx="28" fill="none" stroke="#1d3354" stroke-width="1"/>
+    <text x="76" y="112" text-anchor="middle" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="104" font-weight="700" fill="#e4edff" letter-spacing="-6">S</text>
+    <path d="M112 28l3.2 9.8L125 41l-9.8 3.2L112 54l-3.2-9.8L99 41l9.8-3.2z" fill="#8ec5ff"/>
+    <path d="M130 54l2 6.2 6 2-6 2-2 6.2-2-6.2-6-2 6-2z" fill="#b9a7ff" opacity="0.9"/>
+  </g>
+
+  <g font-family="Segoe UI, Inter, Arial, sans-serif">
+    <text x="288" y="155" font-size="78" font-weight="700" fill="#f2f6ff" letter-spacing="-2">StudioForge</text>
+    <text x="293" y="200" font-size="16" font-weight="600" fill="#86b8ff" letter-spacing="4.4">AI FOR ROBLOX STUDIO</text>
+    <text x="293" y="243" font-size="22" fill="#aebdd8">Build worlds. Ship faster.</text>
+  </g>
+
+  <g fill="none" stroke="#6b8cff" stroke-width="1.5" opacity="0.55">
+    <path d="M1040 88l104 60v112l-104 60-104-60V148z"/>
+    <path d="M936 148l104 60 104-60M1040 208v112"/>
+    <path d="M982 118l58-34 58 34M982 238l58 34 58-34"/>
+  </g>
+  <g fill="#9fc8ff">
+    <circle cx="1040" cy="88" r="4"/>
+    <circle cx="1144" cy="148" r="4"/>
+    <circle cx="1144" cy="260" r="4"/>
+    <circle cx="1040" cy="320" r="4"/>
+    <circle cx="936" cy="260" r="4"/>
+    <circle cx="936" cy="148" r="4"/>
+    <circle cx="1040" cy="208" r="4" fill="#b7a6ff"/>
+  </g>
+</svg>

@@ -1,8 +1,8 @@
-version: 0.1.2
+version: 0.1.12
 files:
-  - url: StudioForge.AI.Setup.0.1.2.exe
-    sha512: 8YFfDDhOsNQRhdhDIXJHlwULllg+IKCwsVN2IDFI3X16w01QOYxh7bz55/4EhS1mAIlwPWJ33+GBNglp9xuYyQ==
-    size: 1086270894
-path: StudioForge.AI.Setup.0.1.2.exe
-sha512: 8YFfDDhOsNQRhdhDIXJHlwULllg+IKCwsVN2IDFI3X16w01QOYxh7bz55/4EhS1mAIlwPWJ33+GBNglp9xuYyQ==
-releaseDate: '2026-11-22T12:08:39.439Z'
+  - url: StudioForge.Installer.exe
+    sha512: NC1/hylrajbV38TohcnoGnyARPQi05N7ni2eijrVL9w6L7fAmwmtEOdfXBVzvmcz/WEn6MvCAQ/VZoZwMYoX+A==
+    size: 1087049373
+path: StudioForge.Installer.exe
+sha512: NC1/hylrajbV38TohcnoGnyARPQi05N7ni2eijrVL9w6L7fAmwmtEOdfXBVzvmcz/WEn6MvCAQ/VZoZwMYoX+A==
+releaseDate: '2026-11-23T10:18:27.000Z'
