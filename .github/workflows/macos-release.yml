@@ -20,7 +20,8 @@ concurrency:
 jobs:
   macos:
     name: Build macOS (x64 + arm64)
-    runs-on: macos-14
+    # macos-14 is repeatedly cancelled by runner capacity on this account; 15 provisions reliably.
+    runs-on: macos-15
     timeout-minutes: 60
     env:
       CSC_IDENTITY_AUTO_DISCOVERY: "false"
