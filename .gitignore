@@ -50,6 +50,7 @@ __pycache__/
 # Secrets and local environment
 .env
 .env.*
+auth-mailer.env
 *.pem
 *.key
 *.pfx

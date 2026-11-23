@@ -15,6 +15,7 @@ import { contributionLeaderboard } from "./leaderboard";
 import { normalizeDisplayName } from "./displayName";
 import { migrateLegacyDownloads } from "./storageMigration";
 import { registerUninstallIpc } from "./uninstall";
+import { registerSupabaseSaveIpc } from "./supabaseSave";
 import { seedBundledTrainerAssets, pruneBundledAddonDuplicates } from "./bundledAssets";
 import { checkForUpdatesNow, initUpdates, installDownloadedUpdate, updateLog, updateStatus } from "./updates";
 import { monitorFolders, trainerMonitorRuns, trainerMonitorState } from "./trainerMonitor";
@@ -1198,6 +1199,50 @@ ipcMain.handle("monitor:reveal", async (_event, which: unknown) => {
 
 setOwnFieldDirectory(app.getPath("userData"));
 registerTrainIpc({ getWindow: () => BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0] ?? null });
+
+/* ---- Save your progress: an encrypted blob in the user's own Supabase account. ---- */
+registerSupabaseSaveIpc({
+  getSettings: () => {
+    const s = readSettings();
+    return {
+      askBeforeEdits: s.askBeforeEdits === true,
+      allowAiMeshTool: s.allowAiMeshTool === true,
+      showTips: s.showTips !== false,
+      displayName: normalizeDisplayName(s.displayName),
+    };
+  },
+  getSkills: () => (readSettings().customSkills ?? []).map((c) => ({ ...c })),
+  applySettings: (remote, skills) => {
+    const s = readSettings();
+    if (remote) {
+      if (typeof remote.askBeforeEdits === "boolean") s.askBeforeEdits = remote.askBeforeEdits;
+      if (typeof remote.allowAiMeshTool === "boolean") s.allowAiMeshTool = remote.allowAiMeshTool;
+      if (typeof remote.showTips === "boolean") s.showTips = remote.showTips;
+      const displayName = normalizeDisplayName(remote.displayName);
+      if (displayName) s.displayName = displayName;
+    }
+    if (skills?.length) {
+      // Apply the same limits as the Skills editor; a cloud save cannot smuggle in a broken skill.
+      const next = new Map((s.customSkills ?? []).map((c) => [c.name, c] as const));
+      for (const skill of skills) {
+        if (!/^[a-z][a-z0-9-]{1,39}$/.test(skill.name)) continue;
+        if (STUDIO_SKILLS.some((k) => k.name === skill.name) || findTrainingPack(skill.name)) continue;
+        if (!skill.description || skill.description.length > MAX_SKILL_DESCRIPTION) continue;
+        if (!skill.body || skill.body.length > MAX_SKILL_BODY) continue;
+        next.set(skill.name, {
+          id: next.get(skill.name)?.id ?? crypto.randomUUID(),
+          name: skill.name,
+          description: skill.description,
+          body: skill.body,
+          enabled: skill.enabled !== false,
+        });
+      }
+      s.customSkills = [...next.values()].slice(0, 80);
+    }
+    writeSettings(s);
+    return { ok: true, message: "Preferences and custom skills restored from your save." };
+  },
+});
 
 registerMeshIpc({
   get: () => {

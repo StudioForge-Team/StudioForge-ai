@@ -4,6 +4,17 @@ import type { MeshBrief } from "./meshUnderstanding";
 import type { UninstallInfo, UninstallResult } from "./uninstall";
 import type { UninstallDataOptions } from "./uninstallPlan";
 
+type SaveStatus = {
+  configured: boolean;
+  signedIn: boolean;
+  email: string;
+  displayName: string;
+  avatarUrl: string;
+  lastSavedAt: number | null;
+  autoSave: boolean;
+  secureStorage: boolean;
+};
+
 const api = {
   trained: {
     status: () => ipcRenderer.invoke("model:status") as Promise<import("./modelStore").ModelStatus>,
@@ -100,6 +111,46 @@ const api = {
       }>,
     removeKey: (input: { providerId: string; keyId: string }) =>
       ipcRenderer.invoke("settings:removeKey", input) as Promise<{ ok: boolean }>,
+  },
+  /** "Save your progress": emailed sign-in code or password account, plus per-chat cloud sync. */
+  save: {
+    status: () => ipcRenderer.invoke("save:status") as Promise<SaveStatus>,
+    signUp: (email: string, password: string) =>
+      ipcRenderer.invoke("save:signUp", { email, password }) as Promise<{ ok: boolean; message?: string } & SaveStatus>,
+    signIn: (email: string, password: string) =>
+      ipcRenderer.invoke("save:signIn", { email, password }) as Promise<{ ok: boolean; message?: string } & SaveStatus>,
+    sendEmailCode: (email: string) =>
+      ipcRenderer.invoke("save:sendEmailCode", { email }) as Promise<{ ok: boolean; message?: string }>,
+    verifyEmailCode: (email: string, code: string) =>
+      ipcRenderer.invoke("save:verifyEmailCode", { email, code }) as Promise<{ ok: boolean; message?: string } & SaveStatus>,
+    signOut: () => ipcRenderer.invoke("save:signOut") as Promise<{ ok: boolean } & SaveStatus>,
+    probe: () => ipcRenderer.invoke("save:probe") as Promise<{
+      ok: boolean;
+      found?: boolean;
+      updatedAt?: number | null;
+      message?: string;
+    }>,
+    pull: (chats?: Array<{ id: string; updatedAt: number }>) => ipcRenderer.invoke("save:pull", { chats }) as Promise<{
+      ok: boolean;
+      code?: "error";
+      message?: string;
+      payload?: import("./saveData").CloudPayload | null;
+    }>,
+    push: (input: { chats: unknown; themes?: unknown; shell?: unknown }) =>
+      ipcRenderer.invoke("save:push", input) as Promise<{
+        ok: boolean;
+        code?: "error";
+        message?: string;
+        payload?: import("./saveData").CloudPayload;
+        merged?: boolean;
+        savedAt?: number;
+        lastSavedAt?: number | null;
+      }>,
+    setAutoSave: (enabled: boolean) =>
+      ipcRenderer.invoke("save:setAutoSave", enabled) as Promise<{ ok: boolean; autoSave: boolean }>,
+    deleteCloud: () => ipcRenderer.invoke("save:deleteCloud") as Promise<{ ok: boolean; message?: string }>,
+    exportSave: () => ipcRenderer.invoke("save:export") as Promise<{ ok: boolean; canceled?: boolean; path?: string; message?: string }>,
+    restoreSettings: () => ipcRenderer.invoke("save:restoreSettings") as Promise<{ ok: boolean; message?: string }>,
   },
   uninstall: {
     info: () => ipcRenderer.invoke("uninstall:info") as Promise<UninstallInfo>,

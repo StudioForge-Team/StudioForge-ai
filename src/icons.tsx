@@ -43,7 +43,9 @@ type IconName =
   | "layers"
   | "key"
   | "message"
-  | "chevron-right";
+  | "chevron-right"
+  | "cloud"
+  | "shield";
 
 const paths: Record<IconName, ReactNode> = {
   plus: <path d="M12 5v14M5 12h14" />,
@@ -198,6 +200,15 @@ const paths: Record<IconName, ReactNode> = {
     <>
       <path d="M6 3h8l4 4v14H6V3Z" />
       <path d="M14 3v5h4M9 13h6M9 17h6" />
+    </>
+  ),
+  cloud: (
+    <path d="M7 18.5h10.1a3.8 3.8 0 0 0 .5-7.6A5.6 5.6 0 0 0 6.7 9.6 4.5 4.5 0 0 0 7 18.5Z" />
+  ),
+  shield: (
+    <>
+      <path d="M12 3.2 19 6v5.4c0 4.2-2.8 7.4-7 9.4-4.2-2-7-5.2-7-9.4V6l7-2.8Z" />
+      <path d="m9 12 2.1 2.1L15.3 10" />
     </>
   ),
   clock: (

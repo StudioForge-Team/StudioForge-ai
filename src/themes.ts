@@ -2,12 +2,14 @@ export const DEFAULT_THEME_ID = "studioforge-default" as const;
 export const OG_THEME_ID = "studioforge-og" as const;
 export const CLASSIC_THEME_ID = "studioforge-classic" as const;
 export const CLASSIC_GOLD_THEME_ID = "studioforge-classic-gold" as const;
+export const AURORA_THEME_ID = "studioforge-aurora" as const;
 
 export type ThemeId =
   | typeof DEFAULT_THEME_ID
   | typeof OG_THEME_ID
   | typeof CLASSIC_THEME_ID
-  | typeof CLASSIC_GOLD_THEME_ID;
+  | typeof CLASSIC_GOLD_THEME_ID
+  | typeof AURORA_THEME_ID;
 export type ThemeAppearance = "dark" | "light";
 /** Themes that share a component style but use their own palette. */
 export type ThemeFamily = "studioforge" | "classic";
@@ -28,7 +30,8 @@ export type ThemePreview = {
 export type ThemeAcquisition =
   | { source: "included"; ownedNote: string; lockedNote: string }
   | { source: "redeemable"; ownedNote: string; lockedNote: string }
-  | { source: "contribution"; ownedNote: string; lockedNote: string };
+  | { source: "contribution"; ownedNote: string; lockedNote: string }
+  | { source: "account"; ownedNote: string; lockedNote: string };
 
 export type ThemeDefinition = {
   id: ThemeId;
@@ -108,6 +111,22 @@ export const THEMES: readonly ThemeDefinition[] = [
       source: "contribution",
       ownedNote: "Earned by training the 3D AI.",
       lockedNote: "Enable “Help train the 3D AI?” to unlock.",
+    },
+  },
+  {
+    id: AURORA_THEME_ID,
+    name: "Aurora",
+    description: "Polar night: turquoise ribbons over black glass, magenta at the edges.",
+    family: "studioforge",
+    appearances: ["dark", "light"],
+    preview: {
+      dark: { bg: "#04080a", panel: "#081215", border: "#1b3a3d", muted: "#8fb3ae", accent: "#2ee6c8", accentAlt: "#ff5cc8" },
+      light: { bg: "#f2fbf8", panel: "#ffffff", border: "#c9e6df", muted: "#557a72", accent: "#0f9b7a", accentAlt: "#b62e9a" },
+    },
+    acquisition: {
+      source: "account",
+      ownedNote: "Redeemed with your StudioForge account.",
+      lockedNote: "Sign in to your StudioForge account to redeem.",
     },
   },
 ];

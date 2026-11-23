@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { AccountCard } from "./AccountCard";
 import { ModelImportCard } from "./ModelImportCard";
 import { ThemesCard } from "./ThemesCard";
 import { UninstallCard } from "./UninstallCard";
@@ -56,6 +57,20 @@ export function SettingsPanel({ onClose, onChanged, theme, themeId, ownedThemes,
   const [confirmRemove, setConfirmRemove] = useState(false);
   const [aiTool, setAiTool] = useState<AiToolState | null>(null);
   const [tips, setTips] = useState<boolean | null>(null);
+  // The save popup captures Escape itself; Settings must not close underneath it.
+  const [accountOpen, setAccountOpen] = useState(false);
+  // Aurora is claimed with a StudioForge account, so the theme gallery needs the sign-in state.
+  const [saveSignedIn, setSaveSignedIn] = useState(false);
+  const refreshSaveSignedIn = () =>
+    sf.save.status().then((next) => setSaveSignedIn(next.signedIn)).catch(() => undefined);
+
+  useEffect(() => {
+    void refreshSaveSignedIn();
+  }, []);
+
+  useEffect(() => {
+    if (tab === "themes") void refreshSaveSignedIn();
+  }, [tab]);
 
   const refresh = async () => {
     const next = await sf.localAI.status();
@@ -102,13 +117,13 @@ export function SettingsPanel({ onClose, onChanged, theme, themeId, ownedThemes,
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
+      if (e.key !== "Escape" || accountOpen) return;
       e.stopPropagation();
       if (busy !== "install") onClose();
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [onClose, busy]);
+  }, [onClose, busy, accountOpen]);
 
   const chosen = useMemo(() => status?.models.find((m) => m.id === choice), [status, choice]);
   const installed = status?.installed === true;
@@ -233,6 +248,7 @@ export function SettingsPanel({ onClose, onChanged, theme, themeId, ownedThemes,
               themeId={themeId}
               appearance={theme}
               ownedThemes={ownedThemes}
+              accountSignedIn={saveSignedIn}
               onThemeChange={onThemeChange}
               onThemeRedeem={onThemeRedeem}
               onAppearanceChange={onAppearanceChange}
@@ -407,6 +423,8 @@ export function SettingsPanel({ onClose, onChanged, theme, themeId, ownedThemes,
               </div>
 
               <div hidden={tab !== "settings"}>
+              <AccountCard onChanged={onChanged} onDialogChange={setAccountOpen} />
+
               <div className="section-head"><Icon name="cube" size={14} />3D model</div>
               <ModelImportCard onChanged={onChanged} />
 

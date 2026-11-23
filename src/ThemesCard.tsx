@@ -11,6 +11,7 @@ export function ThemesCard({
   themeId,
   appearance,
   ownedThemes,
+  accountSignedIn,
   onThemeChange,
   onThemeRedeem,
   onAppearanceChange,
@@ -18,6 +19,7 @@ export function ThemesCard({
   themeId: ThemeId;
   appearance: ThemeAppearance;
   ownedThemes: readonly ThemeId[];
+  accountSignedIn: boolean;
   onThemeChange: (themeId: ThemeId) => void;
   onThemeRedeem: (themeId: ThemeId) => void;
   onAppearanceChange: (appearance: ThemeAppearance) => void;
@@ -57,7 +59,10 @@ export function ThemesCard({
       <div className="theme-preset-grid">
         {THEMES.map((theme) => {
           const unlocked = owned.has(theme.id);
-          const canRedeem = !unlocked && theme.acquisition.source === "redeemable";
+          // Account presets unlock only while signed in, so the gallery explains the gate itself.
+          const needsAccount = theme.acquisition.source === "account";
+          const canRedeem = !unlocked && (theme.acquisition.source === "redeemable" || (needsAccount && accountSignedIn));
+          const needsSignIn = !unlocked && needsAccount && !accountSignedIn;
           const active = unlocked && theme.id === themeId;
           const preview = theme.preview[appearance];
           const tipId = `theme-tip-${theme.id}`;
@@ -82,7 +87,7 @@ export function ThemesCard({
               className={`theme-preset ${active ? "active" : ""} ${unlocked ? "owned" : canRedeem ? "locked redeemable" : "locked"}`}
               aria-pressed={active}
               aria-disabled={!unlocked && !canRedeem}
-              aria-label={unlocked ? `Use ${theme.name}` : canRedeem ? `Redeem ${theme.name}` : `${theme.name}, locked`}
+              aria-label={unlocked ? `Use ${theme.name}` : canRedeem ? `Redeem ${theme.name}` : needsSignIn ? `${theme.name}, sign in to redeem` : `${theme.name}, locked`}
               aria-describedby={tipId}
               onClick={() => {
                 if (unlocked) onThemeChange(theme.id);
@@ -119,7 +124,7 @@ export function ThemesCard({
               </span>
               <span className="theme-preset-modes">
                 {modes}
-                {!unlocked && <span className="theme-preset-modes-lock">{canRedeem ? " · Redeemable" : " · Locked"}</span>}
+                {!unlocked && <span className="theme-preset-modes-lock">{canRedeem ? " · Redeemable" : needsSignIn ? " · Sign in to redeem" : " · Locked"}</span>}
               </span>
             </button>
           );

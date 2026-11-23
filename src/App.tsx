@@ -21,6 +21,8 @@ import { thinkingView, type ReasoningCapability } from "./thinking";
 import { Icon } from "./icons";
 import { MeshPreview } from "./MeshPreview";
 import { MeshBriefCard, type MeshBriefData } from "./MeshBriefCard";
+import { SAVE_REQUEST, SAVE_SYNC, reportSave } from "./saveEvents";
+import type { CloudChat, CloudPayload } from "../electron/saveData";
 import studioforgeIcon from "./assets/studioforge-icon.png";
 
 type ModelDetail = "Balanced" | "Game-ready" | "Detailed";
@@ -84,8 +86,6 @@ type Chat = { id: string; title: string; updatedAt: number; messages: Msg[] };
 type ToolRun = NonNullable<TurnData["tools"]>[number];
 const CHATS_KEY = "sf.chats.v1";
 const ACTIVE_CHAT_KEY = "sf.activeChat.v1";
-const MAX_CHATS = 60;
-const MAX_MESSAGES_PER_CHAT = 200;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
@@ -208,8 +208,7 @@ function loadChats(): Chat[] {
       if (typeof id !== "string" || ids.has(id) || !Array.isArray(value.messages)) continue;
       const messages = value.messages
         .map(normalizeStoredMessage)
-        .filter((m): m is Msg => m !== null)
-        .slice(-MAX_MESSAGES_PER_CHAT);
+        .filter((m): m is Msg => m !== null);
       if (messages.length === 0) continue;
       ids.add(id);
       chats.push({
@@ -219,7 +218,7 @@ function loadChats(): Chat[] {
         messages: recoverStoredMessages(messages),
       });
     }
-    return chats.sort((a, b) => b.updatedAt - a.updatedAt).slice(0, MAX_CHATS);
+    return chats.sort((a, b) => b.updatedAt - a.updatedAt);
   } catch {
     return [];
   }
@@ -283,7 +282,7 @@ function prettyBytes(n: number): string {
 
 /** Saved chats keep the attachment's name, never its base64 payload, which would blow the storage quota. */
 function forStorage(messages: Msg[]): Msg[] {
-  return messages.slice(-MAX_MESSAGES_PER_CHAT).map((m) => {
+  return messages.map((m) => {
     const tools = m.tools?.slice(-40).map((t) => {
       const stored: ToolRun = { ...t, detail: t.detail?.slice(0, 600) };
       // A viewport capture is a base64 image. Keeping it in localStorage can exceed the quota
@@ -323,7 +322,7 @@ function shrinkChat(chat: Chat): Chat {
  * never throw inside a React state updater: keep the newest transcript, then shed old history.
  */
 function persistChats(chats: Chat[]): Chat[] {
-  let next = chats.slice(0, MAX_CHATS);
+  let next = [...chats];
   for (let attempt = 0; attempt < 5; attempt++) {
     try {
       localStorage.setItem(CHATS_KEY, JSON.stringify(next));
@@ -336,6 +335,45 @@ function persistChats(chats: Chat[]): Chat[] {
     if (attempt >= 3) next = next.slice(0, 1).map((chat) => ({ ...chat, messages: chat.messages.slice(-20) }));
   }
   return next;
+}
+
+/** A cloud transcript has no attachment bytes, only the attachment's name. */
+function chatFromCloud(chat: CloudChat): Chat {
+  return {
+    id: chat.id,
+    title: chat.title,
+    updatedAt: chat.updatedAt,
+    messages: chat.messages.map((message) => ({
+      role: message.role,
+      content: message.content,
+      error: message.error,
+      errorMessage: message.errorMessage,
+      stopped: message.stopped,
+      reasoning: message.reasoning,
+      image: message.imageName ? { name: message.imageName, dataUrl: "" } : undefined,
+      tools: message.tools?.map((tool) => ({
+        id: tool.id,
+        name: tool.name,
+        status: tool.status,
+        label: tool.label,
+        detail: tool.detail,
+        startedAt: tool.startedAt,
+        endedAt: tool.endedAt,
+      })),
+      startedAt: message.startedAt,
+      endedAt: message.endedAt,
+    })),
+  };
+}
+
+/** Newest transcript wins per chat id; the union keeps every conversation from both PCs. */
+function mergeCloudChats(local: Chat[], remote: CloudChat[]): Chat[] {
+  const merged = new Map<string, Chat>();
+  for (const chat of [...remote.map(chatFromCloud), ...local]) {
+    const current = merged.get(chat.id);
+    if (!current || chat.updatedAt >= current.updatedAt) merged.set(chat.id, chat);
+  }
+  return [...merged.values()].sort((a, b) => b.updatedAt - a.updatedAt);
 }
 
 function titleFrom(text: string) {
@@ -465,9 +503,11 @@ export function App() {
     if (!ownedThemes.includes(nextThemeId)) return;
     patchShell({ themeId: nextThemeId });
   };
-  // The Classic is redeemable for now: claiming it also applies it so the change is visible.
+  // Redeemable presets claim once and apply immediately. Aurora additionally needs an account,
+  // which the gallery only offers while signed in.
   const redeemTheme = (nextThemeId: ThemeId) => {
-    if (themeById(nextThemeId).acquisition.source !== "redeemable") return;
+    const source = themeById(nextThemeId).acquisition.source;
+    if (source !== "redeemable" && source !== "account") return;
     setOwnedThemes((current) => current.includes(nextThemeId) ? current : [...current, nextThemeId]);
     patchShell({ themeId: nextThemeId });
   };
@@ -552,6 +592,13 @@ export function App() {
   const reqId = useRef<string | null>(null);
   const [chats, setChats] = useState<Chat[]>(initialChats);
   const [activeChat, setActiveChat] = useState<string | null>(initialActiveChat);
+  // The shell and the save dialog need the latest list without re-subscribing on every token.
+  const chatsRef = useRef(chats);
+  const shellRef = useRef(shell);
+  const cloudReady = useRef(false);
+  const lastPullAt = useRef(0);
+  useEffect(() => { chatsRef.current = chats; }, [chats]);
+  useEffect(() => { shellRef.current = shell; }, [shell]);
   // Drafts stay with the conversation they were written in. Switching chats must never send
   // one conversation's text or attachment into another one.
   const draftKey = useRef(initialActiveChat ?? "__new__");
@@ -620,6 +667,114 @@ export function App() {
     // The current closure already carries this render's messages and active chat.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [messages, activeChat]);
+
+  /** Apply the decrypted cloud save: merge transcripts, and only adopt preferences on a new PC. */
+  const applyCloudPayload = (payload: CloudPayload) => {
+    const local = chatsRef.current;
+    const merged = mergeCloudChats(local, payload.chats);
+    const signature = (list: Chat[]) => list.map((chat) => `${chat.id}:${chat.updatedAt}`).join("|");
+    if (signature(merged) !== signature(local)) {
+      // Keep the ref current for the push that follows a sign-in sync; React updates it only after a render.
+      chatsRef.current = merged;
+      setChats(merged);
+      persistChats(merged);
+      setActiveChat((current) => current && merged.some((chat) => chat.id === current) ? current : merged[0]?.id ?? null);
+    }
+    // A PC with no history is a fresh install: adopt the saved shell and the settings subset.
+    if (local.length === 0) {
+      const saved = payload.shell;
+      if (saved) {
+        patchShell({
+          ...(saved.themeId && isThemeId(saved.themeId) ? { themeId: saved.themeId } : {}),
+          ...(saved.theme === "dark" || saved.theme === "light" ? { theme: saved.theme } : {}),
+          ...(typeof saved.showSidebar === "boolean" ? { showSidebar: saved.showSidebar } : {}),
+          ...(typeof saved.showStudio === "boolean" ? { showStudio: saved.showStudio } : {}),
+          ...(typeof saved.sidebarW === "number" ? { sidebarW: saved.sidebarW } : {}),
+          ...(typeof saved.studioW === "number" ? { studioW: saved.studioW } : {}),
+        });
+      }
+      if (payload.themes) setOwnedThemes(payload.themes.filter(isThemeId));
+      void sf.save.restoreSettings();
+    }
+  };
+
+  const pushNow = async () => {
+    if (!cloudReady.current) return;
+    try {
+      const result = await sf.save.push({
+        chats: chatsRef.current,
+        themes: ownedThemesRef.current,
+        shell: shellRef.current,
+      });
+      if (result.ok && result.payload) applyCloudPayload(result.payload);
+      reportSave({
+        ok: result.ok,
+        message: result.message,
+        savedAt: result.savedAt ?? null,
+        merged: result.merged,
+      });
+    } catch (error) {
+      reportSave({ ok: false, message: error instanceof Error ? error.message : "The save could not be uploaded." });
+    }
+  };
+
+  const syncNow = async (pushAfter: boolean) => {
+    try {
+      const status = await sf.save.status();
+      if (!status.signedIn) return;
+      cloudReady.current = true;
+      lastPullAt.current = Date.now();
+      const pulled = await sf.save.pull(chatsRef.current.map((chat) => ({ id: chat.id, updatedAt: chat.updatedAt })));
+      if (pulled.ok && pulled.payload) applyCloudPayload(pulled.payload);
+      if (pushAfter) {
+        // Let the renderer and settings restore settle so this PC does not push stale shell defaults.
+        await new Promise((resolve) => setTimeout(resolve, 250));
+        await pushNow();
+      }
+    } catch (error) {
+      // A failed sync leaves the local save untouched; the next focus retries.
+      reportSave({
+        ok: false,
+        message: error instanceof Error ? error.message : "The save could not be reached.",
+      });
+    }
+  };
+
+  // Pull once at launch. The account card and the save dialog drive later sign-ins.
+  useEffect(() => {
+    void syncNow(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    const onFocus = () => {
+      if (!cloudReady.current || Date.now() - lastPullAt.current < 90_000) return;
+      void syncNow(false);
+    };
+    const onRequest = () => {
+      if (cloudReady.current) void pushNow();
+      else void syncNow(true);
+    };
+    const onSync = () => void syncNow(true);
+    window.addEventListener("focus", onFocus);
+    window.addEventListener(SAVE_REQUEST, onRequest);
+    window.addEventListener(SAVE_SYNC, onSync);
+    return () => {
+      window.removeEventListener("focus", onFocus);
+      window.removeEventListener(SAVE_REQUEST, onRequest);
+      window.removeEventListener(SAVE_SYNC, onSync);
+    };
+    // Ref-based handlers deliberately do not re-subscribe as chats change.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Chats, theme and layout changes are uploaded a few seconds after they settle, never mid-token.
+  useEffect(() => {
+    if (streaming) return;
+    const timer = window.setTimeout(() => { void pushNow(); }, 7000);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [chats, shell, ownedThemes, streaming]);
   const threadRef = useRef<HTMLDivElement>(null);
   const endRef = useRef<HTMLDivElement>(null);
   const taRef = useRef<HTMLTextAreaElement>(null);
