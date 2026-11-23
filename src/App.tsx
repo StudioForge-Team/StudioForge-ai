@@ -1,4 +1,4 @@
-import { startTransition, useEffect, useRef, useState } from "react";
+import { startTransition, useEffect, useRef, useState, type DragEvent as ReactDragEvent } from "react";
 import { StudioPanel } from "./StudioPanel";
 import { ModelMenu } from "./ModelMenu";
 import { TrainingCard } from "./TrainingCard";
@@ -32,8 +32,35 @@ type ModelCategory = (typeof MODEL_CATEGORIES)[number];
 
 type Msg = { role: "user" | "assistant"; image?: { name: string; dataUrl: string } } & TurnData;
 type Attachment = { name: string; dataUrl: string };
-type MeshReference = { id: string; name: string; dataUrl: string; view: "front" | "right" | "back" | "left" };
 const MESH_VIEWS = ["front", "right", "back", "left"] as const;
+type MeshView = (typeof MESH_VIEWS)[number];
+type MeshReference = { id: string; name: string; dataUrl: string; view: MeshView };
+/** The reference panel accepts the same formats as the StudioForge image picker. */
+const MAX_MESH_REFERENCE_BYTES = 20 * 1024 * 1024;
+const MESH_REFERENCE_TYPES = /^image\/(?:png|jpe?g|webp|gif)$/i;
+const MESH_REFERENCE_EXTENSIONS = /\.(?:png|jpe?g|webp|gif)$/i;
+/** Read a dropped or pasted image in the window; the main process validates it again. */
+function readMeshReferenceFile(file: File): Promise<{ name: string; dataUrl: string }> {
+  if ((!MESH_REFERENCE_TYPES.test(file.type) && !MESH_REFERENCE_EXTENSIONS.test(file.name)) || file.size < 1) {
+    return Promise.reject(new Error(`${file.name || "That file"} is not a PNG, JPEG, WebP or GIF image.`));
+  }
+  if (file.size > MAX_MESH_REFERENCE_BYTES) {
+    return Promise.reject(new Error(`${file.name || "That image"} is larger than 20 MB.`));
+  }
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const dataUrl = typeof reader.result === "string" ? reader.result : "";
+      if (!dataUrl.startsWith("data:image/")) {
+        reject(new Error(`${file.name || "That image"} could not be read.`));
+        return;
+      }
+      resolve({ name: file.name || "pasted image", dataUrl });
+    };
+    reader.onerror = () => reject(new Error(`${file.name || "That image"} could not be read.`));
+    reader.readAsDataURL(file);
+  });
+}
 type Draft = { text: string; image: Attachment | null };
 /** A message written while a reply was streaming. It is sent the moment that reply finishes. */
 type QueuedMessage = { id: string; text: string; image?: Attachment; mode: Mode };
@@ -375,6 +402,10 @@ export function App() {
   const [view, setView] = useState<"chat" | "models" | "skills" | "generator" | "training" | "settings">("chat");
   const [modelDescription, setModelDescription] = useState("");
   const [meshReferences, setMeshReferences] = useState<MeshReference[]>([]);
+  // A normal image is a single reference. Multi-view is deliberately opt-in: opening the
+  // generator must not move an uploaded Back image into the Front slot or show four empty views.
+  const [meshMultiView, setMeshMultiView] = useState(false);
+  const [meshDragActive, setMeshDragActive] = useState(false);
   // Texture is on unless the user deliberately turned it off. Keep that choice across launches;
   // a transient session-only switch would silently turn textures back on after a restart.
   const [meshTexture, setMeshTexture] = useState(() => {
@@ -395,8 +426,25 @@ export function App() {
       return next;
     });
   };
+  // A reference is the user's own material. Turning it into a build without the texture pass
+  // was the fastest way to get a grey mesh, so accepting an image restores texturing explicitly.
+  const enableMeshTexture = () => {
+    setMeshTexture(true);
+    try {
+      localStorage.setItem("studioforge.mesh.texture", "on");
+    } catch {
+      // The texture is still on for this session.
+    }
+  };
   const [pickingMeshReference, setPickingMeshReference] = useState(false);
-  const meshReference = meshReferences[0] ?? null;
+  const visibleMeshViews: MeshView[] = meshMultiView ? [...MESH_VIEWS] : ["front"];
+  // In single-view mode the extra images stay available when the switch is turned back on, but
+  // they are not sent to the builder. The first front image is the single-image authority.
+  const activeMeshReferences = meshMultiView
+    ? meshReferences
+    : meshReferences.filter((ref) => ref.view === "front");
+  const meshReference = activeMeshReferences.find((ref) => ref.view === "front") ?? activeMeshReferences[0] ?? null;
+  const meshReferenceSignature = `${meshMultiView ? "multi" : "single"}:${activeMeshReferences.map((ref) => `${ref.id}:${ref.view}`).join(",")}`;
   // Balanced is the measured default on a 4 GB card; Detailed remains available for a final pass.
   const [modelDetail, setModelDetail] = useState<ModelDetail>("Balanced");
   const [meshStyle, setMeshStyle] = useState<"smooth" | "block">("smooth");
@@ -1059,17 +1107,62 @@ export function App() {
   useEffect(() => () => {
     if (meshProgressTimer.current !== null) window.clearTimeout(meshProgressTimer.current);
   }, []);
-  const attachMeshReference = async () => {
-    if (generatingMesh || pickingMeshReference || meshReferences.length >= MESH_VIEWS.length) return;
+  const allVisibleSlotsFilled = visibleMeshViews.every((view) => meshReferences.some((ref) => ref.view === view));
+  const addMeshReferenceImages = (images: Array<{ name: string; dataUrl: string }>, preferredView?: MeshView) => {
+    if (!images.length) return;
+    setMeshReferences((refs) => {
+      let next = [...refs];
+      // A slot click replaces that slot. A drop or paste fills the first free view.
+      let target: MeshView | null = preferredView && visibleMeshViews.includes(preferredView) ? preferredView : null;
+      for (const image of images) {
+        if (!target) target = visibleMeshViews.find((view) => !next.some((ref) => ref.view === view)) ?? null;
+        if (!target) break;
+        const existing = next.find((ref) => ref.view === target);
+        // A replacement gets a new id so a preview built from the old image is marked stale.
+        const reference = { ...image, id: crypto.randomUUID(), view: target };
+        next = existing
+          ? next.map((ref) => ref.id === existing.id ? reference : ref)
+          : [...next, reference];
+        target = null;
+      }
+      // Keep the chosen labels exactly as they are. A Back-only upload must stay Back.
+      return next;
+    });
+  };
+  const addMeshReferenceFiles = async (files: File[], preferredView?: MeshView) => {
+    if (generatingMesh || pickingMeshReference || !files.length) return;
+    if (!preferredView && allVisibleSlotsFilled) {
+      setGeneratorError("All view slots are filled. Click a view to replace its image.");
+      return;
+    }
+    const images: Array<{ name: string; dataUrl: string }> = [];
+    const failures: string[] = [];
+    for (const file of files.slice(0, visibleMeshViews.length)) {
+      try {
+        images.push(await readMeshReferenceFile(file));
+      } catch (error) {
+        failures.push(error instanceof Error ? error.message : String(error));
+      }
+    }
+    if (failures.length) setGeneratorError(failures.join(" "));
+    if (!images.length) return;
+    addMeshReferenceImages(images, preferredView);
+    enableMeshTexture();
+    if (!failures.length) setGeneratorError("");
+  };
+  const attachMeshReference = async (preferredView?: MeshView) => {
+    if (generatingMesh || pickingMeshReference) return;
+    if (!preferredView && allVisibleSlotsFilled) {
+      setGeneratorError("All view slots are filled. Click a view to replace its image.");
+      return;
+    }
     setGeneratorError("");
     setPickingMeshReference(true);
     try {
       const picked = await sf.files.pickImage();
       if (picked) {
-        setMeshReferences((refs) => refs.length >= MESH_VIEWS.length ? refs : [
-          ...refs,
-          { ...picked, id: crypto.randomUUID(), view: MESH_VIEWS[refs.length] ?? "front" },
-        ]);
+        addMeshReferenceImages([picked], preferredView);
+        enableMeshTexture();
       }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -1078,11 +1171,39 @@ export function App() {
       setPickingMeshReference(false);
     }
   };
-  const removeMeshReference = (id: string) => {
-    setMeshReferences((refs) => refs
-      .filter((ref) => ref.id !== id)
-      .map((ref, index) => ({ ...ref, view: MESH_VIEWS[index] ?? "front" })));
+  const dropMeshReferences = (event: ReactDragEvent<HTMLElement>, preferredView?: MeshView) => {
+    event.preventDefault();
+    event.stopPropagation();
+    setMeshDragActive(false);
+    const files = Array.from(event.dataTransfer?.files ?? []);
+    void addMeshReferenceFiles(files, preferredView);
   };
+  const dragMeshReferences = (event: ReactDragEvent<HTMLElement>) => {
+    event.preventDefault();
+    if (event.dataTransfer) event.dataTransfer.dropEffect = "copy";
+    setMeshDragActive(true);
+  };
+  const leaveMeshReferences = (event: ReactDragEvent<HTMLElement>) => {
+    const next = event.relatedTarget;
+    if (!(next instanceof Node) || !event.currentTarget.contains(next)) setMeshDragActive(false);
+  };
+  const removeMeshReference = (id: string) => {
+    // Removing one view must not silently promote another view into Front.
+    setMeshReferences((refs) => refs.filter((ref) => ref.id !== id));
+  };
+  useEffect(() => {
+    if (view !== "generator" || generatingMesh || pickingMeshReference) return;
+    const onPaste = (event: ClipboardEvent) => {
+      const files = Array.from(event.clipboardData?.files ?? []).filter((file) =>
+        MESH_REFERENCE_TYPES.test(file.type) || MESH_REFERENCE_EXTENSIONS.test(file.name),
+      );
+      if (!files.length) return;
+      event.preventDefault();
+      void addMeshReferenceFiles(files);
+    };
+    window.addEventListener("paste", onPaste);
+    return () => window.removeEventListener("paste", onPaste);
+  }, [view, generatingMesh, pickingMeshReference, meshMultiView, allVisibleSlotsFilled]);
 
   const buildMesh = async () => {
     const description = meshPrompt;
@@ -1107,8 +1228,8 @@ export function App() {
         engine: meshEngine,
         style: meshStyle,
         referenceImage: meshReference ? { name: meshReference.name, dataUrl: meshReference.dataUrl } : undefined,
-        referenceImages: meshReferences.length
-          ? meshReferences.map((ref) => ({ name: ref.name, dataUrl: ref.dataUrl, view: ref.view }))
+        referenceImages: activeMeshReferences.length
+          ? activeMeshReferences.map((ref) => ({ name: ref.name, dataUrl: ref.dataUrl, view: ref.view }))
           : undefined,
         texture: meshTexture,
       });
@@ -1134,7 +1255,7 @@ export function App() {
         reference: built.reference ?? undefined,
         brief: built.brief ?? undefined,
         referenceId: meshReference?.id,
-        referenceIds: meshReferences.map((ref) => ref.id).join(","),
+        referenceIds: meshReferenceSignature,
         referenceName: meshReference?.name,
         textureRequested: meshTexture,
         subject: built.subject,
@@ -1396,7 +1517,7 @@ export function App() {
   // The composer's thinking control follows the selected model's published capability.
   const think = thinkingView(settings?.modelReasoning, settings?.thinking);
   // A preview is only insertable while it still describes the current prompt and detail.
-  const meshIsStale = !!meshResult && (meshResult.prompt !== meshPrompt || meshResult.detail !== modelDetail || meshResult.style !== meshStyle || meshResult.engine !== meshEngine || meshResult.referenceIds !== meshReferences.map((ref) => ref.id).join(",") || meshResult.textureRequested !== meshTexture);
+  const meshIsStale = !!meshResult && (meshResult.prompt !== meshPrompt || meshResult.detail !== modelDetail || meshResult.style !== meshStyle || meshResult.engine !== meshEngine || meshResult.referenceIds !== meshReferenceSignature || meshResult.textureRequested !== meshTexture);
   const robloxClass = meshResult?.insertAs === "tool" ? "Tool" : meshResult?.insertAs === "accessory" ? "Accessory" : "Model";
   const trainedSource = trainedInfo?.source?.includes("bundled") ? "bundled trainer" : "trained on this PC";
   const meshStuds = meshResult
@@ -1596,42 +1717,99 @@ export function App() {
                   </label>
                   <div className="generator-reference">
                     <div className="generator-reference-head">
-                        <span><Icon name="image" size={13} /> Reference views <small>optional · up to 4</small></span>
-                        <span>{meshReferences.length ? `${meshReferences.length}/4 · ${meshReferences.length === 1 ? "front view" : "front, right, back, left in order"}` : "PNG, JPG, WebP or GIF · 8 MB max each"}</span>
+                      <span><Icon name="image" size={13} /> Image <small>{meshMultiView ? "optional · up to 4 views" : "optional · single image"}</small></span>
+                      <span>{meshMultiView && meshReferences.length ? `${meshReferences.length}/4 views · 20 MB max each` : "PNG, JPG, WebP or GIF · 20 MB max each"}</span>
                     </div>
-                    {meshReferences.length > 0 ? (
-                      <div className="generator-reference-list">
-                        {meshReferences.map((ref) => (
-                          <div className="generator-reference-card" key={ref.id}>
-                            <img className="generator-reference-thumb" src={ref.dataUrl} alt={`${ref.view} reference: ${ref.name}`} />
-                            <div className="generator-reference-copy">
-                              <strong>{ref.view.charAt(0).toUpperCase() + ref.view.slice(1)} view</strong>
-                              <small title={ref.name}>{ref.view === "front" ? "Traces the outline first; its colour is projected onto the surface." : "Carves depth through the visual hull and paints this side."}</small>
+                    <button
+                      type="button"
+                      className={`generator-dropzone ${meshDragActive ? "is-dragging" : ""}`}
+                      onClick={() => void attachMeshReference()}
+                      onDragOver={dragMeshReferences}
+                      onDragEnter={dragMeshReferences}
+                      onDragLeave={leaveMeshReferences}
+                      onDrop={dropMeshReferences}
+                      disabled={generatingMesh || pickingMeshReference}
+                      aria-label="Add a reference image by clicking, dropping or pasting"
+                    >
+                      <span className="generator-dropzone-icon"><Icon name="image" size={24} /></span>
+                      <strong>{pickingMeshReference ? "Opening the image picker…" : "Click / Drag & Drop / Paste Image"}</strong>
+                      <span>Supported formats: .png, .jpg, .jpeg, .webp, .gif</span>
+                      <span>Max size: 20MB</span>
+                    </button>
+                    <div className="generator-reference-slots" data-single={visibleMeshViews.length === 1 ? "true" : "false"}>
+                      {visibleMeshViews.map((view) => {
+                        const ref = meshReferences.find((entry) => entry.view === view) ?? null;
+                        const label = view.charAt(0).toUpperCase() + view.slice(1);
+                        const name = meshMultiView ? label : "Image";
+                        return ref ? (
+                          <div
+                            className="generator-reference-slot is-filled"
+                            key={view}
+                            onDragOver={dragMeshReferences}
+                            onDragEnter={dragMeshReferences}
+                            onDragLeave={leaveMeshReferences}
+                            onDrop={(event) => dropMeshReferences(event, view)}
+                          >
+                            <button
+                              type="button"
+                              className="generator-reference-slot-pick"
+                              onClick={() => void attachMeshReference(view)}
+                              disabled={generatingMesh || pickingMeshReference}
+                              title={meshMultiView ? `Replace the ${label.toLowerCase()} view` : "Replace the reference image"}
+                            >
+                              <img src={ref.dataUrl} alt={`${name} reference: ${ref.name}`} />
+                            </button>
+                            <div className="generator-reference-slot-meta">
+                              <span className="generator-reference-slot-label">{name}</span>
+                              <button
+                                type="button"
+                                className="generator-reference-slot-remove"
+                                onClick={() => removeMeshReference(ref.id)}
+                                disabled={generatingMesh}
+                                aria-label={meshMultiView ? `Remove the ${label.toLowerCase()} reference` : "Remove the reference image"}
+                                title="Remove this image"
+                              ><Icon name="x" size={11} /></button>
                             </div>
-                            <button type="button" className="generator-reference-remove" onClick={() => removeMeshReference(ref.id)} disabled={generatingMesh}><Icon name="x" size={12} />Remove</button>
                           </div>
-                        ))}
-                        {meshReferences.length < MESH_VIEWS.length && (
-                          <button type="button" className="generator-reference-add" onClick={() => void attachMeshReference()} disabled={generatingMesh || pickingMeshReference}>
-                            <span className="generator-reference-icon"><Icon name="plus" size={18} /></span>
-                            <span className="generator-reference-copy">
-                              <strong>{pickingMeshReference ? "Opening the image picker…" : `Add ${MESH_VIEWS[meshReferences.length] ?? "another"} view`}</strong>
-                              <small>Right, back and left views carve a tighter depth hull and texture every side.</small>
-                            </span>
-                            <span className="generator-reference-browse">{pickingMeshReference ? "…" : "Browse"}</span>
+                        ) : (
+                          <button
+                            type="button"
+                            className="generator-reference-slot-empty"
+                            key={view}
+                            onClick={() => void attachMeshReference(view)}
+                            onDragOver={dragMeshReferences}
+                            onDragEnter={dragMeshReferences}
+                            onDragLeave={leaveMeshReferences}
+                            onDrop={(event) => dropMeshReferences(event, view)}
+                            disabled={generatingMesh || pickingMeshReference}
+                            title={meshMultiView ? `Add the ${label.toLowerCase()} view` : "Add a reference image"}
+                          >
+                            <span className="generator-reference-slot-plus"><Icon name="plus" size={16} /></span>
+                            <span className="generator-reference-slot-label">{name}</span>
+                            <small>{meshMultiView ? "Add view" : "Add image"}</small>
                           </button>
-                        )}
-                      </div>
-                    ) : (
-                      <button type="button" className="generator-reference-add" onClick={() => void attachMeshReference()} disabled={generatingMesh || pickingMeshReference}>
-                        <span className="generator-reference-icon"><Icon name="image" size={18} /></span>
-                        <span className="generator-reference-copy">
-                          <strong>{pickingMeshReference ? "Opening the image picker…" : "Upload a reference image"}</strong>
-                          <small>Front view first. Add right, back and left views next; the model traces your outline instead of guessing from the prompt alone.</small>
-                        </span>
-                        <span className="generator-reference-browse">{pickingMeshReference ? "…" : "Browse"}</span>
-                      </button>
-                    )}
+                        );
+                      })}
+                    </div>
+                    <div className="generator-reference-foot">
+                      <span className="generator-multiview-copy">
+                        <strong>Multi-view</strong>
+                        <small>
+                          {meshMultiView
+                            ? "Front, right, back and left carve the depth and paint each side."
+                            : "Single image. Turn Multi-view on to add front, right, back and left views."}
+                        </small>
+                      </span>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={meshMultiView}
+                        aria-label="Use multiple reference views"
+                        className={`generator-multiview-switch ${meshMultiView ? "is-on" : ""}`}
+                        onClick={() => setMeshMultiView((value) => !value)}
+                        disabled={generatingMesh}
+                      ><span /></button>
+                    </div>
                   </div>
                   <div className="generator-examples">
                     <div className="generator-examples-head"><span>Need inspiration?</span><span>Try a prompt</span></div>

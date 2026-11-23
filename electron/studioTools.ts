@@ -1,4 +1,5 @@
 import type { StudioTool } from "./roblox";
+import { repairLuauCframe } from "./luauCframe";
 
 /** Tools the chat model can call. Kept focused so the schemas do not swamp the context window. */
 export const STUDIO_TOOLSET = [
@@ -57,6 +58,13 @@ export function changesPlace(name: string, args: Record<string, unknown>): boole
 
 export const STUDIO_DATAMODEL_TYPES = ["Edit", "Client", "Server"] as const;
 
+/** A camera point is always exactly x, y, z; Studio rejects a half-specified view. */
+function cameraPoint(value: unknown): [number, number, number] | null {
+  if (!Array.isArray(value) || value.length !== 3) return null;
+  const point = value.map((part) => typeof part === "number" ? part : Number(part));
+  return point.every((part) => Number.isFinite(part)) ? point as [number, number, number] : null;
+}
+
 /** Studio paths are case-sensitive and do not include the DataModel's `game.` prefix. */
 export function normalizeScenePath(value: string): string {
   return value.trim().replace(/^game\./i, "").replace(/^\.+|\.+$/g, "");
@@ -75,8 +83,28 @@ export function normalizeStudioArgs(name: string, args: Record<string, unknown>)
     if (canonical) next.datamodel_type = canonical;
     else if (!raw) next.datamodel_type = "Edit";
   }
+  if (name === "execute_luau" && typeof next.code === "string") {
+    next.code = repairLuauCframe(next.code);
+  }
   if (name === "search_game_tree" && typeof next.path === "string") {
     next.path = normalizeScenePath(next.path);
+  }
+  if (name === "screen_capture") {
+    // Studio's schema says both camera fields are optional, but its implementation rejects a
+    // call that supplies only one. Normalise to a complete pair, or omit both to capture the
+    // current viewport. This also catches malformed and half-filled camera points.
+    const camera = cameraPoint(next.camera_position);
+    const lookAt = cameraPoint(next.look_at_position);
+    if (camera && lookAt) {
+      next.camera_position = camera;
+      next.look_at_position = lookAt;
+    } else {
+      delete next.camera_position;
+      delete next.look_at_position;
+    }
+    if (typeof next.capture_id !== "string" || !next.capture_id.trim()) {
+      next.capture_id = "ScreenCapture_1";
+    }
   }
   return next;
 }
@@ -273,6 +301,7 @@ export const ROBLOX_RULES = `Roblox rules that decide whether a change is correc
 - Replicate by having the server fire remotes; never trust a client's claim about its own state.
 - Wrap DataStore calls in pcall, retry with backoff, and use UpdateAsync when two servers could write the same key. Never put an unguarded DataStore call in a loop that runs every frame.
 - Use task.wait, :GetService("Service"), and set Parent last after configuring an Instance. Avoid per-frame loops, and never loop without a yield.
+- CFrame and Vector3 are different types. Assign a position with 'part.Position = Vector3.new(...)', not 'part.CFrame = Vector3.new(...)'. If a CFrame is needed, use 'CFrame.new(position)'. 'Model:PivotTo', 'SetPrimaryPartCFrame', 'Motor6D.C0/C1', 'Tool.Grip', 'WorldPivot' and 'Attachment.WorldCFrame' take a CFrame, so wrap a Vector3 in 'CFrame.new(...)' before passing it.
 - UI: size with UDim2.fromScale, use UIListLayout/UIPadding/UIAspectRatioConstraint instead of fixed offsets, account for ScreenGui.IgnoreGuiInset and phone safe areas, and keep touch targets finger-sized.
 - Load the matching skill before acting when the task goes deeper: rbx-debug for runtime errors, rbx-unit-test after logic changes, rbx-device-simulator-lua before UI work, rbx-docs-search before an unfamiliar API, rbx-perf-profiling for lag, rbx-scene-analysis before large scene changes.\n- Interface work is not finished at one screen size. A device pass — set the emulated device, run the layout audit, capture the viewport, fix, re-audit, then report per profile — is the only accepted evidence; see the sf-device-pass reference.`;
 
@@ -309,5 +338,6 @@ Never invent a tool result. If you did not call a tool, say the action was not r
 
 Seeing the game
 - screen_capture returns what the viewport actually looks like. Use it after a UI change, at more than one device size, instead of describing what the code should render.
+- screen_capture captures the current viewport by default. If you need a specific angle, send camera_position and look_at_position together as [x, y, z]; never send only one of them.
 - user_mouse_input and user_keyboard_input drive the running client: prefer an instance path over guessed coordinates, and check the result with get_console_output or another capture.
 - Use start_stop_play, output and supported input tools for gameplay checks. Stop only the playtest you started; report the precise evidence and any checks you could not run.`;

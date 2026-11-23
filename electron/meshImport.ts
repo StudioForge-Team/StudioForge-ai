@@ -451,12 +451,29 @@ for f = 1, #faces, 3 do
 end
 editable:RemoveUnused()
 
-local okPart, meshPart = pcall(function()
-    return AssetService:CreateMeshPartAsync(Content.fromObject(editable))
+-- Convert the live EditableMesh to static content when Studio supports it. A MeshPart linked
+-- to a destroyed EditableMesh can keep a cached size but lose its renderable mesh, so only
+-- release the editable source after the bake succeeds. Older Studio builds fall back to the
+-- live link and keep the editable data alive for the MeshPart.
+local meshContent = Content.fromObject(editable)
+local baked = false
+local okContent, contentResult, content = pcall(function()
+    return AssetService:CreateDataModelContentAsync(Content.fromObject(editable))
 end)
-pcall(function() editable:Destroy() end)
+if okContent and contentResult == Enum.CreateContentResult.Success and content then
+    meshContent = content
+    baked = true
+end
+
+local okPart, meshPart = pcall(function()
+    return AssetService:CreateMeshPartAsync(meshContent)
+end)
 if not okPart then
+    pcall(function() editable:Destroy() end)
     error("Studio could not create the MeshPart: " .. tostring(meshPart))
+end
+if baked then
+    pcall(function() editable:Destroy() end)
 end
 
 local index = #folder:GetChildren() + 1
@@ -464,12 +481,16 @@ local targetName = ${luaString(name)} .. "_" .. tostring(index)
 local spacing = math.max(size.X, size.Z) + 4
 meshPart.Name = "Mesh"
 meshPart.Size = size
+meshPart.Transparency = 0
 meshPart.Anchored = true
 meshPart.CanCollide = true
 meshPart.CanTouch = true
 meshPart.CanQuery = true
 meshPart.CollisionFidelity = Enum.CollisionFidelity.PreciseConvexDecomposition
 meshPart.RenderFidelity = Enum.RenderFidelity.Automatic
+-- A local glTF can wind inward after coordinate conversion; double-sided keeps the whole
+-- object visible without changing the source geometry.
+meshPart.DoubleSided = true
 meshPart.CFrame = CFrame.new(((index - 1) % 4) * spacing, size.Y / 2, math.floor((index - 1) / 4) * spacing)
 -- Face colours carry the model's paint; only fall back to the material colour if none took.
 pcall(function() meshPart.UsePartColor = coloured == 0 end)

@@ -396,7 +396,7 @@ Driving Studio's device simulator
 - StudioDeviceSimulatorService is scriptable: SetResolutionAsync(width, height), SetPixelDensityAsync(density), SetOrientationAsync(Enum.ScreenOrientation.Portrait or LandscapeLeft), SetDeviceAsync(presetId), GetDeviceListAsync(), GetDeviceAsync(), GetResolutionAsync(), ConfigurationChanged.
 - These are plugin-security methods and Studio must be connected. If the call returns a "not available" or permission message, the app cannot drive the simulator on this Studio build: say so, then ask the user once (ask_user with the profile labels) to set the device by hand — ${MANUAL_EMULATOR_STEPS} — and continue the pass. Do not fake a size.
 - Verified behaviour: SetDeviceAsync switches to a Studio preset, CreateDeviceAsync plus SetDeviceAsync creates a size Studio does not ship, and a created device is how 4K, 2560×1440 and the 360×640 floor are reached. SetOrientationAsync only works while a phone or tablet device is active; on desktop and console it errors and the switch still counts as done, so never retry it there.
-- screen_capture needs a capture_id of its own for each shot (ScreenCapture_1, ScreenCapture_2, …) and returns the viewport as an image. Take one per profile, after the audit, so what you looked at is the code path that was measured.
+- screen_capture needs a capture_id of its own for each shot (ScreenCapture_1, ScreenCapture_2, …) and returns the viewport as an image. Take one per profile, after the audit, so what you looked at is the code path that was measured. To capture from a specific angle, supply camera_position and look_at_position together as [x, y, z]; otherwise omit both and capture the current viewport.
 - Read the state first, and put it back when the pass ends, so the user's Studio is not left emulating a phone:
 
 Read the simulator and its presets (Edit datamodel):
@@ -424,7 +424,7 @@ Verified ordering facts (learned from the live simulator, do not relearn them th
 - StudioDeviceSimulatorService answers from the Edit datamodel and from the running Client, so a device can be switched while a playtest is running. The Edit datamodel itself is not available while Studio is in Play mode, so anything that must run in Edit (the reset, for example) happens after the playtest stops.
 - Resolution and density take effect on the running client immediately. Orientation is applied when the playtest starts, so a mid-play switch to a landscape profile can keep the old orientation.
 - The audit reports the viewport it actually measured. Compare that number with the profile: if it does not match (usually orientation), stop the playtest, set the device, start the playtest again, and re-audit. A capture is only evidence for the viewport the audit reported.
-- screen_capture returns the Studio viewport as an image and needs its own capture_id each time (ScreenCapture_1, ScreenCapture_2, …).
+- screen_capture returns the Studio viewport as an image and needs its own capture_id each time (ScreenCapture_1, ScreenCapture_2, …). Supply camera_position and look_at_position together or omit both; a half-specified camera is rejected by Studio.
 - When no device is active, every simulator getter throws ("no device is active"). The discovery snippet reports this as device "none" and active false; treat it as the state to restore when the pass ends.
 - Roblox's own PlayerGui screens (TouchGui, PlayerList, Chat) are skipped by the audit and listed under "skipped": they are not the project's UI.
 

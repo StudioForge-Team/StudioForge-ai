@@ -26,6 +26,9 @@ export type MeshShapeJob = {
   variationSeed?: number;
   /** True for an uploaded image: trace its silhouette instead of a prompt archetype. */
   referencePriority?: boolean;
+  /** A higher-resolution front mask for the silhouette volume. */
+  shapeSilhouette?: ArrayLike<number>;
+  shapeSilhouetteSize?: number;
 };
 
 export type MeshTextureJob = {

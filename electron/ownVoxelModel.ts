@@ -840,6 +840,9 @@ export function generateOwnModel(
   variationSeed?: number,
   /** The user's own image is the shape authority, not only a colour hint. */
   referencePriority = false,
+  /** A higher-resolution copy of the front mask for the silhouette volume. */
+  shapeSilhouette?: ArrayLike<number>,
+  shapeSilhouetteSize?: number,
 ): MakerResult {
   const buildSeed = variationSeed && Number.isFinite(variationSeed)
     ? Math.abs(Math.trunc(variationSeed)) >>> 0
@@ -913,8 +916,19 @@ export function generateOwnModel(
   const branchInput = imageInput ?? silhouette;
   // The image branch metadata is enough to trace an uploaded outline. The neural head adds
   // surface detail, but an absent or untrained head must not make the image input disappear.
-  const usesImage = Boolean(active.image && branchInput && active.image.size > 0 && branchInput.length === imageCells);
-  const reference = usesImage ? Array.from(silhouette ?? branchInput!).slice(0, active.image!.size ** 2) : undefined;
+  const shapeMask = shapeSilhouette ?? silhouette;
+  const shapeSide = shapeMask
+    ? (shapeSilhouetteSize && Number.isFinite(shapeSilhouetteSize)
+      ? Math.max(8, Math.floor(shapeSilhouetteSize))
+      : Math.round(Math.sqrt(shapeMask.length)))
+    : active.image?.size ?? 32;
+  const hasImageBranch = Boolean(active.image && branchInput && active.image.size > 0 && branchInput.length === imageCells);
+  // A user's uploaded outline must also work with a text-only checkpoint: the image branch adds
+  // detail, but it was previously the only way an uploaded silhouette could shape the mesh.
+  const hasShapeReference = Boolean(shapeMask && shapeSide >= 8 && shapeMask.length >= shapeSide * shapeSide);
+  const usesImage = hasImageBranch || Boolean(referencePriority && hasShapeReference);
+  const referenceSource = shapeMask ?? silhouette ?? branchInput;
+  const reference = usesImage && referenceSource ? Array.from(referenceSource).slice(0, shapeSide * shapeSide) : undefined;
   // An uploaded image is evidence of the actual subject; a prompt archetype is a guess. When the
   // caller marks it as the priority, trace the image instead of letting the plan overrule it.
   const imageFirst = Boolean(referencePriority && usesImage && reference);
@@ -940,7 +954,7 @@ export function generateOwnModel(
     // slabs. The reference outline is the authority here, while the trained field supplies the
     // depth and surface inside it.
     const base = ensureSurface(neural);
-    const side = active.image!.size;
+    const side = shapeSide;
     const size = base.size;
     let minX = size, maxX = -1, minY = size, maxY = -1;
     for (let z = 0; z < size; z += 1) {
@@ -1022,7 +1036,7 @@ export function generateOwnModel(
   // measure thickness inward from its edge, round each row, relax the voxel surface, then mesh.
   let usedFrontVolume = false;
   if (usesImage && !plan && reference) {
-    const frontVolume = silhouetteDepthField(reference, active.image!.size, planGrid);
+    const frontVolume = silhouetteDepthField(reference, shapeSide, planGrid);
     if (frontVolume) {
       field = frontVolume;
       usedFrontVolume = true;
@@ -1032,7 +1046,7 @@ export function generateOwnModel(
   // materials, named details and the parts report, but it no longer overrides the user's subject.
   let usedImageVolume = false;
   if (imageFirst && reference) {
-    const frontVolume = silhouetteDepthField(reference, active.image!.size, planGrid);
+    const frontVolume = silhouetteDepthField(reference, shapeSide, planGrid);
     if (frontVolume) {
       field = frontVolume;
       usedFrontVolume = true;

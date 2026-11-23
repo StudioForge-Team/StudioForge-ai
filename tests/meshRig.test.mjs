@@ -73,7 +73,9 @@ test("the Studio script turns the rig into MeshParts joined by Motor6Ds", () => 
   const rig = buildRobloxRig(KNIGHT.studio, "humanoid");
   const code = buildStudioRigCode(rig, "a brave knight in steel armor");
   assert.match(code, /AssetService:CreateEditableMesh\(\)/);
-  assert.match(code, /AssetService:CreateMeshPartAsync\(Content\.fromObject\(editable\)\)/);
+  assert.match(code, /CreateDataModelContentAsync/);
+  assert.match(code, /AssetService:CreateMeshPartAsync\(meshContent\)/);
+  assert.match(code, /meshPart\.Transparency = 0/);
   assert.match(code, /AddFace\(/);
   assert.doesNotMatch(code, /AddFace\(\s*\{/, "AddFace must not use the removed array signature");
   assert.match(code, /SetFaceColors/);

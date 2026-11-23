@@ -193,6 +193,8 @@ export async function generateMeshShapeInWorker(options: {
   study?: MeshShapeJob["study"];
   variationSeed?: number;
   referencePriority?: boolean;
+  shapeSilhouette?: ArrayLike<number>;
+  shapeSilhouetteSize?: number;
 }): Promise<MakerResult> {
   const job: MeshShapeJob = {
     type: "shape",
@@ -208,6 +210,8 @@ export async function generateMeshShapeInWorker(options: {
     study: options.study,
     variationSeed: options.variationSeed,
     referencePriority: options.referencePriority,
+    shapeSilhouette: options.shapeSilhouette,
+    shapeSilhouetteSize: options.shapeSilhouetteSize,
   };
   const response = await send(job);
   if (response.kind !== "shape") throw new Error("The local mesh worker returned the wrong result.");

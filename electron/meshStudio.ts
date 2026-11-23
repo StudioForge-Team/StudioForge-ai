@@ -127,12 +127,28 @@ for f = 1, #faces, 4 do
 end
 editable:RemoveUnused()
 
-local okPart, meshPart = pcall(function()
-    return AssetService:CreateMeshPartAsync(Content.fromObject(editable))
+-- Bake the EditableMesh into static content when available. Destroying the live editable source
+-- immediately after CreateMeshPartAsync can leave a MeshPart with no renderable mesh on some
+-- Studio builds. Only release it after a successful bake; otherwise keep the live link alive.
+local meshContent = Content.fromObject(editable)
+local baked = false
+local okContent, contentResult, content = pcall(function()
+    return AssetService:CreateDataModelContentAsync(Content.fromObject(editable))
 end)
-pcall(function() editable:Destroy() end)
+if okContent and contentResult == Enum.CreateContentResult.Success and content then
+    meshContent = content
+    baked = true
+end
+
+local okPart, meshPart = pcall(function()
+    return AssetService:CreateMeshPartAsync(meshContent)
+end)
 if not okPart then
+    pcall(function() editable:Destroy() end)
     error("Studio could not create the MeshPart: " .. tostring(meshPart))
+end
+if baked then
+    pcall(function() editable:Destroy() end)
 end
 
 local index
@@ -144,6 +160,7 @@ end
 local targetName = ${luaString(name)} .. "_" .. tostring(index)
 meshPart.Name = insertAs == "model" and "Mesh" or "Handle"
 meshPart.Size = size
+meshPart.Transparency = 0
 meshPart.Color = baseColor
 meshPart.Material = Enum.Material.${material}
 meshPart.RenderFidelity = Enum.RenderFidelity.Automatic

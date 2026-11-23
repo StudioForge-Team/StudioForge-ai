@@ -44,7 +44,7 @@ export type MeshStudioBridge = {
   runLuau: (code: string) => Promise<string>;
 };
 
-const MAX_UPLOAD_BYTES = 8 * 1024 * 1024;
+const MAX_UPLOAD_BYTES = 20 * 1024 * 1024;
 
 /** The rear view of a centred object is its front view mirrored horizontally. */
 function mirrorSilhouette(mask: number[], size: number): number[] {
@@ -69,7 +69,7 @@ function uploadedReference(raw: unknown): { image?: UploadedReference; error?: s
   const mimeType = match[1].toLowerCase().replace("image/jpg", "image/jpeg");
   const bytes = Buffer.from(match[2].replace(/\s+/g, ""), "base64");
   if (bytes.length < 64) return { error: "That image file is empty or too small to sculpt." };
-  if (bytes.length > MAX_UPLOAD_BYTES) return { error: "Reference images must be 8 MB or smaller." };
+  if (bytes.length > MAX_UPLOAD_BYTES) return { error: "Reference images must be 20 MB or smaller." };
   const head = bytes.subarray(0, 12);
   const png = head.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
   const jpeg = head[0] === 0xff && head[1] === 0xd8 && head[2] === 0xff;
@@ -85,7 +85,7 @@ const REFERENCE_VIEWS = ["front", "right", "back", "left"] as const;
 type ReferenceView = (typeof REFERENCE_VIEWS)[number];
 type UploadedView = { view: ReferenceView; image: UploadedReference };
 
-/** Validate the ordered front/right/back/left upload list without trusting any field. */
+/** Validate the labeled front/right/back/left upload list without trusting any field. */
 function uploadedReferenceViews(raw: unknown): { views: UploadedView[]; error?: string } {
   if (raw === undefined || raw === null) return { views: [] };
   if (!Array.isArray(raw)) return { views: [], error: "The uploaded reference views were not understood." };
@@ -104,8 +104,8 @@ function uploadedReferenceViews(raw: unknown): { views: UploadedView[]; error?: 
       : requested;
     views.push({ view, image: parsed.image });
   }
-  const first = views[0];
-  if (first && !views.some((entry) => entry.view === "front")) views[0] = { ...first, view: "front" };
+  // Keep the label the user chose. A Back-only upload stays Back instead of being relabelled
+  // Front just to satisfy the single-image compatibility argument.
   return { views };
 }
 
@@ -279,7 +279,7 @@ export function registerMeshIpc(settings: MeshSettings, studio: MeshStudioBridge
     const uploadedList = uploadedReferenceViews(input.referenceImages);
     if (uploadedList.error) return { ok: false, message: uploadedList.error };
     // `referenceImages` is the multi-view request; `referenceImage` remains the single-image
-    // contract older callers use. The first view is always the front authority.
+    // contract older callers use. A labeled front view is the authority when present.
     const uploadedViews: UploadedView[] = uploadedList.views.length
       ? uploadedList.views
       : uploadedFront.image ? [{ view: "front", image: uploadedFront.image }] : [];
@@ -382,7 +382,7 @@ export function registerMeshIpc(settings: MeshSettings, studio: MeshStudioBridge
     // The user's own multi-view upload is stronger evidence than any painted rear view: it
     // supplies a real visual hull and the actual pixels for every side of the texture.
     let hasUploadedOrbit = false;
-    if (conditioning?.image && uploadedViews.length > 1) {
+    if (conditioning?.image && uploadedViews.length > 1 && uploadedViews.some((entry) => entry.view === "front")) {
       const views360: Texture360Views = { front: conditioning.image };
       const masks = new Map<ReferenceView, number[]>();
       masks.set("front", conditioning.silhouette);
@@ -545,6 +545,12 @@ export function registerMeshIpc(settings: MeshSettings, studio: MeshStudioBridge
           : "Extra views ready for texture; the silhouettes disagreed too much to carve a hull.");
       }
     }
+    // The trained image branch is fed the model's own 32px mask, while the silhouette volume is
+    // traced from the same matted photo at 80px. A 32-cell mask turns a face, ear or blade into a
+    // staircase; the higher-resolution copy keeps those shapes readable in the finished mesh.
+    const shapeSample = conditioning?.image ? silhouetteFromImage(conditioning.image, 80) : null;
+    const shapeSilhouette = shapeSample?.silhouette ?? conditioning?.silhouette;
+    const shapeSilhouetteSize = shapeSample?.size ?? imageSize;
     // A trained model decides every cell. There is deliberately no block-library fallback: silently
     // building a default shape is what made generation look like it ignored the prompt.
     try {
@@ -556,7 +562,9 @@ export function registerMeshIpc(settings: MeshSettings, studio: MeshStudioBridge
       // single coherent model while the next press gets a different one.
       const variationSeed = randomInt(1, 0x7fffffff);
       const style = input.style === "block" ? "block" : "smooth";
-      const imageDriven = Boolean(conditioning && getActiveModel().image);
+      // An uploaded image is still an image-driven build when the installed checkpoint has no
+      // image branch: the mesh now traces the uploaded outline directly instead of only painting.
+      const imageDriven = Boolean(conditioning && (getActiveModel().image || uploaded.image));
       // Pass 1: the user's requested build. A recognised prompt starts from its authored plan;
       // an unrecognised one starts from the trained field and its silhouette volume. This is a
       // draft, not the answer. Every build then gets a revision and a scored choice.
@@ -580,6 +588,8 @@ export function registerMeshIpc(settings: MeshSettings, studio: MeshStudioBridge
           study: studied,
           variationSeed,
           referencePriority: Boolean(uploaded.image),
+          shapeSilhouette,
+          shapeSilhouetteSize,
         });
         shapePasses = 1;
       } catch (error) {
@@ -623,6 +633,8 @@ export function registerMeshIpc(settings: MeshSettings, studio: MeshStudioBridge
             study: studied,
             variationSeed,
             referencePriority: Boolean(uploaded.image),
+            shapeSilhouette,
+            shapeSilhouetteSize,
           });
           candidates.push({ made: refined, kind: "local" });
         } catch {
@@ -705,7 +717,7 @@ export function registerMeshIpc(settings: MeshSettings, studio: MeshStudioBridge
           conditioning.views360 ?? { front: conditioning.image },
           // An uploaded image is the user's subject, so let its colour carry the surface. A
           // painted prompt reference stays a minority accent over the planned materials.
-          { baseWeight: uploaded.image ? 0.42 : plannedShape ? 0.82 : 0.1, wrapMissingFromFront: plannedShape },
+          { baseWeight: uploaded.image ? 0.16 : plannedShape ? 0.82 : 0.1, wrapMissingFromFront: plannedShape },
         );
         if (paintedMesh.changed) {
           output = paintedMesh.glb;

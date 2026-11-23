@@ -138,7 +138,10 @@ test("the import Luau rebuilds the mesh through EditableMesh without an upload",
   assert.match(code, /AssetService:CreateEditableMesh\(\)/);
   assert.match(code, /editable:AddFace\(/);
   assert.match(code, /editable:SetFaceColors\(/);
-  assert.match(code, /CreateMeshPartAsync\(Content\.fromObject\(editable\)\)/);
+  assert.match(code, /CreateDataModelContentAsync/);
+  assert.match(code, /CreateMeshPartAsync\(meshContent\)/);
+  assert.match(code, /meshPart\.Transparency = 0/);
+  assert.match(code, /meshPart\.DoubleSided = true/);
   assert.match(code, /Workspace\.GeneratedMeshes/);
   assert.match(code, /StudioForge_Rusted_Axe/);
   // A flat model keeps a positive size axis, because Roblox rejects a zero-size part.

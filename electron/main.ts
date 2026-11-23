@@ -1039,7 +1039,7 @@ ipcMain.handle("files:pickImage", async () => {
   if (res.canceled || res.filePaths.length === 0) return null;
   const file = res.filePaths[0];
   const bytes = fs.readFileSync(file);
-  if (bytes.length > 8 * 1024 * 1024) throw new Error("Images must be 8 MB or smaller.");
+  if (bytes.length > 20 * 1024 * 1024) throw new Error("Images must be 20 MB or smaller.");
   const ext = path.extname(file).slice(1).toLowerCase();
   const mime = ext === "jpg" ? "image/jpeg" : `image/${ext}`;
   return { name: path.basename(file), dataUrl: `data:${mime};base64,${bytes.toString("base64")}` };

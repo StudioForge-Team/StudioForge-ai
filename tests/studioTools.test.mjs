@@ -79,6 +79,30 @@ test("a device pass can capture the screen and drive input, one call at a time",
   assert.equal(STUDIO_TOOLSET.includes("subagent"), false, "Studio's secondary AI is not offered");
 });
 
+test("a screen capture never sends a half-specified camera", () => {
+  const both = normalizeStudioArgs("screen_capture", {
+    capture_id: "ScreenCapture_3",
+    camera_position: [1, 2, 3],
+    look_at_position: [0, 0, 0],
+  });
+  assert.deepEqual(both.camera_position, [1, 2, 3]);
+  assert.deepEqual(both.look_at_position, [0, 0, 0]);
+
+  for (const args of [
+    { capture_id: "ScreenCapture_4", camera_position: [1, 2, 3] },
+    { capture_id: "ScreenCapture_5", look_at_position: [0, 0, 0] },
+    { capture_id: "ScreenCapture_6", camera_position: [1, 2], look_at_position: [0, 0, 0] },
+    { capture_id: "ScreenCapture_7", camera_position: null, look_at_position: [0, 0, 0] },
+  ]) {
+    const normalized = normalizeStudioArgs("screen_capture", args);
+    assert.equal("camera_position" in normalized, false);
+    assert.equal("look_at_position" in normalized, false);
+  }
+
+  const missingId = normalizeStudioArgs("screen_capture", {});
+  assert.equal(missingId.capture_id, "ScreenCapture_1");
+});
+
 test("only stable project reads are cached; runtime state and interaction stay live", () => {
   for (const name of ["script_read", "search_game_tree", "inspect_instance", "script_grep"]) assert.equal(isCacheableRead(name), true);
   for (const name of ["get_studio_state", "get_console_output", "start_stop_play", "screen_capture", "user_mouse_input", "multi_edit", "execute_luau", "generate_image"]) assert.equal(isCacheableRead(name), false);

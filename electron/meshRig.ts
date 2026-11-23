@@ -543,16 +543,31 @@ for _, data in ipairs(partData) do
     end
     editable:RemoveUnused()
 
-    local okPart, meshPart = pcall(function()
-        return AssetService:CreateMeshPartAsync(Content.fromObject(editable))
+    -- Bake to static content before releasing the editable source. Destroying a live mesh that
+    -- is still the MeshPart's render source can leave the part present but invisible.
+    local meshContent = Content.fromObject(editable)
+    local baked = false
+    local okContent, contentResult, content = pcall(function()
+        return AssetService:CreateDataModelContentAsync(Content.fromObject(editable))
     end)
-    pcall(function() editable:Destroy() end)
+    if okContent and contentResult == Enum.CreateContentResult.Success and content then
+        meshContent = content
+        baked = true
+    end
+    local okPart, meshPart = pcall(function()
+        return AssetService:CreateMeshPartAsync(meshContent)
+    end)
     if not okPart then
+        pcall(function() editable:Destroy() end)
         error("Studio could not create the " .. data.name .. " MeshPart: " .. tostring(meshPart))
+    end
+    if baked then
+        pcall(function() editable:Destroy() end)
     end
 
     meshPart.Name = data.name
     meshPart.Size = data.size
+    meshPart.Transparency = 0
     -- CreateMeshPartAsync centres the mesh's bounding box on its origin. Keep the joint at the
     -- anatomical pivot by offsetting the part with C1 instead of pretending the centre is the joint.
     meshPart.CFrame = CFrame.new(data.pivot + data.center)

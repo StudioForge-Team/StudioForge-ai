@@ -22,7 +22,9 @@ test("the Studio payload is welded quad topology with a colour per corner", () =
 test("the Studio script creates one EditableMesh MeshPart and never Part primitives", () => {
   const code = buildStudioMeshCode(MESH, "a golden sword with a ruby gem");
   assert.match(code, /AssetService:CreateEditableMesh\(\)/);
-  assert.match(code, /CreateMeshPartAsync\(Content\.fromObject\(editable\)\)/);
+  assert.match(code, /CreateDataModelContentAsync/);
+  assert.match(code, /CreateMeshPartAsync\(meshContent\)/);
+  assert.match(code, /meshPart\.Transparency = 0/);
   assert.match(code, /AddVertex/);
   assert.match(code, /AddFace\(/);
   assert.doesNotMatch(code, /AddFace\(\s*\{/, "AddFace must not use the removed array signature");
