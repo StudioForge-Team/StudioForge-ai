@@ -1,0 +1,14 @@
+name: macOS smoke
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  hello:
+    runs-on: macos-14
+    steps:
+      - run: sw_vers
+      - run: echo "macOS runner acquired"
