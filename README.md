@@ -15,7 +15,7 @@ Describe the game, system, interface, or asset you want. StudioForge plans it, w
 
 [**Download for Windows**](https://github.com/j9smilesss-spec/studioforge-ai/releases/latest/download/StudioForge.Installer.exe)
 &nbsp;·&nbsp;
-[**Download for macOS**](https://github.com/j9smilesss-spec/studioforge-ai/releases/latest)
+[**Download for macOS**](https://github.com/j9smilesss-spec/studioforge-ai/releases/latest/download/StudioForge-0.1.16-arm64.dmg)
 &nbsp;·&nbsp;
 [Release notes](https://github.com/j9smilesss-spec/studioforge-ai/releases/latest)
 &nbsp;·&nbsp;
@@ -93,7 +93,7 @@ Custom skills and four workspace themes let you tune the assistant to your workf
 
 ## Install
 
-Both installers live on the [latest release](https://github.com/j9smilesss-spec/studioforge-ai/releases/latest).
+Download the installer for your platform — every link below goes straight to the file.
 
 ### Windows
 
@@ -106,7 +106,7 @@ The installer is unsigned, so Windows may show a SmartScreen prompt on first run
 
 ### macOS
 
-Apple Silicon and Intel builds are both on the [latest release](https://github.com/j9smilesss-spec/studioforge-ai/releases/latest).
+Pick the build for your Mac; both download directly.
 
 1. Download the build for your Mac: [**Apple Silicon**](https://github.com/j9smilesss-spec/studioforge-ai/releases/latest/download/StudioForge-0.1.16-arm64.dmg) or [**Intel**](https://github.com/j9smilesss-spec/studioforge-ai/releases/latest/download/StudioForge-0.1.16-x64.dmg).
 2. Open the `.dmg` and drag **StudioForge AI** into **Applications**.
