@@ -4,6 +4,7 @@ dist/
 dist-electron/
 dist-renderer/
 release/
+release-next/
 artifacts/
 build/bundle/
 build/StudioForge Contribute.exe
