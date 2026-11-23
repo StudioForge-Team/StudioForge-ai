@@ -14,6 +14,19 @@
 <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
+<svg class="sprite" aria-hidden="true" focusable="false" xmlns="http://www.w3.org/2000/svg">
+  <symbol id="i-win" viewBox="0 0 24 24"><path fill="currentColor" d="M3 3h8v8H3V3Zm10 0h8v8h-8V3ZM3 13h8v8H3v-8Zm10 0h8v8h-8v-8Z"/></symbol>
+  <symbol id="i-apple" viewBox="0 0 24 24"><path fill="currentColor" d="M12.152 6.896c-.948 0-2.415-1.078-3.96-1.04-2.04.027-3.91 1.183-4.961 3.014-2.117 3.675-.546 9.103 1.519 12.09 1.013 1.454 2.208 3.09 3.792 3.039 1.52-.065 2.09-.987 3.935-.987 1.831 0 2.35.987 3.96.948 1.637-.026 2.676-1.48 3.676-2.948 1.156-1.688 1.636-3.325 1.662-3.415-.039-.013-3.182-1.221-3.22-4.857-.026-3.04 2.48-4.494 2.597-4.559-1.429-2.09-3.623-2.324-4.39-2.376-2-.156-3.675 1.09-4.61 1.09ZM15.53 3.83c.843-1.012 1.4-2.427 1.245-3.83-1.207.052-2.662.805-3.532 1.818-.78.896-1.454 2.338-1.273 3.714 1.338.104 2.715-.688 3.559-1.702Z"/></symbol>
+  <symbol id="i-chat" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M21 5.5H3A1.5 1.5 0 0 0 1.5 7v9A1.5 1.5 0 0 0 3 17.5h3.5v3.2L11 17.5h10a1.5 1.5 0 0 0 1.5-1.5V7A1.5 1.5 0 0 0 21 5.5Z"/><path d="M7 10h.01M12 10h.01M17 10h.01"/></g></symbol>
+  <symbol id="i-plan" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="m9 4.2-6 2.4v13.2l6-2.4 6 2.4 6-2.4V4.2l-6 2.4-6-2.4Z"/><path d="M9 4.2v13.2M15 6.6v13.2"/></g></symbol>
+  <symbol id="i-cube" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="m12 2.8 8.5 4.4v9.6L12 21.2l-8.5-4.4V7.2L12 2.8Z"/><path d="M3.5 7.2 12 11.6l8.5-4.4M12 11.6v9.6"/></g></symbol>
+  <symbol id="i-terrain" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 19.5h19"/><path d="m3.6 19.5 5.4-10 4.6 7.4 2.6-4.1 3.9 6.7"/><path d="m7.4 12.3 1.6 1.3 1.7-1.4"/></g></symbol>
+  <symbol id="i-cloud" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M7.2 18.5a4.2 4.2 0 0 1-.5-8.37A5.6 5.6 0 0 1 17.3 9.4a3.8 3.8 0 0 1 .4 7.57"/><path d="M12 12v6.2m0 0 2.2-2.2M12 18.2l-2.2-2.2"/></g></symbol>
+  <symbol id="i-swap" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 8h15.2m0 0-3.4-3.4M18.7 8l-3.4 3.4"/><path d="M20.5 16H5.3m0 0 3.4-3.4M5.3 16l3.4 3.4"/></g></symbol>
+  <symbol id="i-retry" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M20 12a8 8 0 1 1-2.34-5.66"/><path d="M20 3.8v5h-5"/></g></symbol>
+  <symbol id="i-plug" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3v5M15 3v5"/><path d="M6.5 8h11v3.5a5.5 5.5 0 0 1-11 0V8Z"/><path d="M12 17v4"/></g></symbol>
+  <symbol id="i-palette" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a9 9 0 1 0 0 18c1.2 0 1.9-.9 1.9-2 0-.8-.4-1.3-.4-2.1 0-1 .8-1.9 2.1-1.9H18a3 3 0 0 0 3-3A9 9 0 0 0 12 3Z"/><path d="M7.5 9h.01M10.5 6.6h.01M14.5 6.6h.01M17 9.4h.01"/></g></symbol>
+</svg>
 <a class="skip" href="#downloads">Skip to downloads</a>
 <div class="progress" id="progress" aria-hidden="true"></div>
 
@@ -30,7 +43,7 @@
     <a href="#downloads">Downloads</a>
   </nav>
   <a class="nav-cta" href="#downloads">
-    <span class="os-glyph win" aria-hidden="true"></span> Download
+    <svg class="os-glyph win" aria-hidden="true"><use href="#i-win"></use></svg> Download
   </a>
   <button class="nav-toggle" id="nav-toggle" type="button" aria-expanded="false" aria-controls="nav-links" aria-label="Open menu">
     <span></span>
@@ -59,12 +72,12 @@
     </p>
     <div class="hero-actions reveal">
       <a class="btn primary lg" id="hero-download" href="https://github.com/j9smilesss-spec/studioforge-ai/releases/download/studioforge/StudioForge.Installer.exe">
-        <span class="os-glyph win" aria-hidden="true"></span>
+        <svg class="os-glyph win" aria-hidden="true"><use href="#i-win"></use></svg>
         <span id="hero-download-label">Download for Windows</span>
         <span class="btn-meta" id="hero-download-meta">1.0 GB</span>
       </a>
       <a class="btn ghost lg" id="hero-download-mac" href="https://github.com/j9smilesss-spec/studioforge-ai/releases/download/studioforge/StudioForge-0.1.16-arm64.dmg">
-        <span class="os-glyph mac" aria-hidden="true"></span>
+        <svg class="os-glyph mac" aria-hidden="true"><use href="#i-apple"></use></svg>
         <span>Download for macOS</span>
         <span class="btn-meta">233 MB</span>
       </a>
@@ -138,10 +151,10 @@
     <!-- mockup:end -->
 
     <ul class="strip reveal" aria-label="What it runs on">
-      <li><span class="chip-dot"></span> Roblox Studio MCP</li>
-      <li>Local 3D builder</li>
-      <li>Optional cloud saves</li>
-      <li>Five themes</li>
+      <li><svg class="strip-icon" aria-hidden="true"><use href="#i-plug"></use></svg> Roblox Studio MCP</li>
+      <li><svg class="strip-icon" aria-hidden="true"><use href="#i-cube"></use></svg> Local 3D builder</li>
+      <li><svg class="strip-icon" aria-hidden="true"><use href="#i-cloud"></use></svg> Optional cloud saves</li>
+      <li><svg class="strip-icon" aria-hidden="true"><use href="#i-palette"></use></svg> Five themes</li>
     </ul>
   </section>
 
@@ -159,7 +172,7 @@
     <div class="bento">
       <article class="card span-4 reveal">
         <header class="card-head">
-          <span class="card-icon">✦</span>
+          <span class="card-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-chat"></use></svg></span>
           <h3>A chat that edits the place</h3>
         </header>
         <p>Every request becomes tool calls against the open place — read the tree, run Luau, insert the result, then check it with a capture.</p>
@@ -173,7 +186,7 @@
 
       <article class="card span-2 reveal">
         <header class="card-head">
-          <span class="card-icon">◎</span>
+          <span class="card-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-plan"></use></svg></span>
           <h3>Plan before it writes</h3>
         </header>
         <p>Plan mode inspects without touching the place. Switch to Build when the plan looks right.</p>
@@ -182,7 +195,7 @@
 
       <article class="card span-2 reveal">
         <header class="card-head">
-          <span class="card-icon">◈</span>
+          <span class="card-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-cube"></use></svg></span>
           <h3>3D models on your PC</h3>
         </header>
         <p>A local mesh builder turns a description into a game-ready model — no asset upload, no Roblox AI credits.</p>
@@ -190,7 +203,7 @@
 
       <article class="card span-2 reveal">
         <header class="card-head">
-          <span class="card-icon">⛰</span>
+          <span class="card-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-terrain"></use></svg></span>
           <h3>Terrain, scripts, UI</h3>
         </header>
         <p>Mountains, paths, water, red parts, ScreenGuis and gameplay logic, all from the same chat.</p>
@@ -198,7 +211,7 @@
 
       <article class="card span-2 reveal">
         <header class="card-head">
-          <span class="card-icon">☁</span>
+          <span class="card-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-cloud"></use></svg></span>
           <h3>Saves that follow you</h3>
         </header>
         <p>Sign in with a code sent to your email and your chats and settings sync between machines.</p>
@@ -206,7 +219,7 @@
 
       <article class="card span-3 reveal">
         <header class="card-head">
-          <span class="card-icon">⇄</span>
+          <span class="card-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-swap"></use></svg></span>
           <h3>Swap models mid-thought</h3>
         </header>
         <p>Pick a provider from the composer. When a quota runs out, switch to a free model and continue the same turn.</p>
@@ -219,7 +232,7 @@
 
       <article class="card span-3 reveal">
         <header class="card-head">
-          <span class="card-icon">↺</span>
+          <span class="card-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-retry"></use></svg></span>
           <h3>Failures you can act on</h3>
         </header>
         <p>Every failure names its source — provider, model, connection or Studio — and offers a retry or a safe continue.</p>
@@ -342,7 +355,7 @@
     <div class="platform-grid">
       <article class="platform featured reveal" data-os="windows">
         <div class="platform-top">
-          <span class="os-glyph win big" aria-hidden="true"></span>
+          <svg class="os-glyph win big" aria-hidden="true"><use href="#i-win"></use></svg>
           <div>
             <h3>Windows</h3>
             <p class="platform-req">Windows 10 / 11 · x64</p>
@@ -356,7 +369,7 @@
 
       <article class="platform reveal" data-os="macos">
         <div class="platform-top">
-          <span class="os-glyph mac big" aria-hidden="true"></span>
+          <svg class="os-glyph mac big" aria-hidden="true"><use href="#i-apple"></use></svg>
           <div>
             <h3>macOS</h3>
             <p class="platform-req">Apple Silicon &amp; Intel</p>
@@ -418,7 +431,7 @@
       <h2>Open a place. Describe a change.</h2>
       <p>That's the whole setup.</p>
     </div>
-    <a class="btn primary lg" href="#downloads"><span class="os-glyph win" aria-hidden="true"></span> Download for Windows</a>
+    <a class="btn primary lg" href="#downloads"><svg class="os-glyph win" aria-hidden="true"><use href="#i-win"></use></svg> Download for Windows</a>
   </section>
 </main>
 
@@ -455,10 +468,10 @@
 
 <div class="mobile-dock" aria-label="Download">
   <a class="dock-btn" href="https://github.com/j9smilesss-spec/studioforge-ai/releases/download/studioforge/StudioForge.Installer.exe">
-    <span class="os-glyph win" aria-hidden="true"></span> Windows
+    <svg class="os-glyph win" aria-hidden="true"><use href="#i-win"></use></svg> Windows
   </a>
   <a class="dock-btn" href="https://github.com/j9smilesss-spec/studioforge-ai/releases/download/studioforge/StudioForge-0.1.16-arm64.dmg">
-    <span class="os-glyph mac" aria-hidden="true"></span> macOS
+    <svg class="os-glyph mac" aria-hidden="true"><use href="#i-apple"></use></svg> macOS
   </a>
 </div>
 

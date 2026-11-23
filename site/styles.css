@@ -106,13 +106,6 @@ ul, ol { margin: 0; padding: 0; }
   transition: transform 0.15s, box-shadow 0.15s;
 }
 .nav-cta:hover { transform: translateY(-1px); box-shadow: 0 20px 40px -18px rgba(105, 177, 255, 1); }
-.nav-cta .os-glyph.win {
-  background:
-    linear-gradient(#062033, #062033) 0 0 / 46% 46% no-repeat,
-    linear-gradient(#062033, #062033) 100% 0 / 46% 46% no-repeat,
-    linear-gradient(#062033, #062033) 0 100% / 46% 46% no-repeat,
-    linear-gradient(#062033, #062033) 100% 100% / 46% 46% no-repeat;
-}
 .nav-toggle {
   display: none; align-items: center; justify-content: center; margin-left: auto;
   width: 40px; height: 40px; flex: none; cursor: pointer;
@@ -153,28 +146,12 @@ ul, ol { margin: 0; padding: 0; }
 .btn-meta { font-size: 12px; font-weight: 650; opacity: 0.62; padding-left: 9px; border-left: 1px solid rgba(4, 16, 29, 0.28);white-space: nowrap; }
 .btn.ghost .btn-meta { border-left-color: rgba(150, 180, 230, 0.28); }
 
-/* ---------- OS glyphs ---------- */
-.os-glyph { width: 17px; height: 17px; flex: none; display: inline-block; }
+/* ---------- Icons ---------- */
+.sprite { position: absolute; width: 0; height: 0; overflow: hidden; }
+.os-glyph { width: 17px; height: 17px; flex: none; display: inline-block; fill: currentColor; }
 .os-glyph.big { width: 30px; height: 30px; }
-.os-glyph.win {
-  background:
-    linear-gradient(#cfe2ff, #cfe2ff) 0 0 / 46% 46% no-repeat,
-    linear-gradient(#cfe2ff, #cfe2ff) 100% 0 / 46% 46% no-repeat,
-    linear-gradient(#cfe2ff, #cfe2ff) 0 100% / 46% 46% no-repeat,
-    linear-gradient(#cfe2ff, #cfe2ff) 100% 100% / 46% 46% no-repeat;
-  border-radius: 2px;
-}
-.btn.primary .os-glyph.win {
-  background:
-    linear-gradient(#062033, #062033) 0 0 / 46% 46% no-repeat,
-    linear-gradient(#062033, #062033) 100% 0 / 46% 46% no-repeat,
-    linear-gradient(#062033, #062033) 0 100% / 46% 46% no-repeat,
-    linear-gradient(#062033, #062033) 100% 100% / 46% 46% no-repeat;
-}
-.os-glyph.mac {
-  border: 2px solid #b9cfeb; border-radius: 46% 46% 42% 42%;
-  clip-path: polygon(50% 4%, 96% 36%, 96% 96%, 4% 96%, 4% 36%);
-}
+.card-icon svg { width: 19px; height: 19px; display: block; }
+.strip-icon { width: 15px; height: 15px; flex: none; color: var(--accent); }
 
 /* ---------- Hero ---------- */
 main { max-width: var(--max); margin: 0 auto; padding: 0 24px 40px; }
@@ -581,10 +558,13 @@ h1 {
 }
 .faq summary::-webkit-details-marker { display: none; }
 .faq summary::after {
-  content: "+"; margin-left: auto; font-size: 22px; font-weight: 300; color: var(--dim);
-  transition: transform 0.18s, color 0.18s;
+  content: ""; margin-left: auto; width: 18px; height: 18px; flex: none;
+  color: var(--dim); background: currentColor;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E") center / contain no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E") center / contain no-repeat;
+  transition: transform 0.2s, color 0.2s;
 }
-.faq details[open] summary::after { content: "−"; color: var(--accent); }
+.faq details[open] summary::after { transform: rotate(180deg); color: var(--accent); }
 .faq summary:hover { color: #fff; }
 .faq details p { padding: 0 0 20px 0; max-width: 80ch; color: var(--muted); font-size: 14.5px; }
 
@@ -642,13 +622,6 @@ h1 {
   border-color: transparent; color: #06101d;
   background: var(--grad);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28);
-}
-.dock-btn:first-child .os-glyph.win {
-  background:
-    linear-gradient(#062033, #062033) 0 0 / 46% 46% no-repeat,
-    linear-gradient(#062033, #062033) 100% 0 / 46% 46% no-repeat,
-    linear-gradient(#062033, #062033) 0 100% / 46% 46% no-repeat,
-    linear-gradient(#062033, #062033) 100% 100% / 46% 46% no-repeat;
 }
 
 /* ---------- Reveal ---------- */

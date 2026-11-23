@@ -119,7 +119,11 @@
     if (label) label.textContent = "Download for macOS";
     if (heroMeta) heroMeta.textContent = "233 MB";
     const glyph = heroDownload.querySelector(".os-glyph");
-    if (glyph) glyph.className = "os-glyph mac";
+    if (glyph) {
+      glyph.className = "os-glyph mac";
+      const use = glyph.querySelector("use");
+      if (use) use.setAttribute("href", "#i-apple");
+    }
     if (heroMac) heroMac.hidden = true;
   } else if (heroDownload) {
     heroDownload.href = WIN_EXE;
