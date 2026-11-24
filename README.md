@@ -137,9 +137,9 @@ on macOS.
 ## Release details
 
 - **Version:** 0.1.23
-- **Windows installer:** `StudioForge.Installer.exe` (1,087,173,957 bytes)
-- **SHA-256 (Windows):** `2d1a00af99a9ab289bfb526dd1fa0d414534f99c2d9ed75b83f27513b688beb3`
-- **macOS:** `StudioForge-0.1.23-arm64.dmg` (167,209,149 bytes) and `StudioForge-0.1.23-x64.dmg` (171,256,106 bytes), plus matching `.zip` files for the updater
+- **Windows installer:** `StudioForge.Installer.exe` (1,087,181,967 bytes)
+- **SHA-256 (Windows):** `48a19a4238529a99c428b4abc0c0cfa811da49ceecb65ee1da23f9b7cfdca188`
+- **macOS:** `StudioForge-0.1.23-arm64.dmg` (167,211,368 bytes) and `StudioForge-0.1.23-x64.dmg` (171,250,305 bytes), plus matching `.zip` files for the updater
 - **Checksums:** [SHA256SUMS.txt](SHA256SUMS.txt) covers the Windows installer; `latest.yml` and
   `latest-mac.yml` carry sha512 hashes for every file they list
 - **Both platforms:** the Windows installer and the macOS disk images are attached to the
