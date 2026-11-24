@@ -78,7 +78,8 @@ const steps = [
   [`git add package.json${stagesLockfile ? " package-lock.json" : ""}`],
   [`git commit -m "Release ${tag}"`],
   [`git tag ${tag}`],
-  [`git push origin ${branch} --follow-tags`],
+  [`git push origin ${branch}`],
+  [`git push origin ${tag}`],
 ].map((step) => step[0]);
 
 if (dryRun) {
@@ -97,9 +98,10 @@ Windows stays local: run \`npm run package\`, then upload the installer. Windows
 }
 
 run("git", ["add", "package.json", ...(stagesLockfile ? ["package-lock.json"] : [])]);
-run("git", ["commit", "-m", `Release ${tag}`]);
+run("git", ["commit", "-m", `"Release ${tag}"`]);
 run("git", ["tag", tag]);
-run("git", ["push", "origin", branch, "--follow-tags"]);
+run("git", ["push", "origin", branch]);
+run("git", ["push", "origin", tag]);
 
 console.log(`
 Tagged ${tag} and pushed.
