@@ -1,7 +1,7 @@
 {
   "name": "studioforge-ai",
   "productName": "StudioForge AI",
-  "version": "0.1.20",
+  "version": "0.1.21",
   "description": "AI coding assistant for Roblox Studio",
   "author": "StudioForge",
   "main": "dist-electron/main.js",
