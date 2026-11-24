@@ -7,7 +7,8 @@ body:
     attributes:
       value: |
         Thanks for the report. Do not include provider API keys, session tokens, or private place
-        contents. For a security problem, use the private advisory link on the new-issue page.
+        contents. For a security problem, contact the maintainer privately instead of opening an
+        issue.
   - type: input
     id: version
     attributes:

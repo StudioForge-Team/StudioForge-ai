@@ -5,13 +5,15 @@ are stored on the user's machine, and the app sends no telemetry.
 
 ## Reporting a vulnerability
 
-Please do not open a public issue for a security problem. Use GitHub's private vulnerability
-reporting:
-
-https://github.com/j9smilesss-spec/StudioForge-ai/security/advisories/new
+This repository is private, so GitHub's private vulnerability reporting form is not available.
+Please do not open a public issue for a security problem. Send the report directly to the
+maintainer through the private channel you used to get access to this repository.
 
 Include the StudioForge AI version, the platform, the steps to reproduce, and the impact. Reports
 are read by the maintainer, and a fix is prepared before any public disclosure.
+
+If this repository is made public later, enable private vulnerability reporting and use the
+Security tab's "Report a vulnerability" form instead.
 
 ## Scope
 

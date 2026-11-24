@@ -1,5 +1,5 @@
 blank_issues_enabled: true
 contact_links:
-  - name: Report a security vulnerability
-    url: https://github.com/j9smilesss-spec/StudioForge-ai/security/advisories/new
-    about: Please report security problems privately, not in a public issue.
+  - name: Security policy
+    url: https://github.com/j9smilesss-spec/StudioForge-ai/blob/main/SECURITY.md
+    about: Read how to report a security problem privately.
