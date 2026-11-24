@@ -2017,7 +2017,6 @@ export function App() {
           <Icon name="heart" size={15} />Donations
           <span className="side-value">{loadSponsorTotal() > 0 ? `$${loadSponsorTotal().toLocaleString()}` : "—"}</span>
         </button>
-        <ForgeStreakBar streak={streak} onOpen={() => setShowStreak(true)} />
         <div className="side-label"><Icon name="plug" size={11} />Roblox Studio</div>
         <div className="side-item static" title={studioOk ? studioInfo.name ?? "Connected" : studioInfo.message ?? "Not connected"}>
           <span className={`dot ${studioOk ? "ok" : studioInfo.status === "connecting" ? "warn" : ""}`} />
@@ -2025,6 +2024,7 @@ export function App() {
             {studioOk ? studioInfo.name ?? "Connected" : studioInfo.status === "connecting" ? "Connecting…" : "Not connected"}
           </span>
         </div>
+        <ForgeStreakBar streak={streak} onOpen={() => setShowStreak(true)} />
       </aside>}
 
       <main className="chat">
