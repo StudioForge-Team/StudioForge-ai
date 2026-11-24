@@ -1,6 +1,7 @@
 import { app } from "electron";
 import fs from "node:fs";
 import path from "node:path";
+import { resolveAiAssetPath } from "./aiFileAccess";
 import { MESH_DETAILS, type MeshDetail } from "./meshBuild";
 import { writeMeshOutput } from "./meshOutput";
 import { cleanMeshPrompt } from "./meshUnderstanding";
@@ -19,7 +20,7 @@ type ReferenceView = (typeof REFERENCE_VIEWS)[number];
 /** Reads a local reference image the same way the app's own picker does. */
 function readReferenceFile(value: unknown): Buffer | null {
   if (typeof value !== "string" || !value.trim()) return null;
-  const file = path.resolve(value.trim());
+  const file = resolveAiAssetPath(value);
   if (!/\.(?:png|jpe?g|webp|gif)$/i.test(file)) {
     throw new Error(`${path.basename(file)} is not a PNG, JPEG, WebP or GIF image.`);
   }

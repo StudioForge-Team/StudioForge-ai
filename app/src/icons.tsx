@@ -16,7 +16,6 @@ type IconName =
   | "paperclip"
   | "arrow-up"
   | "trash"
-  | "share"
   | "settings"
   | "download"
   | "image"
@@ -100,14 +99,6 @@ const paths: Record<IconName, ReactNode> = {
     </>
   ),
   moon: <path d="M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5Z" />,
-  share: (
-    <>
-      <circle cx="6.5" cy="12" r="2.5" />
-      <circle cx="17.5" cy="6" r="2.5" />
-      <circle cx="17.5" cy="18" r="2.5" />
-      <path d="M8.8 10.8 15.2 7.2M8.8 13.2l6.4 3.6" />
-    </>
-  ),
   trash: (
     <>
       <path d="M4 7h16" />

@@ -21,6 +21,7 @@ files:
   - "!node_modules/scheduler/**/*"
   - "!node_modules/marked/**/*"
   - "!node_modules/onnxruntime-node/**/*"
+  - "!dist-electron/image-safety-classifier-xs.onnx"
   - "!node_modules/**/*.map"
   - "!node_modules/**/*.d.ts"
   - "!node_modules/**/README*"

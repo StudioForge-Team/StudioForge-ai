@@ -12,7 +12,7 @@ import { startTrainedDataSync } from "./trainedData";
 import { contributionStatus, finishContribution, nudgeContribution, registerContribution, saveContribution, startFocusTraining, stopContribution, type ContributionSettings } from "./contribute";
 import { growMoreScenes, registerTrainingData, trainingDataFolder, trainingDataStatus, triggerTrainingImport } from "./trainingData";
 import { contributionLeaderboard, donationLeaderboard, writeDonationStatus } from "./leaderboard";
-import { normalizeDisplayName } from "./displayName";
+import { cleanDisplayName, checkDisplayName } from "./nameModeration";
 import { saveAccountProfile } from "./accountProfile";
 import { savedAvatar, savedDisplayName } from "./profile";
 import { migrateLegacyDownloads } from "./storageMigration";
@@ -30,7 +30,7 @@ import { AI_UI_TOOL_DEF, AI_UI_TOOL_NAME, prepareUiBuild } from "./uiTool";
 import { buildGeneratedMeshGlb } from "./meshGeneratorLocal";
 import { buildModelGenerationCode, buildModelPreview, type ModelGenerationOptions } from "./modelGenerator";
 import { STUDIO_SKILLS, loadSkill, type SkillName } from "./skills";
-import { isExternalUrl } from "./pathSafety";
+import { isExternalUrl, isTrustedRendererUrl } from "./pathSafety";
 import { listableModels, mapModels, modelAcceptsImages, rawModelList, type RawModel, type ReasoningCapability } from "./modelList";
 import { effortToSend } from "./reasoning";
 import { applyKnownReasoning, knownReasoningFor, normalizeReasoning } from "./knownReasoning";
@@ -67,7 +67,6 @@ import { uiForTurn, uiPromptBlock } from "./uiPlaybook";
 import { TRAINING_PACKS, autoTrainingBlock, enabledTrainingPacks, findTrainingPack, trainingIndexLines } from "./training";
 import { DEVICE_MATRIX, devicePassPackBody, wantsDevicePass } from "./devicePass";
 import { appendCaptureMessage, captureNote, saveCaptures, type Capture } from "./captures";
-import { hoursForReplacement, lowAllowance, normalizeLimits, openShare, outStatus, quotaStatus, quotaSummary, sealShare, shareIdFor, type ShareLimits, type ShareUse } from "./sharing";
 /** A user-written skill, stored locally. Its body is sent to the model only when it asks for it. */
 type CustomSkill = { id: string; name: string; description: string; body: string; enabled: boolean };
 
@@ -259,6 +258,23 @@ const FREE_KEY_URLS: Record<string, string> = {
   gemini: "https://generativelanguage.googleapis.com/v1beta/openai",
   nvidia: "https://integrate.api.nvidia.com/v1",
 };
+/** The only endpoints the app will ever send a saved key or chat request to. */
+const PROVIDER_URLS: Record<string, string> = {
+  pollinations: "https://text.pollinations.ai/openai",
+  llm7: "https://api.llm7.io/v1",
+  ...FREE_KEY_URLS,
+  ollama: "http://127.0.0.1:11434/v1",
+  lmstudio: "http://127.0.0.1:1234/v1",
+  localai: LOCAL_AI_BASE_URL,
+};
+function cleanBaseUrl(value: unknown): string {
+  return typeof value === "string" ? value.trim().replace(/\/+$/, "") : "";
+}
+function fixedProviderUrl(providerId: unknown): string | null {
+  return typeof providerId === "string" && Object.prototype.hasOwnProperty.call(PROVIDER_URLS, providerId)
+    ? PROVIDER_URLS[providerId]
+    : null;
+}
 const FREE_DEFAULT = {
   providerId: "pollinations",
   baseUrl: "https://text.pollinations.ai/openai",
@@ -305,22 +321,10 @@ type Stored = {
   keys?: Record<string, string>;
   /** Several named keys per provider. `active` is the one used for requests. */
   keyList?: Record<string, { active: string; items: KeyItem[] }>;
-  /** Shares this PC issued, kept so the sender can see the limits they handed out. */
-  sharesOut?: ShareRecord[];
 };
 
-/** One saved key. `shared` marks a key imported from someone else's share code. */
-type KeyItem = { id: string; label: string; enc: string; baseUrl?: string; shared?: ShareUse };
-
-type ShareRecord = {
-  id: string;
-  providerId: string;
-  keyId: string;
-  keyLabel: string;
-  label?: string;
-  limits?: ShareLimits;
-  createdAt: number;
-};
+/** One saved API key. */
+type KeyItem = { id: string; label: string; enc: string; baseUrl?: string };
 
 /** Moves keys saved by older versions into per-provider keyList entries, once. */
 function migrateKeys(s: Stored): boolean {
@@ -400,13 +404,23 @@ function readSettings(): Stored {
     s.baseUrl = FREE_KEY_URLS[s.providerId];
     changed = true;
   }
-  // Keep only encrypted keys for the free API-key providers. Paid-provider keys and share
-  // records are no longer part of the product, so they are removed from disk.
+  // A saved provider can only talk to the endpoint the app ships for it. This also repairs an
+  // older settings file or a renderer that tries to point a provider at another host.
+  const fixedUrl = fixedProviderUrl(s.providerId);
+  if (fixedUrl && cleanBaseUrl(s.baseUrl) !== fixedUrl) {
+    s.baseUrl = fixedUrl;
+    changed = true;
+  }
+  // Keep only encrypted keys for the free API-key providers, and drop keys imported from the
+  // removed key-gifting feature.
   if (s.keyList) {
     const kept: NonNullable<Stored["keyList"]> = {};
     for (const [providerId, list] of Object.entries(s.keyList)) {
       if (!FREE_KEY_PROVIDERS.has(providerId)) continue;
-      const items = list.items.filter((item) => !item.shared);
+      const keyUrl = fixedProviderUrl(providerId);
+      const items = list.items
+        .filter((item) => !Object.prototype.hasOwnProperty.call(item, "shared"))
+        .map((item) => (keyUrl ? { ...item, baseUrl: keyUrl } : item));
       if (items.length === 0) continue;
       kept[providerId] = {
         active: items.some((item) => item.id === list.active) ? list.active : items[0].id,
@@ -419,10 +433,10 @@ function readSettings(): Stored {
       changed = true;
     }
   }
-  if (s.apiKeyEnc || s.keys || s.sharesOut) {
+  if (s.apiKeyEnc || s.keys || "sharesOut" in legacy) {
     delete s.apiKeyEnc;
     delete s.keys;
-    delete s.sharesOut;
+    delete legacy.sharesOut;
     changed = true;
   }
   if ((s.meshEngine as string) === "cloud") {
@@ -477,21 +491,6 @@ const isKeylessProvider = (id?: string) => !!id && KEYLESS_PROVIDERS.has(id);
 /** A keyless gateway can still require a non-empty bearer value. These are public placeholders, not secrets. */
 const KEYLESS_TOKENS: Record<string, string> = { llm7: "unused" };
 const keylessToken = (id?: string) => (id ? KEYLESS_TOKENS[id] ?? null : null);
-
-/** Counts one use against an imported shared key. Bookkeeping never fails the turn. */
-function addSharedUse(providerId: string, keyId: string, patch: { messages?: number; tokens?: number }): void {
-  try {
-    const s = readSettings();
-    const item = s.keyList?.[providerId]?.items.find((i) => i.id === keyId);
-    if (!item?.shared) return;
-    item.shared.usedMessages += patch.messages ?? 0;
-    item.shared.usedTokens += patch.tokens ?? 0;
-    if (patch.messages || patch.tokens) item.shared.lastUsedAt = Date.now();
-    writeSettings(s);
-  } catch {
-    // A read-only data folder still runs; the counters simply do not move.
-  }
-}
 
 function encryptKey(key: string): string {
   if (!safeStorage.isEncryptionAvailable()) throw new Error("Secure storage is unavailable on this computer, so the key was not saved.");
@@ -561,6 +560,7 @@ if (process.defaultApp && process.argv.length >= 2) {
 }
 
 function createWindow() {
+  const rendererIndex = path.join(__dirname, "..", "dist-renderer", "index.html");
   const win = new BrowserWindow({
     width: 1400,
     height: 900,
@@ -574,11 +574,37 @@ function createWindow() {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
+      webSecurity: true,
+      allowRunningInsecureContent: false,
+      webviewTag: false,
+      nodeIntegrationInWorker: false,
+      nodeIntegrationInSubFrames: false,
+      experimentalFeatures: false,
+      safeDialogs: true,
     },
   });
   // The menu bar is a window chrome feature on Windows/Linux. macOS keeps its application
   // menu in the global menu bar, which must not be hidden with the window.
   if (process.platform !== "darwin") win.setMenuBarVisibility(false);
+  // The preload bridge belongs to this page only. A navigation or redirect anywhere else would
+  // keep the bridge alive on untrusted content, so only the renderer (or the dev server) may
+  // load in the main frame; ordinary links go to the user's browser instead.
+  const allowAppNavigation = (event: Electron.Event, url: string) => {
+    if (isTrustedRendererUrl(url, rendererIndex, process.env.VITE_DEV_URL)) return;
+    event.preventDefault();
+    openExternalUrl(url);
+  };
+  win.webContents.on("will-navigate", allowAppNavigation);
+  win.webContents.on("will-redirect", allowAppNavigation);
+  win.webContents.on("will-attach-webview", (event) => event.preventDefault());
+  // The app needs clipboard read/write (paste buttons and copy fallbacks) and nothing else.
+  const allowedPermissions = new Set(["clipboard-read", "clipboard-sanitized-write"]);
+  win.webContents.session.setPermissionRequestHandler((_contents, permission, callback) => {
+    callback(allowedPermissions.has(permission));
+  });
+  win.webContents.session.setPermissionCheckHandler((_contents, permission) =>
+    allowedPermissions.has(permission),
+  );
   win.webContents.setWindowOpenHandler(({ url }) => {
     openExternalUrl(url);
     return { action: "deny" };
@@ -590,7 +616,7 @@ function createWindow() {
     win.webContents.send("admin:command", command);
   });
   if (process.env.VITE_DEV_URL) void win.loadURL(process.env.VITE_DEV_URL);
-  else void win.loadFile(path.join(__dirname, "..", "dist-renderer", "index.html"));
+  else void win.loadFile(rendererIndex);
 }
 
 /**
@@ -643,10 +669,9 @@ ipcMain.handle("settings:get", () => {
     showSignInPrompt: s.showSignInPrompt !== false,
     showContributionPrompt: s.showContributionPrompt !== false,
     showUpdatePopup: s.showUpdatePopup !== false,
-    displayName: normalizeDisplayName(s.displayName),
+    displayName: cleanDisplayName(s.displayName),
     aiMeshToolAvailable: aiMeshToolAvailable(),
     encryptionAvailable: safeStorage.isEncryptionAvailable(),
-    sharedUsage: null,
   };
 });
 
@@ -669,11 +694,12 @@ ipcMain.handle("settings:setAiMeshTool", (_e, input: { allowAiMeshTool: boolean 
 /** The public name is saved locally and only written into shared training files. */
 ipcMain.handle("settings:setDisplayName", (_e, input: { displayName?: unknown }) => {
   const s = readSettings();
-  const displayName = normalizeDisplayName(input?.displayName);
-  if (displayName) s.displayName = displayName;
+  const check = checkDisplayName(input?.displayName);
+  if (!check.ok) return { ok: false, displayName: cleanDisplayName(s.displayName), message: check.message };
+  if (check.name) s.displayName = check.name;
   else delete s.displayName;
   writeSettings(s);
-  return { ok: true, displayName };
+  return { ok: true, displayName: check.name };
 });
 
 /** In-app tips are opt-out; the contribution popup checks this before it is even scheduled. */
@@ -739,186 +765,15 @@ ipcMain.handle("settings:saveKey", (_e, input: { providerId: string; baseUrl: st
 ipcMain.handle("settings:listKeys", (_e, providerId: string) => {
   const list = readSettings().keyList?.[providerId];
   if (!list) return { active: "", items: [] };
-  // The address and the shared allowance are metadata, not secrets, so the menu can show them.
+  // The address is metadata, not a secret, so the menu can show it.
   return {
     active: list.active,
     items: list.items.map((i) => ({
       id: i.id,
       label: i.label,
       baseUrl: i.baseUrl,
-      shared: i.shared
-        ? { ...i.shared, quota: quotaStatus(i.shared), summary: quotaSummary(i.shared) }
-        : undefined,
     })),
   };
-});
-
-/** Every saved key, labelled and grouped, for the Sharing tab. Values never leave the main process. */
-ipcMain.handle("share:keys", () => {
-  const s = readSettings();
-  return Object.entries(s.keyList ?? {}).flatMap(([providerId, list]) =>
-    list.items.map((i) => ({
-      providerId,
-      id: i.id,
-      label: i.label,
-      baseUrl: i.baseUrl ?? s.baseUrl,
-      active: list.active === i.id,
-      shared: Boolean(i.shared),
-    })),
-  );
-});
-
-/** Turns a saved key into an encrypted share code. The passphrase is never stored. */
-ipcMain.handle(
-  "share:create",
-  (_e, input: { providerId: string; keyId: string; label?: string; limits?: ShareLimits; passphrase: string },
-) => {
-  try {
-    const s = readSettings();
-    const list = s.keyList?.[input.providerId];
-    const item = list?.items.find((i) => i.id === input.keyId);
-    if (!item || !list) return { ok: false, message: "That key is no longer saved on this PC." };
-    if (item.shared) return { ok: false, message: "A key someone shared with you cannot be shared again." };
-    const key = decryptKey(item.enc);
-    if (!key) return { ok: false, message: "The key could not be unlocked on this computer." };
-    const from = (input.label ?? "").trim().slice(0, 60) || undefined;
-    const limits = normalizeLimits(input.limits);
-    const code = sealShare(
-      {
-        v: 1,
-        providerId: input.providerId,
-        baseUrl: (item.baseUrl ?? s.baseUrl).replace(/\/+$/, ""),
-        apiKey: key,
-        keyLabel: item.label,
-        from,
-        limits,
-        createdAt: Date.now(),
-      },
-      input.passphrase,
-    );
-    const record: ShareRecord = {
-      id: crypto.randomUUID(),
-      providerId: input.providerId,
-      keyId: item.id,
-      keyLabel: item.label,
-      label: from,
-      limits,
-      createdAt: Date.now(),
-    };
-    s.sharesOut = [...(s.sharesOut ?? []), record];
-    writeSettings(s);
-    return { ok: true, code, record };
-  } catch (err) {
-    return { ok: false, message: err instanceof Error ? err.message : String(err) };
-  }
-});
-
-/** Shows what a code grants without saving anything, so the recipient can decline. */
-ipcMain.handle("share:inspect", (_e, input: { code: string; passphrase: string }) => {
-  try {
-    const p = openShare(input.code, input.passphrase);
-    return {
-      ok: true,
-      providerId: p.providerId,
-      baseUrl: p.baseUrl,
-      keyLabel: p.keyLabel ?? "Shared key",
-      from: p.from,
-      limits: p.limits,
-      createdAt: p.createdAt,
-    };
-  } catch (err) {
-    return { ok: false, message: err instanceof Error ? err.message : String(err) };
-  }
-});
-
-/** Imports a shared key, encrypted for this computer, with its allowance attached. */
-ipcMain.handle("share:import", (_e, input: { code: string; passphrase: string }) => {
-  try {
-    const p = openShare(input.code, input.passphrase);
-    const s = readSettings();
-    const list = s.keyList?.[p.providerId] ?? { active: "", items: [] };
-    // Importing the same code twice replaces the earlier copy instead of stacking allowances,
-    // and the counters carry over so re-pasting a code is not a way to reset the quota.
-    const sameCode = list.items.find((i) => i.shared && i.shared.shareId === shareIdFor(p));
-    const id = sameCode?.id ?? crypto.randomUUID();
-    const label = `${p.keyLabel ?? "Shared key"}${p.from ? ` · from ${p.from}` : ""}`.slice(0, 70);
-    const item: KeyItem = {
-      id,
-      label,
-      enc: encryptKey(p.apiKey),
-      baseUrl: p.baseUrl,
-      shared: {
-        ...(p.limits ?? {}),
-        usedMessages: sameCode?.shared?.usedMessages ?? 0,
-        usedTokens: sameCode?.shared?.usedTokens ?? 0,
-        from: p.from,
-        shareId: shareIdFor(p),
-        importedAt: sameCode?.shared?.importedAt ?? Date.now(),
-      },
-    };
-    list.items = [...list.items.filter((i) => i.id !== id), item];
-    if (!list.active) list.active = id;
-    s.keyList = { ...(s.keyList ?? {}), [p.providerId]: list };
-    writeSettings(s);
-    return { ok: true, providerId: p.providerId, keyId: id, label, replaced: Boolean(sameCode) };
-  } catch (err) {
-    return { ok: false, message: err instanceof Error ? err.message : String(err) };
-  }
-});
-
-/** What this PC handed out, and what it can currently use. */
-ipcMain.handle("share:list", () => {
-  const s = readSettings();
-  const incoming = Object.entries(s.keyList ?? {}).flatMap(([providerId, list]) =>
-    list.items
-      .filter((i) => i.shared)
-      .map((i) => ({
-        providerId,
-        id: i.id,
-        label: i.label,
-        baseUrl: i.baseUrl,
-        active: list.active === i.id,
-        shared: i.shared,
-        quota: quotaStatus(i.shared),
-        summary: quotaSummary(i.shared as ShareUse),
-      })),
-  );
-  // What is left of each code the sender handed out is knowable here: the limits it was issued with.
-  const out = (s.sharesOut ?? []).map((r) => ({
-    ...r,
-    status: outStatus(r.limits),
-    replacementHours: hoursForReplacement(r.limits, r.createdAt),
-    keyExists: Boolean(s.keyList?.[r.providerId]?.items.some((i) => i.id === r.keyId)),
-  }));
-  return { out, incoming };
-});
-
-/** Removing the sender's record forgets the limits here; it cannot recall a code already sent. */
-ipcMain.handle("share:forget", (_e, id: string) => {
-  const s = readSettings();
-  s.sharesOut = (s.sharesOut ?? []).filter((r) => r.id !== id);
-  writeSettings(s);
-  return { ok: true };
-});
-
-/** Stops using an imported key and deletes its encrypted copy from this PC. */
-ipcMain.handle("share:removeIn", (_e, input: { providerId: string; keyId: string }) => {
-  const s = readSettings();
-  const list = s.keyList?.[input.providerId];
-  if (!list) return { ok: false, message: "That key is already gone." };
-  const item = list.items.find((i) => i.id === input.keyId);
-  if (!item?.shared) return { ok: false, message: "Only imported shared keys can be removed here." };
-  list.items = list.items.filter((i) => i.id !== input.keyId);
-  if (list.active === input.keyId) list.active = list.items[0]?.id ?? "";
-  if (list.items.length === 0) delete s.keyList![input.providerId];
-  // The selected model came from that endpoint, so it cannot be kept.
-  if (s.providerId === input.providerId && !list.items.length) {
-    s.model = "";
-    s.modelName = undefined;
-    s.modelReasoning = undefined;
-  }
-  writeSettings(s);
-  return { ok: true };
 });
 
 /** Remaining free-model requests for the key in use. Only OpenRouter publishes this, so other providers report none. */
@@ -941,6 +796,8 @@ ipcMain.handle("usage:get", async (_e, providerId: string) => {
 /** Choose which saved key a provider uses. */
 ipcMain.handle("settings:setActiveKey", (_e, input: { providerId: string; keyId: string }) => {
   if (!FREE_KEY_PROVIDERS.has(input.providerId)) return { ok: false, message: "That provider has no saved free key." };
+  const baseUrl = fixedProviderUrl(input.providerId);
+  if (!baseUrl) return { ok: false, message: "That provider has no saved free key." };
   const s = readSettings();
   const list = s.keyList?.[input.providerId];
   const item = list?.items.find((i) => i.id === input.keyId);
@@ -948,9 +805,9 @@ ipcMain.handle("settings:setActiveKey", (_e, input: { providerId: string; keyId:
   const previousUrl = s.baseUrl;
   list.active = input.keyId;
   s.providerId = input.providerId;
-  if (item.baseUrl) s.baseUrl = item.baseUrl;
-  // A different key can point at a different custom endpoint, so the model has to be chosen again.
-  if (item.baseUrl && item.baseUrl !== previousUrl) {
+  s.baseUrl = baseUrl;
+  // A different endpoint means the saved model id belongs to another provider.
+  if (baseUrl !== previousUrl) {
     s.model = "";
     s.modelName = undefined;
     s.modelReasoning = undefined;
@@ -982,20 +839,26 @@ ipcMain.handle("settings:removeKey", (_e, input: { providerId: string; keyId: st
 ipcMain.handle(
   "settings:select",
   (_e, input: { providerId: string; baseUrl: string; model: string; name?: string; reasoning?: ReasoningCapability; vision?: boolean }) => {
+    const providerId = typeof input?.providerId === "string" ? input.providerId : "";
+    const baseUrl = fixedProviderUrl(providerId);
+    if (!baseUrl) return { ok: false, message: "Choose a supported provider." };
+    if (cleanBaseUrl(input?.baseUrl) !== baseUrl) {
+      return { ok: false, message: "That provider address is not allowed." };
+    }
+    const model = typeof input?.model === "string" ? input.model.trim() : "";
+    if (!model) return { ok: false, message: "Choose a model first." };
     const s = readSettings();
-    const sameSelection = s.providerId === input.providerId && s.model === input.model;
-    s.providerId = input.providerId;
-    s.baseUrl = FREE_KEY_PROVIDERS.has(input.providerId)
-      ? FREE_KEY_URLS[input.providerId]
-      : input.baseUrl.trim().replace(/\/+$/, "");
-    s.model = input.model.trim();
+    const sameSelection = s.providerId === providerId && s.model === model;
+    s.providerId = providerId;
+    s.baseUrl = baseUrl;
+    s.model = model;
     // Kept with the selection so the composer shows the provider's own model name.
-    s.modelName = input.name?.trim() || undefined;
+    s.modelName = typeof input.name === "string" ? input.name.trim().slice(0, 200) || undefined : undefined;
     s.modelReasoning = input.reasoning;
-    s.modelVision = input.vision;
+    s.modelVision = input.vision === true;
     // The saved level may not exist on the new model; prefer its published default.
     const levels = input.reasoning?.efforts;
-    if (input.providerId === "nvidia" && input.model === "stepfun-ai/step-5-preview" && !sameSelection) {
+    if (providerId === "nvidia" && model === "stepfun-ai/step-5-preview" && !sameSelection) {
       // Start new Step 5 selections in its documented fastest effort; the user can still choose more depth.
       s.thinking = "low";
     } else if (levels?.length) {
@@ -1018,10 +881,15 @@ ipcMain.handle(
 
 ipcMain.handle("settings:save", (_e, input: { baseUrl: string; model: string; apiKey?: string; thinking?: string }) => {
   const s = readSettings();
-  s.baseUrl = input.baseUrl.trim().replace(/\/+$/, "");
-  s.model = input.model.trim();
+  const baseUrl = fixedProviderUrl(s.providerId);
+  if (!baseUrl || cleanBaseUrl(input?.baseUrl) !== baseUrl) {
+    return { ok: false, message: "That provider address is not allowed." };
+  }
+  s.baseUrl = baseUrl;
+  s.model = typeof input?.model === "string" ? input.model.trim() : s.model;
   if (input.thinking && /^[a-z]{2,16}$/.test(input.thinking)) s.thinking = input.thinking;
-  if (input.apiKey && input.apiKey.trim()) {
+  if (typeof input.apiKey === "string" && input.apiKey.trim()) {
+    if (input.apiKey.length > 512) return { ok: false, message: "That key is too long to be an API key." };
     if (!safeStorage.isEncryptionAvailable()) throw new Error("Secure storage is unavailable on this computer, so the API key was not saved.");
     s.apiKeyEnc = safeStorage.encryptString(input.apiKey.trim()).toString("base64");
   }
@@ -1085,8 +953,20 @@ ipcMain.handle("skills:save", (_e, input: { id?: string; name: string; descripti
 function soundFile(value: unknown): string {
   if (typeof value !== "string" || !value.trim()) throw new Error("No sound file was given.");
   const root = path.join(app.getPath("downloads"), "StudioForge AI", "Sounds");
-  const resolved = path.resolve(value);
-  const relative = path.relative(root, resolved);
+  // Resolve links before checking them, so a link in the Sounds folder cannot reach another file.
+  let resolved: string;
+  try {
+    resolved = fs.realpathSync(path.resolve(value));
+  } catch {
+    throw new Error("That sound file no longer exists.");
+  }
+  let realRoot: string;
+  try {
+    realRoot = fs.realpathSync(root);
+  } catch {
+    throw new Error("That file is not a generated StudioForge sound.");
+  }
+  const relative = path.relative(realRoot, resolved);
   if (!relative || relative.startsWith("..") || path.isAbsolute(relative) || path.extname(resolved).toLowerCase() !== ".wav") {
     throw new Error("That file is not a generated StudioForge sound.");
   }
@@ -1300,12 +1180,12 @@ ipcMain.handle("account:profile", () => {
   };
 });
 
-ipcMain.handle("account:saveProfile", (_event, input: { name?: unknown; avatar?: unknown }) => {
+ipcMain.handle("account:saveProfile", async (_event, input: { name?: unknown; avatar?: unknown }) => {
   const account = currentAccount();
   if (!account) {
     return { ok: false, signedIn: false, email: "", name: "", avatar: "", message: "Sign in first." };
   }
-  const result = saveAccountProfile(account.email, input ?? {});
+  const result = await saveAccountProfile(account.email, input ?? {});
   if (!result.ok) {
     return { ok: false, signedIn: true, email: account.email, name: savedDisplayName(), avatar: savedAvatar(), message: result.message };
   }
@@ -1360,7 +1240,7 @@ registerSupabaseSaveIpc({
       askBeforeEdits: s.askBeforeEdits === true,
       allowAiMeshTool: s.allowAiMeshTool === true,
       showTips: s.showTips !== false,
-      displayName: normalizeDisplayName(s.displayName),
+      displayName: cleanDisplayName(s.displayName),
     };
   },
   getSkills: () => (readSettings().customSkills ?? []).map((c) => ({ ...c })),
@@ -1370,7 +1250,7 @@ registerSupabaseSaveIpc({
       if (typeof remote.askBeforeEdits === "boolean") s.askBeforeEdits = remote.askBeforeEdits;
       if (typeof remote.allowAiMeshTool === "boolean") s.allowAiMeshTool = remote.allowAiMeshTool;
       if (typeof remote.showTips === "boolean") s.showTips = remote.showTips;
-      const displayName = normalizeDisplayName(remote.displayName);
+      const displayName = cleanDisplayName(remote.displayName);
       if (displayName) s.displayName = displayName;
     }
     if (skills?.length) {
@@ -1508,9 +1388,12 @@ function reachError(baseUrl: string, err: unknown): string {
 
 /** Check a key against the provider's model list, without saving it. Returns only models that stream. */
 ipcMain.handle("provider:validate", async (_e, input: { baseUrl: string; apiKey: string }) => {
-  const baseUrl = input.baseUrl.trim().replace(/\/+$/, "");
-  const key = input.apiKey.trim();
-  if (!isHttpUrl(baseUrl)) return { ok: false, code: "url", message: "That base URL is not a valid http or https address." };
+  const baseUrl = cleanBaseUrl(input?.baseUrl);
+  const key = typeof input?.apiKey === "string" ? input.apiKey.trim() : "";
+  if (!Object.values(PROVIDER_URLS).includes(baseUrl)) {
+    return { ok: false, code: "url", message: "That provider address is not allowed." };
+  }
+  if (!key || key.length > 4096) return { ok: false, code: "auth", message: "Paste the API key first." };
   try {
     // Most providers reject a bad key on /models, so the key is checked there with auth.
     const res = await fetch(`${baseUrl}/models`, { headers: { Authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(PROVIDER_TIMEOUT_MS) });
@@ -1526,7 +1409,7 @@ ipcMain.handle("provider:validate", async (_e, input: { baseUrl: string; apiKey:
     if (models.length === 0) return { ok: false, code: "empty", message: "The key works, but the provider lists no models for it." };
     // Some gateways (e.g. OpenRouter) answer /models for any key, so for those the key must also pass
     // a one-token chat test. Elsewhere /models already rejects bad keys, and the chat test is only advisory.
-    const needsChatTest = ANY_KEY_ON_MODELS.includes(input.baseUrl.trim().replace(/\/+$/, ""));
+    const needsChatTest = ANY_KEY_ON_MODELS.includes(baseUrl);
     if (needsChatTest) {
       const probeModel = (models.find((m) => m.streaming) ?? models[0]).id;
       const probe = await fetch(`${baseUrl}/chat/completions`, {
@@ -1549,13 +1432,11 @@ ipcMain.handle("provider:validate", async (_e, input: { baseUrl: string; apiKey:
 
 /** List models for a provider using its saved key. Keys stay in the main process. */
 ipcMain.handle("provider:models", async (_e, input: { baseUrl: string; providerId: string }) => {
-  const key = getApiKey(input.providerId) ?? keylessToken(input.providerId);
-  if (!key && !isKeylessProvider(input.providerId)) return { ok: false, code: "auth", message: "Add a free API key for this provider first." };
-  // A saved free key is only sent to the provider's fixed endpoint.
-  const baseUrl = FREE_KEY_PROVIDERS.has(input.providerId)
-    ? FREE_KEY_URLS[input.providerId]
-    : input.baseUrl.trim().replace(/\/+$/, "");
-  if (!isHttpUrl(baseUrl)) return { ok: false, code: "url", message: "That base URL is not a valid http or https address." };
+  const providerId = typeof input?.providerId === "string" ? input.providerId : "";
+  const baseUrl = fixedProviderUrl(providerId);
+  if (!baseUrl) return { ok: false, code: "url", message: "Choose a supported provider." };
+  const key = getApiKey(providerId) ?? keylessToken(providerId);
+  if (!key && !isKeylessProvider(providerId)) return { ok: false, code: "auth", message: "Add a free API key for this provider first." };
   try {
     const res = await fetch(`${baseUrl}/models`, {
       headers: key ? { Authorization: `Bearer ${key}` } : {},
@@ -1568,9 +1449,9 @@ ipcMain.handle("provider:models", async (_e, input: { baseUrl: string; providerI
     const j = await res.json();
     // Accept both the OpenAI { data } envelope and a bare catalog array. LLM7 publishes paid
     // and free models together, so its keyless view is narrowed to the free turbo chat tier.
-    const listed = listableModels(input.providerId, rawModelList(j));
+    const listed = listableModels(providerId, rawModelList(j));
     // Every model reachable through a keyless path or a free-key tier is free on that path.
-    const freePath = isKeylessProvider(input.providerId) || FREE_KEY_PROVIDERS.has(input.providerId);
+    const freePath = isKeylessProvider(providerId) || FREE_KEY_PROVIDERS.has(providerId);
     const models = mapModels(listed).map((m) => (freePath ? { ...m, free: true } : m));
     // Some providers publish a human name; others only ship an id and the app formats it.
     // Some providers publish no capabilities; documented levels are added for exact model ids.
@@ -1578,7 +1459,7 @@ ipcMain.handle("provider:models", async (_e, input: { baseUrl: string; providerI
       ok: true,
       code: "ok",
       message: "Loaded",
-      models: normalizeReasoning(input.providerId, applyKnownReasoning(input.providerId, models)),
+      models: normalizeReasoning(providerId, applyKnownReasoning(providerId, models)),
     };
   } catch (err) {
     return { ok: false, code: "network", message: reachError(baseUrl, err) };
@@ -1588,11 +1469,10 @@ ipcMain.handle("provider:models", async (_e, input: { baseUrl: string; providerI
 /** Test a provider model with a tiny request. Defaults to the saved provider, but the menu can test one it is configuring. */
 ipcMain.handle("provider:test", async (_e, input?: { providerId?: string; baseUrl?: string; model?: string }) => {
   const s = readSettings();
-  const providerId = input?.providerId ?? s.providerId ?? "pollinations";
-  const baseUrl = FREE_KEY_PROVIDERS.has(providerId)
-    ? FREE_KEY_URLS[providerId]
-    : (input?.baseUrl ?? s.baseUrl).trim().replace(/\/+$/, "");
-  const model = (input?.model ?? s.model).trim();
+  const providerId = typeof input?.providerId === "string" ? input.providerId : s.providerId ?? "pollinations";
+  const baseUrl = fixedProviderUrl(providerId);
+  if (!baseUrl) return { ok: false, code: "url", message: "Choose a supported provider." };
+  const model = typeof input?.model === "string" ? input.model.trim() : (s.model ?? "").trim();
   const key = getApiKey(providerId) ?? keylessToken(providerId);
   if (!key && !isKeylessProvider(providerId)) return { ok: false, message: "Add a free API key for this provider first." };
   if (!baseUrl) return { ok: false, message: "This provider needs a base URL first." };
@@ -1689,23 +1569,8 @@ ipcMain.handle("chat:send", async (e, messages: Array<{ role: string; content: s
   let s = readSettings();
   // Some keyless gateways still require any bearer value; this is a public placeholder, not a secret.
   if (!key) key = keylessToken(s.providerId);
-  // An imported key stops working when its allowance is spent, before any request reaches the provider.
-  const activeItem = activeKeyItem(s);
-  let sharedKey = activeItem?.shared ? { providerId: s.providerId ?? "", keyId: activeItem.id, ...activeItem.shared } : null;
-  const quota = sharedKey ? quotaStatus(sharedKey) : null;
-  // A reply counts once it starts streaming, so a key that fails auth is not charged.
-  let sharedCounted = false;
   const send = (payload: object) => {
     e.sender.send("chat:event", { requestId, ...payload });
-    if (!sharedKey) return;
-    const p = payload as { type?: string; usage?: { prompt_tokens?: number; completion_tokens?: number } };
-    if (p.type === "delta" && !sharedCounted) {
-      sharedCounted = true;
-      addSharedUse(sharedKey.providerId, sharedKey.keyId, { messages: 1 });
-    } else if (p.type === "usage" && p.usage) {
-      const tokens = (p.usage.prompt_tokens ?? 0) + (p.usage.completion_tokens ?? 0);
-      if (tokens > 0) addSharedUse(sharedKey.providerId, sharedKey.keyId, { tokens });
-    }
   };
   // Missing setup should not be a dead end when an independent keyless route can answer. Images
   // are excluded because the keyless fallback is text-only; silently dropping an image would be wrong.
@@ -1723,20 +1588,9 @@ ipcMain.handle("chat:send", async (e, messages: Array<{ role: string; content: s
       modelVision: undefined,
     };
     key = keylessToken(target.providerId) ?? "";
-    // This reply is on the free path, not the imported key, so it must never be charged there.
-    sharedKey = null;
     send({ type: "status", message: `${prefix} Continuing on ${target.modelName} without a key instead of ${previous}.` });
     return true;
   };
-  if (quota?.blocked) {
-    const reason = quota.reason ?? "This shared free key's allowance is used up.";
-    if (!switchToKeyless(reason)) {
-      return send({
-        type: "error",
-        message: `${reason} Ask ${activeItem?.shared?.from ?? "the person who shared it"} for a new code.`,
-      });
-    }
-  }
   if (!key && !isKeylessProvider(s.providerId)) {
     if (!switchToKeyless(keyLocked
       ? "The saved free API key could not be unlocked on this PC."
@@ -2714,7 +2568,9 @@ async function streamRound(
   truncated?: boolean;
 }> {
   {
-    const url = `${s.baseUrl}/chat/completions`;
+    const baseUrl = fixedProviderUrl(s.providerId);
+    if (!baseUrl) throw new Error("The selected provider is not supported.");
+    const url = `${baseUrl}/chat/completions`;
     const localProvider = s.providerId === "ollama" || s.providerId === "lmstudio" || s.providerId === "localai";
     // A hosted provider with a safe alternate path gets a start watchdog. Images are excluded
     // because the keyless fallback is text-only, and local/custom endpoints have no fallback.

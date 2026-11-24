@@ -135,7 +135,7 @@ const api = {
     get: () => ipcRenderer.invoke("settings:get"),
     save: (input: { baseUrl: string; model: string; thinking?: string }) => ipcRenderer.invoke("settings:save", input),
     setDisplayName: (input: { displayName: string }) =>
-      ipcRenderer.invoke("settings:setDisplayName", input) as Promise<{ ok: boolean; displayName: string }>,
+      ipcRenderer.invoke("settings:setDisplayName", input) as Promise<{ ok: boolean; displayName: string; message?: string }>,
     setGuard: (input: { askBeforeEdits: boolean }) =>
       ipcRenderer.invoke("settings:setGuard", input) as Promise<{ ok: boolean; askBeforeEdits: boolean }>,
     setAiMeshTool: (input: { allowAiMeshTool: boolean }) =>
@@ -547,6 +547,8 @@ const api = {
   },
 };
 
+// The bridge is a fixed capability surface; do not let page code replace or extend it.
+Object.freeze(api);
 contextBridge.exposeInMainWorld("sf", api);
 
 export type SfApi = typeof api;

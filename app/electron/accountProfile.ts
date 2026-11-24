@@ -1,7 +1,8 @@
 import { app } from "electron";
 import fs from "node:fs";
 import path from "node:path";
-import { normalizeDisplayName } from "./displayName";
+import { checkAvatarImage } from "./avatarModeration";
+import { checkDisplayName, cleanDisplayName } from "./nameModeration";
 
 /**
  * The public identity attached to the signed-in account. It is kept on this PC (like the
@@ -10,7 +11,7 @@ import { normalizeDisplayName } from "./displayName";
  */
 export type AccountProfile = { name: string; avatar: string };
 
-type StoredProfile = { name?: string; avatar?: string; updatedAt?: number };
+type StoredProfile = { name?: string; avatar?: string; avatarCheckedAt?: number; updatedAt?: number };
 type ProfileFile = { version?: number; profiles?: Record<string, StoredProfile> };
 
 const MAX_AVATAR_CHARS = 160_000;
@@ -37,9 +38,9 @@ function writeFile(next: ProfileFile): void {
 const accountKey = (email: string): string => email.trim().toLowerCase().slice(0, 254);
 
 /**
- * Avatar input is either an uploaded image (data URL) or an avatar URL already on the account.
- * Shared leaderboard files are stricter: remote URLs would turn a board row into a tracking
- * pixel, so those only accept embedded images.
+ * Avatars are embedded data URLs. Callers that only render an existing account may allow a remote
+ * URL, but saved profiles and shared leaderboard files accept embedded images only, so a board row
+ * cannot become a tracking pixel.
  */
 export function normalizeAvatar(value: unknown, allowRemote = true): string {
   const text = typeof value === "string" ? value.trim() : "";
@@ -58,27 +59,40 @@ export function hasAccountProfile(email: string): boolean {
 export function readAccountProfile(email: string): AccountProfile {
   const stored = readFile().profiles?.[accountKey(email)];
   return {
-    name: normalizeDisplayName(stored?.name),
-    avatar: normalizeAvatar(stored?.avatar),
+    // A saved name is filtered on every read, and an old unchecked photo stays hidden until the
+    // profile is saved again through the moderation check.
+    name: cleanDisplayName(stored?.name),
+    avatar: stored?.avatarCheckedAt ? normalizeAvatar(stored.avatar, false) : "",
   };
 }
 
-export function saveAccountProfile(
+/**
+ * Saves a moderated public identity. Photos must be embedded, and are classified locally before
+ * they are written to disk; a name that violates the policy is rejected with a user-facing reason.
+ */
+export async function saveAccountProfile(
   email: string,
   input: { name?: unknown; avatar?: unknown },
-): { ok: true; profile: AccountProfile } | { ok: false; message: string } {
+): Promise<{ ok: true; profile: AccountProfile } | { ok: false; message: string }> {
+  const name = checkDisplayName(input?.name);
+  if (!name.ok) return name;
   const rawAvatar = typeof input?.avatar === "string" ? input.avatar.trim() : "";
-  const avatar = rawAvatar ? normalizeAvatar(rawAvatar) : "";
+  const avatar = rawAvatar ? normalizeAvatar(rawAvatar, false) : "";
   if (rawAvatar && !avatar) {
-    return { ok: false, message: "Use a PNG, JPEG or WebP image under 160 KB, or remove the photo." };
+    return { ok: false, message: "Upload a PNG, JPEG or WebP image under 160 KB from this PC, or remove the photo." };
   }
-  const profile: AccountProfile = {
-    name: normalizeDisplayName(input?.name),
-    avatar,
-  };
+  if (avatar) {
+    const safety = await checkAvatarImage(avatar);
+    if (!safety.safe) return { ok: false, message: safety.message };
+  }
+  const profile: AccountProfile = { name: name.name, avatar };
   const file = readFile();
   const profiles = { ...(file.profiles ?? {}) };
-  profiles[accountKey(email)] = { ...profile, updatedAt: Date.now() };
+  profiles[accountKey(email)] = {
+    ...profile,
+    ...(avatar ? { avatarCheckedAt: Date.now() } : {}),
+    updatedAt: Date.now(),
+  };
   writeFile({ version: 1, profiles });
   return { ok: true, profile };
 }

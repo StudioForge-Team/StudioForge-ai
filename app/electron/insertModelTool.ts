@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { resolveAiAssetPath } from "./aiFileAccess";
 import { MESH_IMPORT_MAX_TRIANGLES, buildMeshImportCode, countGlbTriangles, readGlbMesh } from "./meshImport";
 import { decodeImage, simplifyGlbToBudget } from "./meshTexture";
 
@@ -57,7 +58,7 @@ export async function runInsertModelTool(
 ): Promise<InsertModelResult> {
   const raw = typeof input.path === "string" ? input.path.trim().replace(/^"|"$/g, "") : "";
   if (!raw) throw new Error("No .glb path was given. Pass the path that generate_3d_model reported.");
-  const file = path.resolve(raw);
+  const file = resolveAiAssetPath(raw);
   if (!/\.glb$/i.test(file)) throw new Error(`"${raw}" is not a .glb file. Only binary glTF models can be imported.`);
   let stats: fs.Stats;
   try {

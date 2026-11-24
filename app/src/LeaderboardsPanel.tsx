@@ -1,9 +1,10 @@
 import { useEffect, useState } from "react";
 import type { DonationEntry } from "../electron/leaderboard";
 import { Avatar } from "./Avatar";
+import { LeaderboardBoard, type LeaderboardRow } from "./LeaderboardBoard";
 import { LeaderboardCard } from "./LeaderboardCard";
 import { Icon } from "./icons";
-import { monthKey, monthLabel, nextResetDate, requestLeaderboardCheck } from "./donationStats";
+import { monthKey, requestLeaderboardCheck } from "./donationStats";
 import {
   DONATION_LEADERBOARD_THEME_ID,
   TRAINING_LEADERBOARD_THEME_ID,
@@ -15,41 +16,12 @@ import {
 const sf = window.sf;
 const money = (value: number) => `$${value.toLocaleString()}`;
 
-type RankedDonor = DonationEntry & { monthTotal: number };
 type Profile = Awaited<ReturnType<typeof sf.account.profile>>;
 
-function medal(place: number): string {
-  return place === 1 ? "gold" : place === 2 ? "silver" : "bronze";
-}
-
-function DonorRows({ entries, value, signedIn }: { entries: RankedDonor[]; value: (entry: RankedDonor) => number; signedIn: boolean }) {
-  if (entries.length === 0) {
-    return <p className="tm-empty">{signedIn ? "No donations recorded for this board yet." : "Sign in and donate to appear on this board."}</p>;
-  }
-  return (
-    <div className="cm-board">
-      {entries.slice(0, 8).map((entry, index) => {
-        const amount = value(entry);
-        return (
-          <div className={`cm-board-row ${entry.me ? "me" : ""}`} key={entry.id}>
-            <span className={`cm-rank cm-rank-${medal(index + 1)}`}>{index + 1}</span>
-            <Avatar src={entry.avatar} name={entry.name} size={25} />
-            <span className="cm-board-name">
-              {entry.name}
-              {entry.me && <span className="chip">you</span>}
-            </span>
-            <span className="cm-board-amount">{money(amount)}</span>
-          </div>
-        );
-      })}
-    </div>
-  );
-}
-
 /**
- * Two boards share one view: training contributions and donations. Being listed requires a
- * signed-in account; shared status files from other PCs still join the local-first boards when
- * they are placed in Downloads.
+ * Two boards share one view: donations on the left and training on the right. Being listed
+ * requires a signed-in account; shared status files from other PCs still join the local-first
+ * boards when they are placed in Downloads.
  */
 export function LeaderboardsPanel({
   ownedThemes,
@@ -94,14 +66,21 @@ export function LeaderboardsPanel({
     if (signedIn) requestLeaderboardCheck();
   }, [signedIn]);
 
-  const thisMonth: RankedDonor[] = (entries ?? [])
-    .map((entry) => ({ ...entry, monthTotal: entry.months[month] ?? 0 }))
-    .filter((entry) => entry.monthTotal > 0)
-    .sort((a, b) => b.monthTotal - a.monthTotal);
-  const allTime: RankedDonor[] = (entries ?? [])
-    .map((entry) => ({ ...entry, monthTotal: entry.months[month] ?? 0 }))
-    .sort((a, b) => b.total - a.total);
-  const reset = nextResetDate();
+  const donationRows: LeaderboardRow[] | null = entries === null
+    ? null
+    : [...entries]
+        .sort((a, b) => b.total - a.total)
+        .map((entry) => {
+          const monthTotal = entry.months[month] ?? 0;
+          return {
+            id: entry.id,
+            name: entry.name,
+            avatar: entry.avatar,
+            meta: monthTotal > 0 ? `${money(monthTotal)} this month` : "All-time donor",
+            value: money(entry.total),
+            me: entry.me,
+          };
+        });
   const categories: Array<{ category: LeaderboardCategory; themeId: ThemeId; board: string; rule: string }> = [
     {
       category: "donations",
@@ -127,7 +106,7 @@ export function LeaderboardsPanel({
             <span className="tm-chip">Updated live</span>
           </div>
           <p className="tm-sub">
-            Training contributions and donations, ranked on this PC. Only signed-in accounts are
+            Donations and training contributions, ranked on this PC. Only signed-in accounts are
             listed; shared status files placed in Downloads join the boards too.
           </p>
         </div>
@@ -165,40 +144,19 @@ export function LeaderboardsPanel({
         </section>
       )}
 
-      <div className="tm-grid">
+      <div className="cm-leaderboard-grid">
+        <LeaderboardBoard
+          id="donation-board-title"
+          title="Donations"
+          subtitle="All-time total · top 3 earn Patron."
+          badge={<span className="tm-chip on">All time</span>}
+          rows={donationRows}
+          loadingText="Reading donation status files…"
+          emptyText={signedIn ? "No donations recorded for this board yet." : "Sign in and donate to appear on this board."}
+          note="Every donation from a signed-in account is saved under that account's profile. Other donors appear when their donation-status.json is shared into Downloads; nothing is uploaded."
+        />
         <LeaderboardCard signedIn={signedIn} />
       </div>
-
-      <section className="tm-card cm-donation-board" aria-labelledby="donation-board-title">
-        <div className="tm-card-head">
-          <div>
-            <h2 id="donation-board-title" className="tm-card-title">Most donated</h2>
-            <p className="tm-card-sub">
-              {monthLabel(month)} · closes {reset.toLocaleDateString(undefined, { month: "long", day: "numeric" })}
-            </p>
-          </div>
-          <span className="tm-chip on">This month</span>
-        </div>
-        {entries === null ? (
-          <p className="tm-empty">Reading donation status files…</p>
-        ) : (
-          <div className="cm-board-split">
-            <div>
-              <h3 className="cm-board-label">This month</h3>
-              <DonorRows entries={thisMonth} value={(entry) => entry.monthTotal} signedIn={signedIn} />
-            </div>
-            <div>
-              <h3 className="cm-board-label">All time</h3>
-              <DonorRows entries={allTime} value={(entry) => entry.total} signedIn={signedIn} />
-            </div>
-          </div>
-        )}
-        <p className="cm-board-note">
-          Every donation from a signed-in account is saved automatically under that account's
-          profile. Other donors appear when their donation-status.json is shared into Downloads;
-          nothing is uploaded.
-        </p>
-      </section>
 
       <section className="cm-category-section" aria-labelledby="category-presets-title">
         <div className="cm-section-head">

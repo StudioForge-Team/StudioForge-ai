@@ -1601,53 +1601,9 @@ body { letter-spacing: 0.002em; }
 .md p, .md li { text-wrap: pretty; }
 .md h2, .md h3, .md h4 { text-wrap: balance; }
 
-/* ---- Sharing ---- */
-.share-menu { width: min(960px, 100vw - 48px); height: min(780px, calc(100vh - 48px)); }
-.share-note { border: 1px solid #26303f; background: #111722; border-radius: 10px; padding: 11px 13px; font-size: 12px; line-height: 1.55; color: var(--muted); }
-.share-note-title { font-weight: 600; color: var(--text); margin-bottom: 3px; }
-.share-two { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; align-items: start; }
-@media (max-width: 900px) { .share-two { grid-template-columns: 1fr; } }
-.share-card { display: flex; flex-direction: column; gap: 10px; border: 1px solid var(--border); background: var(--panel-2); border-radius: 12px; padding: 14px; }
-.share-card-title { font-weight: 600; font-size: 13px; }
-.share-list { display: flex; flex-direction: column; gap: 8px; }
-.share-row { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border: 1px solid #202836; background: var(--bg); border-radius: 9px; }
-.share-row.blocked { border-color: #5a2a2a; background: #1d1417; }
-.share-row-title { display: flex; align-items: center; gap: 8px; font-size: 12.8px; font-weight: 550; color: var(--text); }
-.share-form { display: flex; flex-direction: column; gap: 10px; }
-.share-field { display: flex; flex-direction: column; gap: 5px; font-size: 11.5px; color: var(--muted); }
-.share-field .input { width: 100%; }
-.share-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
-.share-pass { display: flex; gap: 6px; align-items: center; }
-.share-pass .input { flex: 1; min-width: 0; }
-.share-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-.share-inline { display: flex; gap: 6px; align-items: center; }
-.share-code { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 11px; line-height: 1.5; resize: vertical; word-break: break-all; }
-.share-inspect { display: flex; flex-direction: column; gap: 6px; border: 1px solid #2a3446; background: #0f1520; border-radius: 9px; padding: 10px; }
-.quota-bar { height: 4px; border-radius: 2px; background: #202836; margin-top: 6px; overflow: hidden; }
-.quota-bar span { display: block; height: 100%; background: var(--accent); border-radius: 2px; }
-:root[data-theme="light"] .share-note,
-:root[data-theme="light"] .share-card { background: #f7f9fd; border-color: #e3e8f1; }
-:root[data-theme="light"] .share-row { background: #fff; border-color: #e3e8f1; }
-:root[data-theme="light"] .share-inspect { background: #eef2f9; border-color: #d9e1ef; }
-:root[data-theme="light"] .share-row.blocked { background: #fdf2f2; border-color: #f0c9c9; }
 .key-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .key-sub { font-size: 11px; line-height: 1.35; }
 .key-tags { display: flex; align-items: center; gap: 6px; flex: none; }
-
-/* ---- Shared keys: the allowance is always visible, and a used-up key says so first ---- */
-.shared-chip { display: inline-flex; align-items: center; gap: 7px; height: 30px; padding: 0 11px; border-radius: 8px; border: 1px solid #2a3a2f; background: #101a14; color: #9fd7b4; font-size: 12.2px; cursor: pointer; white-space: nowrap; }
-.shared-chip:hover { border-color: #3a5240; color: #c9edd7; }
-.shared-chip.warn { border-color: #4a3d1d; background: #1a1509; color: #f0c778; }
-.shared-chip.warn:hover { border-color: #64501f; color: #ffdb9a; }
-.shared-chip.blocked { border-color: #4d2a2d; background: #241718; color: #f08b8b; }
-.shared-chip.blocked:hover { border-color: #5a3236; color: #ffb3b3; }
-.shared-note { max-width: 780px; margin: 0 auto 8px; display: flex; align-items: center; gap: 8px; border: 1px solid #4a3d1d; background: #17130a; color: #e7c37f; border-radius: 10px; padding: 8px 11px; font-size: 12.4px; }
-.shared-note.blocked { border-color: #4d2a2d; background: #1d1113; color: #f0a1a1; }
-:root[data-theme="light"] .shared-chip { border-color: #cfe6d8; background: #eefaf3; color: #1d6b45; }
-:root[data-theme="light"] .shared-chip.warn { border-color: #e6d3a8; background: #fdf6e6; color: #8a5f12; }
-:root[data-theme="light"] .shared-chip.blocked { border-color: #f0c8c8; background: #fdeeee; color: #b23a41; }
-:root[data-theme="light"] .shared-note { border-color: #e6d3a8; background: #fdf6e6; color: #7c5a13; }
-:root[data-theme="light"] .shared-note.blocked { border-color: #f0c8c8; background: #fdeeee; color: #a33338; }
 
 /* Settings → Add-ons */
 .settings-menu { width: min(760px, 100vw - 48px); height: min(680px, calc(100vh - 48px)); }

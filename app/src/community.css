@@ -110,8 +110,15 @@
 }
 .cm-award-teaser > div:nth-child(2) { flex: 1; min-width: 200px; }
 
-.cm-donation-board { display: flex; flex-direction: column; }
-.cm-board-split { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 22px; margin-top: 4px; }
+.cm-leaderboard-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; align-items: stretch; }
+.cm-leaderboard-card { display: flex; flex-direction: column; min-width: 0; height: 100%; }
+.cm-board-scroll {
+  height: clamp(240px, 42vh, 380px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-right: 4px;
+}
+.cm-board-scroll .tm-empty { margin: 0; padding: 10px 2px; }
 .cm-board-label {
   margin: 0 0 4px;
   font-size: 10.5px;
@@ -125,7 +132,7 @@
   display: flex;
   align-items: center;
   gap: 9px;
-  padding: 7px 8px;
+  padding: 8px;
   border-radius: 9px;
   border-top: 1px solid color-mix(in srgb, var(--border) 55%, transparent);
 }
@@ -133,6 +140,13 @@
 .cm-board-row.me {
   border: 1px solid color-mix(in srgb, var(--accent) 28%, transparent);
   background: color-mix(in srgb, var(--accent) 8%, transparent);
+}
+.cm-board-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+  flex: 1;
 }
 .cm-board-name {
   display: flex;
@@ -145,12 +159,25 @@
   font-size: 12.5px;
   font-weight: 560;
 }
+.cm-board-meta {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+  font-size: 10.5px;
+  line-height: 1.35;
+}
 .cm-board-amount {
-  margin-left: auto;
+  flex: none;
+  display: flex;
+  align-items: baseline;
+  gap: 3px;
   font-size: 12.5px;
   font-weight: 680;
   font-variant-numeric: tabular-nums;
 }
+.cm-board-unit { color: var(--muted); font-size: 10px; font-weight: 400; }
 .cm-rank {
   flex: none;
   display: grid;
@@ -246,7 +273,8 @@
   .community-view { padding: 18px 16px 30px; }
   .donation-stats { grid-template-columns: 1fr 1fr; }
   .donation-stat-total { grid-column: 1 / -1; }
-  .cm-board-split { grid-template-columns: 1fr; gap: 14px; }
+  .cm-leaderboard-grid { grid-template-columns: 1fr; }
+  .cm-board-scroll { height: clamp(220px, 40vh, 340px); }
   .cm-award-status { margin-left: 0; text-align: left; }
   .cm-section-head { flex-direction: column; gap: 6px; }
   .cm-category-grid { grid-template-columns: 1fr; }

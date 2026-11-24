@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { modelStatus } from "./modelStore";
-import { normalizeDisplayName } from "./displayName";
+import { cleanDisplayName } from "./nameModeration";
 import { contributeDir, downloadsDir, importsDir, trainerDir } from "./storagePaths";
 
 /**
@@ -74,7 +74,7 @@ export function parseRunStatus(text: string): RunStatus | null {
   return {
     kind: "studioforge-run",
     label: typeof raw.label === "string" && raw.label ? raw.label.slice(0, 60) : "training run",
-    displayName: normalizeDisplayName(raw.displayName),
+    displayName: cleanDisplayName(raw.displayName),
     provider: typeof raw.provider === "string" ? raw.provider.slice(0, 40) : "local",
     gpu: typeof raw.gpu === "string" ? raw.gpu.slice(0, 80) : "unknown GPU",
     gpus: numberOrNull(raw.gpus) ?? 1,

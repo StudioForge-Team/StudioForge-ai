@@ -1089,7 +1089,7 @@ export function App() {
         setQuestions([]);
         setStreaming(false);
         setWorkNote("");
-        // A shared key's counters moved, so the allowance on screen has to move with them.
+        // Keep saved settings in step after a failed request.
         reload();
       } else if (e.type === "stopped") {
         reqId.current = null;

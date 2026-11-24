@@ -339,7 +339,7 @@ export function AccountPanel({
                     hidden
                     onChange={(event) => void changeAvatar(event)}
                   />
-                  <span className="account-avatar-note">Square crop · stored on this PC</span>
+                  <span className="account-avatar-note">Square crop · safety-checked on save</span>
                 </div>
 
                 <div className="account-name-editor">

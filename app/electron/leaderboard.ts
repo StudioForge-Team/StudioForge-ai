@@ -10,7 +10,9 @@
 import fs from "node:fs";
 import path from "node:path";
 import { normalizeAvatar } from "./accountProfile";
-import { ANONYMOUS, normalizeDisplayName } from "./displayName";
+import { isAvatarSafe } from "./avatarModeration";
+import { ANONYMOUS } from "./displayName";
+import { cleanDisplayName } from "./nameModeration";
 import { savedAvatar, savedDisplayName } from "./profile";
 import { currentAccount } from "./supabaseSave";
 import { contributeDir, downloadsDir, importsDir, trainerDir } from "./storagePaths";
@@ -79,7 +81,7 @@ export function contributionLeaderboard(): { entries: LeaderboardEntry[] } {
         // Being on the board requires an account. Shared files from other PCs still appear, but
         // this PC's own run is omitted until its owner signs in.
         if (me && !signedIn) continue;
-        const chosenName = me ? savedDisplayName() : normalizeDisplayName(parsed.displayName);
+        const chosenName = me ? savedDisplayName() : cleanDisplayName(parsed.displayName);
         const name = chosenName || ANONYMOUS;
         const avatar = me ? savedAvatar() : normalizeAvatar(parsed.avatar, false);
         // Anonymous runs stay distinct per file instead of collapsing into one row.
@@ -135,7 +137,7 @@ function readDonationFile(file: string): DonationStatus | null {
  * Donations leaderboard. Like the contribution board there is no server: this PC's own
  * donation-status.json plus any copies shared into Downloads make up the board.
  */
-export function donationLeaderboard(): { entries: DonationEntry[] } {
+export async function donationLeaderboard(): Promise<{ entries: DonationEntry[] }> {
   const best = new Map<string, DonationEntry>();
   const localFile = path.join(contributeDir(), DONATION_FILE);
   const local = readDonationFile(localFile);
@@ -150,7 +152,7 @@ export function donationLeaderboard(): { entries: DonationEntry[] } {
     });
   }
 
-  const walk = (dir: string, depth: number) => {
+  const walk = async (dir: string, depth: number): Promise<void> => {
     if (depth < 0) return;
     let entries: fs.Dirent[] = [];
     try {
@@ -161,7 +163,7 @@ export function donationLeaderboard(): { entries: DonationEntry[] } {
     for (const entry of entries) {
       const full = path.join(dir, entry.name);
       if (entry.isDirectory()) {
-        walk(full, depth - 1);
+        await walk(full, depth - 1);
         continue;
       }
       if (entry.name.toLowerCase() !== DONATION_FILE) continue;
@@ -173,23 +175,25 @@ export function donationLeaderboard(): { entries: DonationEntry[] } {
       } catch {
         continue;
       }
-      const name = normalizeDisplayName(parsed.displayName);
+      const name = cleanDisplayName(parsed.displayName);
       const id = name ? `donor:${name.toLowerCase()}` : `file:${full.toLowerCase()}`;
       const updated = String(parsed.updated ?? "");
       const current = best.get(id);
       if (!current || status.total > current.total || isNewer(updated, current.updated)) {
+        const embedded = normalizeAvatar(parsed.avatar, false);
+        const avatar = embedded && await isAvatarSafe(embedded) ? embedded : "";
         best.set(id, {
           ...status,
           id,
           name: name || ANONYMOUS,
-          avatar: normalizeAvatar(parsed.avatar, false),
+          avatar,
           updated,
           me: false,
         });
       }
     }
   };
-  walk(downloadsDir(), 3);
+  await walk(downloadsDir(), 3);
   return { entries: [...best.values()].sort((a, b) => b.total - a.total) };
 }
 
