@@ -165,5 +165,6 @@ The source lives on [`main`](https://github.com/StudioForge-Team/studioforge-ai/
 ---
 
 <div align="center">
+  <sub>Built by <a href="https://github.com/StudioForge-Team">StudioForge-Team</a></sub><br />
   <sub>StudioForge · Built for Roblox creators · © 2026 StudioForge</sub>
 </div>
