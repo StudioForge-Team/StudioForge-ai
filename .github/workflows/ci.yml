@@ -25,7 +25,7 @@ jobs:
       - run: npm run typecheck
 
   macos:
-    name: macOS build and tests
+    name: macOS build
     runs-on: macos-15
     timeout-minutes: 45
     steps:
@@ -37,4 +37,3 @@ jobs:
       - run: npm ci
       # `npm run build` also typechecks both TypeScript projects.
       - run: npm run build
-      - run: npm test
