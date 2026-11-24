@@ -139,7 +139,7 @@ on macOS.
 - **Version:** 0.1.20
 - **Windows installer:** `StudioForge.Installer.exe` (1,087,167,188 bytes)
 - **SHA-256 (Windows):** `c4fa9ba9a558697fdfc57886a53e99613e9451f01ad11fe736cf00ea27461719`
-- **macOS:** `StudioForge-0.1.20-arm64.dmg` (167,189,532 bytes) and `StudioForge-0.1.20-x64.dmg` (171,248,424 bytes), plus matching `.zip` files for the updater
+- **macOS:** `StudioForge-0.1.20-arm64.dmg` (167,190,605 bytes) and `StudioForge-0.1.20-x64.dmg` (171,247,015 bytes), plus matching `.zip` files for the updater
 - **Checksums:** [SHA256SUMS.txt](SHA256SUMS.txt) covers the Windows installer; `latest.yml` and
   `latest-mac.yml` carry sha512 hashes for every file they list
 - **Both platforms:** the Windows installer and the macOS disk images are attached to the
