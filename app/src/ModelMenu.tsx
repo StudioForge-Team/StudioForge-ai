@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { createPortal } from "react-dom";
 import { PROVIDERS, type ProviderPreset } from "./providers";
 import { RECOMMENDED, infoFor } from "./modelInfo";
 import { modelLabel, mentionsFree } from "./modelNames";
@@ -256,7 +257,7 @@ export function ModelMenu({ onClose, onChanged }: { onClose: () => void; onChang
     onChanged();
   };
 
-  return (
+  return createPortal(
     <div className="menu-backdrop" onClick={onClose}>
       <div className="menu" role="dialog" aria-label="Model menu" onClick={(e) => e.stopPropagation()}>
         <div className="menu-head">
@@ -481,7 +482,8 @@ export function ModelMenu({ onClose, onChanged }: { onClose: () => void; onChang
           </div>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
 

@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { createPortal } from "react-dom";
 import { AccountCard } from "./AccountCard";
 import { ModelImportCard } from "./ModelImportCard";
 import { ThemesCard } from "./ThemesCard";
@@ -57,8 +58,9 @@ export function SettingsPanel({ onClose, onChanged, theme, themeId, ownedThemes,
   const [confirmRemove, setConfirmRemove] = useState(false);
   const [aiTool, setAiTool] = useState<AiToolState | null>(null);
   const [tips, setTips] = useState<boolean | null>(null);
-  // The save popup captures Escape itself; Settings must not close underneath it.
+  // Nested dialogs capture Escape themselves; Settings must not close underneath them.
   const [accountOpen, setAccountOpen] = useState(false);
+  const [releaseLogOpen, setReleaseLogOpen] = useState(false);
   // Aurora is claimed with a StudioForge account, so the theme gallery needs the sign-in state.
   const [saveSignedIn, setSaveSignedIn] = useState(false);
   const refreshSaveSignedIn = () =>
@@ -117,13 +119,13 @@ export function SettingsPanel({ onClose, onChanged, theme, themeId, ownedThemes,
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || accountOpen) return;
+      if (e.key !== "Escape" || accountOpen || releaseLogOpen) return;
       e.stopPropagation();
       if (busy !== "install") onClose();
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [onClose, busy, accountOpen]);
+  }, [onClose, busy, accountOpen, releaseLogOpen]);
 
   const chosen = useMemo(() => status?.models.find((m) => m.id === choice), [status, choice]);
   // A data folder copied from a Windows install can leave model files behind; they are not
@@ -191,7 +193,7 @@ export function SettingsPanel({ onClose, onChanged, theme, themeId, ownedThemes,
     }
   };
 
-  return (
+  return createPortal(
     <div className="menu-backdrop" onClick={() => busy !== "install" && onClose()}>
       <div className="menu skills-menu settings-menu" role="dialog" aria-label="Settings" onClick={(e) => e.stopPropagation()}>
         <div className="menu-head">
@@ -437,7 +439,7 @@ export function SettingsPanel({ onClose, onChanged, theme, themeId, ownedThemes,
               <ModelImportCard onChanged={onChanged} />
 
               <div className="section-head"><Icon name="download" size={14} />App updates</div>
-              <UpdateCard />
+              <UpdateCard onDialogChange={setReleaseLogOpen} />
 
               <div className="section-head"><Icon name="message" size={14} />Popups</div>
               <section className="localai-card" aria-labelledby="tips-title">
@@ -514,6 +516,7 @@ export function SettingsPanel({ onClose, onChanged, theme, themeId, ownedThemes,
           )}
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

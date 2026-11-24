@@ -29,11 +29,15 @@ function formatBytes(value: number): string {
 }
 
 /** Settings → App updates. The version shown is always the StudioForge AI version. */
-export function UpdateCard() {
+export function UpdateCard({ onDialogChange }: { onDialogChange?: (open: boolean) => void }) {
   const [status, setStatus] = useState<UpdateStatus | null>(null);
   const [localError, setLocalError] = useState("");
   const [busy, setBusy] = useState(false);
   const [logOpen, setLogOpen] = useState(false);
+
+  useEffect(() => {
+    onDialogChange?.(logOpen);
+  }, [logOpen, onDialogChange]);
 
   useEffect(() => {
     let live = true;

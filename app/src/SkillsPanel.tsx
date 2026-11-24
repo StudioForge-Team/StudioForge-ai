@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { createPortal } from "react-dom";
 import { copyText } from "./clipboard";
 import { Icon } from "./icons";
 import { shortcutText } from "./shortcutText";
@@ -226,7 +227,7 @@ export function SkillsPanel({ onClose }: { onClose: () => void }) {
   const shownTraining = training.filter((t) => t.name.toLowerCase().includes(q) || t.summary.toLowerCase().includes(q));
   const shownCustom = custom.filter((c) => c.name.toLowerCase().includes(q) || c.description.toLowerCase().includes(q));
 
-  return (
+  return createPortal(
     <div className="menu-backdrop" onClick={closeEditor}>
       <div className="menu skills-menu" role="dialog" aria-label="Skills" onClick={(e) => e.stopPropagation()}>
         <div className="menu-head">
@@ -564,6 +565,7 @@ export function SkillsPanel({ onClose }: { onClose: () => void }) {
           )}
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

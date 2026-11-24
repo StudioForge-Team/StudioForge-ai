@@ -2,7 +2,7 @@
 .update-launcher-stage {
   position: fixed;
   inset: 0;
-  z-index: 1200;
+  z-index: var(--z-update);
   display: grid;
   place-items: center;
   padding: 24px;
@@ -320,7 +320,7 @@
   position: fixed;
   top: 14px;
   left: 50%;
-  z-index: 1200;
+  z-index: var(--z-update-notice);
   display: flex;
   align-items: center;
   gap: 9px;
@@ -355,7 +355,7 @@
 .update-center-backdrop {
   position: fixed;
   inset: 0;
-  z-index: 1400;
+  z-index: var(--z-update-dialog);
   display: grid;
   place-items: center;
   padding: 24px;
@@ -773,7 +773,7 @@
 :root[data-theme="light"] .update-launcher-meta span:last-child { color: #4c576d; }
 :root[data-theme="light"] .update-launcher-footer { border-top-color: #e7eaf1; }
 :root[data-theme="light"] .update-launcher-footer button { color: #657087; }
-:root[data-theme="light"] .update-launcher-footer button:hover { border-color: #e3e8f1; background: #f0f3f9; color: #1a2030; }
+:root[data-theme="light"] .update-launcher-footer button:hover { border-color: var(--theme-selected-line); background: var(--theme-hover); color: var(--text); }
 :root[data-theme="light"] .update-launcher-footer-rule { background: #e3e8f0; }
 :root[data-theme="light"] .update-launcher-version { color: #8993a5; }
 :root[data-theme="light"] .update-launcher-min { border-color: #e2e7f0; background: rgba(255, 255, 255, 0.76); color: #667086; }

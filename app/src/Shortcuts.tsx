@@ -1,3 +1,4 @@
+import { createPortal } from "react-dom";
 import { keyLabel } from "./shortcutText";
 
 const GROUPS: Array<{ title: string; items: Array<{ keys: string[]; action: string }> }> = [
@@ -30,7 +31,7 @@ const GROUPS: Array<{ title: string; items: Array<{ keys: string[]; action: stri
 ];
 
 export function Shortcuts({ onClose }: { onClose: () => void }) {
-  return (
+  return createPortal(
     <div className="menu-backdrop" onClick={onClose}>
       <div className="menu shortcuts" role="dialog" aria-label="Keyboard shortcuts" onClick={(e) => e.stopPropagation()}>
         <div className="menu-head">
@@ -60,6 +61,7 @@ export function Shortcuts({ onClose }: { onClose: () => void }) {
           ))}
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
