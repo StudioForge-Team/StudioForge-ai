@@ -14,13 +14,16 @@ export type StudioInstance = { id: string; name: string; placeId?: string };
 export type StudioTarget = { id: string; name: string; connection: number; selection: number };
 
 /** How the bridge is launched. Overridable so tests can run a fake MCP server. */
-export type LaunchConfig = { command: string; args: string[] };
+export type LaunchConfig = { command: string; args: string[]; cwd?: string };
 
 /** The MCP launch command is a direct executable on macOS and a .bat through cmd.exe on Windows. */
 export function studioLaunch(platform: NodeJS.Platform, launcher: string | null): LaunchConfig {
-  return platform === "darwin"
-    ? { command: launcher ?? MAC_STUDIO_MCP, args: [] }
-    : { command: "cmd.exe", args: ["/c", launcher ?? ""] };
+  if (platform === "darwin") return { command: launcher ?? MAC_STUDIO_MCP, args: [] };
+  // Roblox's mcp.bat resolves files relative to its own folder and its path can contain
+  // spaces. Run the batch file there by name instead of passing an absolute path through
+  // cmd.exe, which would split the path at the first space.
+  if (!launcher) return { command: "cmd.exe", args: ["/c", "mcp.bat"], cwd: robloxDir() };
+  return { command: "cmd.exe", args: ["/c", path.basename(launcher)], cwd: path.dirname(launcher) };
 }
 
 /** Step in the pairing flow, so the panel can show a checklist instead of a bare spinner. */
@@ -142,7 +145,8 @@ export function openStudio(): { ok: boolean; message: string } {
       return { ok: false, message: "Roblox Studio was not found. Install Studio from create.roblox.com, then try again." };
     }
     try {
-      spawn("open", ["-a", "RobloxStudio"], { detached: true, stdio: "ignore" }).unref();
+      const app = macStudioApps().find((candidate) => fs.existsSync(candidate));
+      spawn("open", app ? [app] : ["-a", "RobloxStudio"], { detached: true, stdio: "ignore" }).unref();
       return { ok: true, message: "Opening Roblox Studio…" };
     } catch (err) {
       return { ok: false, message: errMsg(err) };
