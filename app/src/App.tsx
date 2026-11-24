@@ -12,7 +12,7 @@ import { Turn, formatDuration, type TurnData, type Usage } from "./Turn";
 import { Resizer } from "./Resizer";
 import { Shortcuts } from "./Shortcuts";
 import { shortcutText } from "./shortcutText";
-import { CLASSIC_GOLD_THEME_ID, DEFAULT_THEME_ID, isThemeId, leaderboardThemeForPlace, themeById, type ThemeId } from "./themes";
+import { CLASSIC_GOLD_THEME_ID, DEFAULT_THEME_ID, DONATION_LEADERBOARD_THEME_ID, TRAINING_LEADERBOARD_THEME_ID, isThemeId, themeById, type ThemeId } from "./themes";
 import { contributionUnlocksTheme, loadOwnedThemes, saveOwnedThemes } from "./themeOwnership";
 import { Onboarding } from "./Onboarding";
 import { ContributionPrompt } from "./ContributionPrompt";
@@ -23,11 +23,12 @@ import { Icon } from "./icons";
 import { MeshPreview } from "./MeshPreview";
 import { SponsorPrompt } from "./Sponsor";
 import { loadSponsorTotal, sponsorThemeIdsForTotal, topSponsorThemeForTotal } from "./sponsorAccess";
-import { awardForMonth, previousMonthKey, saveMonthlyAward, syncDonationStatus } from "./donationStats";
+import { LEADERBOARD_CHANGED, awardForCategory, loadLeaderboardAwards, saveLeaderboardAward, syncDonationStatus } from "./donationStats";
 import { DonationsPanel } from "./DonationsPanel";
 import { LeaderboardsPanel } from "./LeaderboardsPanel";
+import { AccountPanel } from "./AccountPanel";
 import { MeshBriefCard, type MeshBriefData } from "./MeshBriefCard";
-import { SAVE_REQUEST, SAVE_SYNC, reportSave } from "./saveEvents";
+import { SAVE_REQUEST, SAVE_SYNC, reportSave, type SaveStatus } from "./saveEvents";
 import type { CloudChat, CloudPayload } from "../electron/saveData";
 import studioforgeIcon from "./assets/studioforge-icon.png";
 
@@ -443,7 +444,9 @@ export function App() {
   // Questions the AI asked mid-task; answering resumes the paused tool call.
   const [questions, setQuestions] = useState<AskQuestion[]>([]);
   const [settings, setSettings] = useState<Settings | null>(null);
-  const [view, setView] = useState<"chat" | "models" | "skills" | "generator" | "training" | "donations" | "leaderboards" | "settings">("chat");
+  const [view, setView] = useState<"chat" | "models" | "skills" | "generator" | "training" | "donations" | "leaderboards" | "account" | "settings">("chat");
+  const [accountStatus, setAccountStatus] = useState<SaveStatus | null>(null);
+  const [awardTick, setAwardTick] = useState(0);
   const [signInSignal, setSignInSignal] = useState(0);
   const [contributionSignal, setContributionSignal] = useState(0);
   const [updateSignal, setUpdateSignal] = useState(0);
@@ -453,7 +456,7 @@ export function App() {
     return window.sf.admin.onCommand((command) => {
       if (command.action === "show") {
         if (command.popup === "signin") {
-          setView("settings");
+          setView("account");
           setSignInSignal((value) => value + 1);
         } else if (command.popup === "contribution") {
           setView("chat");
@@ -556,36 +559,78 @@ export function App() {
     if (top) setTheme(top);
   };
 
-  // Monthly leaderboard presets are decided on the first launch of a new month. The board is
-  // local-first (this PC plus shared donation-status files), so the award is made by the same
-  // rules the Leaderboards view displays.
-  const monthlyAwardChecked = useRef(false);
+  // Each leaderboard has one permanent preset. The top three on donations unlock Patron, and the
+  // top three on training unlock Artisan. The check runs at sign-in, on focus, on a donation or
+  // profile change, and every fifteen minutes; once earned a preset never resets.
+  const awardCheck = useRef(false);
+  const accountSignedIn = accountStatus?.signedIn === true;
+  const accountEmail = accountStatus?.email ?? "";
+  const refreshAccount = () => {
+    sf.save.status().then(setAccountStatus).catch(() => undefined);
+  };
   useEffect(() => {
-    if (monthlyAwardChecked.current) return;
-    monthlyAwardChecked.current = true;
-    // Donations made before this build have a saved total but no status file yet.
-    const savedTotal = loadSponsorTotal();
-    if (savedTotal > 0) syncDonationStatus(savedTotal);
-    const month = previousMonthKey();
-    if (awardForMonth(month)) return;
+    const tick = () => {
+      setAwardTick((value) => value + 1);
+      void refreshAccount();
+    };
+    tick();
+    window.addEventListener("focus", tick);
+    window.addEventListener(LEADERBOARD_CHANGED, tick);
+    // Also catches a contributor moving into the top three while the app stays open.
+    const timer = window.setInterval(tick, 15 * 60_000);
+    return () => {
+      window.removeEventListener("focus", tick);
+      window.removeEventListener(LEADERBOARD_CHANGED, tick);
+      window.clearInterval(timer);
+    };
+  }, []);
+  useEffect(() => {
+    // Awards already recorded stay owned even after signing out or losing local storage.
+    const awards = loadLeaderboardAwards().filter((award) => isThemeId(award.themeId));
+    if (awards.length > 0) {
+      setOwnedThemes((current) => {
+        const missing = awards.map((award) => award.themeId).filter((id) => !current.includes(id));
+        return missing.length > 0 ? [...current, ...missing] : current;
+      });
+    }
+    if (!accountSignedIn || awardCheck.current) return;
+    awardCheck.current = true;
     void (async () => {
       try {
-        const { entries } = await sf.leaderboard.donations();
-        const ranked = entries
-          .map((entry) => ({ entry, monthTotal: entry.months[month] ?? 0 }))
-          .filter((row) => row.monthTotal > 0)
-          .sort((a, b) => b.monthTotal - a.monthTotal);
-        const index = ranked.findIndex((row) => row.entry.me);
-        if (index < 0 || index > 2) return;
-        const themeId = leaderboardThemeForPlace(index + 1);
-        if (!themeId) return;
-        saveMonthlyAward({ month, place: index + 1, themeId, at: Date.now() });
-        setOwnedThemes((current) => current.includes(themeId) ? current : [...current, themeId]);
+        // Donations made before this build have a saved total but no status file yet. Wait for the
+        // file so the boards below are never read before the profile name is in it.
+        const savedTotal = loadSponsorTotal();
+        if (savedTotal > 0) await syncDonationStatus(savedTotal);
+        const [donations, contributions] = await Promise.all([
+          sf.leaderboard.donations(),
+          sf.leaderboard.get(),
+        ]);
+        const donationRank = [...donations.entries]
+          .sort((a, b) => b.total - a.total)
+          .findIndex((entry) => entry.me);
+        const trainingRank = [...contributions.entries]
+          .sort((a, b) => b.steps - a.steps)
+          .findIndex((entry) => entry.me);
+        const earned: ThemeId[] = [];
+        if (donationRank >= 0 && donationRank < 3 && !awardForCategory("donations")) {
+          saveLeaderboardAward({ category: "donations", themeId: DONATION_LEADERBOARD_THEME_ID, at: Date.now() });
+          earned.push(DONATION_LEADERBOARD_THEME_ID);
+        }
+        if (trainingRank >= 0 && trainingRank < 3 && !awardForCategory("training")) {
+          saveLeaderboardAward({ category: "training", themeId: TRAINING_LEADERBOARD_THEME_ID, at: Date.now() });
+          earned.push(TRAINING_LEADERBOARD_THEME_ID);
+        }
+        if (earned.length > 0) {
+          setOwnedThemes((current) => [...new Set([...current, ...earned])]);
+          setShell((current) => ({ ...current, themeId: earned[0] }));
+        }
       } catch {
-        // The board is optional; without it no award is recorded.
+        // The boards are optional; without them no award is recorded.
+      } finally {
+        awardCheck.current = false;
       }
     })();
-  }, []);
+  }, [accountSignedIn, accountEmail, awardTick]);
 
   // Remember panel sizes, visibility and theme between launches.
   useEffect(() => {
@@ -1787,6 +1832,7 @@ export function App() {
         <button className={`rail-btn ${view === "training" ? "active" : ""}`} onClick={() => setView("training")} aria-label="Training monitor" title="Training monitor"><Icon name="activity" /></button>
         <button className={`rail-btn ${view === "leaderboards" ? "active" : ""}`} onClick={() => setView("leaderboards")} aria-label="Leaderboards" title="Leaderboards"><Icon name="trophy" /></button>
         <button className={`rail-btn ${view === "donations" ? "active" : ""}`} onClick={() => setView("donations")} aria-label="Donations" title="Donations"><Icon name="heart" /></button>
+        <button className={`rail-btn ${view === "account" ? "active" : ""}`} onClick={() => setView("account")} aria-label="Account" title="Account"><Icon name="user" /></button>
         <span className="rail-gap" />
         <button
           className={`rail-btn ${showSidebarNow ? "active" : ""}`}
@@ -1863,6 +1909,10 @@ export function App() {
         <button className="side-item" onClick={() => setView("skills")}><Icon name="sparkles" size={15} />Skills</button>
         <button className="side-item" onClick={() => setView("settings")}><Icon name="settings" size={15} />Settings & add-ons</button>
         <div className="side-label"><Icon name="trophy" size={11} />Community</div>
+        <button className="side-item" onClick={() => setView("account")}>
+          <Icon name="user" size={15} />Account
+          <span className="side-value">{accountSignedIn ? "Signed in" : "Sign in"}</span>
+        </button>
         <button className="side-item" onClick={() => setView("leaderboards")}><Icon name="trophy" size={15} />Leaderboards</button>
         <button className="side-item" onClick={() => setView("donations")}>
           <Icon name="heart" size={15} />Donations
@@ -1894,13 +1944,29 @@ export function App() {
         {view === "leaderboards" && (
           <LeaderboardsPanel
             ownedThemes={ownedThemes}
+            signedIn={accountSignedIn}
+            onOpenDonations={() => setView("donations")}
+            onOpenAccount={(startSignIn) => {
+              setView("account");
+              if (startSignIn) setSignInSignal((value) => value + 1);
+            }}
+          />
+        )}
+
+        {view === "account" && (
+          <AccountPanel
+            ownedThemes={ownedThemes}
+            signInSignal={signInSignal}
+            onSignInOpened={() => setSignInSignal(0)}
+            onChanged={() => { refreshAccount(); reload(); }}
+            onOpenLeaderboards={() => setView("leaderboards")}
             onOpenDonations={() => setView("donations")}
           />
         )}
 
         {view === "settings" && (
           <SettingsPanel
-            signInSignal={signInSignal}
+            accountSignedIn={accountSignedIn}
             ownedThemes={ownedThemes}
             onThemeRedeem={redeemTheme}
             onClose={() => {

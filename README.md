@@ -89,7 +89,7 @@ The asset studio is one part of StudioForge, not the whole product. These are re
 
 StudioForge connects through Studio's official MCP bridge. It can read the game tree, scripts, and console; write code; run Luau; start playtests; and capture the viewport. Place-changing tools can require approval, and blocked Roblox AI tools are never offered. Provider keys and session tokens are encrypted with the OS keychain (DPAPI on Windows, Keychain on macOS), and the app sends no telemetry.
 
-Custom skills and eleven workspace themes, including donation presets and monthly leaderboard awards, let you tune the assistant to your workflow.
+Custom skills and ten workspace themes, including donation presets and permanent leaderboard category rewards, let you tune the assistant to your workflow.
 
 ## Install
 
@@ -160,8 +160,9 @@ Donations also unlock three presets: **Ember** for any amount, **Nebula** at $50
 at $100 total. After donating you receive a signed code; paste it in the **Donations** section and it
 is checked on your PC — no account and no network call. Each code can be redeemed once; a new code
 after a larger donation unlocks the higher presets too. The **Leaderboards** section tracks the local
-donations board, and its top three donors each month earn the **Laurel**, **Argent** and **Bronze**
-presets. Nothing else is locked behind donations.
+donations and training boards. Its top three donors earn **Patron**, and its top three training
+contributors earn **Artisan**; both are permanent and awarded automatically. Nothing else is locked
+behind donations.
 
 ## Built with
 

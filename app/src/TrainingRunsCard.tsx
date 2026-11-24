@@ -83,7 +83,7 @@ export function TrainingRunsCard({ onChanged }: { onChanged?: () => void }) {
             <span className="chip">{runs.length}</span>
           </div>
           <p className="localai-sub">
-            This PC's trainer, plus shared runs found in Downloads. Names stay Anonymous until set on the Leaderboards page.
+            This PC's trainer, plus shared runs found in Downloads. Names stay Anonymous until you sign in and set a profile in Account.
           </p>
         </div>
       </div>

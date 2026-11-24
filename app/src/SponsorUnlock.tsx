@@ -2,7 +2,7 @@ import { useState } from "react";
 import { Icon } from "./icons";
 import { SPONSOR_URL } from "./sponsorConfig";
 import { SPONSOR_UNLOCKS, loadSponsorTotal, verifySponsorCode } from "./sponsorAccess";
-import { recordDonation, syncDonationStatus } from "./donationStats";
+import { recordDonation, requestLeaderboardCheck, syncDonationStatus } from "./donationStats";
 import { themeById } from "./themes";
 
 function nextTier(total: number) {
@@ -36,7 +36,7 @@ export function SponsorUnlock({ onUnlocked }: { onUnlocked: (total: number) => v
       return;
     }
     if (result.codeId) recordDonation({ codeId: result.codeId, total: result.total, previousTotal });
-    syncDonationStatus(loadSponsorTotal());
+    void syncDonationStatus(loadSponsorTotal()).then(requestLeaderboardCheck);
     const savedTotal = loadSponsorTotal();
     const unlocked = SPONSOR_UNLOCKS.filter((entry) => savedTotal >= entry.minTotal).map((entry) => entry.name);
     setTotal(savedTotal);

@@ -40,10 +40,12 @@ export function SaveProgressDialog({
   open,
   onClose,
   onChanged,
+  title = "Save your progress",
 }: {
   open: boolean;
   onClose: () => void;
   onChanged: () => void;
+  title?: string;
 }) {
   const [status, setStatus] = useState<SaveStatus | null>(null);
   const [step, setStep] = useState<Step>("intro");
@@ -261,7 +263,6 @@ export function SaveProgressDialog({
     }
   };
 
-  const title = "Save your progress";
   const signedIn = status?.signedIn === true;
   const readyDisabled = busy || !status || !status.secureStorage || !status.configured;
 

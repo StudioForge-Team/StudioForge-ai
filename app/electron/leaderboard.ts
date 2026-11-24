@@ -3,19 +3,22 @@
  * ranked by the training steps behind its model. There is no server, so a contributor shows up
  * only when their status file is shared onto this machine.
  *
- * Identity is opt-in. A status file contributes a displayName only when its owner set one in
- * Settings → Add-ons; without it the row is Anonymous. This PC's current setting also overrides
- * an older local status file, so changing the name updates the board without waiting for a run.
+ * Identity belongs to the signed-in account. This PC is omitted from both boards while signed
+ * out; a signed-in profile supplies the name and avatar. Shared files may also carry a name and
+ * an embedded avatar, but they cannot prove who is signed in on the PC that produced them.
  */
 import fs from "node:fs";
 import path from "node:path";
+import { normalizeAvatar } from "./accountProfile";
 import { ANONYMOUS, normalizeDisplayName } from "./displayName";
-import { savedDisplayName } from "./profile";
+import { savedAvatar, savedDisplayName } from "./profile";
+import { currentAccount } from "./supabaseSave";
 import { contributeDir, downloadsDir, importsDir, trainerDir } from "./storagePaths";
 
 export type LeaderboardEntry = {
   id: string;
   name: string;
+  avatar: string;
   gpu: string;
   steps: number;
   updated: string;
@@ -30,6 +33,7 @@ export type DonationStatus = {
 export type DonationEntry = DonationStatus & {
   id: string;
   name: string;
+  avatar: string;
   updated: string;
   me: boolean;
 };
@@ -50,6 +54,7 @@ export function contributionLeaderboard(): { entries: LeaderboardEntry[] } {
   const root = downloadsDir();
   const best = new Map<string, LeaderboardEntry>();
   const localDirs = myRunDirs();
+  const signedIn = currentAccount() !== null;
 
   const walk = (dir: string, depth: number) => {
     if (depth < 0) return;
@@ -71,8 +76,12 @@ export function contributionLeaderboard(): { entries: LeaderboardEntry[] } {
         const steps = Number(parsed.steps ?? 0);
         if (!Number.isFinite(steps) || steps <= 0) continue;
         const me = localDirs.includes(path.dirname(normalizedPath(full)));
+        // Being on the board requires an account. Shared files from other PCs still appear, but
+        // this PC's own run is omitted until its owner signs in.
+        if (me && !signedIn) continue;
         const chosenName = me ? savedDisplayName() : normalizeDisplayName(parsed.displayName);
         const name = chosenName || ANONYMOUS;
+        const avatar = me ? savedAvatar() : normalizeAvatar(parsed.avatar, false);
         // Anonymous runs stay distinct per file instead of collapsing into one row.
         const id = me ? "this-pc" : chosenName ? `name:${name.toLowerCase()}` : `file:${full.toLowerCase()}`;
         const gpu = String(parsed.gpu ?? "unknown GPU");
@@ -81,7 +90,7 @@ export function contributionLeaderboard(): { entries: LeaderboardEntry[] } {
         // This PC's newest pass wins even when an older imported run had more steps. Remote entries
         // still compare by steps, which is the leaderboard's actual ranking rule.
         if (!current || (me ? isNewer(updated, current.updated) : steps > current.steps)) {
-          best.set(id, { id, name, gpu, steps, updated, me });
+          best.set(id, { id, name, avatar, gpu, steps, updated, me });
         }
       } catch {
         // A half-written status file is skipped; the next poll reads it again.
@@ -130,11 +139,12 @@ export function donationLeaderboard(): { entries: DonationEntry[] } {
   const best = new Map<string, DonationEntry>();
   const localFile = path.join(contributeDir(), DONATION_FILE);
   const local = readDonationFile(localFile);
-  if (local) {
+  if (local && currentAccount()) {
     best.set("this-pc", {
       ...local,
       id: "this-pc",
       name: savedDisplayName() || ANONYMOUS,
+      avatar: savedAvatar(),
       updated: new Date(fs.statSync(localFile).mtimeMs).toISOString(),
       me: true,
     });
@@ -172,6 +182,7 @@ export function donationLeaderboard(): { entries: DonationEntry[] } {
           ...status,
           id,
           name: name || ANONYMOUS,
+          avatar: normalizeAvatar(parsed.avatar, false),
           updated,
           me: false,
         });
@@ -198,6 +209,7 @@ export function writeDonationStatus(status: DonationStatus): { ok: boolean; path
     fs.writeFileSync(file, JSON.stringify({
       version: 1,
       displayName: savedDisplayName(),
+      avatar: savedAvatar(),
       total,
       months: Object.fromEntries(Object.entries(months).sort(([a], [b]) => b.localeCompare(a)).slice(0, 24)),
       updated: new Date().toISOString(),
@@ -209,6 +221,7 @@ export function writeDonationStatus(status: DonationStatus): { ok: boolean; path
 }
 
 function localModelEntry(): LeaderboardEntry | null {
+  if (!currentAccount()) return null;
   const file = path.join(contributeDir(), "own-model.json");
   try {
     const parsed = JSON.parse(fs.readFileSync(file, "utf8")) as Record<string, unknown>;
@@ -218,6 +231,7 @@ function localModelEntry(): LeaderboardEntry | null {
     return {
       id: "this-pc",
       name: savedDisplayName() || ANONYMOUS,
+      avatar: savedAvatar(),
       gpu: "this PC",
       steps,
       updated: new Date(fs.statSync(file).mtimeMs).toISOString(),

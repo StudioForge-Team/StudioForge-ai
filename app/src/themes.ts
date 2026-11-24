@@ -6,9 +6,8 @@ export const AURORA_THEME_ID = "studioforge-aurora" as const;
 export const EMBER_THEME_ID = "studioforge-ember" as const;
 export const NEBULA_THEME_ID = "studioforge-nebula" as const;
 export const AURUM_THEME_ID = "studioforge-aurum" as const;
-export const LAUREL_THEME_ID = "studioforge-laurel" as const;
-export const ARGENT_THEME_ID = "studioforge-argent" as const;
-export const BRONZE_THEME_ID = "studioforge-bronze" as const;
+export const DONATION_LEADERBOARD_THEME_ID = "studioforge-patron" as const;
+export const TRAINING_LEADERBOARD_THEME_ID = "studioforge-artisan" as const;
 
 export type ThemeId =
   | typeof DEFAULT_THEME_ID
@@ -19,12 +18,13 @@ export type ThemeId =
   | typeof EMBER_THEME_ID
   | typeof NEBULA_THEME_ID
   | typeof AURUM_THEME_ID
-  | typeof LAUREL_THEME_ID
-  | typeof ARGENT_THEME_ID
-  | typeof BRONZE_THEME_ID;
+  | typeof DONATION_LEADERBOARD_THEME_ID
+  | typeof TRAINING_LEADERBOARD_THEME_ID;
 export type ThemeAppearance = "dark" | "light";
 /** Themes that share a component style but use their own palette. */
 export type ThemeFamily = "studioforge" | "classic";
+/** The two leaderboard categories that own a permanent community preset. */
+export type LeaderboardCategory = "donations" | "training";
 
 export type ThemePreview = {
   bg: string;
@@ -46,8 +46,8 @@ export type ThemeAcquisition =
   | { source: "account"; ownedNote: string; lockedNote: string }
    /** Unlocked with a signed donation code; `minTotal` is the cumulative donation in USD. */
   | { source: "sponsor"; minTotal: number; ownedNote: string; lockedNote: string }
-  /** Earned by finishing in the top three of a monthly donations leaderboard. */
-  | { source: "leaderboard"; place: 1 | 2 | 3; ownedNote: string; lockedNote: string };
+  /** Earned by finishing in the top three of a leaderboard category. */
+  | { source: "leaderboard"; category: LeaderboardCategory; ownedNote: string; lockedNote: string };
 
 export type ThemeDefinition = {
   id: ThemeId;
@@ -197,63 +197,43 @@ export const THEMES: readonly ThemeDefinition[] = [
     },
   },
   {
-    id: LAUREL_THEME_ID,
-    name: "Laurel",
-    description: "Champion green with champagne gold. Monthly donations #1.",
+    id: DONATION_LEADERBOARD_THEME_ID,
+    name: "Patron",
+    description: "Evergreen and champagne gold, with a gilded patron seal.",
     family: "studioforge",
     appearances: ["dark", "light"],
     preview: {
-      dark: { bg: "#07100b", panel: "#0c1810", border: "#24402c", muted: "#9db9a4", accent: "#e8c173", accentAlt: "#7ad69b" },
-      light: { bg: "#f5faf4", panel: "#ffffff", border: "#d5e5d3", muted: "#5c6f5e", accent: "#3f7d52", accentAlt: "#a67c24" },
+      dark: { bg: "#06110b", panel: "#0a1811", border: "#294633", muted: "#a6baa7", accent: "#f0c96a", accentAlt: "#7bd79d" },
+      light: { bg: "#f6f7eb", panel: "#fffdf4", border: "#d6dfc2", muted: "#62735f", accent: "#356a47", accentAlt: "#9a7421" },
     },
     acquisition: {
       source: "leaderboard",
-      place: 1,
-      ownedNote: "Awarded for finishing #1 on a monthly donations leaderboard.",
-      lockedNote: "Finish #1 on a monthly donations leaderboard to earn this.",
+      category: "donations",
+      ownedNote: "Awarded for finishing in the top 3 of the donations leaderboard.",
+      lockedNote: "Finish in the top 3 of the donations leaderboard to earn this.",
     },
   },
   {
-    id: ARGENT_THEME_ID,
-    name: "Argent",
-    description: "Silver-blue graphite. Monthly donations #2.",
+    id: TRAINING_LEADERBOARD_THEME_ID,
+    name: "Artisan",
+    description: "Blueprint steel and electric blue, built like a precision instrument.",
     family: "studioforge",
     appearances: ["dark", "light"],
     preview: {
-      dark: { bg: "#080b11", panel: "#0f141c", border: "#2a3442", muted: "#9aa7b7", accent: "#cbd5e1", accentAlt: "#93c5fd" },
-      light: { bg: "#f5f7fa", panel: "#ffffff", border: "#d9e0e8", muted: "#5b6675", accent: "#64748b", accentAlt: "#2563eb" },
+      dark: { bg: "#070b12", panel: "#0d1520", border: "#293a50", muted: "#94a7bd", accent: "#d6e2f0", accentAlt: "#6cb6ff" },
+      light: { bg: "#eef4fb", panel: "#ffffff", border: "#c8d6e6", muted: "#5a6d82", accent: "#2f587d", accentAlt: "#1d63c7" },
     },
     acquisition: {
       source: "leaderboard",
-      place: 2,
-      ownedNote: "Awarded for finishing #2 on a monthly donations leaderboard.",
-      lockedNote: "Finish #2 on a monthly donations leaderboard to earn this.",
-    },
-  },
-  {
-    id: BRONZE_THEME_ID,
-    name: "Bronze",
-    description: "Copper and espresso. Monthly donations #3.",
-    family: "studioforge",
-    appearances: ["dark", "light"],
-    preview: {
-      dark: { bg: "#120c08", panel: "#1a120c", border: "#4a2f1c", muted: "#c0a184", accent: "#e0a06a", accentAlt: "#b87333" },
-      light: { bg: "#fdf6ef", panel: "#fffdf9", border: "#e7d3bd", muted: "#7a6452", accent: "#9a5b25", accentAlt: "#b87333" },
-    },
-    acquisition: {
-      source: "leaderboard",
-      place: 3,
-      ownedNote: "Awarded for finishing #3 on a monthly donations leaderboard.",
-      lockedNote: "Finish #3 on a monthly donations leaderboard to earn this.",
+      category: "training",
+      ownedNote: "Awarded for finishing in the top 3 of the training leaderboard.",
+      lockedNote: "Finish in the top 3 of the training leaderboard to earn this.",
     },
   },
 ];
 
-export function leaderboardThemeForPlace(place: number): ThemeId | null {
-  if (place === 1) return LAUREL_THEME_ID;
-  if (place === 2) return ARGENT_THEME_ID;
-  if (place === 3) return BRONZE_THEME_ID;
-  return null;
+export function leaderboardThemeForCategory(category: LeaderboardCategory): ThemeId {
+  return category === "donations" ? DONATION_LEADERBOARD_THEME_ID : TRAINING_LEADERBOARD_THEME_ID;
 }
 
 export function isThemeId(value: unknown): value is ThemeId {

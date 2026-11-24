@@ -299,6 +299,17 @@ async function db<T>(pathname: string, init: RequestInit, session: StoredSession
   return request<T>(restUrl(pathname), init, session.accessToken);
 }
 
+/** The signed-in identity, without tokens. Used by the account view and the leaderboards. */
+export function currentAccount(): { email: string; displayName: string; avatarUrl: string } | null {
+  const session = readSession();
+  if (!session) return null;
+  return {
+    email: session.user.email,
+    displayName: session.user.displayName ?? "",
+    avatarUrl: session.user.avatarUrl ?? "",
+  };
+}
+
 function status() {
   const session = readSession();
   return {

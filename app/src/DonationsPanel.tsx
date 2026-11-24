@@ -106,14 +106,14 @@ export function DonationsPanel({
       <section className="cm-card cm-award-teaser" aria-labelledby="donation-award-title">
         <div className="cm-award-mark" aria-hidden="true"><Icon name="trophy" size={18} /></div>
         <div>
-          <h2 id="donation-award-title" className="tm-card-title">Monthly donor presets</h2>
+          <h2 id="donation-award-title" className="tm-card-title">The donor preset</h2>
           <p className="tm-card-sub">
-            The donations board closes on the first of each month. The top three donors earn
-            Laurel, Argent and Bronze for that month.
+            Top three signed-in donors on the all-time donations board earn Patron, a permanent
+            champion-green and champagne-gold preset. It is awarded automatically.
           </p>
         </div>
         <button type="button" className="btn ghost" onClick={onOpenLeaderboards}>
-          See this month's board
+          View donations board
         </button>
       </section>
     </section>

@@ -170,7 +170,48 @@
 .cm-rank-bronze { color: #2a1508; background: linear-gradient(135deg, #f0c39a, #c47a3c); border-color: #9a5b25; }
 .cm-board-note { margin: 12px 0 0; color: var(--muted); font-size: 10.8px; line-height: 1.5; }
 
-.cm-monthly-card { align-items: flex-start; }
+.cm-category-section { margin-top: 14px; }
+.cm-section-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 10px;
+}
+.cm-section-head .tm-card-title { margin-bottom: 3px; }
+.cm-section-head .cm-board-note { margin: 0; flex: none; }
+.cm-category-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.cm-category-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--panel-2) 76%, transparent);
+}
+.cm-category-card.owned {
+  border-color: color-mix(in srgb, var(--accent) 30%, var(--border));
+  background: color-mix(in srgb, var(--accent) 6%, var(--panel));
+}
+.cm-category-swatch {
+  flex: none;
+  width: 38px;
+  height: 38px;
+  border-radius: 11px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  box-shadow: inset 0 0 18px rgba(0, 0, 0, 0.22);
+}
+.cm-category-copy { flex: 1; min-width: 0; }
+.cm-category-copy h3 { margin: 2px 0 4px; font-size: 14px; font-weight: 650; }
+.cm-category-copy p { margin: 0; color: var(--muted); font-size: 11px; line-height: 1.5; }
+.cm-category-card .cm-award-pill { flex: none; padding: 4px 9px; }
+.cm-category-card .cm-award-pill:not(.owned) { color: var(--muted); }
+.cm-category-card .cm-award-pill:not(.owned) svg { color: var(--muted); }
 .cm-award-list { display: flex; gap: 7px; flex-wrap: wrap; margin-top: 10px; }
 .cm-award-pill {
   display: inline-flex;
@@ -207,4 +248,6 @@
   .donation-stat-total { grid-column: 1 / -1; }
   .cm-board-split { grid-template-columns: 1fr; gap: 14px; }
   .cm-award-status { margin-left: 0; text-align: left; }
+  .cm-section-head { flex-direction: column; gap: 6px; }
+  .cm-category-grid { grid-template-columns: 1fr; }
 }

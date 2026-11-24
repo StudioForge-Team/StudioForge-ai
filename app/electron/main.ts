@@ -13,9 +13,11 @@ import { contributionStatus, finishContribution, nudgeContribution, registerCont
 import { growMoreScenes, registerTrainingData, trainingDataFolder, trainingDataStatus, triggerTrainingImport } from "./trainingData";
 import { contributionLeaderboard, donationLeaderboard, writeDonationStatus } from "./leaderboard";
 import { normalizeDisplayName } from "./displayName";
+import { saveAccountProfile } from "./accountProfile";
+import { savedAvatar, savedDisplayName } from "./profile";
 import { migrateLegacyDownloads } from "./storageMigration";
 import { registerUninstallIpc } from "./uninstall";
-import { registerSupabaseSaveIpc } from "./supabaseSave";
+import { currentAccount, registerSupabaseSaveIpc } from "./supabaseSave";
 import { seedBundledTrainerAssets, pruneBundledAddonDuplicates } from "./bundledAssets";
 import { checkForUpdatesNow, initUpdates, installDownloadedUpdate, updateLog, updateStatus } from "./updates";
 import { monitorFolders, trainerMonitorRuns, trainerMonitorState } from "./trainerMonitor";
@@ -1286,6 +1288,36 @@ registerTrainingData((status) => {
   // The corpus changed, so a contribution pass runs next instead of waiting out the interval.
   nudgeContribution();
 });
+ipcMain.handle("account:profile", () => {
+  const account = currentAccount();
+  if (!account) return { ok: false, signedIn: false, email: "", name: "", avatar: "" };
+  return {
+    ok: true,
+    signedIn: true,
+    email: account.email,
+    name: savedDisplayName(),
+    avatar: savedAvatar(),
+  };
+});
+
+ipcMain.handle("account:saveProfile", (_event, input: { name?: unknown; avatar?: unknown }) => {
+  const account = currentAccount();
+  if (!account) {
+    return { ok: false, signedIn: false, email: "", name: "", avatar: "", message: "Sign in first." };
+  }
+  const result = saveAccountProfile(account.email, input ?? {});
+  if (!result.ok) {
+    return { ok: false, signedIn: true, email: account.email, name: savedDisplayName(), avatar: savedAvatar(), message: result.message };
+  }
+  return {
+    ok: true,
+    signedIn: true,
+    email: account.email,
+    name: result.profile.name,
+    avatar: result.profile.avatar,
+  };
+});
+
 ipcMain.handle("leaderboard:get", () => contributionLeaderboard());
 ipcMain.handle("leaderboard:donations", () => donationLeaderboard());
 ipcMain.handle("leaderboard:saveDonation", (_event, status: { total: number; months: Record<string, number> }) => writeDonationStatus(status));

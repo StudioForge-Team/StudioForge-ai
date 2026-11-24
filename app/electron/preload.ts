@@ -78,6 +78,27 @@ const api = {
       stale: boolean;
     }>>,
   },
+  /** Account identity used by the leaderboards; the auth session itself stays in the main process. */
+  account: {
+    profile: () =>
+      ipcRenderer.invoke("account:profile") as Promise<{
+        ok: boolean;
+        signedIn: boolean;
+        email: string;
+        name: string;
+        avatar: string;
+        message?: string;
+      }>,
+    saveProfile: (input: { name: string; avatar: string }) =>
+      ipcRenderer.invoke("account:saveProfile", input) as Promise<{
+        ok: boolean;
+        signedIn: boolean;
+        email: string;
+        name: string;
+        avatar: string;
+        message?: string;
+      }>,
+  },
   leaderboard: {
     get: () => ipcRenderer.invoke("leaderboard:get") as Promise<{ entries: import("./leaderboard").LeaderboardEntry[] }>,
     donations: () => ipcRenderer.invoke("leaderboard:donations") as Promise<{ entries: import("./leaderboard").DonationEntry[] }>,

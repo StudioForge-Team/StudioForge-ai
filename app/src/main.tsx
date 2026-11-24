@@ -8,8 +8,9 @@ import "./motion.css";
 import "./theme-premium.css";
 import "./sponsor.css";
 import "./community.css";
+import "./account.css";
 import "./theme-sponsor.css";
-import "./theme-monthly.css";
+import "./theme-leaderboard.css";
 import { App } from "./App";
 
 createRoot(document.getElementById("root")!).render(

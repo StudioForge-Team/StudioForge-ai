@@ -65,6 +65,7 @@ export function ThemesCard({
           const needsSignIn = !unlocked && needsAccount && !accountSignedIn;
           const needsSponsor = !unlocked && theme.acquisition.source === "sponsor";
           const needsLeaderboard = !unlocked && theme.acquisition.source === "leaderboard";
+          const leaderboardCategory = theme.acquisition.source === "leaderboard" ? theme.acquisition.category : "";
           const active = unlocked && theme.id === themeId;
           const preview = theme.preview[appearance];
           const tipId = `theme-tip-${theme.id}`;
@@ -90,7 +91,7 @@ export function ThemesCard({
               className={`theme-preset ${active ? "active" : ""} ${unlocked ? "owned" : canRedeem ? "locked redeemable" : needsSponsor ? "locked sponsor" : needsLeaderboard ? "locked leaderboard" : "locked"}`}
               aria-pressed={active}
               aria-disabled={!unlocked && !canRedeem}
-              aria-label={unlocked ? `Use ${theme.name}` : canRedeem ? `Redeem ${theme.name}` : needsSignIn ? `${theme.name}, sign in to redeem` : needsSponsor ? `${theme.name}, donate to unlock` : needsLeaderboard ? `${theme.name}, finish top three on a monthly donations board` : `${theme.name}, locked`}
+              aria-label={unlocked ? `Use ${theme.name}` : canRedeem ? `Redeem ${theme.name}` : needsSignIn ? `${theme.name}, sign in to redeem` : needsSponsor ? `${theme.name}, donate to unlock` : needsLeaderboard ? `${theme.name}, finish top three on the ${leaderboardCategory} leaderboard` : `${theme.name}, locked`}
               aria-describedby={tipId}
               onClick={() => {
                 if (unlocked) onThemeChange(theme.id);
@@ -138,7 +139,7 @@ export function ThemesCard({
                         : needsSponsor && theme.acquisition.source === "sponsor"
                           ? ` · Donation ${theme.acquisition.minTotal === 1 ? "any amount" : `$${theme.acquisition.minTotal}+`}`
                           : needsLeaderboard && theme.acquisition.source === "leaderboard"
-                            ? ` · Monthly top ${theme.acquisition.place}`
+                            ? ` · Top 3 ${theme.acquisition.category}`
                             : " · Locked"}
                   </span>
                 )}

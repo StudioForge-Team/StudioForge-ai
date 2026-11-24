@@ -47,7 +47,8 @@ type IconName =
   | "cloud"
   | "shield"
   | "heart"
-  | "trophy";
+  | "trophy"
+  | "user";
 
 const paths: Record<IconName, ReactNode> = {
   plus: <path d="M12 5v14M5 12h14" />,
@@ -243,6 +244,12 @@ const paths: Record<IconName, ReactNode> = {
     <>
       <circle cx="8" cy="12" r="3.5" />
       <path d="M11.5 12H21M18 12v3M15 12v2" />
+    </>
+  ),
+  user: (
+    <>
+      <circle cx="12" cy="8" r="3.4" />
+      <path d="M4.5 20a7.5 7.5 0 0 1 15 0" />
     </>
   ),
   message: <path d="M4 5.5h16v10.5H9l-5 4V5.5Z" />,

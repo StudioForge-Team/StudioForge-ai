@@ -1,7 +1,9 @@
-import type { ThemeId } from "./themes";
+import type { LeaderboardCategory, ThemeId } from "./themes";
 
 const HISTORY_KEY = "sf.donation.history.v1";
-const AWARDS_KEY = "sf.donation.awards.v1";
+const AWARDS_KEY = "sf.leaderboard.awards.v1";
+/** Fired after a donation/profile update so the shell can re-check the category presets. */
+export const LEADERBOARD_CHANGED = "studioforge:leaderboard-changed";
 
 export type DonationRecord = {
   codeId: string;
@@ -11,9 +13,8 @@ export type DonationRecord = {
   at: number;
 };
 
-export type MonthlyAward = {
-  month: string;
-  place: number;
+export type LeaderboardAward = {
+  category: LeaderboardCategory;
   themeId: ThemeId;
   at: number;
 };
@@ -69,9 +70,6 @@ export function monthKey(value: Date | number = new Date()): string {
   return `${date.getFullYear()}-${month}`;
 }
 
-export function previousMonthKey(now = new Date()): string {
-  return monthKey(new Date(now.getFullYear(), now.getMonth() - 1, 1));
-}
 
 export function monthLabel(key: string): string {
   const [year, month] = key.split("-").map((part) => Number(part));
@@ -88,25 +86,37 @@ export function monthlyTotals(records = loadDonationHistory()): Record<string, n
   return months;
 }
 
-export function loadMonthlyAwards(): MonthlyAward[] {
-  return readList<MonthlyAward>(AWARDS_KEY).filter(
-    (entry) => entry && typeof entry.month === "string" && typeof entry.place === "number" && typeof entry.themeId === "string",
+export function loadLeaderboardAwards(): LeaderboardAward[] {
+  return readList<LeaderboardAward>(AWARDS_KEY).filter(
+    (entry) =>
+      entry &&
+      (entry.category === "donations" || entry.category === "training") &&
+      typeof entry.themeId === "string" &&
+      Number.isFinite(entry.at),
   );
 }
 
-export function awardForMonth(month: string): MonthlyAward | undefined {
-  return loadMonthlyAwards().find((entry) => entry.month === month);
+export function awardForCategory(category: LeaderboardCategory): LeaderboardAward | undefined {
+  return loadLeaderboardAwards().find((entry) => entry.category === category);
 }
 
-export function saveMonthlyAward(award: MonthlyAward): void {
-  const awards = loadMonthlyAwards().filter((entry) => entry.month !== award.month);
-  writeList(AWARDS_KEY, [...awards, award].slice(-36));
+export function saveLeaderboardAward(award: LeaderboardAward): void {
+  const awards = loadLeaderboardAwards().filter((entry) => entry.category !== award.category);
+  writeList(AWARDS_KEY, [...awards, award].slice(-4));
+}
+
+export function requestLeaderboardCheck(): void {
+  try {
+    window.dispatchEvent(new Event(LEADERBOARD_CHANGED));
+  } catch {
+    // The award check also runs on focus and its regular timer.
+  }
 }
 
 /** Mirror the ledger into the file the local donation leaderboard reads. */
-export function syncDonationStatus(total: number): void {
+export async function syncDonationStatus(total: number): Promise<void> {
   try {
-    void window.sf?.leaderboard?.saveDonation({ total, months: monthlyTotals() }).catch(() => undefined);
+    await window.sf?.leaderboard?.saveDonation({ total, months: monthlyTotals() });
   } catch {
     // The donations view still shows the local total when the status file cannot be written.
   }

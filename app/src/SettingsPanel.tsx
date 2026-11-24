@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
-import { AccountCard } from "./AccountCard";
 import { ModelImportCard } from "./ModelImportCard";
 import { ThemesCard } from "./ThemesCard";
 import { UninstallCard } from "./UninstallCard";
@@ -39,9 +38,9 @@ function errorText(err: unknown): string {
 }
 
 /** Settings, themes, add-ons and uninstall controls in one dialog. */
-export function SettingsPanel({ onClose, onChanged, signInSignal = 0, theme, themeId, ownedThemes, onThemeChange, onThemeRedeem, onAppearanceChange }: {
+export function SettingsPanel({ onClose, onChanged, accountSignedIn, theme, themeId, ownedThemes, onThemeChange, onThemeRedeem, onAppearanceChange }: {
   onClose: () => void;
-  signInSignal?: number;
+  accountSignedIn: boolean;
   onChanged: () => void;
   theme: "dark" | "light";
   themeId: ThemeId;
@@ -59,22 +58,8 @@ export function SettingsPanel({ onClose, onChanged, signInSignal = 0, theme, the
   const [confirmRemove, setConfirmRemove] = useState(false);
   const [aiTool, setAiTool] = useState<AiToolState | null>(null);
   const [tips, setTips] = useState<boolean | null>(null);
-  const [signInPrompt, setSignInPrompt] = useState<boolean | null>(null);
   // Nested dialogs capture Escape themselves; Settings must not close underneath them.
-  const [accountOpen, setAccountOpen] = useState(false);
   const [releaseLogOpen, setReleaseLogOpen] = useState(false);
-  // Aurora is claimed with a StudioForge account, so the theme gallery needs the sign-in state.
-  const [saveSignedIn, setSaveSignedIn] = useState(false);
-  const refreshSaveSignedIn = () =>
-    sf.save.status().then((next) => setSaveSignedIn(next.signedIn)).catch(() => undefined);
-
-  useEffect(() => {
-    void refreshSaveSignedIn();
-  }, []);
-
-  useEffect(() => {
-    if (tab === "themes") void refreshSaveSignedIn();
-  }, [tab]);
 
   const refresh = async () => {
     const next = await sf.localAI.status();
@@ -84,9 +69,8 @@ export function SettingsPanel({ onClose, onChanged, signInSignal = 0, theme, the
   };
 
   const refreshTips = async () => {
-    const prefs = await sf.settings.get() as { showTips?: boolean; showSignInPrompt?: boolean };
+    const prefs = await sf.settings.get() as { showTips?: boolean };
     setTips(prefs.showTips !== false);
-    setSignInPrompt(prefs.showSignInPrompt !== false);
   };
 
   const setTipsEnabled = async (enabled: boolean) => {
@@ -121,23 +105,14 @@ export function SettingsPanel({ onClose, onChanged, signInSignal = 0, theme, the
   }, []);
 
   useEffect(() => {
-    const onPopupFlags = (event: Event) => {
-      const detail = (event as CustomEvent<{ name?: string; enabled?: boolean }>).detail;
-      if (detail?.name === "signin") setSignInPrompt(detail.enabled !== false);
-    };
-    window.addEventListener("sf:popup-flags", onPopupFlags);
-    return () => window.removeEventListener("sf:popup-flags", onPopupFlags);
-  }, []);
-
-  useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || accountOpen || releaseLogOpen) return;
+      if (e.key !== "Escape" || releaseLogOpen) return;
       e.stopPropagation();
       if (busy !== "install") onClose();
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [onClose, busy, accountOpen, releaseLogOpen]);
+  }, [onClose, busy, releaseLogOpen]);
 
   const chosen = useMemo(() => status?.models.find((m) => m.id === choice), [status, choice]);
   // A data folder copied from a Windows install can leave model files behind; they are not
@@ -264,7 +239,7 @@ export function SettingsPanel({ onClose, onChanged, signInSignal = 0, theme, the
               themeId={themeId}
               appearance={theme}
               ownedThemes={ownedThemes}
-              accountSignedIn={saveSignedIn}
+              accountSignedIn={accountSignedIn}
               onThemeChange={onThemeChange}
               onThemeRedeem={onThemeRedeem}
               onAppearanceChange={onAppearanceChange}
@@ -445,13 +420,6 @@ export function SettingsPanel({ onClose, onChanged, signInSignal = 0, theme, the
               </div>
 
               <div hidden={tab !== "settings"}>
-              <AccountCard
-                onChanged={onChanged}
-                onDialogChange={setAccountOpen}
-                hidden={signInPrompt === false}
-                forceOpen={signInSignal}
-              />
-
               <div className="section-head"><Icon name="cube" size={14} />3D model</div>
               <ModelImportCard onChanged={onChanged} />
 
