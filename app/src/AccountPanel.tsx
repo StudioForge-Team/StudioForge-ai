@@ -87,6 +87,7 @@ export function AccountPanel({
   const fileInput = useRef<HTMLInputElement>(null);
 
   const signedIn = status?.signedIn === true;
+  const owner = status?.owner === true;
   const total = loadSponsorTotal();
   const displayName = name.trim() || profile?.name || "";
   const dirty = name.trim() !== saved.name || avatar !== saved.avatar;
@@ -135,6 +136,10 @@ export function AccountPanel({
     const file = event.target.files?.[0];
     event.target.value = "";
     if (!file) return;
+    if (!owner) {
+      setNotice({ ok: false, text: "Profile photos are limited to the StudioForge owner account." });
+      return;
+    }
     if (!/^image\/(?:png|jpe?g|webp)$/i.test(file.type)) {
       setNotice({ ok: false, text: "Choose a PNG, JPEG or WebP image." });
       return;
@@ -315,31 +320,42 @@ export function AccountPanel({
                     <h3 id="account-profile-title" className="localai-title">Leaderboard profile</h3>
                     <span className={`chip ${dirty ? "" : "free"}`}>{dirty ? "Unsaved" : "Saved"}</span>
                   </div>
-                  <p className="localai-sub">This is the name and photo other players see on your rows.</p>
+                  <p className="localai-sub">
+                    {owner
+                      ? "This is the name and photo other players see on your rows."
+                      : "This is the name other players see on your rows. Profile photos are owner-only."}
+                  </p>
                 </div>
               </div>
 
               <div className="account-profile-grid">
                 <div className="account-avatar-editor">
                   <Avatar src={avatar} name={name} size={88} />
-                  <div className="account-avatar-actions">
-                    <button type="button" className="btn small-btn" disabled={uploading} onClick={() => fileInput.current?.click()}>
-                      <Icon name={uploading ? "loader" : "upload"} size={13} />{uploading ? "Preparing…" : "Upload"}
-                    </button>
-                    {avatar && (
-                      <button type="button" className="btn ghost small-btn" disabled={uploading} onClick={() => setAvatar("")}>
-                        <Icon name="x" size={13} />Remove
-                      </button>
-                    )}
-                  </div>
-                  <input
-                    ref={fileInput}
-                    type="file"
-                    accept="image/png,image/jpeg,image/webp"
-                    hidden
-                    onChange={(event) => void changeAvatar(event)}
-                  />
-                  <span className="account-avatar-note">Square crop · safety-checked on save</span>
+                  {owner && (
+                    <>
+                      <div className="account-avatar-actions">
+                        <button type="button" className="btn small-btn" disabled={uploading} onClick={() => fileInput.current?.click()}>
+                          <Icon name={uploading ? "loader" : "upload"} size={13} />{uploading ? "Preparing…" : "Upload"}
+                        </button>
+                        {avatar && (
+                          <button type="button" className="btn ghost small-btn" disabled={uploading} onClick={() => setAvatar("")}>
+                            <Icon name="x" size={13} />Remove
+                          </button>
+                        )}
+                      </div>
+                      <input
+                        ref={fileInput}
+                        type="file"
+                        accept="image/png,image/jpeg,image/webp"
+                        hidden
+                        onChange={(event) => void changeAvatar(event)}
+                      />
+                      <span className="account-avatar-note">Square crop · safety-checked on save</span>
+                    </>
+                  )}
+                  {!owner && (
+                    <span className="account-avatar-note">Profile photos are limited to the StudioForge owner account.</span>
+                  )}
                 </div>
 
                 <div className="account-name-editor">

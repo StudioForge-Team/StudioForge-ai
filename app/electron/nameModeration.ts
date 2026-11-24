@@ -92,8 +92,9 @@ const RESERVED_WORDS = new Set([
 
 const URL_LIKE = /(?:https?:\/\/|www\.|[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,})/i;
 
-/** The app's own names are allowed; staff-style variants are still blocked below. */
+/** The app's own names are reserved for the owner account. */
 const PRODUCT_NAMES = new Set(["studioforge", "studioforge ai", "studioforgeai"]);
+export type DisplayNameOptions = { allowProductName?: boolean };
 
 /** Confusable Cyrillic letters that survive Unicode normalization. */
 const HOMOGLYPHS: Record<string, string> = {
@@ -123,7 +124,7 @@ function folded(value: unknown): string {
     .trim();
 }
 
-function isBlockedName(name: string): boolean {
+function isBlockedName(name: string, options: DisplayNameOptions): boolean {
   if (URL_LIKE.test(name)) return true;
   const foldedName = folded(name);
   if (!foldedName) return false;
@@ -132,7 +133,7 @@ function isBlockedName(name: string): boolean {
   const squashed = compact.replace(/(.)\1+/g, "$1");
   const variants = [compact, squashed];
 
-  if (compact.includes("studioforge") && !PRODUCT_NAMES.has(foldedName)) return true;
+  if (compact.includes("studioforge") && !(options.allowProductName && PRODUCT_NAMES.has(foldedName))) return true;
   if (words.some((word) => RESERVED_WORDS.has(word))) return true;
   if (words.some((word) => BLOCKED_WORDS.has(word))) return true;
   if (variants.some((variant) => BLOCKED_WORDS.has(variant))) return true;
@@ -141,18 +142,24 @@ function isBlockedName(name: string): boolean {
 }
 
 /** A safe public name, or an empty string when the name must not be shown. */
-export function cleanDisplayName(value: unknown): string {
+export function cleanDisplayName(value: unknown, options: DisplayNameOptions = {}): string {
   const name = normalizeDisplayName(value);
-  return name && !isBlockedName(name) ? name : "";
+  return name && !isBlockedName(name, options) ? name : "";
 }
 
 /** Check a name before saving it, returning the normalized value or a user-facing reason. */
-export function checkDisplayName(value: unknown): { ok: true; name: string } | { ok: false; message: string } {
+export function checkDisplayName(
+  value: unknown,
+  options: DisplayNameOptions = {},
+): { ok: true; name: string } | { ok: false; message: string } {
   const name = normalizeDisplayName(value);
-  if (name && isBlockedName(name)) {
+  if (name && isBlockedName(name, options)) {
+    const appName = PRODUCT_NAMES.has(folded(name));
     return {
       ok: false,
-      message: "That display name is not allowed. Choose a different name.",
+      message: appName && !options.allowProductName
+        ? "StudioForge names are reserved for the StudioForge owner account."
+        : "That display name is not allowed. Choose a different name.",
     };
   }
   return { ok: true, name };

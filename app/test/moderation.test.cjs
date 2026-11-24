@@ -10,15 +10,18 @@ test("ordinary names stay allowed", () => {
   }
 });
 
-test("the app's own name is not mistaken for impersonation", () => {
+test("StudioForge names are reserved for the owner account", () => {
   for (const name of ["StudioForge", "StudioForge AI", "StudioForgeAI"]) {
-    const result = checkDisplayName(name);
-    assert.equal(result.ok, true, name);
-    assert.equal(result.name, name);
-    assert.equal(cleanDisplayName(name), name);
+    assert.equal(checkDisplayName(name).ok, false, name);
+    assert.equal(cleanDisplayName(name), "", name);
+    const owner = checkDisplayName(name, { allowProductName: true });
+    assert.equal(owner.ok, true, name);
+    assert.equal(owner.name, name);
+    assert.equal(cleanDisplayName(name, { allowProductName: true }), name);
   }
   for (const name of ["StudioForge Support", "StudioForge Team", "StudioForge Official"]) {
     assert.equal(checkDisplayName(name).ok, false, name);
+    assert.equal(checkDisplayName(name, { allowProductName: true }).ok, false, name);
   }
 });
 

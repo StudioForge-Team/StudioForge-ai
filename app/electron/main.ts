@@ -13,6 +13,7 @@ import { contributionStatus, finishContribution, nudgeContribution, registerCont
 import { growMoreScenes, registerTrainingData, trainingDataFolder, trainingDataStatus, triggerTrainingImport } from "./trainingData";
 import { contributionLeaderboard, donationLeaderboard, writeDonationStatus } from "./leaderboard";
 import { cleanDisplayName, checkDisplayName } from "./nameModeration";
+import { isOwnerAccount } from "./ownerAccess";
 import { saveAccountProfile } from "./accountProfile";
 import { savedAvatar, savedDisplayName } from "./profile";
 import { migrateLegacyDownloads } from "./storageMigration";
@@ -649,6 +650,7 @@ function refreshKnownReasoning(): void {
 ipcMain.handle("settings:get", () => {
   refreshKnownReasoning();
   const s = readSettings();
+  const owner = isOwnerAccount(currentAccount()?.email);
   return {
     baseUrl: s.baseUrl,
     model: s.model,
@@ -669,7 +671,7 @@ ipcMain.handle("settings:get", () => {
     showSignInPrompt: s.showSignInPrompt !== false,
     showContributionPrompt: s.showContributionPrompt !== false,
     showUpdatePopup: s.showUpdatePopup !== false,
-    displayName: cleanDisplayName(s.displayName),
+    displayName: cleanDisplayName(s.displayName, { allowProductName: owner }),
     aiMeshToolAvailable: aiMeshToolAvailable(),
     encryptionAvailable: safeStorage.isEncryptionAvailable(),
   };
@@ -694,8 +696,9 @@ ipcMain.handle("settings:setAiMeshTool", (_e, input: { allowAiMeshTool: boolean 
 /** The public name is saved locally and only written into shared training files. */
 ipcMain.handle("settings:setDisplayName", (_e, input: { displayName?: unknown }) => {
   const s = readSettings();
-  const check = checkDisplayName(input?.displayName);
-  if (!check.ok) return { ok: false, displayName: cleanDisplayName(s.displayName), message: check.message };
+  const owner = isOwnerAccount(currentAccount()?.email);
+  const check = checkDisplayName(input?.displayName, { allowProductName: owner });
+  if (!check.ok) return { ok: false, displayName: cleanDisplayName(s.displayName, { allowProductName: owner }), message: check.message };
   if (check.name) s.displayName = check.name;
   else delete s.displayName;
   writeSettings(s);
@@ -1240,7 +1243,7 @@ registerSupabaseSaveIpc({
       askBeforeEdits: s.askBeforeEdits === true,
       allowAiMeshTool: s.allowAiMeshTool === true,
       showTips: s.showTips !== false,
-      displayName: cleanDisplayName(s.displayName),
+      displayName: cleanDisplayName(s.displayName, { allowProductName: isOwnerAccount(currentAccount()?.email) }),
     };
   },
   getSkills: () => (readSettings().customSkills ?? []).map((c) => ({ ...c })),
@@ -1250,7 +1253,9 @@ registerSupabaseSaveIpc({
       if (typeof remote.askBeforeEdits === "boolean") s.askBeforeEdits = remote.askBeforeEdits;
       if (typeof remote.allowAiMeshTool === "boolean") s.allowAiMeshTool = remote.allowAiMeshTool;
       if (typeof remote.showTips === "boolean") s.showTips = remote.showTips;
-      const displayName = cleanDisplayName(remote.displayName);
+      const displayName = cleanDisplayName(remote.displayName, {
+        allowProductName: isOwnerAccount(currentAccount()?.email),
+      });
       if (displayName) s.displayName = displayName;
     }
     if (skills?.length) {

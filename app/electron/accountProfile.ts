@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { checkAvatarImage } from "./avatarModeration";
 import { checkDisplayName, cleanDisplayName } from "./nameModeration";
+import { isOwnerAccount } from "./ownerAccess";
 
 /**
  * The public identity attached to the signed-in account. It is kept on this PC (like the
@@ -58,11 +59,12 @@ export function hasAccountProfile(email: string): boolean {
 
 export function readAccountProfile(email: string): AccountProfile {
   const stored = readFile().profiles?.[accountKey(email)];
+  const owner = isOwnerAccount(email);
   return {
-    // A saved name is filtered on every read, and an old unchecked photo stays hidden until the
-    // profile is saved again through the moderation check.
-    name: cleanDisplayName(stored?.name),
-    avatar: stored?.avatarCheckedAt ? normalizeAvatar(stored.avatar, false) : "",
+    // A saved name is filtered on every read, and a photo is only ever exposed on the owner
+    // account. Old unchecked photos stay hidden until the profile is saved again.
+    name: cleanDisplayName(stored?.name, { allowProductName: owner }),
+    avatar: owner && stored?.avatarCheckedAt ? normalizeAvatar(stored.avatar, false) : "",
   };
 }
 
@@ -74,9 +76,13 @@ export async function saveAccountProfile(
   email: string,
   input: { name?: unknown; avatar?: unknown },
 ): Promise<{ ok: true; profile: AccountProfile } | { ok: false; message: string }> {
-  const name = checkDisplayName(input?.name);
+  const owner = isOwnerAccount(email);
+  const name = checkDisplayName(input?.name, { allowProductName: owner });
   if (!name.ok) return name;
   const rawAvatar = typeof input?.avatar === "string" ? input.avatar.trim() : "";
+  if (rawAvatar && !owner) {
+    return { ok: false, message: "Profile photos are limited to the StudioForge owner account." };
+  }
   const avatar = rawAvatar ? normalizeAvatar(rawAvatar, false) : "";
   if (rawAvatar && !avatar) {
     return { ok: false, message: "Upload a PNG, JPEG or WebP image under 160 KB from this PC, or remove the photo." };

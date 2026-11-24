@@ -9,8 +9,6 @@
  */
 import fs from "node:fs";
 import path from "node:path";
-import { normalizeAvatar } from "./accountProfile";
-import { isAvatarSafe } from "./avatarModeration";
 import { ANONYMOUS } from "./displayName";
 import { cleanDisplayName } from "./nameModeration";
 import { savedAvatar, savedDisplayName } from "./profile";
@@ -83,7 +81,8 @@ export function contributionLeaderboard(): { entries: LeaderboardEntry[] } {
         if (me && !signedIn) continue;
         const chosenName = me ? savedDisplayName() : cleanDisplayName(parsed.displayName);
         const name = chosenName || ANONYMOUS;
-        const avatar = me ? savedAvatar() : normalizeAvatar(parsed.avatar, false);
+        // Profile photos are owner-only; shared files cannot prove which account produced them.
+        const avatar = me ? savedAvatar() : "";
         // Anonymous runs stay distinct per file instead of collapsing into one row.
         const id = me ? "this-pc" : chosenName ? `name:${name.toLowerCase()}` : `file:${full.toLowerCase()}`;
         const gpu = String(parsed.gpu ?? "unknown GPU");
@@ -180,13 +179,12 @@ export async function donationLeaderboard(): Promise<{ entries: DonationEntry[] 
       const updated = String(parsed.updated ?? "");
       const current = best.get(id);
       if (!current || status.total > current.total || isNewer(updated, current.updated)) {
-        const embedded = normalizeAvatar(parsed.avatar, false);
-        const avatar = embedded && await isAvatarSafe(embedded) ? embedded : "";
         best.set(id, {
           ...status,
           id,
           name: name || ANONYMOUS,
-          avatar,
+          // Profile photos are owner-only; shared files cannot prove which account produced them.
+          avatar: "",
           updated,
           me: false,
         });
