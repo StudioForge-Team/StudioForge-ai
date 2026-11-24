@@ -126,7 +126,11 @@
 }
 :root[data-theme-id="studioforge-streak-fire"] .localai-card,
 :root[data-theme-id="studioforge-streak-fire"] .tm-card,
-:root[data-theme-id="studioforge-streak-fire"] .settings-menu {
+:root[data-theme-id="studioforge-streak-fire"] .skills-menu,
+:root[data-theme-id="studioforge-streak-fire"] .settings-menu,
+:root[data-theme-id="studioforge-streak-fire"] .save-dialog,
+:root[data-theme-id="studioforge-streak-fire"] .cm-card,
+:root[data-theme-id="studioforge-streak-fire"] .sponsor-card {
   border-color: color-mix(in srgb, var(--accent) 20%, var(--border));
 }
 :root[data-theme-id="studioforge-streak-fire"] ::selection { background: rgba(255, 138, 76, 0.3); }
@@ -282,7 +286,11 @@
 }
 :root[data-theme-id="studioforge-streak-gold"] .localai-card,
 :root[data-theme-id="studioforge-streak-gold"] .tm-card,
-:root[data-theme-id="studioforge-streak-gold"] .settings-menu {
+:root[data-theme-id="studioforge-streak-gold"] .skills-menu,
+:root[data-theme-id="studioforge-streak-gold"] .settings-menu,
+:root[data-theme-id="studioforge-streak-gold"] .save-dialog,
+:root[data-theme-id="studioforge-streak-gold"] .cm-card,
+:root[data-theme-id="studioforge-streak-gold"] .sponsor-card {
   border-color: color-mix(in srgb, var(--accent) 20%, var(--border));
 }
 :root[data-theme-id="studioforge-streak-gold"] ::selection { background: rgba(247, 211, 107, 0.3); }
