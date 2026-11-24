@@ -103,7 +103,7 @@ export function UpdateCard() {
               {status ? `StudioForge AI · ${updateLabel(status.version)}` : "Reading this build's update…"}
               {manual
                 ? " · macOS updates arrive as a new DMG. Your chats and settings stay in place."
-                : " · downloaded over HTTPS and verified against the installer's SHA-512. Updates install only when you choose Restart."}
+                : status?.canCheck ? " · downloaded over HTTPS and verified against the installer's SHA-512. Updates install only when you choose Restart." : " · install a newer release over this build; chats and settings stay in place."}
             </p>
           </div>
         </div>
@@ -154,7 +154,7 @@ export function UpdateCard() {
             className="btn"
             onClick={() => void check()}
             disabled={!status?.canCheck || busy}
-            title={status?.canCheck ? "Check the configured update feed now" : manual ? "macOS updates use a new DMG" : "This build has no update feed"}
+            title={status?.canCheck ? "Check the configured update feed now" : manual ? "macOS updates use a new DMG" : "Updates are installed from a new release"}
           >
             <Icon name={busy ? "loader" : "refresh"} size={14} />{busy ? "Working…" : status?.phase === "error" ? "Retry check" : "Check for updates"}
           </button>
@@ -183,7 +183,7 @@ export function UpdateCard() {
           <div className="localai-footer muted small">
             {manual
               ? "This unsigned macOS build cannot use Squirrel.Mac. Download the new DMG and drag it into Applications; your chats and settings stay in place."
-              : "This local build has no public update feed. The release log is bundled, and Status shows what the updater has done."}
+              : "This build installs updates from a new release; your chats and settings stay in place."}
           </div>
         )}
       </section>

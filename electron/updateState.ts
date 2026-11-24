@@ -83,7 +83,7 @@ export function initialUpdateStatus(
       ? "Updates are checked automatically, and you can check now."
       : manual
         ? "macOS updates are installed from a new DMG; this unsigned build cannot update itself."
-        : "This build has no update feed yet.",
+        : "This build installs updates from a new release; it does not check automatically.",
     canCheck: enabled,
     canInstall: false,
     ...(manual ? { manual: true, manualUrl: options.manualUrl } : {}),
@@ -194,7 +194,7 @@ export function reduceUpdateStatus(current: UpdateStatus, event: UpdateEvent): U
 export function updatePhaseLabel(status: UpdateStatus): string {
   switch (status.phase) {
     case "disabled":
-      return status.manual ? "Manual update" : "Local build";
+      return "Manual update";
     case "idle":
       return "Automatic";
     case "checking":

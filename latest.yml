@@ -1,8 +1,0 @@
-version: 0.1.16
-files:
-  - url: StudioForge.Installer.exe
-    sha512: OSwJlLoGIoUDSmkFPZN9tjiO5QfHiGKq7VjccDbYtqDu10P+p0Vus6OX/AhAooWMTrfMcnsPHhBt9cqw0ESpQA==
-    size: 1087074356
-path: StudioForge.Installer.exe
-sha512: OSwJlLoGIoUDSmkFPZN9tjiO5QfHiGKq7VjccDbYtqDu10P+p0Vus6OX/AhAooWMTrfMcnsPHhBt9cqw0ESpQA==
-releaseDate: '2026-11-23T20:31:48.205Z'

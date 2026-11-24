@@ -145,6 +145,9 @@ on macOS.
 - **Both platforms:** the Windows installer and the macOS disk images are attached to the
   [latest release](https://github.com/j9smilesss-spec/studioforge-ai/releases/tag/studioforge)
 - **Update 1 notes:** [docs/update-1.md](docs/update-1.md)
+- **Updates:** these builds install updates from a new release; they do not check automatically.
+  Install the newer installer or `.dmg` over the current app, and your chats, settings and cloud
+  saves stay in place.
 - **License:** [Proprietary](LICENSE)
 
 ## Built with
@@ -153,7 +156,7 @@ Electron, React, TypeScript, and the Model Context Protocol. The Studio integrat
 
 The Windows installer is self-contained: the 3D model, texture model, portable runtime, and training cache are included. No separate model download or cloud 3D service is required.
 
-The source lives on the default `installer` branch and on [`main`](https://github.com/j9smilesss-spec/studioforge-ai/tree/main); both carry the same tree.
+The source lives on [`main`](https://github.com/j9smilesss-spec/studioforge-ai/tree/main).
 
 ## Honourable mentions
 

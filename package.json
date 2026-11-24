@@ -6,6 +6,18 @@
   "author": "StudioForge",
   "main": "dist-electron/main.js",
   "private": true,
+  "license": "SEE LICENSE IN LICENSE",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/j9smilesss-spec/StudioForge-ai.git"
+  },
+  "homepage": "https://github.com/j9smilesss-spec/StudioForge-ai#readme",
+  "bugs": {
+    "url": "https://github.com/j9smilesss-spec/StudioForge-ai/issues"
+  },
+  "engines": {
+    "node": ">=22"
+  },
   "type": "commonjs",
   "build": {
     "appId": "com.studioforge.ai",
@@ -14,13 +26,7 @@
       "output": "release"
     },
     "artifactName": "StudioForge.Installer.${ext}",
-    "publish": [
-      {
-        "provider": "github",
-        "owner": "j9smilesss-spec",
-        "repo": "studioforge-ai"
-      }
-    ],
+    "publish": null,
     "compression": "maximum",
     "afterPack": "scripts/afterPack.cjs",
     "asarUnpack": [

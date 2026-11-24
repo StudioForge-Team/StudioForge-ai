@@ -1,0 +1,54 @@
+name: Bug report
+description: Something in StudioForge AI is broken or behaves unexpectedly.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report. Do not include provider API keys, session tokens, or private place
+        contents. For a security problem, use the private advisory link on the new-issue page.
+  - type: input
+    id: version
+    attributes:
+      label: StudioForge AI version
+      description: Shown in Settings, or in the file name of the installer you used.
+      placeholder: "0.1.17"
+    validations:
+      required: true
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      options:
+        - Windows 10
+        - Windows 11
+        - macOS (Apple Silicon)
+        - macOS (Intel)
+    validations:
+      required: true
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: What did you expect, and what did the app do instead?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open StudioForge AI and connect to Roblox Studio.
+        2. Ask for ...
+        3. The app ...
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Logs or screenshots
+      description: Attach screenshots, or paste the update log from Settings. Remove keys, tokens, and private place contents.
+      render: text
+    validations:
+      required: false
