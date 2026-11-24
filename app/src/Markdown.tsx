@@ -236,7 +236,9 @@ function InlineTokenView({ token }: { token: InlineToken }) {
     }
     case "image": {
       const src = token.href ?? "";
-      if (!src.startsWith("https://") && !src.startsWith("data:image/")) return <span>{token.text}</span>;
+      // Remote images are intentionally not rendered: loading one would reveal that the user
+      // opened the message. Keep the strict img-src CSP and show the alt text or URL instead.
+      if (!src.startsWith("data:image/")) return <span>{token.text || src}</span>;
       return <img className="md-img" src={src} alt={token.text ?? ""} loading="lazy" />;
     }
     case "html":

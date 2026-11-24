@@ -28,6 +28,7 @@ import { AI_UI_TOOL_DEF, AI_UI_TOOL_NAME, prepareUiBuild } from "./uiTool";
 import { buildGeneratedMeshGlb } from "./meshGeneratorLocal";
 import { buildModelGenerationCode, buildModelPreview, type ModelGenerationOptions } from "./modelGenerator";
 import { STUDIO_SKILLS, loadSkill, type SkillName } from "./skills";
+import { isExternalUrl } from "./pathSafety";
 import { listableModels, mapModels, modelAcceptsImages, rawModelList, type RawModel, type ReasoningCapability } from "./modelList";
 import { effortToSend } from "./reasoning";
 import { applyKnownReasoning, knownReasoningFor, normalizeReasoning } from "./knownReasoning";
@@ -131,6 +132,20 @@ let uninstallRequested = false;
 
 // A test or portable run can keep its settings and keys in its own folder, away from the real profile.
 if (process.env.SF_USER_DATA) app.setPath("userData", path.resolve(process.env.SF_USER_DATA));
+
+// One install owns the local server, Studio bridge and trainer. A second launch should focus the
+// existing window instead of starting competing background processes.
+if (!app.requestSingleInstanceLock()) {
+  app.exit(0);
+} else {
+  app.on("second-instance", () => {
+    const [existing] = BrowserWindow.getAllWindows();
+    if (!existing) return;
+    if (existing.isMinimized()) existing.restore();
+    existing.show();
+    existing.focus();
+  });
+}
 
 // Old builds left visible folders in Downloads. Move them once, before any watcher starts.
 migrateLegacyDownloads();
@@ -468,12 +483,7 @@ function encryptKey(key: string): string {
 
 /** Only ordinary web and mail links may leave the app. Never hand a file: or custom protocol to the OS. */
 function openExternalUrl(url: string): void {
-  try {
-    const protocol = new URL(url).protocol;
-    if (protocol === "http:" || protocol === "https:" || protocol === "mailto:") void shell.openExternal(url);
-  } catch {
-    // Ignore a malformed link instead of asking the OS to open it.
-  }
+  if (isExternalUrl(url)) void shell.openExternal(url);
 }
 
 function createWindow() {

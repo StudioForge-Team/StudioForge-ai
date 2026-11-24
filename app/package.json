@@ -1,7 +1,7 @@
 {
   "name": "studioforge-ai",
   "productName": "StudioForge AI",
-  "version": "0.1.18",
+  "version": "0.1.19",
   "description": "AI coding assistant for Roblox Studio",
   "author": "StudioForge",
   "main": "dist-electron/main.js",
@@ -285,10 +285,11 @@
   "scripts": {
     "ship": "npm run typecheck && npm run package && node scripts/install.mjs",
     "bump": "npm version patch --no-git-tag-version",
-    "dev": "npm run build:electron && vite build --mode development --watch & electron .",
+    "dev": "node scripts/dev.mjs",
     "build:renderer": "vite build",
     "build:electron": "tsc -p tsconfig.electron.json && node scripts/pack-own-weights.mjs",
     "typecheck": "tsc -p tsconfig.electron.json --noEmit && tsc -p tsconfig.renderer.json --noEmit",
+    "test": "npm run build:electron && node --test test/pathSafety.test.cjs test/meshOutput.test.cjs",
     "build": "npm run typecheck && npm run build:electron && npm run build:renderer",
     "start": "npm run build && electron .",
     "package": "npm run check:trainer && npm run typecheck && node scripts/build-contribute-launcher.cjs && node scripts/bundle-model.mjs && npm run stage:assets && npm run build:electron && npm run build:renderer && electron-builder --win --x64 --publish never",
@@ -318,5 +319,8 @@
     "electron-builder": "^26.18.0",
     "typescript": "^7.0.2",
     "vite": "^8.3.5"
+  },
+  "overrides": {
+    "minimatch": "11.0.1"
   }
 }

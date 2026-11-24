@@ -23,7 +23,8 @@ import { availableStyles, getActiveModel, smoothField } from "./ownVoxelModel";
 import { generateMeshShapeInWorker, generateMeshSurfaceInWorker } from "./meshCpuClient";
 import { stepsOf } from "./modelFile";
 import { trainingRuns } from "./runStatus";
-import { ensureImportsFolder, importModelFile, installedPath, modelStatus, removeInstalledModel, trainerPaths } from "./modelStore";
+import { contributeDir, ensureImportsFolder, importModelFile, importsDir, installedPath, modelStatus, removeInstalledModel, trainerPaths } from "./modelStore";
+import { isPathWithin } from "./pathSafety";
 
 import { buildMeshImportCode, readGlbMesh } from "./meshImport";
 import { decodeImage, paintMeshFromViews, type RgbaImage, type Texture360Views } from "./meshTexture";
@@ -123,6 +124,21 @@ function localOutputDirectory(): string {
   return path.join(app.getPath("downloads"), "StudioForge AI");
 }
 
+/** Resolve links before checking them, so a symlink cannot escape an allowed folder. */
+function canonicalPath(file: string): string {
+  try {
+    return fs.realpathSync(file);
+  } catch {
+    return path.resolve(file);
+  }
+}
+
+/** Imported models may come from the imports, contribution, trainer, profile or Downloads roots. */
+function isAllowedModelPath(file: string): boolean {
+  const roots = [importsDir(), contributeDir(), trainerPaths().dir, app.getPath("userData"), app.getPath("downloads")];
+  return roots.some((root) => isPathWithin(root, file));
+}
+
 /**
  * Meshes built since launch, so the app can animate a finished model before the user decides
  * where to save it. Only a few are kept: this is scratch space, not a library. The build
@@ -209,7 +225,11 @@ export function registerMeshIpc(settings: MeshSettings, studio: MeshStudioBridge
   ipcMain.handle("model:importPath", (_event, file: unknown) => {
     if (typeof file !== "string" || !/\.json$/i.test(file)) return { ok: false as const, message: "Pick a model .json file." };
     try {
-      return { ok: true as const, status: importModelFile(file) };
+      const canonical = canonicalPath(file);
+      if (!fs.existsSync(canonical) || !fs.statSync(canonical).isFile() || !isAllowedModelPath(canonical)) {
+        return { ok: false as const, message: "Pick a model from the StudioForge imports, training, profile, or Downloads folder." };
+      }
+      return { ok: true as const, status: importModelFile(canonical) };
     } catch (error) {
       return { ok: false as const, message: error instanceof Error ? error.message : String(error) };
     }
@@ -239,8 +259,10 @@ export function registerMeshIpc(settings: MeshSettings, studio: MeshStudioBridge
 
   ipcMain.handle("mesh:reveal", (_event, file: unknown) => {
     if (typeof file !== "string") return { ok: false };
-    if (!fs.existsSync(file)) return { ok: false, message: "That file is no longer where it was saved." };
-    shell.showItemInFolder(file);
+    const canonical = canonicalPath(file);
+    if (!isPathWithin(localOutputDirectory(), canonical)) return { ok: false, message: "Only files in the StudioForge output folder can be shown." };
+    if (!fs.existsSync(canonical) || !fs.statSync(canonical).isFile()) return { ok: false, message: "That file is no longer where it was saved." };
+    shell.showItemInFolder(canonical);
     return { ok: true };
   });
 
