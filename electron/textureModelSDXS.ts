@@ -145,7 +145,13 @@ function fileSize(file: string): number {
  */
 export function sdxsAvailable(platform: NodeJS.Platform = process.platform): boolean {
   if (!sdxsSupported(platform)) return false;
-  const dir = sdxsModelDir();
+  let dir: string;
+  try {
+    dir = sdxsModelDir();
+  } catch {
+    // A clean checkout or a non-Electron test run has no profile path; report unavailable.
+    return false;
+  }
   return MODEL_FILES.every((file) => fileSize(path.join(dir, file.path)) === file.bytes);
 }
 
