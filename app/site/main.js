@@ -341,8 +341,8 @@
     return null;
   };
 
-  const MAC_ARM_DMG = "https://github.com/StudioForge-Team/studioforge-ai/releases/download/studioforge/StudioForge-0.1.19-arm64.dmg";
-  const MAC_X64_DMG = "https://github.com/StudioForge-Team/studioforge-ai/releases/download/studioforge/StudioForge-0.1.19-x64.dmg";
+  const MAC_ARM_DMG = "https://github.com/StudioForge-Team/studioforge-ai/releases/download/studioforge/StudioForge-0.1.20-arm64.dmg";
+  const MAC_X64_DMG = "https://github.com/StudioForge-Team/studioforge-ai/releases/download/studioforge/StudioForge-0.1.20-x64.dmg";
   const MAC_RELEASE = "https://github.com/StudioForge-Team/studioforge-ai/releases/tag/studioforge";
   const WIN_EXE = "https://github.com/StudioForge-Team/studioforge-ai/releases/download/studioforge/StudioForge.Installer.exe";
   const arch = os === "macos" ? macArch() : null;
