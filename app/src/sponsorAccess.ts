@@ -9,6 +9,7 @@ const SPONSOR_PUBLIC_KEY =
   "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEFyPS9sXZ8/cnpWYLJMXY57EsWlp+2QwvYJZJPNzViCGlNKdCYGYKoVBDv8Q/FbD8hEIY7MUM2H4avfY5aMU6JQ==";
 
 const TOTAL_KEY = "sf.sponsor.total.v1";
+const REDEEMED_KEY = "sf.sponsor.redeemed.v1";
 
 export type SponsorUnlock = {
   minTotal: number;
@@ -39,6 +40,24 @@ export const SPONSOR_UNLOCKS: readonly SponsorUnlock[] = [
   },
 ];
 
+function loadRedeemedCodeIds(): string[] {
+  try {
+    const parsed: unknown = JSON.parse(localStorage.getItem(REDEEMED_KEY) || "[]");
+    return Array.isArray(parsed) ? parsed.filter((value): value is string => typeof value === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+function rememberRedeemedCode(id: string): void {
+  try {
+    const ids = loadRedeemedCodeIds();
+    if (!ids.includes(id)) localStorage.setItem(REDEEMED_KEY, JSON.stringify([...ids, id]));
+  } catch {
+    // Without storage a code could be redeemed again, but the theme still unlocks this session.
+  }
+}
+
 export function loadSponsorTotal(): number {
   try {
     const stored = Number(localStorage.getItem(TOTAL_KEY) || 0);
@@ -66,7 +85,7 @@ export function topSponsorThemeForTotal(total: number): ThemeId | null {
 }
 
 export type SponsorCodeResult =
-  | { ok: true; total: number }
+  | { ok: true; total: number; codeId: string }
   | { ok: false; message: string };
 
 function fromBase64Url(value: string): Uint8Array<ArrayBuffer> {
@@ -86,7 +105,7 @@ export async function verifySponsorCode(code: string): Promise<SponsorCodeResult
   // Codes often arrive wrapped across lines in a message; ignore any whitespace.
   const parts = code.replace(/\s+/g, "").split(".");
   if (parts.length !== 3 || parts[0] !== "SF1") {
-    return { ok: false, message: "That does not look like a StudioForge sponsor code." };
+    return { ok: false, message: "That does not look like a StudioForge donation code." };
   }
 
   let payloadBytes: Uint8Array<ArrayBuffer>;
@@ -99,7 +118,7 @@ export async function verifySponsorCode(code: string): Promise<SponsorCodeResult
   }
 
   if (!SPONSOR_PUBLIC_KEY) {
-    return { ok: false, message: "Sponsor codes are not configured in this build." };
+    return { ok: false, message: "Donation codes are not configured in this build." };
   }
 
   try {
@@ -123,15 +142,24 @@ export async function verifySponsorCode(code: string): Promise<SponsorCodeResult
     const payload = JSON.parse(new TextDecoder().decode(payloadBytes)) as {
       v?: unknown;
       total?: unknown;
+      id?: unknown;
     };
     if (payload.v !== 1 || typeof payload.total !== "number" || !Number.isFinite(payload.total) || payload.total <= 0) {
       return { ok: false, message: "That code has an unexpected format." };
     }
 
+    // Each code carries a unique id, so a code that already unlocked themes on this PC
+    // cannot be pasted a second time. Fresh codes for a higher total still work.
+    const id = typeof payload.id === "string" ? payload.id.trim() : "";
+    if (id && loadRedeemedCodeIds().includes(id)) {
+      return { ok: false, message: "This code has already been redeemed on this PC." };
+    }
+
     const total = Math.floor(payload.total);
     saveSponsorTotal(Math.max(loadSponsorTotal(), total));
-    return { ok: true, total };
+    if (id) rememberRedeemedCode(id);
+    return { ok: true, total, codeId: id };
   } catch {
-    return { ok: false, message: "This build could not check sponsor codes." };
+    return { ok: false, message: "This build could not check donation codes." };
   }
 }

@@ -22,6 +22,21 @@ export type LeaderboardEntry = {
   me: boolean;
 };
 
+export type DonationStatus = {
+  total: number;
+  months: Record<string, number>;
+};
+
+export type DonationEntry = DonationStatus & {
+  id: string;
+  name: string;
+  updated: string;
+  me: boolean;
+};
+
+const DONATION_FILE = "donation-status.json";
+const MONTH_KEY = /^\d{4}-(0[1-9]|1[0-2])$/;
+
 const myRunDirs = () => [contributeDir(), importsDir(), trainerDir()].map((dir) => path.resolve(dir).toLowerCase());
 const normalizedPath = (file: string) => path.resolve(file).toLowerCase();
 const isNewer = (candidate: string, current: string): boolean => {
@@ -87,6 +102,110 @@ export function contributionLeaderboard(): { entries: LeaderboardEntry[] } {
     else if (isNewer(local.updated, current.updated)) entries[entries.indexOf(current)] = local;
   }
   return { entries: entries.sort((a, b) => b.steps - a.steps) };
+}
+
+function readDonationFile(file: string): DonationStatus | null {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(file, "utf8")) as Record<string, unknown>;
+    const total = Math.floor(Number(parsed.total ?? 0));
+    if (!Number.isFinite(total) || total <= 0) return null;
+    const months: Record<string, number> = {};
+    const raw = parsed.months && typeof parsed.months === "object" ? parsed.months as Record<string, unknown> : {};
+    for (const [key, value] of Object.entries(raw)) {
+      if (!MONTH_KEY.test(key)) continue;
+      const amount = Math.floor(Number(value));
+      if (Number.isFinite(amount) && amount > 0) months[key] = amount;
+    }
+    return { total, months };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Donations leaderboard. Like the contribution board there is no server: this PC's own
+ * donation-status.json plus any copies shared into Downloads make up the board.
+ */
+export function donationLeaderboard(): { entries: DonationEntry[] } {
+  const best = new Map<string, DonationEntry>();
+  const localFile = path.join(contributeDir(), DONATION_FILE);
+  const local = readDonationFile(localFile);
+  if (local) {
+    best.set("this-pc", {
+      ...local,
+      id: "this-pc",
+      name: savedDisplayName() || ANONYMOUS,
+      updated: new Date(fs.statSync(localFile).mtimeMs).toISOString(),
+      me: true,
+    });
+  }
+
+  const walk = (dir: string, depth: number) => {
+    if (depth < 0) return;
+    let entries: fs.Dirent[] = [];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        walk(full, depth - 1);
+        continue;
+      }
+      if (entry.name.toLowerCase() !== DONATION_FILE) continue;
+      const status = readDonationFile(full);
+      if (!status) continue;
+      let parsed: Record<string, unknown> = {};
+      try {
+        parsed = JSON.parse(fs.readFileSync(full, "utf8")) as Record<string, unknown>;
+      } catch {
+        continue;
+      }
+      const name = normalizeDisplayName(parsed.displayName);
+      const id = name ? `donor:${name.toLowerCase()}` : `file:${full.toLowerCase()}`;
+      const updated = String(parsed.updated ?? "");
+      const current = best.get(id);
+      if (!current || status.total > current.total || isNewer(updated, current.updated)) {
+        best.set(id, {
+          ...status,
+          id,
+          name: name || ANONYMOUS,
+          updated,
+          me: false,
+        });
+      }
+    }
+  };
+  walk(downloadsDir(), 3);
+  return { entries: [...best.values()].sort((a, b) => b.total - a.total) };
+}
+
+export function writeDonationStatus(status: DonationStatus): { ok: boolean; path: string; message?: string } {
+  const total = Math.max(0, Math.floor(Number(status?.total) || 0));
+  const months: Record<string, number> = {};
+  const raw = status?.months && typeof status.months === "object" ? status.months : {};
+  for (const [key, value] of Object.entries(raw)) {
+    if (!MONTH_KEY.test(key)) continue;
+    const amount = Math.floor(Number(value));
+    if (Number.isFinite(amount) && amount > 0) months[key] = amount;
+  }
+  const dir = contributeDir();
+  const file = path.join(dir, DONATION_FILE);
+  try {
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(file, JSON.stringify({
+      version: 1,
+      displayName: savedDisplayName(),
+      total,
+      months: Object.fromEntries(Object.entries(months).sort(([a], [b]) => b.localeCompare(a)).slice(0, 24)),
+      updated: new Date().toISOString(),
+    }, null, 2));
+    return { ok: true, path: file };
+  } catch (error) {
+    return { ok: false, path: file, message: error instanceof Error ? error.message : String(error) };
+  }
 }
 
 function localModelEntry(): LeaderboardEntry | null {

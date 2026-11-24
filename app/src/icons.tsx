@@ -46,11 +46,19 @@ type IconName =
   | "chevron-right"
   | "cloud"
   | "shield"
-  | "heart";
+  | "heart"
+  | "trophy";
 
 const paths: Record<IconName, ReactNode> = {
   plus: <path d="M12 5v14M5 12h14" />,
   heart: <path d="M12 20.2 5.6 14a4.5 4.5 0 0 1 6.4-6.3A4.5 4.5 0 0 1 18.4 14L12 20.2Z" />,
+  trophy: (
+    <>
+      <path d="M8 4h8v5a4 4 0 0 1-8 0V4Z" />
+      <path d="M8 5H5v2a3 3 0 0 0 3 3M16 5h3v2a3 3 0 0 1-3 3" />
+      <path d="M12 13v4M9 20h6M10 17h4" />
+    </>
+  ),
   sliders: (
     <>
       <path d="M4 7h9M17 7h3M4 17h3M11 17h9" />

@@ -11,7 +11,7 @@ import { SPONSOR_UNLOCKS, loadSponsorTotal } from "./sponsorAccess";
 
 /**
  * The permanent, quiet surface: one card at the bottom of Settings. No counters, no urgency,
- * and nothing behind it — sponsorship only covers signing, notarization and hosting.
+ * and nothing behind it — donations only cover signing, notarization and hosting.
  */
 export function SponsorCard() {
   const total = loadSponsorTotal();
@@ -24,19 +24,19 @@ export function SponsorCard() {
         <div className="localai-mark sponsor-mark" aria-hidden="true"><Icon name="heart" size={17} /></div>
         <div className="grow-min">
           <div className="localai-title-row">
-            <h3 id="sponsor-title" className="localai-title">Support StudioForge</h3>
-            <span className={`chip ${top ? "free" : ""}`}>{top ? `${top.name} sponsor` : "Optional"}</span>
+            <h3 id="sponsor-title" className="localai-title">Donate to StudioForge</h3>
+            <span className={`chip ${top ? "free" : ""}`}>{top ? `${top.name} donor` : "Optional"}</span>
           </div>
           <p className="localai-sub">
             {top
-              ? `Thank you — $${total} sponsored, so ${earned.map((entry) => entry.name).join(", ")} ${earned.length === 1 ? "is" : "are"} unlocked. Sponsorship pays for signing, notarization and hosting.`
-              : "StudioForge is free, local and ad-free. Sponsorship pays for code signing, notarization and hosting, and sponsor codes unlock the Ember, Nebula and Aurum presets in Settings → Themes. Nothing else is locked behind it."}
+              ? `Thank you — $${total} donated, so ${earned.map((entry) => entry.name).join(", ")} ${earned.length === 1 ? "is" : "are"} unlocked. Donations pay for signing, notarization and hosting.`
+              : "StudioForge is free, local and ad-free. Donations pay for code signing, notarization and hosting, and donation codes unlock the Ember, Nebula and Aurum presets in Settings → Themes. Nothing else is locked behind it."}
           </p>
         </div>
       </div>
       <div className="sponsor-card-actions">
         <a className="btn" href={SPONSOR_URL} target="_blank" rel="noreferrer">
-          <Icon name="external" size={13} />Sponsor on GitHub
+          <Icon name="external" size={13} />Donate on GitHub
         </a>
         <span className="muted small">One-time or monthly</span>
       </div>
@@ -129,14 +129,14 @@ export function SponsorPrompt({ active, blocked }: { active: boolean; blocked: b
         type="button"
         className="icon-btn sponsor-prompt-close"
         onClick={() => dismiss(false)}
-        aria-label="Dismiss sponsor message"
+                  aria-label="Dismiss donation message"
       >×</button>
       <div className="sponsor-prompt-mark" aria-hidden="true"><Icon name="heart" size={16} /></div>
       <div className="sponsor-prompt-copy">
         <strong id="sponsor-prompt-title">Enjoying StudioForge?</strong>
         <p>
-          It stays free, local and ad-free. Sponsorship covers the signing and notarization that
-          keep installs clean, and unlocks the Ember, Nebula and Aurum presets.
+          It stays free, local and ad-free. Donations cover the signing and notarization that
+          keep installs clean, and unlock the Ember, Nebula and Aurum presets.
         </p>
       </div>
       <div className="sponsor-prompt-actions">
@@ -147,7 +147,7 @@ export function SponsorPrompt({ active, blocked }: { active: boolean; blocked: b
           rel="noreferrer"
           onClick={() => dismiss(false)}
         >
-          <Icon name="external" size={13} />Sponsor on GitHub
+          <Icon name="external" size={13} />Donate on GitHub
         </a>
         <button type="button" className="btn ghost small-btn" onClick={() => dismiss(false)}>
           Maybe later

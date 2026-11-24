@@ -49,7 +49,7 @@ export function TrainingNameCard() {
             <span className={`chip ${saved ? "free" : ""}`}>{saved ? "Named" : "Anonymous"}</span>
           </div>
           <p className="localai-sub">
-            Shown next to your training speed and on the contribution leaderboard. Leave it blank to stay
+            Shown on both leaderboards — contributions and donations. Leave it blank to stay
             Anonymous; nothing else about this PC is shown.
           </p>
         </div>

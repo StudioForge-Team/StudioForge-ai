@@ -40,7 +40,7 @@ function verifyCode(publicKey, code) {
   };
 }
 
-test("minted sponsor codes verify and carry the cumulative total", () => {
+test("minted donation codes verify and carry the cumulative total", () => {
   const { dir, file, publicKey } = makeKeyPairFile();
   try {
     const code = mint(file, "someuser", 50);
@@ -54,7 +54,7 @@ test("minted sponsor codes verify and carry the cumulative total", () => {
   }
 });
 
-test("editing the total invalidates a sponsor code", () => {
+test("editing the total invalidates a donation code", () => {
   const { dir, file, publicKey } = makeKeyPairFile();
   try {
     const code = mint(file, "someuser", 20);
@@ -63,6 +63,19 @@ test("editing the total invalidates a sponsor code", () => {
     tampered.total = 500;
     const forged = `${tag}.${Buffer.from(JSON.stringify(tampered)).toString("base64url")}.${signature}`;
     assert.equal(verifyCode(publicKey, forged).valid, false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("each minted code gets a unique id for one-time redemption", () => {
+  const { dir, file, publicKey } = makeKeyPairFile();
+  try {
+    const first = verifyCode(publicKey, mint(file, "someuser", 50)).payload;
+    const second = verifyCode(publicKey, mint(file, "someuser", 50)).payload;
+    assert.equal(typeof first.id, "string");
+    assert.ok(first.id.length > 0);
+    assert.notEqual(first.id, second.id);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

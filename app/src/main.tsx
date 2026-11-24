@@ -7,7 +7,9 @@ import "./popup-polish.css";
 import "./motion.css";
 import "./theme-premium.css";
 import "./sponsor.css";
+import "./community.css";
 import "./theme-sponsor.css";
+import "./theme-monthly.css";
 import { App } from "./App";
 
 createRoot(document.getElementById("root")!).render(

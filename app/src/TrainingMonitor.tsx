@@ -2,10 +2,8 @@ import { useEffect, useState } from "react";
 import type { ContributionSettings, ContributionStatus, TrainingDeviceMode } from "../electron/contribute";
 import type { TrainingDataStatus } from "../electron/trainingData";
 import { TrainingChart } from "./TrainingChart";
-import { LeaderboardCard } from "./LeaderboardCard";
 import { PromptTrainingCard } from "./PromptTrainingCard";
 import { Icon } from "./icons";
-import { TrainingNameCard } from "./TrainingNameCard";
 
 const sf = window.sf;
 
@@ -443,11 +441,6 @@ export function TrainingMonitor() {
         </div>
         <TrainingChart history={status.history} live={running} enabled={status.enabled} />
       </section>
-
-      <div className="tm-grid">
-        <TrainingNameCard />
-        <LeaderboardCard />
-      </div>
 
       <section className="tm-card tm-data" aria-labelledby="training-data-title">
         <div className="tm-card-head">

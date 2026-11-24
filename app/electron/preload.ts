@@ -80,6 +80,9 @@ const api = {
   },
   leaderboard: {
     get: () => ipcRenderer.invoke("leaderboard:get") as Promise<{ entries: import("./leaderboard").LeaderboardEntry[] }>,
+    donations: () => ipcRenderer.invoke("leaderboard:donations") as Promise<{ entries: import("./leaderboard").DonationEntry[] }>,
+    saveDonation: (status: import("./leaderboard").DonationStatus) =>
+      ipcRenderer.invoke("leaderboard:saveDonation", status) as Promise<{ ok: boolean; path: string; message?: string }>,
   },
   monitor: {
     state: () => ipcRenderer.invoke("monitor:state") as Promise<import("./trainerMonitor").MonitorState>,

@@ -11,7 +11,7 @@ import { loadInstalledModel, startModelImportWatcher } from "./modelStore";
 import { startTrainedDataSync } from "./trainedData";
 import { contributionStatus, finishContribution, nudgeContribution, registerContribution, saveContribution, startFocusTraining, stopContribution, type ContributionSettings } from "./contribute";
 import { growMoreScenes, registerTrainingData, trainingDataFolder, trainingDataStatus, triggerTrainingImport } from "./trainingData";
-import { contributionLeaderboard } from "./leaderboard";
+import { contributionLeaderboard, donationLeaderboard, writeDonationStatus } from "./leaderboard";
 import { normalizeDisplayName } from "./displayName";
 import { migrateLegacyDownloads } from "./storageMigration";
 import { registerUninstallIpc } from "./uninstall";
@@ -1287,6 +1287,8 @@ registerTrainingData((status) => {
   nudgeContribution();
 });
 ipcMain.handle("leaderboard:get", () => contributionLeaderboard());
+ipcMain.handle("leaderboard:donations", () => donationLeaderboard());
+ipcMain.handle("leaderboard:saveDonation", (_event, status: { total: number; months: Record<string, number> }) => writeDonationStatus(status));
 ipcMain.handle("training:status", () => trainingDataStatus());
 ipcMain.handle("training:import", () => triggerTrainingImport());
 ipcMain.handle("training:grow", (_event, count?: number) =>

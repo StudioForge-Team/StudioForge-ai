@@ -12,7 +12,7 @@ import { Turn, formatDuration, type TurnData, type Usage } from "./Turn";
 import { Resizer } from "./Resizer";
 import { Shortcuts } from "./Shortcuts";
 import { shortcutText } from "./shortcutText";
-import { CLASSIC_GOLD_THEME_ID, DEFAULT_THEME_ID, isThemeId, themeById, type ThemeId } from "./themes";
+import { CLASSIC_GOLD_THEME_ID, DEFAULT_THEME_ID, isThemeId, leaderboardThemeForPlace, themeById, type ThemeId } from "./themes";
 import { contributionUnlocksTheme, loadOwnedThemes, saveOwnedThemes } from "./themeOwnership";
 import { Onboarding } from "./Onboarding";
 import { ContributionPrompt } from "./ContributionPrompt";
@@ -22,7 +22,10 @@ import { thinkingView, type ReasoningCapability } from "./thinking";
 import { Icon } from "./icons";
 import { MeshPreview } from "./MeshPreview";
 import { SponsorPrompt } from "./Sponsor";
-import { sponsorThemeIdsForTotal, topSponsorThemeForTotal } from "./sponsorAccess";
+import { loadSponsorTotal, sponsorThemeIdsForTotal, topSponsorThemeForTotal } from "./sponsorAccess";
+import { awardForMonth, previousMonthKey, saveMonthlyAward, syncDonationStatus } from "./donationStats";
+import { DonationsPanel } from "./DonationsPanel";
+import { LeaderboardsPanel } from "./LeaderboardsPanel";
 import { MeshBriefCard, type MeshBriefData } from "./MeshBriefCard";
 import { SAVE_REQUEST, SAVE_SYNC, reportSave } from "./saveEvents";
 import type { CloudChat, CloudPayload } from "../electron/saveData";
@@ -440,7 +443,7 @@ export function App() {
   // Questions the AI asked mid-task; answering resumes the paused tool call.
   const [questions, setQuestions] = useState<AskQuestion[]>([]);
   const [settings, setSettings] = useState<Settings | null>(null);
-  const [view, setView] = useState<"chat" | "models" | "skills" | "generator" | "training" | "settings">("chat");
+  const [view, setView] = useState<"chat" | "models" | "skills" | "generator" | "training" | "donations" | "leaderboards" | "settings">("chat");
   const [signInSignal, setSignInSignal] = useState(0);
   const [contributionSignal, setContributionSignal] = useState(0);
   const [updateSignal, setUpdateSignal] = useState(0);
@@ -552,6 +555,37 @@ export function App() {
     const top = topSponsorThemeForTotal(total);
     if (top) setTheme(top);
   };
+
+  // Monthly leaderboard presets are decided on the first launch of a new month. The board is
+  // local-first (this PC plus shared donation-status files), so the award is made by the same
+  // rules the Leaderboards view displays.
+  const monthlyAwardChecked = useRef(false);
+  useEffect(() => {
+    if (monthlyAwardChecked.current) return;
+    monthlyAwardChecked.current = true;
+    // Donations made before this build have a saved total but no status file yet.
+    const savedTotal = loadSponsorTotal();
+    if (savedTotal > 0) syncDonationStatus(savedTotal);
+    const month = previousMonthKey();
+    if (awardForMonth(month)) return;
+    void (async () => {
+      try {
+        const { entries } = await sf.leaderboard.donations();
+        const ranked = entries
+          .map((entry) => ({ entry, monthTotal: entry.months[month] ?? 0 }))
+          .filter((row) => row.monthTotal > 0)
+          .sort((a, b) => b.monthTotal - a.monthTotal);
+        const index = ranked.findIndex((row) => row.entry.me);
+        if (index < 0 || index > 2) return;
+        const themeId = leaderboardThemeForPlace(index + 1);
+        if (!themeId) return;
+        saveMonthlyAward({ month, place: index + 1, themeId, at: Date.now() });
+        setOwnedThemes((current) => current.includes(themeId) ? current : [...current, themeId]);
+      } catch {
+        // The board is optional; without it no award is recorded.
+      }
+    })();
+  }, []);
 
   // Remember panel sizes, visibility and theme between launches.
   useEffect(() => {
@@ -1751,6 +1785,8 @@ export function App() {
         <button className={`rail-btn ${view === "models" ? "active" : ""}`} onClick={() => openModels()} aria-label="Free models" title={`Free models (${shortcutText("Ctrl", "K")})`}><Icon name="sliders" /></button>
         <button className={`rail-btn ${view === "skills" ? "active" : ""}`} onClick={() => setView("skills")} aria-label="Skills" title="Skills"><Icon name="sparkles" /></button>
         <button className={`rail-btn ${view === "training" ? "active" : ""}`} onClick={() => setView("training")} aria-label="Training monitor" title="Training monitor"><Icon name="activity" /></button>
+        <button className={`rail-btn ${view === "leaderboards" ? "active" : ""}`} onClick={() => setView("leaderboards")} aria-label="Leaderboards" title="Leaderboards"><Icon name="trophy" /></button>
+        <button className={`rail-btn ${view === "donations" ? "active" : ""}`} onClick={() => setView("donations")} aria-label="Donations" title="Donations"><Icon name="heart" /></button>
         <span className="rail-gap" />
         <button
           className={`rail-btn ${showSidebarNow ? "active" : ""}`}
@@ -1826,6 +1862,12 @@ export function App() {
         <button className="side-item" onClick={() => setView("training")}><Icon name="activity" size={15} />Training monitor</button>
         <button className="side-item" onClick={() => setView("skills")}><Icon name="sparkles" size={15} />Skills</button>
         <button className="side-item" onClick={() => setView("settings")}><Icon name="settings" size={15} />Settings & add-ons</button>
+        <div className="side-label"><Icon name="trophy" size={11} />Community</div>
+        <button className="side-item" onClick={() => setView("leaderboards")}><Icon name="trophy" size={15} />Leaderboards</button>
+        <button className="side-item" onClick={() => setView("donations")}>
+          <Icon name="heart" size={15} />Donations
+          <span className="side-value">{loadSponsorTotal() > 0 ? `$${loadSponsorTotal().toLocaleString()}` : "—"}</span>
+        </button>
         <div className="side-label"><Icon name="plug" size={11} />Roblox Studio</div>
         <div className="side-item static" title={studioOk ? studioInfo.name ?? "Connected" : studioInfo.message ?? "Not connected"}>
           <span className={`dot ${studioOk ? "ok" : studioInfo.status === "connecting" ? "warn" : ""}`} />
@@ -1842,6 +1884,20 @@ export function App() {
 
         {view === "training" && <TrainingMonitor />}
 
+        {view === "donations" && (
+          <DonationsPanel
+            onUnlocked={unlockSponsorThemes}
+            onOpenLeaderboards={() => setView("leaderboards")}
+          />
+        )}
+
+        {view === "leaderboards" && (
+          <LeaderboardsPanel
+            ownedThemes={ownedThemes}
+            onOpenDonations={() => setView("donations")}
+          />
+        )}
+
         {view === "settings" && (
           <SettingsPanel
             signInSignal={signInSignal}
@@ -1856,7 +1912,6 @@ export function App() {
             themeId={themeId}
             onThemeChange={setTheme}
             onAppearanceChange={setThemeAppearance}
-            onSponsorUnlocked={unlockSponsorThemes}
           />
         )}
 

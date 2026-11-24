@@ -6,6 +6,9 @@ export const AURORA_THEME_ID = "studioforge-aurora" as const;
 export const EMBER_THEME_ID = "studioforge-ember" as const;
 export const NEBULA_THEME_ID = "studioforge-nebula" as const;
 export const AURUM_THEME_ID = "studioforge-aurum" as const;
+export const LAUREL_THEME_ID = "studioforge-laurel" as const;
+export const ARGENT_THEME_ID = "studioforge-argent" as const;
+export const BRONZE_THEME_ID = "studioforge-bronze" as const;
 
 export type ThemeId =
   | typeof DEFAULT_THEME_ID
@@ -15,7 +18,10 @@ export type ThemeId =
   | typeof AURORA_THEME_ID
   | typeof EMBER_THEME_ID
   | typeof NEBULA_THEME_ID
-  | typeof AURUM_THEME_ID;
+  | typeof AURUM_THEME_ID
+  | typeof LAUREL_THEME_ID
+  | typeof ARGENT_THEME_ID
+  | typeof BRONZE_THEME_ID;
 export type ThemeAppearance = "dark" | "light";
 /** Themes that share a component style but use their own palette. */
 export type ThemeFamily = "studioforge" | "classic";
@@ -38,8 +44,10 @@ export type ThemeAcquisition =
   | { source: "redeemable"; ownedNote: string; lockedNote: string }
   | { source: "contribution"; ownedNote: string; lockedNote: string }
   | { source: "account"; ownedNote: string; lockedNote: string }
-  /** Unlocked with a signed sponsor code; `minTotal` is the cumulative donation in USD. */
-  | { source: "sponsor"; minTotal: number; ownedNote: string; lockedNote: string };
+   /** Unlocked with a signed donation code; `minTotal` is the cumulative donation in USD. */
+  | { source: "sponsor"; minTotal: number; ownedNote: string; lockedNote: string }
+  /** Earned by finishing in the top three of a monthly donations leaderboard. */
+  | { source: "leaderboard"; place: 1 | 2 | 3; ownedNote: string; lockedNote: string };
 
 export type ThemeDefinition = {
   id: ThemeId;
@@ -140,7 +148,7 @@ export const THEMES: readonly ThemeDefinition[] = [
   {
     id: EMBER_THEME_ID,
     name: "Ember",
-    description: "Copper light and rose heat over warm charcoal. Sponsor preset.",
+    description: "Copper light and rose heat over warm charcoal. Donation preset.",
     family: "studioforge",
     appearances: ["dark", "light"],
     preview: {
@@ -150,14 +158,14 @@ export const THEMES: readonly ThemeDefinition[] = [
     acquisition: {
       source: "sponsor",
       minTotal: 1,
-      ownedNote: "Unlocked by your sponsorship. Thank you.",
-      lockedNote: "Sponsor any amount to unlock.",
+      ownedNote: "Unlocked by your donation. Thank you.",
+      lockedNote: "Donate any amount to unlock.",
     },
   },
   {
     id: NEBULA_THEME_ID,
     name: "Nebula",
-    description: "Deep-space indigo with cyan and violet nebula light. $50 sponsor preset.",
+    description: "Deep-space indigo with cyan and violet nebula light. $50 donation preset.",
     family: "studioforge",
     appearances: ["dark", "light"],
     preview: {
@@ -167,14 +175,14 @@ export const THEMES: readonly ThemeDefinition[] = [
     acquisition: {
       source: "sponsor",
       minTotal: 50,
-      ownedNote: "Unlocked by your $50+ sponsorship. Thank you.",
-      lockedNote: "Sponsor $50 or more in total to unlock.",
+      ownedNote: "Unlocked by your $50+ donation. Thank you.",
+      lockedNote: "Donate $50 or more in total to unlock.",
     },
   },
   {
     id: AURUM_THEME_ID,
     name: "Aurum",
-    description: "Black glass, gold hairlines and a slow gold sheen. $100 sponsor preset.",
+    description: "Black glass, gold hairlines and a slow gold sheen. $100 donation preset.",
     family: "studioforge",
     appearances: ["dark", "light"],
     preview: {
@@ -184,11 +192,69 @@ export const THEMES: readonly ThemeDefinition[] = [
     acquisition: {
       source: "sponsor",
       minTotal: 100,
-      ownedNote: "Unlocked by your $100+ sponsorship. Thank you.",
-      lockedNote: "Sponsor $100 or more in total to unlock.",
+      ownedNote: "Unlocked by your $100+ donation. Thank you.",
+      lockedNote: "Donate $100 or more in total to unlock.",
+    },
+  },
+  {
+    id: LAUREL_THEME_ID,
+    name: "Laurel",
+    description: "Champion green with champagne gold. Monthly donations #1.",
+    family: "studioforge",
+    appearances: ["dark", "light"],
+    preview: {
+      dark: { bg: "#07100b", panel: "#0c1810", border: "#24402c", muted: "#9db9a4", accent: "#e8c173", accentAlt: "#7ad69b" },
+      light: { bg: "#f5faf4", panel: "#ffffff", border: "#d5e5d3", muted: "#5c6f5e", accent: "#3f7d52", accentAlt: "#a67c24" },
+    },
+    acquisition: {
+      source: "leaderboard",
+      place: 1,
+      ownedNote: "Awarded for finishing #1 on a monthly donations leaderboard.",
+      lockedNote: "Finish #1 on a monthly donations leaderboard to earn this.",
+    },
+  },
+  {
+    id: ARGENT_THEME_ID,
+    name: "Argent",
+    description: "Silver-blue graphite. Monthly donations #2.",
+    family: "studioforge",
+    appearances: ["dark", "light"],
+    preview: {
+      dark: { bg: "#080b11", panel: "#0f141c", border: "#2a3442", muted: "#9aa7b7", accent: "#cbd5e1", accentAlt: "#93c5fd" },
+      light: { bg: "#f5f7fa", panel: "#ffffff", border: "#d9e0e8", muted: "#5b6675", accent: "#64748b", accentAlt: "#2563eb" },
+    },
+    acquisition: {
+      source: "leaderboard",
+      place: 2,
+      ownedNote: "Awarded for finishing #2 on a monthly donations leaderboard.",
+      lockedNote: "Finish #2 on a monthly donations leaderboard to earn this.",
+    },
+  },
+  {
+    id: BRONZE_THEME_ID,
+    name: "Bronze",
+    description: "Copper and espresso. Monthly donations #3.",
+    family: "studioforge",
+    appearances: ["dark", "light"],
+    preview: {
+      dark: { bg: "#120c08", panel: "#1a120c", border: "#4a2f1c", muted: "#c0a184", accent: "#e0a06a", accentAlt: "#b87333" },
+      light: { bg: "#fdf6ef", panel: "#fffdf9", border: "#e7d3bd", muted: "#7a6452", accent: "#9a5b25", accentAlt: "#b87333" },
+    },
+    acquisition: {
+      source: "leaderboard",
+      place: 3,
+      ownedNote: "Awarded for finishing #3 on a monthly donations leaderboard.",
+      lockedNote: "Finish #3 on a monthly donations leaderboard to earn this.",
     },
   },
 ];
+
+export function leaderboardThemeForPlace(place: number): ThemeId | null {
+  if (place === 1) return LAUREL_THEME_ID;
+  if (place === 2) return ARGENT_THEME_ID;
+  if (place === 3) return BRONZE_THEME_ID;
+  return null;
+}
 
 export function isThemeId(value: unknown): value is ThemeId {
   return typeof value === "string" && THEMES.some((theme) => theme.id === value);

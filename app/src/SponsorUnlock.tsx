@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Icon } from "./icons";
 import { SPONSOR_URL } from "./sponsorConfig";
 import { SPONSOR_UNLOCKS, loadSponsorTotal, verifySponsorCode } from "./sponsorAccess";
+import { recordDonation, syncDonationStatus } from "./donationStats";
 import { themeById } from "./themes";
 
 function nextTier(total: number) {
@@ -27,20 +28,24 @@ export function SponsorUnlock({ onUnlocked }: { onUnlocked: (total: number) => v
     if (!code.trim() || busy) return;
     setBusy(true);
     setStatus(null);
+    const previousTotal = loadSponsorTotal();
     const result = await verifySponsorCode(code);
     setBusy(false);
     if (!result.ok) {
       setStatus({ ok: false, message: result.message });
       return;
     }
-    const unlocked = SPONSOR_UNLOCKS.filter((entry) => result.total >= entry.minTotal).map((entry) => entry.name);
-    setTotal(result.total);
+    if (result.codeId) recordDonation({ codeId: result.codeId, total: result.total, previousTotal });
+    syncDonationStatus(loadSponsorTotal());
+    const savedTotal = loadSponsorTotal();
+    const unlocked = SPONSOR_UNLOCKS.filter((entry) => savedTotal >= entry.minTotal).map((entry) => entry.name);
+    setTotal(savedTotal);
     setCode("");
     setStatus({
       ok: true,
       message: unlocked.length > 0
-        ? `Verified — $${result.total} sponsored. ${unlocked.join(", ")} unlocked and ready above.`
-        : `Verified — $${result.total} sponsored. Thank you.`,
+        ? `Verified — $${savedTotal} donated. ${unlocked.join(", ")} unlocked and ready above.`
+        : `Verified — $${savedTotal} donated. Thank you.`,
     });
     onUnlocked(result.total);
   };
@@ -60,14 +65,14 @@ export function SponsorUnlock({ onUnlocked }: { onUnlocked: (total: number) => v
       <div className="sponsor-unlock-head">
         <div className="sponsor-unlock-mark" aria-hidden="true"><Icon name="heart" size={17} /></div>
         <div className="grow-min">
-          <h4 id="sponsor-unlock-title">Sponsor presets</h4>
+          <h4 id="sponsor-unlock-title">Donation presets</h4>
           <p>
-            One sponsorship keeps every preset you reach. Codes are checked on this PC, so no
-            account, sign-in or network call is involved.
+            One donation keeps every preset you reach. Codes are checked on this PC and each
+            one works once — no account, sign-in or network call.
           </p>
         </div>
         <span className={`sponsor-unlock-total ${total > 0 ? "on" : ""}`}>
-          {total > 0 ? `$${total} sponsored` : "Not sponsored yet"}
+          {total > 0 ? `$${total} donated` : "No donation yet"}
         </span>
       </div>
 
@@ -109,7 +114,7 @@ export function SponsorUnlock({ onUnlocked }: { onUnlocked: (total: number) => v
           </span>
         </div>
       ) : (
-        <p className="sponsor-progress-copy done">Every sponsor preset is unlocked. Thank you.</p>
+        <p className="sponsor-progress-copy done">Every donation preset is unlocked. Thank you.</p>
       )}
 
       <form
@@ -124,10 +129,10 @@ export function SponsorUnlock({ onUnlocked }: { onUnlocked: (total: number) => v
           type="text"
           value={code}
           onChange={(event) => setCode(event.target.value)}
-          placeholder="Paste your SF1.… sponsor code"
+          placeholder="Paste your SF1.… donation code"
           spellCheck={false}
           autoComplete="off"
-          aria-label="Sponsor code"
+          aria-label="Donation code"
         />
         <button className="btn ghost" type="button" onClick={() => void paste()}>
           <Icon name="copy" size={13} />Paste
@@ -145,7 +150,7 @@ export function SponsorUnlock({ onUnlocked }: { onUnlocked: (total: number) => v
 
       <div className="sponsor-unlock-foot">
         <a href={SPONSOR_URL} target="_blank" rel="noreferrer">
-          <Icon name="external" size={12} />Sponsor on GitHub
+          <Icon name="external" size={12} />Donate on GitHub
         </a>
         <span>After donating, the code arrives with your thank-you message.</span>
       </div>

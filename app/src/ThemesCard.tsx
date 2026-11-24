@@ -1,7 +1,5 @@
 import type { CSSProperties } from "react";
 import { Icon } from "./icons";
-import { SponsorUnlock } from "./SponsorUnlock";
-import { loadSponsorTotal } from "./sponsorAccess";
 import { DEFAULT_THEME_ID, THEMES, type ThemeAppearance, type ThemeId } from "./themes";
 
 /**
@@ -17,7 +15,6 @@ export function ThemesCard({
   onThemeChange,
   onThemeRedeem,
   onAppearanceChange,
-  onSponsorUnlocked,
 }: {
   themeId: ThemeId;
   appearance: ThemeAppearance;
@@ -26,13 +23,9 @@ export function ThemesCard({
   onThemeChange: (themeId: ThemeId) => void;
   onThemeRedeem: (themeId: ThemeId) => void;
   onAppearanceChange: (appearance: ThemeAppearance) => void;
-  onSponsorUnlocked: (total: number) => void;
 }) {
   const owned = new Set(ownedThemes);
   const unlockedCount = THEMES.filter((theme) => owned.has(theme.id)).length;
-  const hasLockedSponsor = THEMES.some(
-    (theme) => theme.acquisition.source === "sponsor" && !owned.has(theme.id),
-  );
 
   return (
     <div className="theme-picker">
@@ -71,6 +64,7 @@ export function ThemesCard({
           const canRedeem = !unlocked && (theme.acquisition.source === "redeemable" || (needsAccount && accountSignedIn));
           const needsSignIn = !unlocked && needsAccount && !accountSignedIn;
           const needsSponsor = !unlocked && theme.acquisition.source === "sponsor";
+          const needsLeaderboard = !unlocked && theme.acquisition.source === "leaderboard";
           const active = unlocked && theme.id === themeId;
           const preview = theme.preview[appearance];
           const tipId = `theme-tip-${theme.id}`;
@@ -93,10 +87,10 @@ export function ThemesCard({
               key={theme.id}
               type="button"
               data-theme-preset={theme.id}
-              className={`theme-preset ${active ? "active" : ""} ${unlocked ? "owned" : canRedeem ? "locked redeemable" : needsSponsor ? "locked sponsor" : "locked"}`}
+              className={`theme-preset ${active ? "active" : ""} ${unlocked ? "owned" : canRedeem ? "locked redeemable" : needsSponsor ? "locked sponsor" : needsLeaderboard ? "locked leaderboard" : "locked"}`}
               aria-pressed={active}
               aria-disabled={!unlocked && !canRedeem}
-              aria-label={unlocked ? `Use ${theme.name}` : canRedeem ? `Redeem ${theme.name}` : needsSignIn ? `${theme.name}, sign in to redeem` : needsSponsor ? `${theme.name}, sponsor to unlock` : `${theme.name}, locked`}
+              aria-label={unlocked ? `Use ${theme.name}` : canRedeem ? `Redeem ${theme.name}` : needsSignIn ? `${theme.name}, sign in to redeem` : needsSponsor ? `${theme.name}, donate to unlock` : needsLeaderboard ? `${theme.name}, finish top three on a monthly donations board` : `${theme.name}, locked`}
               aria-describedby={tipId}
               onClick={() => {
                 if (unlocked) onThemeChange(theme.id);
@@ -117,7 +111,7 @@ export function ThemesCard({
                 {!unlocked && (
                   <span className="theme-preset-lock">
                     <span>
-                      <Icon name={needsSponsor ? "heart" : "lock"} size={13} />{needsSponsor ? "Sponsor" : "Locked"}
+                      <Icon name={needsSponsor ? "heart" : needsLeaderboard ? "trophy" : "lock"} size={13} />{needsSponsor ? "Donation" : needsLeaderboard ? "Top 3" : "Locked"}
                     </span>
                   </span>
                 )}
@@ -142,8 +136,10 @@ export function ThemesCard({
                       : needsSignIn
                         ? " · Sign in to redeem"
                         : needsSponsor && theme.acquisition.source === "sponsor"
-                          ? ` · Sponsor ${theme.acquisition.minTotal === 1 ? "any amount" : `$${theme.acquisition.minTotal}+`}`
-                          : " · Locked"}
+                          ? ` · Donation ${theme.acquisition.minTotal === 1 ? "any amount" : `$${theme.acquisition.minTotal}+`}`
+                          : needsLeaderboard && theme.acquisition.source === "leaderboard"
+                            ? ` · Monthly top ${theme.acquisition.place}`
+                            : " · Locked"}
                   </span>
                 )}
               </span>
@@ -152,12 +148,13 @@ export function ThemesCard({
         })}
       </div>
 
-      {(hasLockedSponsor || loadSponsorTotal() > 0) && <SponsorUnlock onUnlocked={onSponsorUnlocked} />}
-
       <div className="theme-picker-foot">
         <span className="chip free">{THEMES.find((theme) => theme.id === DEFAULT_THEME_ID)?.name ?? "StudioForge Default"} is default</span>
         <span className="muted small">
           {unlockedCount} of {THEMES.length} presets unlocked. Hover or focus for a short note on how to get it.
+          {THEMES.some((theme) => theme.acquisition.source === "sponsor" && !owned.has(theme.id)) && (
+            <> Donation codes redeem in <strong>Donations</strong>.</>
+          )}
         </span>
       </div>
     </div>

@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 type Entry = { id: string; name: string; gpu: string; steps: number; updated: string; me: boolean };
 const sf = window.sf;
 
-/** Add-ons → Contribution leaderboard: PCs ranked by the steps behind their shared model. */
+/** Leaderboards → Contribution leaderboard: PCs ranked by the steps behind their shared model. */
 export function LeaderboardCard() {
   const [entries, setEntries] = useState<Entry[] | null>(null);
 
