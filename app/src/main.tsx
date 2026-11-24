@@ -11,6 +11,7 @@ import "./community.css";
 import "./account.css";
 import "./theme-sponsor.css";
 import "./theme-leaderboard.css";
+import "./theme-signature.css";
 import { App } from "./App";
 
 createRoot(document.getElementById("root")!).render(

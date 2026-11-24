@@ -1,0 +1,937 @@
+/* ---- Signature pass: Aurora, Ember, Nebula and Aurum ----
+   Loaded after the base theme files. Each preset gets its own atmosphere, chrome,
+   glass surfaces and gallery preview while the shared layout stays untouched. */
+
+:is(
+  :root[data-theme-id="studioforge-aurora"],
+  :root[data-theme-id="studioforge-ember"],
+  :root[data-theme-id="studioforge-nebula"],
+  :root[data-theme-id="studioforge-aurum"]
+)[data-theme] {
+  --sig-line: color-mix(in srgb, var(--accent) 22%, var(--border));
+  --sig-line-strong: color-mix(in srgb, var(--accent) 46%, var(--border));
+  --sig-glow: color-mix(in srgb, var(--accent) 22%, transparent);
+  --sig-glow-2: color-mix(in srgb, var(--accent-2) 16%, transparent);
+  --sig-hover: color-mix(in srgb, var(--accent) 10%, transparent);
+  --sig-active: linear-gradient(135deg, color-mix(in srgb, var(--accent) 22%, transparent), color-mix(in srgb, var(--accent-2) 14%, transparent));
+  --sig-surface: color-mix(in srgb, var(--panel) 88%, transparent);
+  --sig-surface-2: color-mix(in srgb, var(--panel-2) 82%, transparent);
+  --sig-shadow: 0 24px 70px rgba(0, 0, 0, 0.34);
+  --sig-sheen: linear-gradient(100deg, transparent 0%, rgba(255, 255, 255, 0.48) 50%, transparent 100%);
+}
+
+/* ============================================================
+   AURORA - polar light, frosted glass, magenta horizon
+   ============================================================ */
+
+:root[data-theme-id="studioforge-aurora"][data-theme="dark"] {
+  --sig-chat:
+    radial-gradient(900px 520px at 8% -12%, rgba(46, 230, 200, 0.20), transparent 64%),
+    radial-gradient(760px 500px at 96% 2%, rgba(255, 92, 200, 0.16), transparent 62%),
+    radial-gradient(900px 440px at 52% 112%, rgba(56, 168, 255, 0.10), transparent 68%),
+    linear-gradient(162deg, #061012 0%, #04080b 48%, #090812 100%);
+  --sig-rail: linear-gradient(180deg, #071416 0%, #03080a 100%);
+  --sig-sidebar: linear-gradient(180deg, #081719 0%, #040c0e 100%);
+  --sig-bubble: linear-gradient(145deg, rgba(9, 27, 29, 0.90), rgba(5, 14, 17, 0.94));
+  --sig-bubble-user: linear-gradient(135deg, rgba(9, 50, 47, 0.94), rgba(45, 17, 55, 0.93));
+  --sig-composer: linear-gradient(180deg, rgba(8, 27, 29, 0.94), rgba(4, 12, 14, 0.96));
+  --sig-text-on-accent: #041412;
+  --sig-title: linear-gradient(100deg, #dcfff9 0%, #75ffe4 38%, #6fd8ff 62%, #ffb2ea 100%);
+  --sig-atmos:
+    radial-gradient(70% 42% at 20% 22%, rgba(46, 230, 200, 0.18), transparent 70%),
+    radial-gradient(55% 40% at 84% 12%, rgba(255, 92, 200, 0.15), transparent 72%),
+    conic-gradient(from 218deg at 54% 48%, transparent 0 14%, rgba(46, 230, 200, 0.10) 25%, transparent 37%, rgba(255, 92, 200, 0.08) 57%, transparent 72%),
+    repeating-linear-gradient(116deg, transparent 0 74px, rgba(111, 255, 229, 0.045) 74px 76px, transparent 76px 160px);
+  --sig-anim: sf-sig-aurora 34s ease-in-out infinite alternate;
+}
+
+:root[data-theme-id="studioforge-aurora"][data-theme="light"] {
+  --sig-chat:
+    radial-gradient(820px 460px at 10% -10%, rgba(15, 155, 122, 0.10), transparent 66%),
+    radial-gradient(720px 430px at 94% 0%, rgba(182, 46, 154, 0.08), transparent 66%),
+    linear-gradient(165deg, #effaf7 0%, #f7fcfa 52%, #fbf5fb 100%);
+  --sig-rail: linear-gradient(180deg, #f4fcfa 0%, #e8f6f1 100%);
+  --sig-sidebar: linear-gradient(180deg, rgba(255, 255, 255, 0.96), rgba(239, 250, 246, 0.96));
+  --sig-bubble: rgba(255, 255, 255, 0.88);
+  --sig-bubble-user: linear-gradient(135deg, rgba(221, 248, 241, 0.96), rgba(253, 232, 247, 0.95));
+  --sig-composer: rgba(255, 255, 255, 0.92);
+  --sig-text-on-accent: #ffffff;
+  --sig-title: linear-gradient(100deg, #0c604d 0%, #0f9b7a 42%, #1f7fd1 68%, #a42a88 100%);
+  --sig-atmos:
+    radial-gradient(65% 40% at 18% 20%, rgba(15, 155, 122, 0.10), transparent 72%),
+    radial-gradient(52% 38% at 84% 10%, rgba(182, 46, 154, 0.07), transparent 72%),
+    repeating-linear-gradient(116deg, transparent 0 86px, rgba(15, 155, 122, 0.035) 86px 88px, transparent 88px 180px);
+  --sig-anim: sf-sig-aurora 42s ease-in-out infinite alternate;
+}
+
+/* ============================================================
+   EMBER - a working forge, molten copper, drifting sparks
+   ============================================================ */
+
+:root[data-theme-id="studioforge-ember"][data-theme="dark"] {
+  --sig-chat:
+    radial-gradient(800px 420px at 50% 116%, rgba(255, 124, 63, 0.20), transparent 68%),
+    radial-gradient(720px 420px at 10% -10%, rgba(255, 95, 126, 0.11), transparent 66%),
+    radial-gradient(680px 400px at 92% 4%, rgba(255, 157, 92, 0.10), transparent 68%),
+    linear-gradient(168deg, #130a08 0%, #0e0706 54%, #160a0a 100%);
+  --sig-rail:
+    repeating-linear-gradient(135deg, rgba(255, 157, 92, 0.045) 0 1px, transparent 1px 13px),
+    linear-gradient(180deg, #1a0e0a 0%, #0e0705 100%);
+  --sig-sidebar: linear-gradient(180deg, #1a0f0b 0%, #110806 100%);
+  --sig-bubble: linear-gradient(145deg, rgba(36, 21, 16, 0.94), rgba(20, 11, 9, 0.96));
+  --sig-bubble-user: linear-gradient(135deg, rgba(61, 27, 17, 0.95), rgba(60, 18, 30, 0.94));
+  --sig-composer: linear-gradient(180deg, rgba(35, 20, 15, 0.96), rgba(18, 10, 8, 0.97));
+  --sig-text-on-accent: #2a1208;
+  --sig-title: linear-gradient(100deg, #ffe4c9 0%, #ffb072 38%, #ff8a5c 62%, #ff86a2 100%);
+  --sig-atmos:
+    radial-gradient(62% 42% at 50% 106%, rgba(255, 120, 60, 0.22), transparent 70%),
+    radial-gradient(46% 34% at 14% 18%, rgba(255, 95, 126, 0.10), transparent 74%),
+    radial-gradient(2px 2px at 17% 72%, rgba(255, 199, 141, 0.65) 48%, transparent 54%),
+    radial-gradient(1.5px 1.5px at 32% 58%, rgba(255, 133, 103, 0.52) 48%, transparent 54%),
+    radial-gradient(2px 2px at 48% 82%, rgba(255, 190, 130, 0.58) 48%, transparent 54%),
+    radial-gradient(1.5px 1.5px at 63% 63%, rgba(255, 95, 126, 0.48) 48%, transparent 54%),
+    radial-gradient(1.5px 1.5px at 78% 86%, rgba(255, 199, 141, 0.45) 48%, transparent 54%),
+    radial-gradient(1px 1px at 88% 51%, rgba(255, 133, 103, 0.36) 50%, transparent 56%);
+  --sig-anim: sf-sig-ember 9s ease-in-out infinite alternate;
+}
+
+:root[data-theme-id="studioforge-ember"][data-theme="light"] {
+  --sig-chat:
+    radial-gradient(760px 420px at 50% 112%, rgba(255, 146, 84, 0.13), transparent 70%),
+    radial-gradient(700px 400px at 10% -8%, rgba(214, 51, 108, 0.07), transparent 68%),
+    linear-gradient(166deg, #fff8f2 0%, #fffdfa 52%, #fff5f6 100%);
+  --sig-rail: linear-gradient(180deg, #fffaf5 0%, #f7e9df 100%);
+  --sig-sidebar: linear-gradient(180deg, rgba(255, 253, 250, 0.96), rgba(253, 240, 230, 0.95));
+  --sig-bubble: rgba(255, 255, 255, 0.9);
+  --sig-bubble-user: linear-gradient(135deg, rgba(255, 234, 217, 0.96), rgba(255, 225, 232, 0.95));
+  --sig-composer: rgba(255, 253, 250, 0.94);
+  --sig-text-on-accent: #ffffff;
+  --sig-title: linear-gradient(100deg, #882b06 0%, #c2410c 42%, #d6336c 100%);
+  --sig-atmos:
+    radial-gradient(58% 40% at 50% 108%, rgba(255, 146, 84, 0.12), transparent 72%),
+    radial-gradient(44% 32% at 12% 16%, rgba(214, 51, 108, 0.06), transparent 74%),
+    repeating-linear-gradient(135deg, transparent 0 92px, rgba(194, 65, 12, 0.025) 92px 93px, transparent 93px 184px);
+  --sig-anim: sf-sig-ember-light 14s ease-in-out infinite alternate;
+}
+
+/* ============================================================
+   NEBULA - a deep-space observatory, stars and violet clouds
+   ============================================================ */
+
+:root[data-theme-id="studioforge-nebula"][data-theme="dark"] {
+  --sig-chat:
+    radial-gradient(820px 480px at 12% -8%, rgba(125, 211, 252, 0.15), transparent 66%),
+    radial-gradient(820px 520px at 92% 4%, rgba(192, 132, 252, 0.18), transparent 64%),
+    radial-gradient(760px 460px at 48% 114%, rgba(99, 102, 241, 0.12), transparent 70%),
+    linear-gradient(164deg, #080516 0%, #070512 46%, #0b071a 100%);
+  --sig-rail: linear-gradient(180deg, #0b0822 0%, #050411 100%);
+  --sig-sidebar: linear-gradient(180deg, #0d0a1f 0%, #070612 100%);
+  --sig-bubble: linear-gradient(145deg, rgba(20, 15, 47, 0.90), rgba(10, 8, 27, 0.94));
+  --sig-bubble-user: linear-gradient(135deg, rgba(26, 22, 76, 0.94), rgba(48, 21, 80, 0.93));
+  --sig-composer: linear-gradient(180deg, rgba(18, 13, 43, 0.94), rgba(9, 7, 25, 0.96));
+  --sig-text-on-accent: #09071c;
+  --sig-title: linear-gradient(100deg, #e1f9ff 0%, #7dd3fc 38%, #a5b4fc 64%, #e0b4ff 100%);
+  --sig-atmos:
+    radial-gradient(58% 40% at 24% 24%, rgba(125, 211, 252, 0.13), transparent 72%),
+    radial-gradient(52% 42% at 76% 62%, rgba(192, 132, 252, 0.14), transparent 72%),
+    radial-gradient(1.5px 1.5px at 9% 18%, rgba(255, 255, 255, 0.68) 48%, transparent 54%),
+    radial-gradient(1px 1px at 21% 42%, rgba(255, 255, 255, 0.48) 50%, transparent 56%),
+    radial-gradient(1.5px 1.5px at 34% 12%, rgba(255, 255, 255, 0.58) 48%, transparent 54%),
+    radial-gradient(1px 1px at 47% 31%, rgba(255, 255, 255, 0.42) 50%, transparent 56%),
+    radial-gradient(1.5px 1.5px at 61% 14%, rgba(255, 255, 255, 0.6) 48%, transparent 54%),
+    radial-gradient(1px 1px at 73% 38%, rgba(255, 255, 255, 0.4) 50%, transparent 56%),
+    radial-gradient(1.5px 1.5px at 87% 22%, rgba(255, 255, 255, 0.52) 48%, transparent 54%),
+    radial-gradient(1px 1px at 92% 57%, rgba(255, 255, 255, 0.36) 50%, transparent 56%),
+    radial-gradient(1px 1px at 28% 67%, rgba(255, 255, 255, 0.34) 50%, transparent 56%);
+  --sig-anim: sf-sig-nebula 38s ease-in-out infinite alternate;
+}
+
+:root[data-theme-id="studioforge-nebula"][data-theme="light"] {
+  --sig-chat:
+    radial-gradient(760px 440px at 12% -10%, rgba(67, 56, 202, 0.08), transparent 68%),
+    radial-gradient(720px 440px at 92% 2%, rgba(147, 51, 234, 0.08), transparent 66%),
+    linear-gradient(166deg, #f5f3ff 0%, #fbfaff 52%, #fbf5ff 100%);
+  --sig-rail: linear-gradient(180deg, #f8f5ff 0%, #eee9ff 100%);
+  --sig-sidebar: linear-gradient(180deg, rgba(255, 255, 255, 0.96), rgba(242, 238, 255, 0.95));
+  --sig-bubble: rgba(255, 255, 255, 0.9);
+  --sig-bubble-user: linear-gradient(135deg, rgba(233, 229, 255, 0.96), rgba(247, 232, 255, 0.95));
+  --sig-composer: rgba(255, 255, 255, 0.94);
+  --sig-text-on-accent: #ffffff;
+  --sig-title: linear-gradient(100deg, #2f2a8a 0%, #4338ca 40%, #7e22ce 68%, #a21caf 100%);
+  --sig-atmos:
+    radial-gradient(54% 38% at 20% 20%, rgba(67, 56, 202, 0.07), transparent 72%),
+    radial-gradient(50% 38% at 78% 64%, rgba(147, 51, 234, 0.07), transparent 72%),
+    radial-gradient(1px 1px at 18% 35%, rgba(67, 56, 202, 0.22) 50%, transparent 56%),
+    radial-gradient(1px 1px at 66% 18%, rgba(147, 51, 234, 0.20) 50%, transparent 56%),
+    radial-gradient(1px 1px at 84% 52%, rgba(67, 56, 202, 0.16) 50%, transparent 56%);
+  --sig-anim: sf-sig-nebula-light 44s ease-in-out infinite alternate;
+}
+
+/* ============================================================
+   AURUM - black lacquer, brushed gold, art-deco hairlines
+   ============================================================ */
+
+:root[data-theme-id="studioforge-aurum"][data-theme="dark"] {
+  --sig-chat:
+    radial-gradient(820px 460px at 88% -8%, rgba(243, 201, 105, 0.15), transparent 66%),
+    radial-gradient(720px 420px at 10% 0%, rgba(185, 138, 46, 0.10), transparent 68%),
+    radial-gradient(760px 420px at 50% 114%, rgba(243, 201, 105, 0.07), transparent 70%),
+    linear-gradient(168deg, #0d0b07 0%, #080706 50%, #0b0906 100%);
+  --sig-rail:
+    repeating-linear-gradient(90deg, rgba(243, 201, 105, 0.05) 0 1px, transparent 1px 11px),
+    linear-gradient(180deg, #12100b 0%, #080706 100%);
+  --sig-sidebar: linear-gradient(180deg, #12100b 0%, #0a0806 100%);
+  --sig-bubble: linear-gradient(145deg, rgba(27, 23, 15, 0.94), rgba(15, 12, 8, 0.96));
+  --sig-bubble-user: linear-gradient(135deg, rgba(48, 38, 20, 0.95), rgba(52, 38, 16, 0.94));
+  --sig-composer: linear-gradient(180deg, rgba(27, 23, 15, 0.96), rgba(14, 11, 7, 0.97));
+  --sig-text-on-accent: #221806;
+  --sig-title: linear-gradient(100deg, #fff7d6 0%, #ffe7a3 34%, #f3c969 62%, #c89d49 100%);
+  --sig-atmos:
+    radial-gradient(62% 42% at 82% 0%, rgba(243, 201, 105, 0.13), transparent 72%),
+    radial-gradient(48% 36% at 14% 28%, rgba(185, 138, 46, 0.08), transparent 74%),
+    repeating-linear-gradient(90deg, transparent 0 68px, rgba(243, 201, 105, 0.045) 68px 69px, transparent 69px 136px),
+    repeating-linear-gradient(0deg, transparent 0 82px, rgba(243, 201, 105, 0.028) 82px 83px, transparent 83px 164px),
+    radial-gradient(1.5px 1.5px at 22% 34%, rgba(255, 233, 175, 0.5) 48%, transparent 54%),
+    radial-gradient(1px 1px at 61% 19%, rgba(243, 201, 105, 0.42) 50%, transparent 56%),
+    radial-gradient(1.5px 1.5px at 78% 47%, rgba(255, 233, 175, 0.38) 48%, transparent 54%),
+    radial-gradient(1px 1px at 39% 57%, rgba(243, 201, 105, 0.32) 50%, transparent 56%);
+  --sig-anim: sf-sig-aurum 22s ease-in-out infinite alternate;
+}
+
+:root[data-theme-id="studioforge-aurum"][data-theme="light"] {
+  --sig-chat:
+    radial-gradient(780px 440px at 88% -10%, rgba(185, 138, 46, 0.11), transparent 68%),
+    radial-gradient(720px 420px at 12% 0%, rgba(243, 201, 105, 0.09), transparent 70%),
+    linear-gradient(166deg, #fcf8ef 0%, #fffdf8 52%, #faf4e7 100%);
+  --sig-rail: linear-gradient(180deg, #fbf7ee 0%, #f1e8d6 100%);
+  --sig-sidebar: linear-gradient(180deg, rgba(255, 253, 247, 0.97), rgba(248, 241, 228, 0.96));
+  --sig-bubble: rgba(255, 253, 247, 0.92);
+  --sig-bubble-user: linear-gradient(135deg, rgba(248, 236, 207, 0.97), rgba(251, 243, 225, 0.96));
+  --sig-composer: rgba(255, 253, 247, 0.95);
+  --sig-text-on-accent: #fffaf0;
+  --sig-title: linear-gradient(100deg, #60400c 0%, #8a5f16 44%, #b98a2e 72%, #8a5f16 100%);
+  --sig-atmos:
+    radial-gradient(56% 40% at 84% 0%, rgba(185, 138, 46, 0.10), transparent 72%),
+    repeating-linear-gradient(90deg, transparent 0 82px, rgba(138, 95, 22, 0.03) 82px 83px, transparent 83px 164px),
+    repeating-linear-gradient(0deg, transparent 0 96px, rgba(138, 95, 22, 0.02) 96px 97px, transparent 97px 192px);
+  --sig-anim: sf-sig-aurum-light 30s ease-in-out infinite alternate;
+}
+
+/* ---- Shared atmosphere and glass ---- */
+
+:is(
+  :root[data-theme-id="studioforge-aurora"],
+  :root[data-theme-id="studioforge-ember"],
+  :root[data-theme-id="studioforge-nebula"],
+  :root[data-theme-id="studioforge-aurum"]
+)[data-theme] .chat {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  background: var(--sig-chat);
+}
+
+:is(
+  :root[data-theme-id="studioforge-aurora"],
+  :root[data-theme-id="studioforge-ember"],
+  :root[data-theme-id="studioforge-nebula"],
+  :root[data-theme-id="studioforge-aurum"]
+)[data-theme] .chat::before {
+  content: "";
+  position: absolute;
+  inset: -8%;
+  z-index: 0;
+  pointer-events: none;
+  background: var(--sig-atmos);
+  opacity: 0.9;
+  transform: translate3d(0, 0, 0) scale(1.02);
+  animation: var(--sig-anim);
+}
+
+:is(
+  :root[data-theme-id="studioforge-aurora"],
+  :root[data-theme-id="studioforge-ember"],
+  :root[data-theme-id="studioforge-nebula"],
+  :root[data-theme-id="studioforge-aurum"]
+)[data-theme] .chat::after {
+  content: "";
+  position: absolute;
+  inset: 9px;
+  z-index: 0;
+  pointer-events: none;
+  border: 1px solid var(--sig-line);
+  border-radius: 15px;
+  background:
+    linear-gradient(90deg, var(--sig-line-strong), var(--sig-line-strong)) left top / 32px 1px no-repeat,
+    linear-gradient(0deg, var(--sig-line-strong), var(--sig-line-strong)) left top / 1px 32px no-repeat,
+    linear-gradient(90deg, var(--sig-line-strong), var(--sig-line-strong)) right top / 32px 1px no-repeat,
+    linear-gradient(0deg, var(--sig-line-strong), var(--sig-line-strong)) right top / 1px 32px no-repeat,
+    linear-gradient(90deg, var(--sig-line-strong), var(--sig-line-strong)) left bottom / 32px 1px no-repeat,
+    linear-gradient(0deg, var(--sig-line-strong), var(--sig-line-strong)) left bottom / 1px 32px no-repeat,
+    linear-gradient(90deg, var(--sig-line-strong), var(--sig-line-strong)) right bottom / 32px 1px no-repeat,
+    linear-gradient(0deg, var(--sig-line-strong), var(--sig-line-strong)) right bottom / 1px 32px no-repeat;
+  opacity: 0.66;
+}
+
+:is(
+  :root[data-theme-id="studioforge-aurora"],
+  :root[data-theme-id="studioforge-ember"],
+  :root[data-theme-id="studioforge-nebula"],
+  :root[data-theme-id="studioforge-aurum"]
+)[data-theme] .thread,
+:is(
+  :root[data-theme-id="studioforge-aurora"],
+  :root[data-theme-id="studioforge-ember"],
+  :root[data-theme-id="studioforge-nebula"],
+  :root[data-theme-id="studioforge-aurum"]
+)[data-theme] .composer-wrap {
+  position: relative;
+  z-index: 1;
+}
+
+:is(
+  :root[data-theme-id="studioforge-aurora"],
+  :root[data-theme-id="studioforge-ember"],
+  :root[data-theme-id="studioforge-nebula"],
+  :root[data-theme-id="studioforge-aurum"]
+)[data-theme] .rail {
+  background: var(--sig-rail);
+  border-right: 1px solid var(--sig-line);
+  box-shadow: inset -1px 0 0 var(--sig-line), 4px 0 24px rgba(0, 0, 0, 0.08);
+}
+
+:is(
+  :root[data-theme-id="studioforge-aurora"],
+  :root[data-theme-id="studioforge-ember"],
+  :root[data-theme-id="studioforge-nebula"],
+  :root[data-theme-id="studioforge-aurum"]
+)[data-theme] .sidebar {
+  background: var(--sig-sidebar);
+  border-right: 1px solid var(--sig-line);
+}
+
+:is(
+  :root[data-theme-id="studioforge-aurora"],
+  :root[data-theme-id="studioforge-ember"],
+  :root[data-theme-id="studioforge-nebula"],
+  :root[data-theme-id="studioforge-aurum"]
+)[data-theme] .rail-logo {
+  border-color: var(--sig-line-strong);
+  background: color-mix(in srgb, var(--panel) 82%, transparent);
+  box-shadow:
+    0 0 0 3px color-mix(in srgb, var(--accent) 8%, transparent),
+    0 0 30px var(--sig-glow),
+    inset 0 1px 0 rgba(255, 255, 255, 0.14);
+}
+
+:is(
+  :root[data-theme-id="studioforge-aurora"],
+  :root[data-theme-id="studioforge-ember"],
+  :root[data-theme-id="studioforge-nebula"],
+  :root[data-theme-id="studioforge-aurum"]
+)[data-theme] .rail-btn {
+  color: color-mix(in srgb, var(--muted) 82%, var(--text));
+}
+
+:is(
+  :root[data-theme-id="studioforge-aurora"],
+  :root[data-theme-id="studioforge-ember"],
+  :root[data-theme-id="studioforge-nebula"],
+  :root[data-theme-id="studioforge-aurum"]
+)[data-theme] .rail-btn:hover:not(:disabled) {
+  background: var(--sig-hover);
+  color: var(--text);
+}
+
+:is(
+  :root[data-theme-id="studioforge-aurora"],
+  :root[data-theme-id="studioforge-ember"],
+  :root[data-theme-id="studioforge-nebula"],
+  :root[data-theme-id="studioforge-aurum"]
+)[data-theme] .rail-btn.active {
+  background: var(--sig-active);
+  color: var(--text);
+  box-shadow: inset 2px 0 0 var(--accent), 0 0 24px var(--sig-glow), inset 0 0 0 1px var(--sig-line);
+}
+
+:is(
+  :root[data-theme-id="studioforge-aurora"],
+  :root[data-theme-id="studioforge-ember"],
+  :root[data-theme-id="studioforge-nebula"],
+  :root[data-theme-id="studioforge-aurum"]
+)[data-theme] .new-chat {
+  background: linear-gradient(180deg, color-mix(in srgb, var(--panel-2) 90%, transparent), var(--panel));
+  border-color: var(--sig-line);
+  color: var(--text);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 8px 22px rgba(0, 0, 0, 0.12);
+}
+
+:is(
+  :root[data-theme-id="studioforge-aurora"],
+  :root[data-theme-id="studioforge-ember"],
+  :root[data-theme-id="studioforge-nebula"],
+  :root[data-theme-id="studioforge-aurum"]
+)[data-theme] .new-chat:hover:not(:disabled) {
+  background: var(--sig-active);
+  border-color: var(--sig-line-strong);
+}
+
+:is(
+  :root[data-theme-id="studioforge-aurora"],
+  :root[data-theme-id="studioforge-ember"],
+  :root[data-theme-id="studioforge-nebula"],
+  :root[data-theme-id="studioforge-aurum"]
+)[data-theme] .side-item,
+:is(
+  :root[data-theme-id="studioforge-aurora"],
+  :root[data-theme-id="studioforge-ember"],
+  :root[data-theme-id="studioforge-nebula"],
+  :root[data-theme-id="studioforge-aurum"]
+)[data-theme] .chat-open {
+  color: color-mix(in srgb, var(--text) 78%, var(--muted));
+}
+
+:is(
+  :root[data-theme-id="studioforge-aurora"],
+  :root[data-theme-id="studioforge-ember"],
+  :root[data-theme-id="studioforge-nebula"],
+  :root[data-theme-id="studioforge-aurum"]
+)[data-theme] .side-item .icon {
+  color: color-mix(in srgb, var(--accent) 72%, var(--muted));
+}
+
+:is(
+  :root[data-theme-id="studioforge-aurora"],
+  :root[data-theme-id="studioforge-ember"],
+  :root[data-theme-id="studioforge-nebula"],
+  :root[data-theme-id="studioforge-aurum"]
+)[data-theme] .side-item:hover,
+:is(
+  :root[data-theme-id="studioforge-aurora"],
+  :root[data-theme-id="studioforge-ember"],
+  :root[data-theme-id="studioforge-nebula"],
+  :root[data-theme-id="studioforge-aurum"]
+)[data-theme] .chat-item:hover {
+  background: var(--sig-hover);
+  color: var(--text);
+}
+
+:is(
+  :root[data-theme-id="studioforge-aurora"],
+  :root[data-theme-id="studioforge-ember"],
+  :root[data-theme-id="studioforge-nebula"],
+  :root[data-theme-id="studioforge-aurum"]
+)[data-theme] .side-item.primary {
+  background: var(--sig-active);
+  border-color: var(--sig-line);
+  color: var(--text);
+}
+
+:is(
+  :root[data-theme-id="studioforge-aurora"],
+  :root[data-theme-id="studioforge-ember"],
+  :root[data-theme-id="studioforge-nebula"],
+  :root[data-theme-id="studioforge-aurum"]
+)[data-theme] .chat-item.on {
+  background: var(--sig-active);
+  box-shadow: inset 2px 0 0 var(--accent), inset 0 0 0 1px var(--sig-line);
+}
+
+:is(
+  :root[data-theme-id="studioforge-aurora"],
+  :root[data-theme-id="studioforge-ember"],
+  :root[data-theme-id="studioforge-nebula"],
+  :root[data-theme-id="studioforge-aurum"]
+)[data-theme] .chat-item.on .chat-open {
+  color: var(--text);
+}
+
+:is(
+  :root[data-theme-id="studioforge-aurora"],
+  :root[data-theme-id="studioforge-ember"],
+  :root[data-theme-id="studioforge-nebula"],
+  :root[data-theme-id="studioforge-aurum"]
+)[data-theme] .side-label,
+:is(
+  :root[data-theme-id="studioforge-aurora"],
+  :root[data-theme-id="studioforge-ember"],
+  :root[data-theme-id="studioforge-nebula"],
+  :root[data-theme-id="studioforge-aurum"]
+)[data-theme] .chat-time {
+  color: color-mix(in srgb, var(--muted) 84%, transparent);
+}
+
+/* ---- Conversation glass ---- */
+
+:is(
+  :root[data-theme-id="studioforge-aurora"],
+  :root[data-theme-id="studioforge-ember"],
+  :root[data-theme-id="studioforge-nebula"],
+  :root[data-theme-id="studioforge-aurum"]
+)[data-theme] .bubble {
+  background: var(--sig-bubble);
+  border-color: var(--sig-line);
+  box-shadow: 0 12px 34px rgba(0, 0, 0, 0.18), inset 0 1px 0 rgba(255, 255, 255, 0.07);
+  backdrop-filter: blur(16px) saturate(1.12);
+}
+
+:is(
+  :root[data-theme-id="studioforge-aurora"],
+  :root[data-theme-id="studioforge-ember"],
+  :root[data-theme-id="studioforge-nebula"],
+  :root[data-theme-id="studioforge-aurum"]
+)[data-theme] .bubble-row.user .bubble {
+  background: var(--sig-bubble-user);
+  border-color: var(--sig-line-strong);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.2), inset 0 1px 0 rgba(255, 255, 255, 0.09);
+}
+
+:is(
+  :root[data-theme-id="studioforge-aurora"],
+  :root[data-theme-id="studioforge-ember"],
+  :root[data-theme-id="studioforge-nebula"],
+  :root[data-theme-id="studioforge-aurum"]
+)[data-theme] .composer-wrap {
+  background: linear-gradient(180deg, transparent 0%, color-mix(in srgb, var(--bg) 70%, transparent) 55%, var(--bg) 100%);
+}
+
+:is(
+  :root[data-theme-id="studioforge-aurora"],
+  :root[data-theme-id="studioforge-ember"],
+  :root[data-theme-id="studioforge-nebula"],
+  :root[data-theme-id="studioforge-aurum"]
+)[data-theme] .composer {
+  background: var(--sig-composer);
+  border-color: var(--sig-line);
+  box-shadow:
+    0 18px 48px rgba(0, 0, 0, 0.24),
+    0 0 0 1px color-mix(in srgb, var(--accent) 6%, transparent),
+    inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  backdrop-filter: blur(18px) saturate(1.12);
+}
+
+:is(
+  :root[data-theme-id="studioforge-aurora"],
+  :root[data-theme-id="studioforge-ember"],
+  :root[data-theme-id="studioforge-nebula"],
+  :root[data-theme-id="studioforge-aurum"]
+)[data-theme] .composer:focus-within {
+  border-color: var(--sig-line-strong);
+  box-shadow:
+    0 0 0 1px var(--sig-line-strong),
+    0 0 36px var(--sig-glow),
+    0 20px 54px rgba(0, 0, 0, 0.28),
+    inset 0 1px 0 rgba(255, 255, 255, 0.1);
+}
+
+:is(
+  :root[data-theme-id="studioforge-aurora"],
+  :root[data-theme-id="studioforge-ember"],
+  :root[data-theme-id="studioforge-nebula"],
+  :root[data-theme-id="studioforge-aurum"]
+)[data-theme] .suggest-chip {
+  background: color-mix(in srgb, var(--panel) 78%, transparent);
+  border-color: var(--sig-line);
+  color: color-mix(in srgb, var(--text) 74%, var(--muted));
+  backdrop-filter: blur(12px);
+}
+
+:is(
+  :root[data-theme-id="studioforge-aurora"],
+  :root[data-theme-id="studioforge-ember"],
+  :root[data-theme-id="studioforge-nebula"],
+  :root[data-theme-id="studioforge-aurum"]
+)[data-theme] .suggest-chip:hover {
+  background: var(--sig-active);
+  border-color: var(--sig-line-strong);
+  color: var(--text);
+}
+
+:is(
+  :root[data-theme-id="studioforge-aurora"],
+  :root[data-theme-id="studioforge-ember"],
+  :root[data-theme-id="studioforge-nebula"],
+  :root[data-theme-id="studioforge-aurum"]
+)[data-theme] .run-list,
+:is(
+  :root[data-theme-id="studioforge-aurora"],
+  :root[data-theme-id="studioforge-ember"],
+  :root[data-theme-id="studioforge-nebula"],
+  :root[data-theme-id="studioforge-aurum"]
+)[data-theme] .tool-row,
+:is(
+  :root[data-theme-id="studioforge-aurora"],
+  :root[data-theme-id="studioforge-ember"],
+  :root[data-theme-id="studioforge-nebula"],
+  :root[data-theme-id="studioforge-aurum"]
+)[data-theme] .code-block {
+  background: color-mix(in srgb, var(--panel) 82%, transparent);
+  border-color: var(--sig-line);
+}
+
+:is(
+  :root[data-theme-id="studioforge-aurora"],
+  :root[data-theme-id="studioforge-ember"],
+  :root[data-theme-id="studioforge-nebula"],
+  :root[data-theme-id="studioforge-aurum"]
+)[data-theme] .empty-mark {
+  color: var(--accent);
+  border-color: var(--sig-line-strong);
+  background:
+    radial-gradient(120% 120% at 28% 18%, color-mix(in srgb, var(--accent) 20%, transparent), transparent 68%),
+    color-mix(in srgb, var(--panel) 90%, transparent);
+  box-shadow: 0 0 0 6px color-mix(in srgb, var(--accent) 5%, transparent), 0 0 50px var(--sig-glow);
+}
+
+:is(
+  :root[data-theme-id="studioforge-aurora"],
+  :root[data-theme-id="studioforge-ember"],
+  :root[data-theme-id="studioforge-nebula"],
+  :root[data-theme-id="studioforge-aurum"]
+)[data-theme] .empty-title,
+:is(
+  :root[data-theme-id="studioforge-aurora"],
+  :root[data-theme-id="studioforge-ember"],
+  :root[data-theme-id="studioforge-nebula"],
+  :root[data-theme-id="studioforge-aurum"]
+)[data-theme] .tm-title {
+  background-image: var(--sig-title);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+}
+
+/* ---- Buttons and controls ---- */
+
+:is(
+  :root[data-theme-id="studioforge-aurora"],
+  :root[data-theme-id="studioforge-ember"],
+  :root[data-theme-id="studioforge-nebula"],
+  :root[data-theme-id="studioforge-aurum"]
+)[data-theme] .btn.primary,
+:is(
+  :root[data-theme-id="studioforge-aurora"],
+  :root[data-theme-id="studioforge-ember"],
+  :root[data-theme-id="studioforge-nebula"],
+  :root[data-theme-id="studioforge-aurum"]
+)[data-theme] .theme-mode-switch button.on,
+:is(
+  :root[data-theme-id="studioforge-aurora"],
+  :root[data-theme-id="studioforge-ember"],
+  :root[data-theme-id="studioforge-nebula"],
+  :root[data-theme-id="studioforge-aurum"]
+)[data-theme] .send {
+  position: relative;
+  overflow: hidden;
+  background: var(--accent-grad);
+  border-color: color-mix(in srgb, var(--accent) 56%, transparent);
+  color: var(--sig-text-on-accent);
+  font-weight: 680;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.38),
+    0 7px 22px var(--sig-glow),
+    0 0 0 1px color-mix(in srgb, var(--accent) 12%, transparent);
+  transition: transform 0.18s ease, filter 0.18s ease, box-shadow 0.18s ease;
+}
+
+:is(
+  :root[data-theme-id="studioforge-aurora"],
+  :root[data-theme-id="studioforge-ember"],
+  :root[data-theme-id="studioforge-nebula"],
+  :root[data-theme-id="studioforge-aurum"]
+)[data-theme] .btn.primary::after,
+:is(
+  :root[data-theme-id="studioforge-aurora"],
+  :root[data-theme-id="studioforge-ember"],
+  :root[data-theme-id="studioforge-nebula"],
+  :root[data-theme-id="studioforge-aurum"]
+)[data-theme] .send::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -60%;
+  width: 36%;
+  background: var(--sig-sheen);
+  transform: skewX(-18deg);
+  animation: sf-sig-sheen 7.5s ease-in-out infinite;
+  pointer-events: none;
+}
+
+:is(
+  :root[data-theme-id="studioforge-aurora"],
+  :root[data-theme-id="studioforge-ember"],
+  :root[data-theme-id="studioforge-nebula"],
+  :root[data-theme-id="studioforge-aurum"]
+)[data-theme] .btn.primary:hover:not(:disabled) {
+  background: var(--accent-grad);
+  filter: brightness(1.06) saturate(1.04);
+  transform: translateY(-1px);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.42),
+    0 10px 28px var(--sig-glow),
+    0 0 0 1px color-mix(in srgb, var(--accent) 20%, transparent);
+}
+
+:is(
+  :root[data-theme-id="studioforge-aurora"],
+  :root[data-theme-id="studioforge-ember"],
+  :root[data-theme-id="studioforge-nebula"],
+  :root[data-theme-id="studioforge-aurum"]
+)[data-theme] .seg,
+:is(
+  :root[data-theme-id="studioforge-aurora"],
+  :root[data-theme-id="studioforge-ember"],
+  :root[data-theme-id="studioforge-nebula"],
+  :root[data-theme-id="studioforge-aurum"]
+)[data-theme] .theme-mode-switch {
+  background: color-mix(in srgb, var(--panel) 82%, transparent);
+  border-color: var(--sig-line);
+  backdrop-filter: blur(12px);
+}
+
+:is(
+  :root[data-theme-id="studioforge-aurora"],
+  :root[data-theme-id="studioforge-ember"],
+  :root[data-theme-id="studioforge-nebula"],
+  :root[data-theme-id="studioforge-aurum"]
+)[data-theme] .seg button.on {
+  background: var(--sig-active);
+  color: var(--text);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 2px 10px var(--sig-glow);
+}
+
+/* ---- Cards and dialogs ---- */
+
+:is(
+  :root[data-theme-id="studioforge-aurora"],
+  :root[data-theme-id="studioforge-ember"],
+  :root[data-theme-id="studioforge-nebula"],
+  :root[data-theme-id="studioforge-aurum"]
+)[data-theme] .menu,
+:is(
+  :root[data-theme-id="studioforge-aurora"],
+  :root[data-theme-id="studioforge-ember"],
+  :root[data-theme-id="studioforge-nebula"],
+  :root[data-theme-id="studioforge-aurum"]
+)[data-theme] .settings-menu,
+:is(
+  :root[data-theme-id="studioforge-aurora"],
+  :root[data-theme-id="studioforge-ember"],
+  :root[data-theme-id="studioforge-nebula"],
+  :root[data-theme-id="studioforge-aurum"]
+)[data-theme] .localai-card,
+:is(
+  :root[data-theme-id="studioforge-aurora"],
+  :root[data-theme-id="studioforge-ember"],
+  :root[data-theme-id="studioforge-nebula"],
+  :root[data-theme-id="studioforge-aurum"]
+)[data-theme] .cm-card {
+  border-color: var(--sig-line);
+  background: linear-gradient(180deg, color-mix(in srgb, var(--panel) 92%, transparent), color-mix(in srgb, var(--panel) 98%, transparent));
+  box-shadow: var(--sig-shadow), 0 0 0 1px color-mix(in srgb, var(--accent) 6%, transparent);
+}
+
+:is(
+  :root[data-theme-id="studioforge-aurora"],
+  :root[data-theme-id="studioforge-ember"],
+  :root[data-theme-id="studioforge-nebula"],
+  :root[data-theme-id="studioforge-aurum"]
+)[data-theme] .menu-head,
+:is(
+  :root[data-theme-id="studioforge-aurora"],
+  :root[data-theme-id="studioforge-ember"],
+  :root[data-theme-id="studioforge-nebula"],
+  :root[data-theme-id="studioforge-aurum"]
+)[data-theme] .menu-foot {
+  border-color: var(--sig-line);
+}
+
+:is(
+  :root[data-theme-id="studioforge-aurora"],
+  :root[data-theme-id="studioforge-ember"],
+  :root[data-theme-id="studioforge-nebula"],
+  :root[data-theme-id="studioforge-aurum"]
+)[data-theme] .menu-col.providers {
+  background: color-mix(in srgb, var(--bg) 58%, var(--panel));
+}
+
+/* ---- Signature gallery previews ---- */
+
+.theme-preset[data-theme-preset="studioforge-aurora"] .theme-preset-art {
+  border-color: color-mix(in srgb, var(--preview-accent) 44%, var(--preview-border));
+  background:
+    radial-gradient(110% 100% at 12% 0%, color-mix(in srgb, var(--preview-accent) 48%, transparent), transparent 62%),
+    radial-gradient(90% 100% at 92% 6%, color-mix(in srgb, var(--preview-accent-alt) 38%, transparent), transparent 64%),
+    repeating-linear-gradient(116deg, transparent 0 26px, color-mix(in srgb, var(--preview-accent) 8%, transparent) 26px 27px, transparent 27px 58px),
+    var(--preview-bg);
+}
+.theme-preset[data-theme-preset="studioforge-ember"] .theme-preset-art {
+  border-color: color-mix(in srgb, var(--preview-accent) 42%, var(--preview-border));
+  background:
+    radial-gradient(100% 90% at 50% 112%, color-mix(in srgb, var(--preview-accent) 52%, transparent), transparent 66%),
+    radial-gradient(80% 90% at 90% 0%, color-mix(in srgb, var(--preview-accent-alt) 34%, transparent), transparent 66%),
+    var(--preview-bg);
+}
+.theme-preset[data-theme-preset="studioforge-nebula"] .theme-preset-art {
+  border-color: color-mix(in srgb, var(--preview-accent) 40%, var(--preview-border));
+  background:
+    radial-gradient(90% 100% at 12% 0%, color-mix(in srgb, var(--preview-accent) 42%, transparent), transparent 64%),
+    radial-gradient(90% 100% at 92% 8%, color-mix(in srgb, var(--preview-accent-alt) 44%, transparent), transparent 64%),
+    radial-gradient(1px 1px at 18% 34%, color-mix(in srgb, var(--preview-accent) 80%, transparent) 50%, transparent 56%),
+    radial-gradient(1px 1px at 56% 18%, color-mix(in srgb, var(--preview-accent-alt) 72%, transparent) 50%, transparent 56%),
+    radial-gradient(1px 1px at 82% 52%, color-mix(in srgb, var(--preview-accent) 66%, transparent) 50%, transparent 56%),
+    var(--preview-bg);
+}
+.theme-preset[data-theme-preset="studioforge-aurum"] .theme-preset-art {
+  border-color: color-mix(in srgb, var(--preview-accent) 46%, var(--preview-border));
+  background:
+    radial-gradient(100% 100% at 88% 0%, color-mix(in srgb, var(--preview-accent) 42%, transparent), transparent 66%),
+    repeating-linear-gradient(90deg, transparent 0 34px, color-mix(in srgb, var(--preview-accent) 9%, transparent) 34px 35px, transparent 35px 68px),
+    var(--preview-bg);
+}
+
+.theme-preset[data-theme-preset="studioforge-aurora"] .theme-art-window,
+.theme-preset[data-theme-preset="studioforge-ember"] .theme-art-window,
+.theme-preset[data-theme-preset="studioforge-nebula"] .theme-art-window,
+.theme-preset[data-theme-preset="studioforge-aurum"] .theme-art-window {
+  background: color-mix(in srgb, var(--preview-panel) 78%, transparent);
+  border-color: color-mix(in srgb, var(--preview-accent) 26%, var(--preview-border));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 8px 22px rgba(0, 0, 0, 0.16);
+  backdrop-filter: blur(8px);
+}
+
+.theme-preset[data-theme-preset="studioforge-aurora"] .theme-art-dots i:first-child,
+.theme-preset[data-theme-preset="studioforge-ember"] .theme-art-dots i:first-child,
+.theme-preset[data-theme-preset="studioforge-nebula"] .theme-art-dots i:first-child,
+.theme-preset[data-theme-preset="studioforge-aurum"] .theme-art-dots i:first-child {
+  box-shadow: 0 0 10px var(--preview-accent);
+}
+
+.theme-preset[data-theme-preset="studioforge-aurora"] .theme-preset-art,
+.theme-preset[data-theme-preset="studioforge-ember"] .theme-preset-art,
+.theme-preset[data-theme-preset="studioforge-nebula"] .theme-preset-art,
+.theme-preset[data-theme-preset="studioforge-aurum"] .theme-preset-art {
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.1), 0 14px 32px rgba(0, 0, 0, 0.18);
+}
+
+.theme-preset[data-theme-preset="studioforge-aurora"]:hover .theme-preset-art,
+.theme-preset[data-theme-preset="studioforge-ember"]:hover .theme-preset-art,
+.theme-preset[data-theme-preset="studioforge-nebula"]:hover .theme-preset-art,
+.theme-preset[data-theme-preset="studioforge-aurum"]:hover .theme-preset-art,
+.theme-preset[data-theme-preset="studioforge-aurora"].active .theme-preset-art,
+.theme-preset[data-theme-preset="studioforge-ember"].active .theme-preset-art,
+.theme-preset[data-theme-preset="studioforge-nebula"].active .theme-preset-art,
+.theme-preset[data-theme-preset="studioforge-aurum"].active .theme-preset-art {
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 16px 38px color-mix(in srgb, var(--preview-accent) 22%, transparent);
+}
+
+/* ---- Texture, selection and scrollbars ---- */
+
+:is(
+  :root[data-theme-id="studioforge-aurora"],
+  :root[data-theme-id="studioforge-ember"],
+  :root[data-theme-id="studioforge-nebula"],
+  :root[data-theme-id="studioforge-aurum"]
+)[data-theme] ::selection {
+  background: color-mix(in srgb, var(--accent) 34%, transparent);
+}
+
+:is(
+  :root[data-theme-id="studioforge-aurora"],
+  :root[data-theme-id="studioforge-ember"],
+  :root[data-theme-id="studioforge-nebula"],
+  :root[data-theme-id="studioforge-aurum"]
+)[data-theme] *::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--accent) 26%, var(--border));
+  border: 3px solid transparent;
+  background-clip: content-box;
+}
+
+:is(
+  :root[data-theme-id="studioforge-aurora"],
+  :root[data-theme-id="studioforge-ember"],
+  :root[data-theme-id="studioforge-nebula"],
+  :root[data-theme-id="studioforge-aurum"]
+)[data-theme] *::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in srgb, var(--accent) 46%, var(--border));
+  border: 3px solid transparent;
+  background-clip: content-box;
+}
+
+/* ---- Motion ---- */
+
+@keyframes sf-sig-aurora {
+  0% { transform: translate3d(-1.8%, -1.1%, 0) rotate(-0.5deg) scale(1.02); }
+  50% { transform: translate3d(1.2%, 1.5%, 0) rotate(0.4deg) scale(1.055); }
+  100% { transform: translate3d(2.4%, -0.4%, 0) rotate(0.8deg) scale(1.035); }
+}
+
+@keyframes sf-sig-ember {
+  0% { opacity: 0.68; transform: translate3d(0, 0.8%, 0) scale(1.02); }
+  45% { opacity: 0.96; transform: translate3d(-0.5%, -0.4%, 0) scale(1.04); }
+  100% { opacity: 0.78; transform: translate3d(0.7%, -1%, 0) scale(1.03); }
+}
+
+@keyframes sf-sig-ember-light {
+  0% { opacity: 0.58; transform: translate3d(0, 0, 0) scale(1.01); }
+  100% { opacity: 0.82; transform: translate3d(0.8%, -0.8%, 0) scale(1.03); }
+}
+
+@keyframes sf-sig-nebula {
+  0% { transform: translate3d(-1.5%, 0.5%, 0) rotate(-0.3deg) scale(1.02); }
+  50% { transform: translate3d(1.4%, -0.8%, 0) rotate(0.3deg) scale(1.055); }
+  100% { transform: translate3d(0.4%, 1.2%, 0) rotate(-0.2deg) scale(1.035); }
+}
+
+@keyframes sf-sig-nebula-light {
+  0% { opacity: 0.55; transform: translate3d(-0.8%, 0, 0) scale(1.01); }
+  100% { opacity: 0.8; transform: translate3d(1%, -0.6%, 0) scale(1.03); }
+}
+
+@keyframes sf-sig-aurum {
+  0% { opacity: 0.58; transform: translate3d(-0.8%, 0, 0) scale(1.02); }
+  100% { opacity: 0.86; transform: translate3d(1.2%, -0.8%, 0) scale(1.04); }
+}
+
+@keyframes sf-sig-aurum-light {
+  0% { opacity: 0.5; transform: translate3d(0, 0, 0) scale(1.01); }
+  100% { opacity: 0.76; transform: translate3d(0.8%, -0.6%, 0) scale(1.03); }
+}
+
+@keyframes sf-sig-sheen {
+  0%, 58% { left: -60%; }
+  86%, 100% { left: 130%; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :is(
+    :root[data-theme-id="studioforge-aurora"],
+    :root[data-theme-id="studioforge-ember"],
+    :root[data-theme-id="studioforge-nebula"],
+    :root[data-theme-id="studioforge-aurum"]
+  )[data-theme] .chat::before,
+  :is(
+    :root[data-theme-id="studioforge-aurora"],
+    :root[data-theme-id="studioforge-ember"],
+    :root[data-theme-id="studioforge-nebula"],
+    :root[data-theme-id="studioforge-aurum"]
+  )[data-theme] .btn.primary::after,
+  :is(
+    :root[data-theme-id="studioforge-aurora"],
+    :root[data-theme-id="studioforge-ember"],
+    :root[data-theme-id="studioforge-nebula"],
+    :root[data-theme-id="studioforge-aurum"]
+  )[data-theme] .send::after {
+    animation: none;
+  }
+  :is(
+    :root[data-theme-id="studioforge-aurora"],
+    :root[data-theme-id="studioforge-ember"],
+    :root[data-theme-id="studioforge-nebula"],
+    :root[data-theme-id="studioforge-aurum"]
+  )[data-theme] .btn.primary {
+    transition: none;
+  }
+}
