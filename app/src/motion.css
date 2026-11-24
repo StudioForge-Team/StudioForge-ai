@@ -1,0 +1,207 @@
+/* ---- Motion pass: popups, account card and small shared interactions ---- */
+
+@keyframes motionBackdropIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes motionPopIn {
+  0% { opacity: 0; transform: translateY(16px) scale(0.965); }
+  62% { opacity: 1; transform: translateY(-2px) scale(1.004); }
+  100% { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@keyframes motionCardIn {
+  from { opacity: 0; transform: translateY(10px) scale(0.985); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@keyframes motionMarkBreathe {
+  0%, 100% { box-shadow: 0 10px 26px color-mix(in srgb, var(--accent) 14%, transparent), 0 1px 0 color-mix(in srgb, #fff 12%, transparent) inset; }
+  50% { box-shadow: 0 14px 34px color-mix(in srgb, var(--accent) 26%, transparent), 0 1px 0 color-mix(in srgb, #fff 16%, transparent) inset; }
+}
+
+@keyframes motionArtFloat {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-5px); }
+}
+
+@keyframes motionOrbitSpin {
+  from { transform: rotate(-7deg); }
+  to { transform: rotate(353deg); }
+}
+
+@keyframes motionGlowBreathe {
+  0%, 100% { opacity: 0.72; transform: scale(1); }
+  50% { opacity: 1; transform: scale(1.06); }
+}
+
+@keyframes motionProgressFlow {
+  from { background-position: 0% 50%; }
+  to { background-position: 200% 50%; }
+}
+
+@keyframes motionPercentBreathe {
+  0%, 100% { transform: scale(1); opacity: 0.94; }
+  50% { transform: scale(1.035); opacity: 1; }
+}
+
+@keyframes motionCtaGlow {
+  0%, 100% { box-shadow: 0 8px 22px color-mix(in srgb, var(--accent) 28%, transparent); }
+  50% { box-shadow: 0 12px 30px color-mix(in srgb, var(--accent) 46%, transparent); }
+}
+
+@keyframes motionMiniIn {
+  from { opacity: 0; transform: translateY(12px) scale(0.97); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@keyframes motionStateIn {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+/* Backdrops fade in instead of snapping on. */
+.save-backdrop,
+.contribution-popup-backdrop,
+.update-launcher-stage {
+  animation: motionBackdropIn 0.22s ease-out;
+}
+
+/* Account dialog */
+.save-dialog {
+  animation: motionPopIn 0.38s cubic-bezier(0.16, 1, 0.3, 1);
+}
+.save-dialog .save-head,
+.save-dialog .save-body {
+  animation: motionStateIn 0.32s cubic-bezier(0.2, 0.8, 0.2, 1) backwards;
+}
+.save-dialog .save-body { animation-delay: 0.05s; }
+.save-mark { animation: motionMarkBreathe 4.6s ease-in-out infinite; }
+.save-close { transition: transform 0.18s ease, background 0.15s, border-color 0.15s, color 0.15s; }
+.save-close:hover { transform: rotate(90deg); }
+
+.save-benefits .save-benefit {
+  animation: motionCardIn 0.38s cubic-bezier(0.2, 0.8, 0.2, 1) backwards;
+  transition: transform 0.18s ease, border-color 0.18s, background 0.18s, box-shadow 0.18s;
+}
+.save-benefits .save-benefit:nth-child(1) { animation-delay: 0.04s; }
+.save-benefits .save-benefit:nth-child(2) { animation-delay: 0.1s; }
+.save-benefits .save-benefit:nth-child(3) { animation-delay: 0.16s; }
+.save-benefits .save-benefit:nth-child(4) { animation-delay: 0.22s; }
+.save-benefits .save-benefit:hover {
+  transform: translateY(-2px);
+  border-color: color-mix(in srgb, var(--accent) 30%, var(--border));
+  background: color-mix(in srgb, var(--accent) 6%, var(--panel));
+  box-shadow: 0 8px 20px color-mix(in srgb, #000 16%, transparent);
+}
+.save-benefit-icon { transition: transform 0.18s ease, background 0.18s; }
+.save-benefit:hover .save-benefit-icon { transform: scale(1.06) rotate(-3deg); }
+
+.save-intro-actions,
+.save-actions { animation: motionStateIn 0.34s cubic-bezier(0.2, 0.8, 0.2, 1) 0.12s backwards; }
+.save-trust { animation: motionStateIn 0.34s ease-out 0.18s backwards; }
+
+/* Contribution prompt */
+.contribution-popup {
+  animation: motionPopIn 0.4s cubic-bezier(0.16, 1, 0.3, 1);
+}
+.contribution-popup-art { animation: motionArtFloat 5.4s ease-in-out infinite; }
+.contribution-popup-orbit {
+  animation: motionOrbitSpin 22s linear infinite;
+  border-style: dashed;
+  opacity: 0.75;
+}
+.contribution-popup-points .contribution-popup-point {
+  animation: motionCardIn 0.4s cubic-bezier(0.2, 0.8, 0.2, 1) backwards;
+  transition: transform 0.18s ease, border-color 0.18s, background 0.18s;
+}
+.contribution-popup-points .contribution-popup-point:nth-child(1) { animation-delay: 0.08s; }
+.contribution-popup-points .contribution-popup-point:nth-child(2) { animation-delay: 0.14s; }
+.contribution-popup-points .contribution-popup-point:nth-child(3) { animation-delay: 0.2s; }
+.contribution-popup-point:hover {
+  transform: translateY(-2px);
+  border-color: color-mix(in srgb, var(--accent) 28%, var(--border));
+  background: color-mix(in srgb, var(--accent) 5%, var(--panel));
+}
+.contribution-popup-point-icon { transition: transform 0.18s ease; }
+.contribution-popup-point:hover .contribution-popup-point-icon { transform: scale(1.08); }
+.contribution-popup-actions { animation: motionStateIn 0.34s ease-out 0.24s backwards; }
+
+/* Update launcher */
+.update-launcher {
+  animation: motionPopIn 0.42s cubic-bezier(0.16, 1, 0.3, 1);
+}
+.update-mini {
+  animation: motionMiniIn 0.3s cubic-bezier(0.16, 1, 0.3, 1);
+  transition: transform 0.16s ease, box-shadow 0.16s ease;
+}
+.update-mini:hover { transform: translateY(-2px); }
+
+.update-launcher-art-glow { animation: motionGlowBreathe 6.5s ease-in-out infinite; }
+.update-launcher-logo { transition: box-shadow 0.3s ease; }
+.update-launcher:hover .update-launcher-logo {
+  box-shadow:
+    0 18px 40px color-mix(in srgb, #000 42%, transparent),
+    0 0 40px color-mix(in srgb, var(--accent) 38%, transparent),
+    0 1px 0 color-mix(in srgb, #fff 16%, transparent) inset;
+}
+
+.update-launcher-progress > span {
+  background-size: 200% 100%;
+  transition: width 0.45s cubic-bezier(0.22, 1, 0.36, 1);
+  animation: motionProgressFlow 3.2s linear infinite;
+}
+.update-launcher-downloading .update-launcher-progress-head strong,
+.update-launcher-available .update-launcher-progress-head strong {
+  animation: motionPercentBreathe 2.6s ease-in-out infinite;
+  transform-origin: 100% 60%;
+}
+.update-launcher-ready .update-launcher-primary { animation: motionCtaGlow 2.4s ease-in-out infinite; }
+.update-launcher-meta span { transition: background 0.2s ease, border-color 0.2s ease; }
+
+/* Account card and shared small controls */
+.account-card { transition: border-color 0.2s ease, background 0.2s ease, box-shadow 0.2s ease; }
+.account-card.installed .account-mark { animation: motionMarkBreathe 5.2s ease-in-out infinite; }
+.account-line .icon { transition: transform 0.18s ease; }
+.account-card:hover .account-line .icon { transform: scale(1.1); }
+
+.btn { transition: transform 0.12s ease, background 0.15s, border-color 0.15s, box-shadow 0.15s, opacity 0.15s, filter 0.15s; }
+.btn:not(:disabled):active { transform: translateY(1px) scale(0.985); }
+.chip { transition: background 0.18s ease, border-color 0.18s ease, color 0.18s ease; }
+
+@media (prefers-reduced-motion: reduce) {
+  .save-backdrop,
+  .contribution-popup-backdrop,
+  .update-launcher-stage,
+  .save-dialog,
+  .save-dialog .save-head,
+  .save-dialog .save-body,
+  .save-mark,
+  .save-benefits .save-benefit,
+  .save-intro-actions,
+  .save-actions,
+  .save-trust,
+  .contribution-popup,
+  .contribution-popup-art,
+  .contribution-popup-orbit,
+  .contribution-popup-points .contribution-popup-point,
+  .contribution-popup-actions,
+  .update-launcher,
+  .update-mini,
+  .update-launcher-art-glow,
+  .update-launcher-progress > span,
+  .update-launcher-downloading .update-launcher-progress-head strong,
+  .update-launcher-available .update-launcher-progress-head strong,
+  .update-launcher-ready .update-launcher-primary,
+  .account-card.installed .account-mark {
+    animation: none;
+  }
+  .save-close:hover,
+  .save-benefits .save-benefit:hover,
+  .contribution-popup-point:hover,
+  .account-card:hover .account-line .icon,
+  .btn:not(:disabled):active {
+    transform: none;
+  }
+}

@@ -4,6 +4,7 @@ import "./styles.css";
 import "./redesign.css";
 import "./update-flow.css";
 import "./popup-polish.css";
+import "./motion.css";
 import { App } from "./App";
 
 createRoot(document.getElementById("root")!).render(
