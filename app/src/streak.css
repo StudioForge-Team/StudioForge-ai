@@ -1,8 +1,6 @@
 /* ---- Forge streak: a bottom-docked instrument panel for StudioForge ---- */
 
-/* The conversation list gives up height first, so the streak stays pinned to the sidebar floor. */
-.sidebar > .chat-list { flex: 1 1 auto; }
-
+/* Only the streak moves to the sidebar floor; every existing section stays at the top. */
 .streak-side {
   position: relative;
   display: grid;
