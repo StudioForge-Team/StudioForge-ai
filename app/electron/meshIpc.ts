@@ -24,6 +24,7 @@ import { generateMeshShapeInWorker, generateMeshSurfaceInWorker } from "./meshCp
 import { stepsOf } from "./modelFile";
 import { trainingRuns } from "./runStatus";
 import { contributeDir, ensureImportsFolder, importModelFile, importsDir, installedPath, modelStatus, removeInstalledModel, trainerPaths } from "./modelStore";
+import { downloadsDir } from "./storagePaths";
 import { isPathWithin } from "./pathSafety";
 
 import { buildMeshImportCode, readGlbMesh } from "./meshImport";
@@ -135,8 +136,8 @@ function canonicalPath(file: string): string {
 
 /** Imported models may come from the imports, contribution, trainer, profile or Downloads roots. */
 function isAllowedModelPath(file: string): boolean {
-  const roots = [importsDir(), contributeDir(), trainerPaths().dir, app.getPath("userData"), app.getPath("downloads")];
-  return roots.some((root) => isPathWithin(root, file));
+  const roots = [importsDir(), contributeDir(), trainerPaths().dir, app.getPath("userData"), app.getPath("downloads"), downloadsDir()];
+  return roots.map((root) => canonicalPath(root)).some((root) => isPathWithin(root, file));
 }
 
 /**
@@ -260,7 +261,7 @@ export function registerMeshIpc(settings: MeshSettings, studio: MeshStudioBridge
   ipcMain.handle("mesh:reveal", (_event, file: unknown) => {
     if (typeof file !== "string") return { ok: false };
     const canonical = canonicalPath(file);
-    if (!isPathWithin(localOutputDirectory(), canonical)) return { ok: false, message: "Only files in the StudioForge output folder can be shown." };
+    if (!isPathWithin(canonicalPath(localOutputDirectory()), canonical)) return { ok: false, message: "Only files in the StudioForge output folder can be shown." };
     if (!fs.existsSync(canonical) || !fs.statSync(canonical).isFile()) return { ok: false, message: "That file is no longer where it was saved." };
     shell.showItemInFolder(canonical);
     return { ok: true };
