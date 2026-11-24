@@ -7,22 +7,22 @@ release/
 release-mac/
 release-next/
 artifacts/
-build/bundle/
-build/StudioForge Contribute.exe
+app/build/bundle/
+app/build/StudioForge Contribute.exe
 mesh-previews/
 renders/
-services/TripoSG/
+app/services/TripoSG/
 
 # Local trainer runtime and data
-trainer/runtime/
-trainer/data/
-trainer/zips/
-trainer/*.pt
-trainer/*.npz
-trainer/*.sqlite
-trainer/checkpoint*
-trainer/own-model.json
-trainer/state.json
+app/trainer/runtime/
+app/trainer/data/
+app/trainer/zips/
+app/trainer/*.pt
+app/trainer/*.npz
+app/trainer/*.sqlite
+app/trainer/checkpoint*
+app/trainer/own-model.json
+app/trainer/state.json
 
 # Local profiles, caches and Freebuff metadata
 .cache/

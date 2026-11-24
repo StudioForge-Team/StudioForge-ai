@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="assets/banner.svg" alt="StudioForge — AI game maker for Roblox Studio" width="100%" />
+<img src="app/assets/banner.svg" alt="StudioForge — AI game maker for Roblox Studio" width="100%" />
 
 <br />
 
@@ -64,19 +64,19 @@ The asset studio is one part of StudioForge, not the whole product. These are re
 <table>
   <tr>
     <td width="50%" align="center">
-      <img src="assets/fox-render.jpg" alt="A StudioForge-style red fox 3D asset render" />
+      <img src="app/assets/fox-render.jpg" alt="A StudioForge-style red fox 3D asset render" />
       <br />
       <sub><strong>Text to mesh.</strong> Local 3D generation with a live orbit preview.</sub>
     </td>
     <td width="50%" align="center">
-      <img src="assets/teapot-render.jpg" alt="A StudioForge-style copper teapot 3D asset render with a dragon spout" />
+      <img src="app/assets/teapot-render.jpg" alt="A StudioForge-style copper teapot 3D asset render with a dragon spout" />
       <br />
       <sub><strong>Reference-driven props.</strong> Upload and label front, right, back, and left views.</sub>
     </td>
   </tr>
   <tr>
     <td colspan="2" align="center">
-      <img src="assets/contribution-popup.png" alt="StudioForge training opt-in dialog" width="82%" />
+      <img src="app/assets/contribution-popup.png" alt="StudioForge training opt-in dialog" width="82%" />
       <br />
       <sub><strong>Training on your terms.</strong> Local-only, small resource share, and off whenever you want.</sub>
     </td>
@@ -144,7 +144,7 @@ on macOS.
   `latest-mac.yml` carry sha512 hashes for every file they list
 - **Both platforms:** the Windows installer and the macOS disk images are attached to the
   [latest release](https://github.com/StudioForge-Team/studioforge-ai/releases/tag/studioforge)
-- **Update 1 notes:** [docs/update-1.md](docs/update-1.md)
+- **Update 1 notes:** [app/docs/update-1.md](app/docs/update-1.md)
 - **Updates:** these builds install updates from a new release; they do not check automatically.
   Install the newer installer or `.dmg` over the current app, and your chats, settings and cloud
   saves stay in place.
@@ -156,11 +156,7 @@ Electron, React, TypeScript, and the Model Context Protocol. The Studio integrat
 
 The Windows installer is self-contained: the 3D model, texture model, portable runtime, and training cache are included. No separate model download or cloud 3D service is required.
 
-The source lives on [`main`](https://github.com/StudioForge-Team/studioforge-ai/tree/main).
-
-## Honourable mentions
-
-- **codebuff-team** — build tooling and development support.
+The source lives in [`app/`](https://github.com/StudioForge-Team/studioforge-ai/tree/main/app).
 
 ---
 
