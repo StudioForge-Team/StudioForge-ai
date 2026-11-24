@@ -423,7 +423,7 @@ export class LocalAI {
       let asset: RuntimeAsset | null = null;
       if (!fs.existsSync(this.serverExe)) {
         const res = await this.fetchImpl(RELEASES_URL, {
-          headers: { "User-Agent": "StudioForge-AI", Accept: "application/vnd.github+json" },
+          headers: { "User-Agent": "StudioForge", Accept: "application/vnd.github+json" },
           signal,
           redirect: "follow",
         });
