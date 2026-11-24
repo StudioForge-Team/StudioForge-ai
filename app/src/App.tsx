@@ -29,7 +29,7 @@ import { LeaderboardsPanel } from "./LeaderboardsPanel";
 import { AccountPanel } from "./AccountPanel";
 import { MeshBriefCard, type MeshBriefData } from "./MeshBriefCard";
 import { SAVE_REQUEST, SAVE_SYNC, reportSave, type SaveStatus } from "./saveEvents";
-import type { CloudChat, CloudPayload } from "../electron/saveData";
+import { mergeTombstones, type CloudChat, type CloudPayload, type CloudTombstone } from "../electron/saveData";
 import studioforgeIcon from "./assets/studioforge-icon.png";
 
 type ModelDetail = "Balanced" | "Game-ready" | "Detailed";
@@ -93,6 +93,7 @@ const ALL_THEME_IDS: readonly ThemeId[] = THEMES.map((theme) => theme.id);
 type Chat = { id: string; title: string; updatedAt: number; messages: Msg[] };
 type ToolRun = NonNullable<TurnData["tools"]>[number];
 const CHATS_KEY = "sf.chats.v1";
+const DELETED_CHATS_KEY = "sf.deletedChats.v1";
 const ACTIVE_CHAT_KEY = "sf.activeChat.v1";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -232,7 +233,36 @@ function loadChats(): Chat[] {
   }
 }
 
-const initialChats = loadChats();
+/** Durable deletion records, kept separately so a cloud pull cannot bring a chat back. */
+function loadTombstones(): CloudTombstone[] {
+  try {
+    const raw: unknown = JSON.parse(readStorage(DELETED_CHATS_KEY) ?? "[]");
+    if (!Array.isArray(raw)) return [];
+    const tombstones: CloudTombstone[] = [];
+    for (const value of raw) {
+      if (!isRecord(value) || typeof value.id !== "string" || typeof value.deletedAt !== "number") continue;
+      if (!value.id || !Number.isFinite(value.deletedAt) || value.deletedAt <= 0) continue;
+      tombstones.push({ id: value.id.slice(0, 120), deletedAt: Math.round(value.deletedAt) });
+    }
+    return mergeTombstones([], tombstones);
+  } catch {
+    return [];
+  }
+}
+
+function persistTombstones(tombstones: CloudTombstone[]): CloudTombstone[] {
+  const next = mergeTombstones([], tombstones);
+  writeStorage(DELETED_CHATS_KEY, next.length > 0 ? JSON.stringify(next) : null);
+  return next;
+}
+
+function tombstoneSignature(tombstones: readonly CloudTombstone[]): string {
+  return tombstones.map((entry) => `${entry.id}:${entry.deletedAt}`).join("|");
+}
+
+const initialTombstones = loadTombstones();
+const initialDeletedIds = new Set(initialTombstones.map((entry) => entry.id));
+const initialChats = loadChats().filter((chat) => !initialDeletedIds.has(chat.id));
 
 function loadActiveChat(chats: Chat[]): string | null {
   const id = readStorage(ACTIVE_CHAT_KEY);
@@ -718,10 +748,13 @@ export function App() {
   const [activeChat, setActiveChat] = useState<string | null>(initialActiveChat);
   // The shell and the save dialog need the latest list without re-subscribing on every token.
   const chatsRef = useRef(chats);
+  const activeChatRef = useRef(activeChat);
+  const deletedChatsRef = useRef<CloudTombstone[]>(initialTombstones);
   const shellRef = useRef(shell);
   const cloudReady = useRef(false);
   const lastPullAt = useRef(0);
   useEffect(() => { chatsRef.current = chats; }, [chats]);
+  useEffect(() => { activeChatRef.current = activeChat; }, [activeChat]);
   useEffect(() => { shellRef.current = shell; }, [shell]);
   // Drafts stay with the conversation they were written in. Switching chats must never send
   // one conversation's text or attachment into another one.
@@ -794,18 +827,37 @@ export function App() {
 
   /** Apply the decrypted cloud save: merge transcripts, and only adopt preferences on a new PC. */
   const applyCloudPayload = (payload: CloudPayload) => {
-    const local = chatsRef.current;
-    const merged = mergeCloudChats(local, payload.chats);
+    // Deletions are applied before the transcript merge, so a stale cloud row can never win.
+    const nextTombstones = mergeTombstones(deletedChatsRef.current, payload.deletedChats ?? []);
+    if (tombstoneSignature(nextTombstones) !== tombstoneSignature(deletedChatsRef.current)) {
+      deletedChatsRef.current = persistTombstones(nextTombstones);
+    }
+    const deletedIds = new Set(deletedChatsRef.current.map((entry) => entry.id));
+    const local = chatsRef.current.filter((chat) => !deletedIds.has(chat.id));
+    const remote = payload.chats.filter((chat) => !deletedIds.has(chat.id));
+    const merged = mergeCloudChats(local, remote);
     const signature = (list: Chat[]) => list.map((chat) => `${chat.id}:${chat.updatedAt}`).join("|");
-    if (signature(merged) !== signature(local)) {
+    if (signature(merged) !== signature(chatsRef.current)) {
       // Keep the ref current for the push that follows a sign-in sync; React updates it only after a render.
       chatsRef.current = merged;
       setChats(merged);
       persistChats(merged);
-      setActiveChat((current) => current && merged.some((chat) => chat.id === current) ? current : merged[0]?.id ?? null);
+      const currentActive = activeChatRef.current;
+      if (currentActive && !merged.some((chat) => chat.id === currentActive)) {
+        // The open conversation was deleted on another PC. Do not leave its transcript showing.
+        const nextActive = merged[0]?.id ?? null;
+        activeChatRef.current = nextActive;
+        setActiveChat(nextActive);
+        setMessages(nextActive ? merged.find((chat) => chat.id === nextActive)?.messages ?? [] : []);
+        loadDraft(nextActive ?? "__new__");
+        setQueue([]);
+        setQueuePaused(false);
+      } else {
+        setActiveChat((current) => current && merged.some((chat) => chat.id === current) ? current : merged[0]?.id ?? null);
+      }
     }
     // A PC with no history is a fresh install: adopt the saved shell and the settings subset.
-    if (local.length === 0) {
+    if (chatsRef.current.length === 0) {
       const saved = payload.shell;
       if (saved) {
         patchShell({
@@ -829,6 +881,7 @@ export function App() {
         chats: chatsRef.current,
         themes: ownedThemesRef.current,
         shell: shellRef.current,
+        deletedChats: deletedChatsRef.current,
       });
       if (result.ok && result.payload) applyCloudPayload(result.payload);
       reportSave({
@@ -1718,15 +1771,25 @@ export function App() {
   };
 
   const removeChat = (id: string) => {
-    setChats((prev) => persistChats(prev.filter((c) => c.id !== id)));
+    // The tombstone is the durable part of a delete: it removes the cloud row and survives the
+    // next pull. Persist it before updating the list so a crash cannot resurrect the chat.
+    deletedChatsRef.current = persistTombstones(
+      mergeTombstones(deletedChatsRef.current, [{ id, deletedAt: Date.now() }]),
+    );
+    const nextChats = persistChats(chatsRef.current.filter((c) => c.id !== id));
+    chatsRef.current = nextChats;
+    setChats(nextChats);
     drafts.current.delete(id);
     setConfirmDelete(null);
     // Deleting the open conversation stops its work and clears the thread, not just the row.
     // It must not be written back while resetting, which is why this path does not persist.
-    if (activeChat === id) {
+    if (activeChatRef.current === id) {
       resetChat(false);
       drafts.current.delete(id);
     }
+    // Save the deletion immediately instead of waiting for the next autosave window.
+    if (cloudReady.current) void pushNow();
+    else void syncNow(true);
   };
 
   // Global shortcuts. Ctrl/Cmd combinations work while typing; single-key ones do not.
@@ -1832,13 +1895,8 @@ export function App() {
       <nav className="rail" aria-label="Main">
         <div className="rail-logo" title="StudioForge AI"><img src={studioforgeIcon} alt="" /></div>
         <button className={`rail-btn ${view === "chat" ? "active" : ""}`} onClick={newChat} aria-label="New chat" title={`New chat (${shortcutText("Ctrl", "N")})`}><Icon name="plus" /></button>
-        <button className={`rail-btn ${view === "models" ? "active" : ""}`} onClick={() => openModels()} aria-label="Free models" title={`Free models (${shortcutText("Ctrl", "K")})`}><Icon name="sliders" /></button>
-        <button className={`rail-btn ${view === "skills" ? "active" : ""}`} onClick={() => setView("skills")} aria-label="Skills" title="Skills"><Icon name="sparkles" /></button>
-        <button className={`rail-btn ${view === "training" ? "active" : ""}`} onClick={() => setView("training")} aria-label="Training monitor" title="Training monitor"><Icon name="activity" /></button>
-        <button className={`rail-btn ${view === "leaderboards" ? "active" : ""}`} onClick={() => setView("leaderboards")} aria-label="Leaderboards" title="Leaderboards"><Icon name="trophy" /></button>
-        <button className={`rail-btn ${view === "donations" ? "active" : ""}`} onClick={() => setView("donations")} aria-label="Donations" title="Donations"><Icon name="heart" /></button>
-        <button className={`rail-btn ${view === "account" ? "active" : ""}`} onClick={() => setView("account")} aria-label="Account" title="Account"><Icon name="user" /></button>
         <span className="rail-gap" />
+        <button className={`rail-btn ${view === "account" ? "active" : ""}`} onClick={() => setView("account")} aria-label="Account" title="Account"><Icon name="user" /></button>
         <button
           className={`rail-btn ${showSidebarNow ? "active" : ""}`}
           onClick={() => patchShell({ showSidebar: !showSidebar })}
@@ -1908,7 +1966,6 @@ export function App() {
           <span className={`dot ${settings?.model ? "ok" : "warn"}`} />
           <span className="truncate">{settings?.model ? modelLabel : "Choose a free model"}</span>
         </div>
-        <button className="side-item" onClick={() => openModels()}><Icon name="sliders" size={15} />Free models</button>
         <button className="side-item" onClick={() => { setGeneratorError(""); setView("generator"); }}><Icon name="cube" size={15} />3D Model Generator</button>
         <button className="side-item" onClick={() => setView("training")}><Icon name="activity" size={15} />Training monitor</button>
         <button className="side-item" onClick={() => setView("skills")}><Icon name="sparkles" size={15} />Skills</button>

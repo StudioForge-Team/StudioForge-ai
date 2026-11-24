@@ -193,7 +193,7 @@ const api = {
       message?: string;
       payload?: import("./saveData").CloudPayload | null;
     }>,
-    push: (input: { chats: unknown; themes?: unknown; shell?: unknown }) =>
+    push: (input: { chats: unknown; themes?: unknown; shell?: unknown; deletedChats?: unknown }) =>
       ipcRenderer.invoke("save:push", input) as Promise<{
         ok: boolean;
         code?: "error";

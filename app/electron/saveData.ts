@@ -64,10 +64,17 @@ export type CloudShell = {
   studioW?: number;
 };
 
+export type CloudTombstone = {
+  id: string;
+  deletedAt: number;
+};
+
 export type CloudPayload = {
   v: 1;
   savedAt: number;
   chats: CloudChat[];
+  /** Chats the user deleted. Hoisting these above the merge stops a cloud pull resurrecting them. */
+  deletedChats?: CloudTombstone[];
   settings?: CloudSettings;
   skills?: CloudSkill[];
   themes?: string[];
@@ -195,6 +202,24 @@ function sanitizeThemes(raw: unknown): string[] | undefined {
   return ids.length > 0 ? ids : undefined;
 }
 
+const MAX_TOMBSTONES = 2_000;
+
+/** Deletion records are tiny, but still pass through the same strict shape check as the chats. */
+function sanitizeTombstones(raw: unknown): CloudTombstone[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const seen = new Set<string>();
+  const tombstones: CloudTombstone[] = [];
+  for (const value of raw) {
+    if (!isRecord(value)) continue;
+    const id = text(value.id, 120);
+    const deletedAt = time(value.deletedAt);
+    if (!id || deletedAt === undefined || seen.has(id)) continue;
+    seen.add(id);
+    tombstones.push({ id, deletedAt });
+  }
+  return tombstones.length > 0 ? mergeTombstones([], tombstones) : undefined;
+}
+
 function sanitizeSettings(raw: unknown): CloudSettings | undefined {
   if (!isRecord(raw)) return undefined;
   const settings: CloudSettings = {};
@@ -248,6 +273,7 @@ export function sanitizePayload(
     skills: sanitizeSkills(options.skills),
     themes: sanitizeThemes(record.themes),
     shell: sanitizeShell(record.shell),
+    deletedChats: sanitizeTombstones(record.deletedChats),
   };
 }
 
@@ -282,6 +308,19 @@ export function staleChats(remote: readonly ChatHead[], local: readonly ChatHead
   });
 }
 
+/** One tombstone per id, newest deletion wins. The cap keeps the small state row bounded. */
+export function mergeTombstones(
+  local: readonly CloudTombstone[],
+  remote: readonly CloudTombstone[],
+): CloudTombstone[] {
+  const merged = new Map<string, CloudTombstone>();
+  for (const entry of [...local, ...remote]) {
+    const current = merged.get(entry.id);
+    if (!current || entry.deletedAt > current.deletedAt) merged.set(entry.id, entry);
+  }
+  return [...merged.values()].sort((a, b) => b.deletedAt - a.deletedAt).slice(0, MAX_TOMBSTONES);
+}
+
 /**
  * Fingerprint of the small preference row, excluding its save timestamp. The shell then knows
  * whether a push actually has to write settings at all.
@@ -291,6 +330,13 @@ export function stateSignature(state: {
   skills?: unknown;
   themes?: unknown;
   shell?: unknown;
+  deletedChats?: unknown;
 }): string {
-  return JSON.stringify([state.settings ?? null, state.skills ?? null, state.themes ?? null, state.shell ?? null]);
+  return JSON.stringify([
+    state.settings ?? null,
+    state.skills ?? null,
+    state.themes ?? null,
+    state.shell ?? null,
+    state.deletedChats ?? null,
+  ]);
 }

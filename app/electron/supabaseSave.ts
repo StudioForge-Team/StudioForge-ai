@@ -25,6 +25,7 @@ import { SUPABASE_PUBLISHABLE_KEY, SUPABASE_URL } from "./supabaseConfig";
 import { encodeMessages, expandMessages } from "./saveCompression";
 import {
   changedChats,
+  mergeTombstones,
   sanitizePayload,
   staleChats,
   stateSignature,
@@ -499,16 +500,18 @@ async function readRemoteIndex(session: StoredSession): Promise<ChatHead[]> {
   return heads;
 }
 
+/** PostgREST `in` list for chat ids, quoted once and then safely encoded. */
+function chatIdList(ids: readonly string[]): string {
+  const list = ids.map((id) => `"${id.replace(/(["\\])/g, "\\$1")}"`).join(",");
+  return encodeURIComponent(list);
+}
+
 /** Full transcripts for the given chats, in small id batches. */
 async function readChatsByIds(session: StoredSession, ids: readonly string[]): Promise<CloudChat[]> {
   const chats: CloudChat[] = [];
   for (let index = 0; index < ids.length; index += CHAT_ID_BATCH) {
-    const list = ids
-      .slice(index, index + CHAT_ID_BATCH)
-      .map((id) => `"${id.replace(/(["\\])/g, "\\$1")}"`)
-      .join(",");
     const rows = await db<ChatRow[]>(
-      `/save_chats?select=chat_id,title,updated_at,messages&chat_id=in.(${encodeURIComponent(list)})`,
+      `/save_chats?select=chat_id,title,updated_at,messages&chat_id=in.(${chatIdList(ids.slice(index, index + CHAT_ID_BATCH))})`,
       { method: "GET" },
       session,
     );
@@ -519,6 +522,17 @@ async function readChatsByIds(session: StoredSession, ids: readonly string[]): P
     }
   }
   return chats;
+}
+
+/** Remove the cloud copies of deleted chats. Returns after every batch has been deleted. */
+async function deleteChatsByIds(session: StoredSession, ids: readonly string[]): Promise<void> {
+  for (let index = 0; index < ids.length; index += CHAT_ID_BATCH) {
+    await db<null>(
+      `/save_chats?user_id=eq.${encodeURIComponent(session.user.id)}&chat_id=in.(${chatIdList(ids.slice(index, index + CHAT_ID_BATCH))})`,
+      { method: "DELETE" },
+      session,
+    );
+  }
 }
 
 async function readAllChats(session: StoredSession): Promise<CloudChat[]> {
@@ -540,13 +554,26 @@ async function readAllChats(session: StoredSession): Promise<CloudChat[]> {
 }
 
 /** Sanitized preferences from the small state row; a push merges these when local values are absent. */
-function remoteStateParts(row: StateRow | null): Pick<CloudPayload, "settings" | "skills" | "themes" | "shell"> {
+function remoteStateParts(
+  row: StateRow | null,
+): Pick<CloudPayload, "settings" | "skills" | "themes" | "shell" | "deletedChats"> {
   const state = row && isRecord(row.state) ? row.state : {};
   const clean = sanitizePayload(
-    { chats: [], themes: state.themes, shell: state.shell },
+    {
+      chats: [],
+      themes: state.themes,
+      shell: state.shell,
+      deletedChats: state.deletedChats,
+    },
     { settings: state.settings, skills: state.skills, home: homeDir(), now: 0 },
   );
-  return { settings: clean.settings, skills: clean.skills, themes: clean.themes, shell: clean.shell };
+  return {
+    settings: clean.settings,
+    skills: clean.skills,
+    themes: clean.themes,
+    shell: clean.shell,
+    deletedChats: clean.deletedChats,
+  };
 }
 
 function payloadFrom(row: StateRow | null, chats: CloudChat[]): CloudPayload | null {
@@ -554,7 +581,12 @@ function payloadFrom(row: StateRow | null, chats: CloudChat[]): CloudPayload | n
   const state = row && isRecord(row.state) ? row.state : {};
   const savedAt = row && typeof row.saved_at === "number" ? row.saved_at : Date.now();
   return sanitizePayload(
-    { chats, themes: state.themes, shell: state.shell },
+    {
+      chats,
+      themes: state.themes,
+      shell: state.shell,
+      deletedChats: state.deletedChats,
+    },
     { settings: state.settings, skills: state.skills, home: homeDir(), now: savedAt },
   );
 }
@@ -582,7 +614,8 @@ async function pullPayload(local?: readonly ChatHead[]): Promise<CloudPayload | 
   const session = await ensureSession();
   const [row, index] = await Promise.all([readRemoteState(session), readRemoteIndex(session)]);
   if (!row && index.length === 0) return null;
-  const wanted = local ? staleChats(index, local) : index;
+  const deletedIds = new Set((remoteStateParts(row).deletedChats ?? []).map((entry) => entry.id));
+  const wanted = (local ? staleChats(index, local) : index).filter((chat) => !deletedIds.has(chat.id));
   const chats = wanted.length > 0 ? await readChatsByIds(session, wanted.map((chat) => chat.id)) : [];
   const payload = payloadFrom(row, chats);
   if (payload) {
@@ -650,33 +683,37 @@ async function pushPayload(input: unknown) {
     skills: local.skills,
     themes: local.themes,
     shell: local.shell,
+    deletedChats: local.deletedChats,
   };
   const inputSig = stateSignature(parts);
   const previous = readState();
 
-  // The index is tiny. Full transcripts are only read back when another PC has a newer copy.
-  const index = await readRemoteIndex(session);
+  // The state row carries tombstones now, so every push needs it before uploading a chat that
+  // another PC deleted. The index is tiny; full transcripts are only read for newer records.
+  const [index, row] = await Promise.all([readRemoteIndex(session), readRemoteState(session)]);
+  const remote = remoteStateParts(row);
+  const deletedChats = mergeTombstones(local.deletedChats ?? [], remote.deletedChats ?? []);
+  const effectiveTombstones = deletedChats.length > 0 ? deletedChats : undefined;
+  const deletedIds = new Set(deletedChats.map((entry) => entry.id));
+  const liveChats = local.chats.filter((chat) => !deletedIds.has(chat.id));
 
-  // Preferences change rarely. When this PC's contribution is unchanged, the state row already
-  // holds it, so skip downloading and rewriting it entirely.
-  let effective = parts;
-  let effectiveSig = previous.stateSig ?? "";
-  let refreshState = !previous.stateSig || previous.inputSig !== inputSig;
-  if (refreshState) {
-    const row = await readRemoteState(session);
-    const remote = remoteStateParts(row);
-    effective = {
-      settings: local.settings ?? remote.settings,
-      skills: local.skills ?? remote.skills,
-      themes: local.themes ?? remote.themes,
-      shell: local.shell ?? remote.shell,
-    };
-    effectiveSig = stateSignature(effective);
-    refreshState = !row || previous.stateSig !== effectiveSig;
-  }
+  const effective = {
+    settings: local.settings ?? remote.settings,
+    skills: local.skills ?? remote.skills,
+    themes: local.themes ?? remote.themes,
+    shell: local.shell ?? remote.shell,
+    deletedChats: effectiveTombstones,
+  };
+  const effectiveSig = stateSignature(effective);
+  const refreshState = !row || previous.stateSig !== effectiveSig || previous.inputSig !== inputSig;
 
-  const changed = changedChats(local.chats, index);
+  const changed = changedChats(liveChats, index);
   await upsertChats(session, changed);
+
+  // A deleted chat must disappear from the cloud, not just from this PC's index. Delete only the
+  // ids the remote index still has; repeating that is harmless, and avoids unnecessary requests.
+  const cloudDeleted = index.filter((chat) => deletedIds.has(chat.id)).map((chat) => chat.id);
+  if (cloudDeleted.length > 0) await deleteChatsByIds(session, cloudDeleted);
 
   const savedAt = Date.now();
   if (refreshState) {
@@ -697,15 +734,16 @@ async function pushPayload(input: unknown) {
   // are downloaded; the renderer merges them with the local copies.
   const stale = staleChats(
     index,
-    local.chats.map((chat) => ({ id: chat.id, updatedAt: chat.updatedAt })),
-  );
+    liveChats.map((chat) => ({ id: chat.id, updatedAt: chat.updatedAt })),
+  ).filter((chat) => !deletedIds.has(chat.id));
   const remoteNewer = stale.length > 0
     ? await readChatsByIds(session, stale.map((chat) => chat.id))
     : [];
   const payload: CloudPayload = {
     v: 1,
     savedAt,
-    chats: [...local.chats, ...remoteNewer].sort((a, b) => b.updatedAt - a.updatedAt),
+    chats: [...liveChats, ...remoteNewer].sort((a, b) => b.updatedAt - a.updatedAt),
+    deletedChats: effectiveTombstones,
     settings: effective.settings,
     skills: effective.skills,
     themes: effective.themes,
