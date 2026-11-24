@@ -92,6 +92,9 @@ const RESERVED_WORDS = new Set([
 
 const URL_LIKE = /(?:https?:\/\/|www\.|[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,})/i;
 
+/** The app's own names are allowed; staff-style variants are still blocked below. */
+const PRODUCT_NAMES = new Set(["studioforge", "studioforge ai", "studioforgeai"]);
+
 /** Confusable Cyrillic letters that survive Unicode normalization. */
 const HOMOGLYPHS: Record<string, string> = {
   а: "a",
@@ -129,7 +132,7 @@ function isBlockedName(name: string): boolean {
   const squashed = compact.replace(/(.)\1+/g, "$1");
   const variants = [compact, squashed];
 
-  if (compact.includes("studioforge")) return true;
+  if (compact.includes("studioforge") && !PRODUCT_NAMES.has(foldedName)) return true;
   if (words.some((word) => RESERVED_WORDS.has(word))) return true;
   if (words.some((word) => BLOCKED_WORDS.has(word))) return true;
   if (variants.some((variant) => BLOCKED_WORDS.has(variant))) return true;

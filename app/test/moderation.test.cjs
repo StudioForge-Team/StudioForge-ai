@@ -10,6 +10,18 @@ test("ordinary names stay allowed", () => {
   }
 });
 
+test("the app's own name is not mistaken for impersonation", () => {
+  for (const name of ["StudioForge", "StudioForge AI", "StudioForgeAI"]) {
+    const result = checkDisplayName(name);
+    assert.equal(result.ok, true, name);
+    assert.equal(result.name, name);
+    assert.equal(cleanDisplayName(name), name);
+  }
+  for (const name of ["StudioForge Support", "StudioForge Team", "StudioForge Official"]) {
+    assert.equal(checkDisplayName(name).ok, false, name);
+  }
+});
+
 test("obfuscated explicit names are rejected", () => {
   for (const name of ["f.u.c.k", "F4gg0t", "n1gger", "sh1t", "b1tch", "fuckface", "white power"]) {
     assert.equal(checkDisplayName(name).ok, false, name);
