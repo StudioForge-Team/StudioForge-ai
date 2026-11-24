@@ -341,10 +341,10 @@
     return null;
   };
 
-  const MAC_ARM_DMG = "https://github.com/j9smilesss-spec/studioforge-ai/releases/download/studioforge/StudioForge-0.1.17-arm64.dmg";
-  const MAC_X64_DMG = "https://github.com/j9smilesss-spec/studioforge-ai/releases/download/studioforge/StudioForge-0.1.17-x64.dmg";
-  const MAC_RELEASE = "https://github.com/j9smilesss-spec/studioforge-ai/releases/tag/studioforge";
-  const WIN_EXE = "https://github.com/j9smilesss-spec/studioforge-ai/releases/download/studioforge/StudioForge.Installer.exe";
+  const MAC_ARM_DMG = "https://github.com/StudioForge-Team/studioforge-ai/releases/download/studioforge/StudioForge-0.1.17-arm64.dmg";
+  const MAC_X64_DMG = "https://github.com/StudioForge-Team/studioforge-ai/releases/download/studioforge/StudioForge-0.1.17-x64.dmg";
+  const MAC_RELEASE = "https://github.com/StudioForge-Team/studioforge-ai/releases/tag/studioforge";
+  const WIN_EXE = "https://github.com/StudioForge-Team/studioforge-ai/releases/download/studioforge/StudioForge.Installer.exe";
   const arch = os === "macos" ? macArch() : null;
   const macDmg = arch === "intel" ? MAC_X64_DMG : arch === "arm" ? MAC_ARM_DMG : MAC_RELEASE;
 

@@ -46,7 +46,7 @@ electronLanguages:
   - en-US
 publish:
   provider: github
-  owner: j9smilesss-spec
+  owner: StudioForge-Team
   repo: studioforge-ai
 mac:
   icon: build/icon.icns

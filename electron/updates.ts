@@ -147,7 +147,7 @@ export function initUpdates(): void {
   status = initialUpdateStatus(app.getVersion(), enabled, {
     manual,
     manualUrl: manual
-      ? "https://github.com/j9smilesss-spec/studioforge-ai/releases/tag/studioforge"
+      ? "https://github.com/StudioForge-Team/studioforge-ai/releases/tag/studioforge"
       : undefined,
   });
   record(`init version=${status.version} enabled=${enabled} manual=${manual}`);

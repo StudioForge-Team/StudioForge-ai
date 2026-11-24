@@ -9,11 +9,11 @@
   "license": "SEE LICENSE IN LICENSE",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/j9smilesss-spec/StudioForge-ai.git"
+    "url": "git+https://github.com/StudioForge-Team/StudioForge-ai.git"
   },
-  "homepage": "https://github.com/j9smilesss-spec/StudioForge-ai#readme",
+  "homepage": "https://github.com/StudioForge-Team/StudioForge-ai#readme",
   "bugs": {
-    "url": "https://github.com/j9smilesss-spec/StudioForge-ai/issues"
+    "url": "https://github.com/StudioForge-Team/StudioForge-ai/issues"
   },
   "engines": {
     "node": ">=22"

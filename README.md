@@ -13,13 +13,13 @@
 **The AI game maker for Roblox Studio.**<br />
 Describe the game, system, interface, or asset you want. StudioForge plans it, writes the Luau, builds it inside Studio, generates assets locally, and checks its own work.
 
-[**Download for Windows**](https://github.com/j9smilesss-spec/studioforge-ai/releases/latest/download/StudioForge.Installer.exe)
+[**Download for Windows**](https://github.com/StudioForge-Team/studioforge-ai/releases/latest/download/StudioForge.Installer.exe)
 &nbsp;·&nbsp;
-[**Download for macOS**](https://github.com/j9smilesss-spec/studioforge-ai/releases/latest/download/StudioForge-0.1.17-arm64.dmg)
+[**Download for macOS**](https://github.com/StudioForge-Team/studioforge-ai/releases/latest/download/StudioForge-0.1.17-arm64.dmg)
 &nbsp;·&nbsp;
-[Release notes](https://github.com/j9smilesss-spec/studioforge-ai/releases/latest)
+[Release notes](https://github.com/StudioForge-Team/studioforge-ai/releases/latest)
 &nbsp;·&nbsp;
-[Report an issue](https://github.com/j9smilesss-spec/studioforge-ai/issues)
+[Report an issue](https://github.com/StudioForge-Team/studioforge-ai/issues)
 
 </div>
 
@@ -97,7 +97,7 @@ Download the build for your platform — every link below goes straight to the f
 
 ### Windows
 
-1. Download [**StudioForge.Installer.exe**](https://github.com/j9smilesss-spec/studioforge-ai/releases/latest/download/StudioForge.Installer.exe).
+1. Download [**StudioForge.Installer.exe**](https://github.com/StudioForge-Team/studioforge-ai/releases/latest/download/StudioForge.Installer.exe).
 2. Run the installer and launch **StudioForge AI** from the Start menu or desktop shortcut.
 3. Open Roblox Studio, enable the MCP bridge, and connect from StudioForge.
 
@@ -108,7 +108,7 @@ The installer is unsigned, so Windows may show a SmartScreen prompt on first run
 
 Pick the build for your Mac; both download directly.
 
-1. Download the build for your Mac: [**Apple Silicon**](https://github.com/j9smilesss-spec/studioforge-ai/releases/latest/download/StudioForge-0.1.17-arm64.dmg) or [**Intel**](https://github.com/j9smilesss-spec/studioforge-ai/releases/latest/download/StudioForge-0.1.17-x64.dmg).
+1. Download the build for your Mac: [**Apple Silicon**](https://github.com/StudioForge-Team/studioforge-ai/releases/latest/download/StudioForge-0.1.17-arm64.dmg) or [**Intel**](https://github.com/StudioForge-Team/studioforge-ai/releases/latest/download/StudioForge-0.1.17-x64.dmg).
 2. Open the `.dmg` and drag **StudioForge AI** into **Applications**.
 3. macOS blocks the first launch because the build is not signed or notarized. In Finder,
    right-click (or Control-click) **StudioForge AI**, choose **Open**, then confirm **Open**.
@@ -143,7 +143,7 @@ on macOS.
 - **Checksums:** [SHA256SUMS.txt](SHA256SUMS.txt) covers the Windows installer; `latest.yml` and
   `latest-mac.yml` carry sha512 hashes for every file they list
 - **Both platforms:** the Windows installer and the macOS disk images are attached to the
-  [latest release](https://github.com/j9smilesss-spec/studioforge-ai/releases/tag/studioforge)
+  [latest release](https://github.com/StudioForge-Team/studioforge-ai/releases/tag/studioforge)
 - **Update 1 notes:** [docs/update-1.md](docs/update-1.md)
 - **Updates:** these builds install updates from a new release; they do not check automatically.
   Install the newer installer or `.dmg` over the current app, and your chats, settings and cloud
@@ -156,11 +156,10 @@ Electron, React, TypeScript, and the Model Context Protocol. The Studio integrat
 
 The Windows installer is self-contained: the 3D model, texture model, portable runtime, and training cache are included. No separate model download or cloud 3D service is required.
 
-The source lives on [`main`](https://github.com/j9smilesss-spec/studioforge-ai/tree/main).
+The source lives on [`main`](https://github.com/StudioForge-Team/studioforge-ai/tree/main).
 
 ## Honourable mentions
 
-- **StudioForge-AI** — product, release, and testing.
 - **codebuff-team** — build tooling and development support.
 
 ---
