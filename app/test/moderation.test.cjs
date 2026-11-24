@@ -11,7 +11,17 @@ test("ordinary names stay allowed", () => {
 });
 
 test("StudioForge names are reserved for the owner account", () => {
-  for (const name of ["StudioForge", "StudioForge AI", "StudioForgeAI"]) {
+  const brandNames = [
+    "StudioForge",
+    "StudioForge AI",
+    "StudioForgeAI",
+    "Studio Forge AI",
+    "StudioForge Labs",
+    "StudioForge Support",
+    "StudioForge Owner",
+    "StudioForge AI Official",
+  ];
+  for (const name of brandNames) {
     assert.equal(checkDisplayName(name).ok, false, name);
     assert.equal(cleanDisplayName(name), "", name);
     const owner = checkDisplayName(name, { allowProductName: true });
@@ -19,8 +29,7 @@ test("StudioForge names are reserved for the owner account", () => {
     assert.equal(owner.name, name);
     assert.equal(cleanDisplayName(name, { allowProductName: true }), name);
   }
-  for (const name of ["StudioForge Support", "StudioForge Team", "StudioForge Official"]) {
-    assert.equal(checkDisplayName(name).ok, false, name);
+  for (const name of ["StudioForge Fuck", "StudioForge shit"]) {
     assert.equal(checkDisplayName(name, { allowProductName: true }).ok, false, name);
   }
 });

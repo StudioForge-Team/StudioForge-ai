@@ -133,8 +133,11 @@ function isBlockedName(name: string, options: DisplayNameOptions): boolean {
   const squashed = compact.replace(/(.)\1+/g, "$1");
   const variants = [compact, squashed];
 
-  if (compact.includes("studioforge") && !(options.allowProductName && PRODUCT_NAMES.has(foldedName))) return true;
-  if (words.some((word) => RESERVED_WORDS.has(word))) return true;
+  const brandName = compact.includes("studioforge");
+  // The owner account is the brand. It may use StudioForge names (including staff-style suffixes),
+  // but explicit profanity is still blocked below. Every other account is impersonating.
+  if (brandName && !options.allowProductName) return true;
+  if (words.some((word) => RESERVED_WORDS.has(word)) && !(brandName && options.allowProductName)) return true;
   if (words.some((word) => BLOCKED_WORDS.has(word))) return true;
   if (variants.some((variant) => BLOCKED_WORDS.has(variant))) return true;
   if (variants.some((variant) => BLOCKED_PARTS.some((part) => variant.includes(part)))) return true;
