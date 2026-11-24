@@ -91,7 +91,7 @@ Pushing ${tag} matches the macOS workflow's \`on.push.tags: v*\` trigger, so Git
 builds both architectures and attaches the dmg, zip and latest-mac.yml to the rolling
 "studioforge" release.
 
-Windows stays local: run \`npm run package\`, then upload the installer and latest.yml.
+Windows stays local: run \`npm run package\`, then upload the installer. Windows builds have no update feed.
 `);
   process.exit(0);
 }
@@ -106,8 +106,8 @@ Tagged ${tag} and pushed.
 
   macOS      GitHub Actions builds both architectures and attaches the .dmg, .zip and
              latest-mac.yml to the rolling "studioforge" release.
-  Windows    Run \`npm run package\`, then upload StudioForge.Installer.exe and latest.yml
-             to the same release.
+  Windows    Run \`npm run package\`, then upload StudioForge.Installer.exe to the same
+             release. Windows builds have no update feed.
 
 The "studioforge" release is published, so uploaded assets are live immediately.
 `);
