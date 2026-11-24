@@ -158,6 +158,10 @@ The Windows installer is self-contained: the 3D model, texture model, portable r
 
 The source lives in [`app/`](https://github.com/StudioForge-Team/studioforge-ai/tree/main/app).
 
+## Honourable mentions
+
+- **Codebuff** — helped track down and fix technical bugs.
+
 ---
 
 <div align="center">
