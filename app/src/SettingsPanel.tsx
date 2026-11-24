@@ -39,8 +39,9 @@ function errorText(err: unknown): string {
 }
 
 /** Settings, themes, add-ons and uninstall controls in one dialog. */
-export function SettingsPanel({ onClose, onChanged, theme, themeId, ownedThemes, onThemeChange, onThemeRedeem, onAppearanceChange }: {
+export function SettingsPanel({ onClose, onChanged, signInSignal = 0, theme, themeId, ownedThemes, onThemeChange, onThemeRedeem, onAppearanceChange }: {
   onClose: () => void;
+  signInSignal?: number;
   onChanged: () => void;
   theme: "dark" | "light";
   themeId: ThemeId;
@@ -58,6 +59,7 @@ export function SettingsPanel({ onClose, onChanged, theme, themeId, ownedThemes,
   const [confirmRemove, setConfirmRemove] = useState(false);
   const [aiTool, setAiTool] = useState<AiToolState | null>(null);
   const [tips, setTips] = useState<boolean | null>(null);
+  const [signInPrompt, setSignInPrompt] = useState<boolean | null>(null);
   // Nested dialogs capture Escape themselves; Settings must not close underneath them.
   const [accountOpen, setAccountOpen] = useState(false);
   const [releaseLogOpen, setReleaseLogOpen] = useState(false);
@@ -82,8 +84,9 @@ export function SettingsPanel({ onClose, onChanged, theme, themeId, ownedThemes,
   };
 
   const refreshTips = async () => {
-    const prefs = await sf.settings.get() as { showTips?: boolean };
+    const prefs = await sf.settings.get() as { showTips?: boolean; showSignInPrompt?: boolean };
     setTips(prefs.showTips !== false);
+    setSignInPrompt(prefs.showSignInPrompt !== false);
   };
 
   const setTipsEnabled = async (enabled: boolean) => {
@@ -115,6 +118,15 @@ export function SettingsPanel({ onClose, onChanged, theme, themeId, ownedThemes,
       if (p.stage === "done" || p.stage === "error" || p.stage === "cancelled") void refresh();
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    const onPopupFlags = (event: Event) => {
+      const detail = (event as CustomEvent<{ name?: string; enabled?: boolean }>).detail;
+      if (detail?.name === "signin") setSignInPrompt(detail.enabled !== false);
+    };
+    window.addEventListener("sf:popup-flags", onPopupFlags);
+    return () => window.removeEventListener("sf:popup-flags", onPopupFlags);
   }, []);
 
   useEffect(() => {
@@ -433,7 +445,12 @@ export function SettingsPanel({ onClose, onChanged, theme, themeId, ownedThemes,
               </div>
 
               <div hidden={tab !== "settings"}>
-              <AccountCard onChanged={onChanged} onDialogChange={setAccountOpen} />
+              <AccountCard
+                onChanged={onChanged}
+                onDialogChange={setAccountOpen}
+                hidden={signInPrompt === false}
+                forceOpen={signInSignal}
+              />
 
               <div className="section-head"><Icon name="cube" size={14} />3D model</div>
               <ModelImportCard onChanged={onChanged} />

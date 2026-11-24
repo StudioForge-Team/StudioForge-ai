@@ -53,9 +53,11 @@ function errorText(error: unknown): string {
  */
 export function ContributionPrompt({
   onOpenTraining,
+  forceOpenSignal = 0,
   blocked = false,
 }: {
   onOpenTraining: () => void;
+  forceOpenSignal?: number;
   blocked?: boolean;
 }) {
   const [open, setOpen] = useState(false);
@@ -70,6 +72,20 @@ export function ContributionPrompt({
     // A reply, draft or dialog ending is not an invitation to pounce: restart the quiet window.
     lastActivity.current = Date.now();
   }, [blocked]);
+
+  // The popup control page can show this on demand, even while its switch is off.
+  useEffect(() => {
+    if (forceOpenSignal > 0) setOpen(true);
+  }, [forceOpenSignal]);
+
+  useEffect(() => {
+    const onPopupFlags = (event: Event) => {
+      const detail = (event as CustomEvent<{ name?: string; enabled?: boolean }>).detail;
+      if (detail?.name === "contribution" && detail.enabled === false) setOpen(false);
+    };
+    window.addEventListener("sf:popup-flags", onPopupFlags);
+    return () => window.removeEventListener("sf:popup-flags", onPopupFlags);
+  }, []);
 
   useEffect(() => {
     if (promptedThisSession || Date.now() - lastPromptAt() < PROMPT_INTERVAL) return;
@@ -113,9 +129,9 @@ export function ContributionPrompt({
     void Promise.all([sf.settings.get(), sf.contribute.status()])
       .then(([rawPrefs, status]) => {
         if (!live) return;
-        const prefs = rawPrefs as { showTips?: boolean };
+        const prefs = rawPrefs as { showTips?: boolean; showContributionPrompt?: boolean };
         const contribution = status as ContributionStatus;
-        if (prefs.showTips === false || contribution.enabled || contribution.supported === false) return;
+        if (prefs.showContributionPrompt === false || prefs.showTips === false || contribution.enabled || contribution.supported === false) return;
         const remaining = Math.max(0, SESSION_STARTED_AT + SESSION_DELAY - Date.now());
         settleTimer = window.setTimeout(poll, remaining);
       })
@@ -203,7 +219,7 @@ export function ContributionPrompt({
           <span className="contribution-popup-orbit" />
           <Icon name="cube" size={27} />
         </div>
-        <div className="contribution-popup-eyebrow">STUDIOFORGE LABS <span>/</span> 3D MODEL</div>
+        <div className="contribution-popup-eyebrow">STUDIOFORGE LABS <span>/</span> 3D MODEL <em>Optional</em></div>
         <h2 id="contribution-popup-title">Help train the 3D AI?</h2>
         <p id="contribution-popup-copy" className="contribution-popup-copy">
           StudioForge can learn from its 3D training data on this PC while the app is open. It runs
@@ -212,9 +228,18 @@ export function ContributionPrompt({
         </p>
 
         <div className="contribution-popup-points">
-          <span><b>Private data</b>Your corpus stays here</span>
-          <span><b>Small share</b>Adjust it anytime</span>
-          <span><b>Your choice</b>Turn it off whenever</span>
+          <div className="contribution-popup-point">
+            <div className="contribution-popup-point-icon"><Icon name="shield" size={15} /></div>
+            <div className="contribution-popup-point-copy"><b>Private data</b><small>Your corpus stays on this PC</small></div>
+          </div>
+          <div className="contribution-popup-point">
+            <div className="contribution-popup-point-icon"><Icon name="activity" size={15} /></div>
+            <div className="contribution-popup-point-copy"><b>Small share</b><small>Adjust it whenever you want</small></div>
+          </div>
+          <div className="contribution-popup-point">
+            <div className="contribution-popup-point-icon"><Icon name="sliders" size={15} /></div>
+            <div className="contribution-popup-point-copy"><b>Your choice</b><small>Turn it off at any time</small></div>
+          </div>
         </div>
 
         {error && <p className="contribution-popup-error" role="alert">{error}</p>}

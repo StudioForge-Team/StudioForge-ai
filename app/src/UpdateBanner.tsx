@@ -1,7 +1,6 @@
 import { useEffect, useState } from "react";
 import type { UpdateStatus } from "../electron/updateState";
 import { UpdateLogDialog } from "./UpdateLogDialog";
-import { updateLabel } from "./releaseLog";
 import { Icon } from "./icons";
 import forgeBrand from "./assets/update/forge-brand.jpg";
 import studioforgeMark from "./assets/studioforge-icon.png";
@@ -22,22 +21,78 @@ function titleFor(status: UpdateStatus): string {
 }
 
 function subtitleFor(status: UpdateStatus, version: string): string {
-  const label = updateLabel(version);
-  if (status.phase === "ready") return `StudioForge AI · ${label} has downloaded and is ready to install.`;
+  if (status.phase === "ready") return `Version ${version} has downloaded and is ready to install.`;
   if (status.phase === "installing") return "Restarting StudioForge AI to install the update…";
-  if (status.phase === "available") return `StudioForge AI · ${label} is available. Preparing the download…`;
-  return `StudioForge AI · ${label} is downloading in the background — keep working, or review what changed.`;
+  if (status.phase === "available") return `Version ${version} is available. Preparing the download…`;
+  return `Version ${version} is downloading in the background. Keep working — it will be ready here.`;
 }
 
+const PREVIEW_UPDATE: UpdateStatus = {
+  phase: "downloading",
+  version: "0.1.20",
+  availableVersion: "0.1.21-preview",
+  percent: 42,
+  transferred: 64 * 1024 * 1024,
+  total: 152 * 1024 * 1024,
+  bytesPerSecond: 3.2 * 1024 * 1024,
+  releaseName: null,
+  releaseNotes: "",
+  releaseDate: null,
+  message: "Preview of the update window.",
+  canCheck: false,
+  canInstall: false,
+};
+
 /** A launcher-style update window that keeps release information in one visual place. */
-export function UpdateBanner() {
+export function UpdateBanner({ previewSignal = 0 }: { previewSignal?: number }) {
   const [status, setStatus] = useState<UpdateStatus | null>(null);
+  const [preview, setPreview] = useState(false);
+  const [enabled, setEnabled] = useState<boolean | null>(null);
   const [busy, setBusy] = useState(false);
   const [logOpen, setLogOpen] = useState(false);
   const [minimized, setMinimized] = useState(false);
   const [error, setError] = useState("");
 
+  // The popup control page can preview this window even while its switch is off.
   useEffect(() => {
+    if (previewSignal > 0) {
+      setPreview(true);
+      setMinimized(false);
+    }
+  }, [previewSignal]);
+
+  useEffect(() => {
+    if (preview) {
+      setEnabled(true);
+      return;
+    }
+    let live = true;
+    void sf.settings.get().then((raw) => {
+      if (live) setEnabled((raw as { showUpdatePopup?: boolean }).showUpdatePopup !== false);
+    }).catch(() => {
+      if (live) setEnabled(true);
+    });
+    return () => {
+      live = false;
+    };
+  }, [preview]);
+
+  useEffect(() => {
+    const onPopupFlags = (event: Event) => {
+      const detail = (event as CustomEvent<{ name?: string; enabled?: boolean }>).detail;
+      if (detail?.name !== "update") return;
+      setEnabled(detail.enabled !== false);
+      if (detail.enabled === false) setPreview(false);
+    };
+    window.addEventListener("sf:popup-flags", onPopupFlags);
+    return () => window.removeEventListener("sf:popup-flags", onPopupFlags);
+  }, []);
+
+  useEffect(() => {
+    if (preview) {
+      setStatus(PREVIEW_UPDATE);
+      return;
+    }
     let live = true;
     void sf.updates.status().then((next) => {
       if (live) setStatus(next);
@@ -52,7 +107,7 @@ export function UpdateBanner() {
       live = false;
       off();
     };
-  }, []);
+  }, [preview]);
 
   // Reset the old seen flags once, then show the release log once per downloaded version. The
   // footer and Settings keep it available after closing.
@@ -68,7 +123,7 @@ export function UpdateBanner() {
   }, []);
 
   useEffect(() => {
-    if (!status || status.phase !== "ready") return;
+    if (preview || !status || status.phase !== "ready") return;
     const version = status.availableVersion ?? status.version;
     const key = `sf.updateLogSeen.v3.${version}`;
     try {
@@ -78,9 +133,10 @@ export function UpdateBanner() {
       // If storage is unavailable, opening the release log is still better than hiding it.
     }
     setLogOpen(true);
-  }, [status?.phase, status?.availableVersion, status?.version]);
+  }, [preview, status?.phase, status?.availableVersion, status?.version]);
 
   const restart = async () => {
+    if (preview) return;
     setBusy(true);
     setError("");
     try {
@@ -93,12 +149,13 @@ export function UpdateBanner() {
     }
   };
 
+  if (!preview && enabled !== true) return null;
   if (!status || !["available", "downloading", "ready", "installing"].includes(status.phase)) {
     return null;
   }
 
   const version = status.availableVersion ?? status.version;
-  const versionLabel = updateLabel(version);
+  const versionLabel = version.startsWith("v") ? version : `v${version}`;
   const percent = Math.max(0, Math.min(100, status.percent));
   const active = status.phase === "available" || status.phase === "downloading";
   const transfer = status.total > 0
@@ -152,7 +209,7 @@ export function UpdateBanner() {
             <div className="update-launcher-progress-block">
               <div className="update-launcher-progress-head">
                 <span>{active ? "Download progress" : status.phase === "ready" ? "Download complete" : "Installing update"}</span>
-                <strong>{percent}%</strong>
+                <strong>{percent}<small>%</small></strong>
               </div>
               <div
                 className="update-launcher-progress"
@@ -180,8 +237,9 @@ export function UpdateBanner() {
 
             <div className="update-launcher-footer">
               <button type="button" onClick={() => setLogOpen(true)}><Icon name="book" size={14} /> Release</button>
+              {preview && <button type="button" onClick={() => setPreview(false)}>Close preview</button>}
             </div>
-            <div className="update-launcher-version">StudioForge AI {versionLabel}</div>
+            <div className="update-launcher-version">StudioForge AI · {versionLabel}</div>
           </section>
         </div>
       )}

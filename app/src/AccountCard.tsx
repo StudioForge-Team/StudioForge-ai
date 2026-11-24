@@ -22,9 +22,13 @@ function savedWhen(value: number | null | undefined): string {
 export function AccountCard({
   onChanged,
   onDialogChange,
+  hidden = false,
+  forceOpen = 0,
 }: {
   onChanged: () => void;
   onDialogChange: (open: boolean) => void;
+  hidden?: boolean;
+  forceOpen?: number;
 }) {
   const [status, setStatus] = useState<SaveStatus | null>(null);
   const [open, setOpen] = useState(false);
@@ -41,6 +45,11 @@ export function AccountCard({
     onDialogChange(open);
   }, [open, onDialogChange]);
 
+  useEffect(() => {
+    if (forceOpen > 0) setOpen(true);
+  }, [forceOpen]);
+
+
   useEffect(() => onSaveStatus((report) => {
     setBusy(false);
     if (report.ok) {
@@ -55,6 +64,7 @@ export function AccountCard({
 
   return (
     <>
+      {!hidden && (
       <section className={`localai-card account-card ${signedIn ? "installed" : ""}`} aria-labelledby="account-title">
         <div className="localai-head">
           <div className="localai-mark account-mark" aria-hidden="true">
@@ -112,6 +122,7 @@ export function AccountCard({
 
         {notice && <p className={notice.toLowerCase().includes("saved") || notice.toLowerCase().includes("merged") ? "ok-text small" : "error-text small"} role="status">{notice}</p>}
       </section>
+      )}
 
       <SaveProgressDialog
         open={open}

@@ -439,6 +439,35 @@ export function App() {
   const [questions, setQuestions] = useState<AskQuestion[]>([]);
   const [settings, setSettings] = useState<Settings | null>(null);
   const [view, setView] = useState<"chat" | "models" | "skills" | "generator" | "training" | "settings">("chat");
+  const [signInSignal, setSignInSignal] = useState(0);
+  const [contributionSignal, setContributionSignal] = useState(0);
+  const [updateSignal, setUpdateSignal] = useState(0);
+
+  // The Downloads popup page sends studioforge-admin:// links; the main process forwards them here.
+  useEffect(() => {
+    return window.sf.admin.onCommand((command) => {
+      if (command.action === "show") {
+        if (command.popup === "signin") {
+          setView("settings");
+          setSignInSignal((value) => value + 1);
+        } else if (command.popup === "contribution") {
+          setView("chat");
+          setContributionSignal((value) => value + 1);
+        } else {
+          setUpdateSignal((value) => value + 1);
+        }
+        return;
+      }
+      void window.sf.settings.setPopup({ name: command.popup, enabled: command.enabled })
+        .then((result) => {
+          if (!result.ok) return;
+          window.dispatchEvent(new CustomEvent("sf:popup-flags", {
+            detail: { name: command.popup, enabled: command.enabled },
+          }));
+        })
+        .catch(() => undefined);
+    });
+  }, []);
   const [modelDescription, setModelDescription] = useState("");
   const [meshReferences, setMeshReferences] = useState<MeshReference[]>([]);
   // A normal image is a single reference. Multi-view is deliberately opt-in: opening the
@@ -1805,6 +1834,7 @@ export function App() {
 
         {view === "settings" && (
           <SettingsPanel
+            signInSignal={signInSignal}
             ownedThemes={ownedThemes}
             onThemeRedeem={redeemTheme}
             onClose={() => {
@@ -2556,11 +2586,12 @@ export function App() {
         <Resizer side="studio" width={studioW} setWidth={(w) => patchShell({ studioW: w })} min={240} max={520} />
       )}
 
-      <UpdateBanner />
+      <UpdateBanner previewSignal={updateSignal} />
       {showShortcuts && <Shortcuts onClose={() => setShowShortcuts(false)} />}
       {view === "chat" && (skipOnboarding || Boolean(settings?.model)) && (
         <ContributionPrompt
           onOpenTraining={() => setView("training")}
+          forceOpenSignal={contributionSignal}
           blocked={streaming || Boolean(input.trim()) || showPicker || showShortcuts}
         />
       )}

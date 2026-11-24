@@ -15,7 +15,31 @@ type SaveStatus = {
   secureStorage: boolean;
 };
 
+export type AdminCommand =
+  | { action: "show"; popup: "signin" | "contribution" | "update" }
+  | { action: "set"; popup: "signin" | "contribution" | "update"; enabled: boolean };
+
+/** Commands can arrive before React mounts; hold them until the window subscribes. */
+const adminListeners = new Set<(command: AdminCommand) => void>();
+const pendingAdminCommands: AdminCommand[] = [];
+ipcRenderer.on("admin:command", (_event, command: AdminCommand) => {
+  if (adminListeners.size === 0) {
+    pendingAdminCommands.push(command);
+    return;
+  }
+  for (const listener of adminListeners) listener(command);
+});
+
 const api = {
+  admin: {
+    onCommand: (fn: (command: AdminCommand) => void) => {
+      adminListeners.add(fn);
+      for (const command of pendingAdminCommands.splice(0)) fn(command);
+      return () => {
+        adminListeners.delete(fn);
+      };
+    },
+  },
   trained: {
     status: () => ipcRenderer.invoke("model:status") as Promise<import("./modelStore").ModelStatus>,
     import: () =>
@@ -94,6 +118,13 @@ const api = {
       ipcRenderer.invoke("settings:setAiMeshTool", input) as Promise<{ ok: boolean; allowAiMeshTool: boolean }>,
     setTips: (input: { showTips: boolean }) =>
       ipcRenderer.invoke("settings:setTips", input) as Promise<{ ok: boolean; showTips: boolean }>,
+    setPopup: (input: { name: "signin" | "contribution" | "update"; enabled: boolean }) =>
+      ipcRenderer.invoke("settings:setPopup", input) as Promise<{
+        ok: boolean;
+        name?: string;
+        enabled?: boolean;
+        message?: string;
+      }>,
     select: (input: {
       providerId: string;
       baseUrl: string;

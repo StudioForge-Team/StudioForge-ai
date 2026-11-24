@@ -138,7 +138,12 @@ if (process.env.SF_USER_DATA) app.setPath("userData", path.resolve(process.env.S
 if (!app.requestSingleInstanceLock()) {
   app.exit(0);
 } else {
-  app.on("second-instance", () => {
+  app.on("second-instance", (_event, argv) => {
+    const command = parseAdminCommand(argv);
+    if (command) {
+      deliverAdminCommand(command);
+      return;
+    }
     const [existing] = BrowserWindow.getAllWindows();
     if (!existing) return;
     if (existing.isMinimized()) existing.restore();
@@ -146,6 +151,12 @@ if (!app.requestSingleInstanceLock()) {
     existing.focus();
   });
 }
+
+app.on("open-url", (event, url) => {
+  event.preventDefault();
+  const command = parseAdminCommand([url]);
+  if (command) deliverAdminCommand(command);
+});
 
 // Old builds left visible folders in Downloads. Move them once, before any watcher starts.
 migrateLegacyDownloads();
@@ -277,6 +288,10 @@ type Stored = {
   allowAiMeshTool?: boolean;
   /** On by default: occasional in-app tips, such as the contribution prompt. */
   showTips?: boolean;
+  /** Local admin switches, set by studioforge-admin:// links in the popup control page. */
+  showSignInPrompt?: boolean;
+  showContributionPrompt?: boolean;
+  showUpdatePopup?: boolean;
   /** Opt-in public name for the training list and leaderboard. Empty means Anonymous. */
   displayName?: string;
   apiKeyEnc?: string;
@@ -486,6 +501,63 @@ function openExternalUrl(url: string): void {
   if (isExternalUrl(url)) void shell.openExternal(url);
 }
 
+/* ---- Local popup controls: studioforge-admin:// links from the Downloads page. ---- */
+const ADMIN_PROTOCOL = "studioforge-admin";
+type AdminPopup = "signin" | "contribution" | "update";
+type AdminCommand =
+  | { action: "show"; popup: AdminPopup }
+  | { action: "set"; popup: AdminPopup; enabled: boolean };
+
+let pendingAdminCommand: AdminCommand | null = null;
+
+function parseAdminCommand(argv: readonly string[]): AdminCommand | null {
+  const raw = argv.find((arg) => arg.startsWith(`${ADMIN_PROTOCOL}://`));
+  if (!raw) return null;
+  try {
+    const url = new URL(raw);
+    const popup = url.searchParams.get("popup");
+    if (popup !== "signin" && popup !== "contribution" && popup !== "update") return null;
+    if (url.hostname === "show") return { action: "show", popup };
+    if (url.hostname === "set") {
+      const enabled = url.searchParams.get("enabled");
+      if (enabled !== "0" && enabled !== "1") return null;
+      return { action: "set", popup, enabled: enabled === "1" };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function deliverAdminCommand(command: AdminCommand): void {
+  if (!app.isReady()) {
+    pendingAdminCommand = command;
+    return;
+  }
+  const win = BrowserWindow.getAllWindows().find((candidate) => !candidate.isDestroyed());
+  if (!win) {
+    pendingAdminCommand = command;
+    return;
+  }
+  if (win.isMinimized()) win.restore();
+  win.show();
+  win.focus();
+  if (win.webContents.isLoadingMainFrame()) {
+    pendingAdminCommand = command;
+    return;
+  }
+  win.webContents.send("admin:command", command);
+}
+
+const initialAdminCommand = parseAdminCommand(process.argv);
+if (initialAdminCommand) pendingAdminCommand = initialAdminCommand;
+
+if (process.defaultApp && process.argv.length >= 2) {
+  app.setAsDefaultProtocolClient(ADMIN_PROTOCOL, process.execPath, [path.resolve(process.argv[1])]);
+} else {
+  app.setAsDefaultProtocolClient(ADMIN_PROTOCOL);
+}
+
 function createWindow() {
   const win = new BrowserWindow({
     width: 1400,
@@ -508,6 +580,12 @@ function createWindow() {
   win.webContents.setWindowOpenHandler(({ url }) => {
     openExternalUrl(url);
     return { action: "deny" };
+  });
+  win.webContents.once("did-finish-load", () => {
+    if (!pendingAdminCommand) return;
+    const command = pendingAdminCommand;
+    pendingAdminCommand = null;
+    win.webContents.send("admin:command", command);
   });
   if (process.env.VITE_DEV_URL) void win.loadURL(process.env.VITE_DEV_URL);
   else void win.loadFile(path.join(__dirname, "..", "dist-renderer", "index.html"));
@@ -560,6 +638,9 @@ ipcMain.handle("settings:get", () => {
     askBeforeEdits: s.askBeforeEdits === true,
     allowAiMeshTool: s.allowAiMeshTool === true,
     showTips: s.showTips !== false,
+    showSignInPrompt: s.showSignInPrompt !== false,
+    showContributionPrompt: s.showContributionPrompt !== false,
+    showUpdatePopup: s.showUpdatePopup !== false,
     displayName: normalizeDisplayName(s.displayName),
     aiMeshToolAvailable: aiMeshToolAvailable(),
     encryptionAvailable: safeStorage.isEncryptionAvailable(),
@@ -599,6 +680,21 @@ ipcMain.handle("settings:setTips", (_e, input: { showTips: boolean }) => {
   s.showTips = input.showTips !== false;
   writeSettings(s);
   return { ok: true, showTips: s.showTips };
+});
+
+/** Local admin switches used by the popup control page in Downloads. */
+ipcMain.handle("settings:setPopup", (_e, input: { name?: unknown; enabled?: unknown }) => {
+  const name = String(input?.name ?? "");
+  if (name !== "signin" && name !== "contribution" && name !== "update") {
+    return { ok: false, message: "Unknown popup." };
+  }
+  const enabled = input?.enabled !== false;
+  const s = readSettings();
+  if (name === "signin") s.showSignInPrompt = enabled;
+  else if (name === "contribution") s.showContributionPrompt = enabled;
+  else s.showUpdatePopup = enabled;
+  writeSettings(s);
+  return { ok: true, name, enabled };
 });
 
 /** Save a free API key (encrypted). Keys never go back to the renderer. */

@@ -281,11 +281,11 @@ export function SaveProgressDialog({
               <p className="save-eyebrow">StudioForge · Account</p>
               <h2 id="save-title">{title}</h2>
               <p className="save-sub">
-                {signedIn ? `${status?.email || "Signed in"} · ${when(status?.lastSavedAt)}` : "Sign in with an email code — no password to remember."}
+                {signedIn ? `${status?.email || "Signed in"} · ${when(status?.lastSavedAt)}` : "Sign in once and keep every chat in sync."}
               </p>
             </div>
           </div>
-          <button type="button" className="icon-btn" onClick={onClose} aria-label="Close save dialog">×</button>
+          <button type="button" className="icon-btn save-close" onClick={onClose} aria-label="Close save dialog">×</button>
         </header>
 
         <div className="save-body">
@@ -297,14 +297,26 @@ export function SaveProgressDialog({
 
           {step === "intro" && (
             <>
-              <ul className="save-privacy">
-                <li><Icon name="message" size={16} /><span><strong>A code, not a password.</strong> Enter your email, then the short code we send you. The same email works on this PC or any other, and there is no separate save passphrase.</span></li>
-                <li><Icon name="shield" size={16} /><span><strong>Private to your account.</strong> Only your signed-in account can read the save. It is protected by your account and database rules, not end-to-end encryption.</span></li>
-                <li><Icon name="cloud" size={16} /><span><strong>Every chat is kept.</strong> Transcripts are compressed before they are stored, so the same full history takes far less space. Only chats that changed are uploaded, with no 60-chat or 4 MB cap.</span></li>
-                <li><Icon name="key" size={16} /><span><strong>Never saved:</strong> API keys, model files, training data, attachment bytes or absolute file paths.</span></li>
-              </ul>
+              <div className="save-benefits">
+                <div className="save-benefit">
+                  <span className="save-benefit-icon"><Icon name="message" size={15} /></span>
+                  <span><strong>A code, not a password</strong><small>The same email works on this PC and any other.</small></span>
+                </div>
+                <div className="save-benefit">
+                  <span className="save-benefit-icon"><Icon name="shield" size={15} /></span>
+                  <span><strong>Private to your account</strong><small>Only your signed-in account can read this save.</small></span>
+                </div>
+                <div className="save-benefit">
+                  <span className="save-benefit-icon"><Icon name="cloud" size={15} /></span>
+                  <span><strong>Every chat is kept</strong><small>Compressed, incremental uploads — no 60-chat cap.</small></span>
+                </div>
+                <div className="save-benefit">
+                  <span className="save-benefit-icon"><Icon name="lock" size={15} /></span>
+                  <span><strong>Never uploaded</strong><small>API keys, models, training data or file paths.</small></span>
+                </div>
+              </div>
 
-              <div className="save-actions">
+              <div className="save-actions save-intro-actions">
                 <button
                   type="button"
                   className="btn primary"
@@ -322,17 +334,18 @@ export function SaveProgressDialog({
                 </button>
                 <button
                   type="button"
-                  className="btn"
+                  className="btn ghost"
                   disabled={readyDisabled}
                   onClick={() => { setMode("create"); setStep("email"); setError(""); }}
                 >
-                  <Icon name="key" size={15} />Use an email and password
+                  <Icon name="key" size={15} />Use a password
                 </button>
               </div>
-              <p className="save-note">
+              <p className="save-trust">
+                <Icon name="shield" size={13} />
                 {!status?.configured
                   ? "Saving is not configured in this build."
-                  : "We email a short code that signs you in on any PC. No password to remember."}
+                  : "Private per-account storage · no separate save password."}
               </p>
             </>
           )}

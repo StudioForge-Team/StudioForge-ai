@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import "./styles.css";
 import "./redesign.css";
 import "./update-flow.css";
+import "./popup-polish.css";
 import { App } from "./App";
 
 createRoot(document.getElementById("root")!).render(
