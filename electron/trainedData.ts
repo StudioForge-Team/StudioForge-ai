@@ -21,7 +21,7 @@ import {
 export const TRAINED_DATA_REPOSITORY = "StudioForge-Team/studioforge-trained-data";
 
 const RELEASE_MANIFEST_URL = `https://github.com/${TRAINED_DATA_REPOSITORY}/releases/latest/download/manifest.json`;
-const RAW_MANIFEST_URL = `https://raw.githubusercontent.com/${TRAINED_DATA_REPOSITORY}/main/manifest.json`;
+const RAW_MANIFEST_URL = `https://raw.githubusercontent.com/${TRAINED_DATA_REPOSITORY}/main/data/manifest.json`;
 
 const MANIFEST_TIMEOUT_MS = 20_000;
 const FILE_TIMEOUT_MS = 5 * 60_000;
