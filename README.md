@@ -150,6 +150,16 @@ on macOS.
   saves stay in place.
 - **License:** [Proprietary](LICENSE)
 
+## Sponsor
+
+StudioForge is free, local and ad-free. If it saves you time, you can
+[sponsor development on GitHub](https://github.com/sponsors/StudioForge-Team). Sponsorship pays for
+code signing, notarization and hosting.
+
+Sponsors also unlock three presets: **Ember** for any amount, **Nebula** at $50 total and **Aurum**
+at $100 total. After donating you receive a signed code; paste it in Settings → Themes and it is
+checked on your PC — no account and no network call. Nothing else is locked behind sponsorship.
+
 ## Built with
 
 Electron, React, TypeScript, and the Model Context Protocol. The Studio integration runs through a local bridge; asset generation runs on this PC, and the packaged trainer is Windows-only.

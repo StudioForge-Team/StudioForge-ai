@@ -1,5 +1,7 @@
 import type { CSSProperties } from "react";
 import { Icon } from "./icons";
+import { SponsorUnlock } from "./SponsorUnlock";
+import { loadSponsorTotal } from "./sponsorAccess";
 import { DEFAULT_THEME_ID, THEMES, type ThemeAppearance, type ThemeId } from "./themes";
 
 /**
@@ -15,6 +17,7 @@ export function ThemesCard({
   onThemeChange,
   onThemeRedeem,
   onAppearanceChange,
+  onSponsorUnlocked,
 }: {
   themeId: ThemeId;
   appearance: ThemeAppearance;
@@ -23,9 +26,13 @@ export function ThemesCard({
   onThemeChange: (themeId: ThemeId) => void;
   onThemeRedeem: (themeId: ThemeId) => void;
   onAppearanceChange: (appearance: ThemeAppearance) => void;
+  onSponsorUnlocked: (total: number) => void;
 }) {
   const owned = new Set(ownedThemes);
   const unlockedCount = THEMES.filter((theme) => owned.has(theme.id)).length;
+  const hasLockedSponsor = THEMES.some(
+    (theme) => theme.acquisition.source === "sponsor" && !owned.has(theme.id),
+  );
 
   return (
     <div className="theme-picker">
@@ -63,6 +70,7 @@ export function ThemesCard({
           const needsAccount = theme.acquisition.source === "account";
           const canRedeem = !unlocked && (theme.acquisition.source === "redeemable" || (needsAccount && accountSignedIn));
           const needsSignIn = !unlocked && needsAccount && !accountSignedIn;
+          const needsSponsor = !unlocked && theme.acquisition.source === "sponsor";
           const active = unlocked && theme.id === themeId;
           const preview = theme.preview[appearance];
           const tipId = `theme-tip-${theme.id}`;
@@ -84,10 +92,11 @@ export function ThemesCard({
             <button
               key={theme.id}
               type="button"
-              className={`theme-preset ${active ? "active" : ""} ${unlocked ? "owned" : canRedeem ? "locked redeemable" : "locked"}`}
+              data-theme-preset={theme.id}
+              className={`theme-preset ${active ? "active" : ""} ${unlocked ? "owned" : canRedeem ? "locked redeemable" : needsSponsor ? "locked sponsor" : "locked"}`}
               aria-pressed={active}
               aria-disabled={!unlocked && !canRedeem}
-              aria-label={unlocked ? `Use ${theme.name}` : canRedeem ? `Redeem ${theme.name}` : needsSignIn ? `${theme.name}, sign in to redeem` : `${theme.name}, locked`}
+              aria-label={unlocked ? `Use ${theme.name}` : canRedeem ? `Redeem ${theme.name}` : needsSignIn ? `${theme.name}, sign in to redeem` : needsSponsor ? `${theme.name}, sponsor to unlock` : `${theme.name}, locked`}
               aria-describedby={tipId}
               onClick={() => {
                 if (unlocked) onThemeChange(theme.id);
@@ -107,7 +116,9 @@ export function ThemesCard({
                 </span>
                 {!unlocked && (
                   <span className="theme-preset-lock">
-                    <span><Icon name="lock" size={13} />Locked</span>
+                    <span>
+                      <Icon name={needsSponsor ? "heart" : "lock"} size={13} />{needsSponsor ? "Sponsor" : "Locked"}
+                    </span>
                   </span>
                 )}
               </span>
@@ -124,12 +135,24 @@ export function ThemesCard({
               </span>
               <span className="theme-preset-modes">
                 {modes}
-                {!unlocked && <span className="theme-preset-modes-lock">{canRedeem ? " · Redeemable" : needsSignIn ? " · Sign in to redeem" : " · Locked"}</span>}
+                {!unlocked && (
+                  <span className="theme-preset-modes-lock">
+                    {canRedeem
+                      ? " · Redeemable"
+                      : needsSignIn
+                        ? " · Sign in to redeem"
+                        : needsSponsor && theme.acquisition.source === "sponsor"
+                          ? ` · Sponsor ${theme.acquisition.minTotal === 1 ? "any amount" : `$${theme.acquisition.minTotal}+`}`
+                          : " · Locked"}
+                  </span>
+                )}
               </span>
             </button>
           );
         })}
       </div>
+
+      {(hasLockedSponsor || loadSponsorTotal() > 0) && <SponsorUnlock onUnlocked={onSponsorUnlocked} />}
 
       <div className="theme-picker-foot">
         <span className="chip free">{THEMES.find((theme) => theme.id === DEFAULT_THEME_ID)?.name ?? "StudioForge Default"} is default</span>

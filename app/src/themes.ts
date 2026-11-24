@@ -3,13 +3,19 @@ export const OG_THEME_ID = "studioforge-og" as const;
 export const CLASSIC_THEME_ID = "studioforge-classic" as const;
 export const CLASSIC_GOLD_THEME_ID = "studioforge-classic-gold" as const;
 export const AURORA_THEME_ID = "studioforge-aurora" as const;
+export const EMBER_THEME_ID = "studioforge-ember" as const;
+export const NEBULA_THEME_ID = "studioforge-nebula" as const;
+export const AURUM_THEME_ID = "studioforge-aurum" as const;
 
 export type ThemeId =
   | typeof DEFAULT_THEME_ID
   | typeof OG_THEME_ID
   | typeof CLASSIC_THEME_ID
   | typeof CLASSIC_GOLD_THEME_ID
-  | typeof AURORA_THEME_ID;
+  | typeof AURORA_THEME_ID
+  | typeof EMBER_THEME_ID
+  | typeof NEBULA_THEME_ID
+  | typeof AURUM_THEME_ID;
 export type ThemeAppearance = "dark" | "light";
 /** Themes that share a component style but use their own palette. */
 export type ThemeFamily = "studioforge" | "classic";
@@ -31,7 +37,9 @@ export type ThemeAcquisition =
   | { source: "included"; ownedNote: string; lockedNote: string }
   | { source: "redeemable"; ownedNote: string; lockedNote: string }
   | { source: "contribution"; ownedNote: string; lockedNote: string }
-  | { source: "account"; ownedNote: string; lockedNote: string };
+  | { source: "account"; ownedNote: string; lockedNote: string }
+  /** Unlocked with a signed sponsor code; `minTotal` is the cumulative donation in USD. */
+  | { source: "sponsor"; minTotal: number; ownedNote: string; lockedNote: string };
 
 export type ThemeDefinition = {
   id: ThemeId;
@@ -127,6 +135,57 @@ export const THEMES: readonly ThemeDefinition[] = [
       source: "account",
       ownedNote: "Redeemed with your StudioForge account.",
       lockedNote: "Sign in to your StudioForge account to redeem.",
+    },
+  },
+  {
+    id: EMBER_THEME_ID,
+    name: "Ember",
+    description: "Copper light and rose heat over warm charcoal. Sponsor preset.",
+    family: "studioforge",
+    appearances: ["dark", "light"],
+    preview: {
+      dark: { bg: "#120a08", panel: "#1a0f0b", border: "#4a2a1d", muted: "#c2a292", accent: "#ff9d5c", accentAlt: "#ff5f7e" },
+      light: { bg: "#fff7f1", panel: "#fffdfa", border: "#ecd8c8", muted: "#7a6157", accent: "#c2410c", accentAlt: "#d6336c" },
+    },
+    acquisition: {
+      source: "sponsor",
+      minTotal: 1,
+      ownedNote: "Unlocked by your sponsorship. Thank you.",
+      lockedNote: "Sponsor any amount to unlock.",
+    },
+  },
+  {
+    id: NEBULA_THEME_ID,
+    name: "Nebula",
+    description: "Deep-space indigo with cyan and violet nebula light. $50 sponsor preset.",
+    family: "studioforge",
+    appearances: ["dark", "light"],
+    preview: {
+      dark: { bg: "#070512", panel: "#0d0a1c", border: "#2a2350", muted: "#a49cc9", accent: "#7dd3fc", accentAlt: "#c084fc" },
+      light: { bg: "#f6f4ff", panel: "#ffffff", border: "#ded7f5", muted: "#6a628c", accent: "#4338ca", accentAlt: "#9333ea" },
+    },
+    acquisition: {
+      source: "sponsor",
+      minTotal: 50,
+      ownedNote: "Unlocked by your $50+ sponsorship. Thank you.",
+      lockedNote: "Sponsor $50 or more in total to unlock.",
+    },
+  },
+  {
+    id: AURUM_THEME_ID,
+    name: "Aurum",
+    description: "Black glass, gold hairlines and a slow gold sheen. $100 sponsor preset.",
+    family: "studioforge",
+    appearances: ["dark", "light"],
+    preview: {
+      dark: { bg: "#080706", panel: "#12100c", border: "#4c3c1e", muted: "#b9a888", accent: "#f3c969", accentAlt: "#b98a2e" },
+      light: { bg: "#fbf7ee", panel: "#fffdf7", border: "#e4d6b6", muted: "#6f6047", accent: "#8a5f16", accentAlt: "#b98a2e" },
+    },
+    acquisition: {
+      source: "sponsor",
+      minTotal: 100,
+      ownedNote: "Unlocked by your $100+ sponsorship. Thank you.",
+      lockedNote: "Sponsor $100 or more in total to unlock.",
     },
   },
 ];

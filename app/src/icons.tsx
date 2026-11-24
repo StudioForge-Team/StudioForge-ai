@@ -45,10 +45,12 @@ type IconName =
   | "message"
   | "chevron-right"
   | "cloud"
-  | "shield";
+  | "shield"
+  | "heart";
 
 const paths: Record<IconName, ReactNode> = {
   plus: <path d="M12 5v14M5 12h14" />,
+  heart: <path d="M12 20.2 5.6 14a4.5 4.5 0 0 1 6.4-6.3A4.5 4.5 0 0 1 18.4 14L12 20.2Z" />,
   sliders: (
     <>
       <path d="M4 7h9M17 7h3M4 17h3M11 17h9" />

@@ -21,6 +21,8 @@ import { PROVIDERS } from "./providers";
 import { thinkingView, type ReasoningCapability } from "./thinking";
 import { Icon } from "./icons";
 import { MeshPreview } from "./MeshPreview";
+import { SponsorPrompt } from "./Sponsor";
+import { sponsorThemeIdsForTotal, topSponsorThemeForTotal } from "./sponsorAccess";
 import { MeshBriefCard, type MeshBriefData } from "./MeshBriefCard";
 import { SAVE_REQUEST, SAVE_SYNC, reportSave } from "./saveEvents";
 import type { CloudChat, CloudPayload } from "../electron/saveData";
@@ -542,6 +544,14 @@ export function App() {
     patchShell({ themeId: nextThemeId });
   };
   const setThemeAppearance = (appearance: "dark" | "light") => patchShell({ theme: appearance });
+  /** A verified sponsor code adds every tier it covers and selects the highest new preset. */
+  const unlockSponsorThemes = (total: number) => {
+    const ids = sponsorThemeIdsForTotal(total);
+    if (ids.length === 0) return;
+    setOwnedThemes((current) => [...new Set([...current, ...ids])]);
+    const top = topSponsorThemeForTotal(total);
+    if (top) setTheme(top);
+  };
 
   // Remember panel sizes, visibility and theme between launches.
   useEffect(() => {
@@ -1846,6 +1856,7 @@ export function App() {
             themeId={themeId}
             onThemeChange={setTheme}
             onAppearanceChange={setThemeAppearance}
+            onSponsorUnlocked={unlockSponsorThemes}
           />
         )}
 
@@ -2587,6 +2598,10 @@ export function App() {
       )}
 
       <UpdateBanner previewSignal={updateSignal} />
+      <SponsorPrompt
+        active={view === "chat"}
+        blocked={streaming || Boolean(input.trim()) || showPicker || showShortcuts}
+      />
       {showShortcuts && <Shortcuts onClose={() => setShowShortcuts(false)} />}
       {view === "chat" && (skipOnboarding || Boolean(settings?.model)) && (
         <ContributionPrompt

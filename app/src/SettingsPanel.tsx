@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import { AccountCard } from "./AccountCard";
 import { ModelImportCard } from "./ModelImportCard";
+import { SponsorCard } from "./Sponsor";
 import { ThemesCard } from "./ThemesCard";
 import { UninstallCard } from "./UninstallCard";
 import { UpdateCard } from "./UpdateCard";
@@ -39,7 +40,7 @@ function errorText(err: unknown): string {
 }
 
 /** Settings, themes, add-ons and uninstall controls in one dialog. */
-export function SettingsPanel({ onClose, onChanged, signInSignal = 0, theme, themeId, ownedThemes, onThemeChange, onThemeRedeem, onAppearanceChange }: {
+export function SettingsPanel({ onClose, onChanged, signInSignal = 0, theme, themeId, ownedThemes, onThemeChange, onThemeRedeem, onAppearanceChange, onSponsorUnlocked }: {
   onClose: () => void;
   signInSignal?: number;
   onChanged: () => void;
@@ -49,6 +50,7 @@ export function SettingsPanel({ onClose, onChanged, signInSignal = 0, theme, the
   onThemeChange: (themeId: ThemeId) => void;
   onThemeRedeem: (themeId: ThemeId) => void;
   onAppearanceChange: (appearance: "dark" | "light") => void;
+  onSponsorUnlocked: (total: number) => void;
 }) {
   const [tab, setTab] = useState<"settings" | "themes" | "addons" | "uninstall">("settings");
   const [status, setStatus] = useState<Status | null>(null);
@@ -268,6 +270,7 @@ export function SettingsPanel({ onClose, onChanged, signInSignal = 0, theme, the
               onThemeChange={onThemeChange}
               onThemeRedeem={onThemeRedeem}
               onAppearanceChange={onAppearanceChange}
+              onSponsorUnlocked={onSponsorUnlocked}
             />
           )}
           {tab !== "uninstall" && tab !== "themes" && !status && (
@@ -531,6 +534,7 @@ export function SettingsPanel({ onClose, onChanged, signInSignal = 0, theme, the
               </div>
             </>
           )}
+          {tab === "settings" && <SponsorCard />}
         </div>
       </div>
     </div>,

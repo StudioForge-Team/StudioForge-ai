@@ -62,3 +62,7 @@ auth-mailer.env
 *.exe
 *.dll
 *.zip
+
+# Sponsor code signing key
+app/.sponsor-key.json
+.sponsor-key.json
