@@ -161,6 +161,8 @@ The source lives in [`app/`](https://github.com/StudioForge-Team/studioforge-ai/
 ## Honourable mentions
 
 - **Codebuff** — helped track down and fix technical bugs.
+- **ChatGpt** — helped with ideas.
+- W to them
 
 ---
 
