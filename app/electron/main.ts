@@ -466,6 +466,16 @@ function encryptKey(key: string): string {
   return safeStorage.encryptString(key.trim()).toString("base64");
 }
 
+/** Only ordinary web and mail links may leave the app. Never hand a file: or custom protocol to the OS. */
+function openExternalUrl(url: string): void {
+  try {
+    const protocol = new URL(url).protocol;
+    if (protocol === "http:" || protocol === "https:" || protocol === "mailto:") void shell.openExternal(url);
+  } catch {
+    // Ignore a malformed link instead of asking the OS to open it.
+  }
+}
+
 function createWindow() {
   const win = new BrowserWindow({
     width: 1400,
@@ -479,14 +489,14 @@ function createWindow() {
       preload: path.join(__dirname, "preload.js"),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false,
+      sandbox: true,
     },
   });
   // The menu bar is a window chrome feature on Windows/Linux. macOS keeps its application
   // menu in the global menu bar, which must not be hidden with the window.
   if (process.platform !== "darwin") win.setMenuBarVisibility(false);
   win.webContents.setWindowOpenHandler(({ url }) => {
-    void shell.openExternal(url);
+    openExternalUrl(url);
     return { action: "deny" };
   });
   if (process.env.VITE_DEV_URL) void win.loadURL(process.env.VITE_DEV_URL);
