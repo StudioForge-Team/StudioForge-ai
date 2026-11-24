@@ -63,8 +63,11 @@ export type SeededTrainerAssets = {
  * Copies the corpus and the latest U-Net checkpoint into the writable training directory.
  * Existing files always win: a user's newer cache/checkpoint is never replaced by the build's.
  */
-export function seedBundledTrainerAssets(): SeededTrainerAssets {
+export function seedBundledTrainerAssets(platform: NodeJS.Platform = process.platform): SeededTrainerAssets {
   const result: SeededTrainerAssets = { copied: [], alreadyPresent: [], missing: [] };
+  // The trainer corpus and checkpoint ship only in the Windows package. Creating an empty
+  // training folder in a macOS profile would imply a trainer is available when it is not.
+  if (platform !== "win32") return result;
   const dest = trainerDir();
   try {
     fs.mkdirSync(dest, { recursive: true });

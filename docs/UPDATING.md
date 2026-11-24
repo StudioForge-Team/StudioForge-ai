@@ -1,17 +1,21 @@
 # Updating StudioForge AI
 
-Two commands. Everything else on this page is detail for when something goes wrong.
+Two commands on Windows. Everything else on this page is detail for when something goes wrong.
 
-The installer is always `StudioForge Installer.exe`; a version bump does not change the artifact
-name. The installed application is still StudioForge AI.
+The Windows installer is always `StudioForge.Installer.exe`; a version bump does not change the
+artifact name. The installed application is still StudioForge AI.
+
+The macOS build is produced by `.github/workflows/macos-release.yml` and installed from the
+`.dmg`; see the README for its unsigned first-launch and manual-update steps. The Windows-only
+`npm run ship` loop below does not apply on a Mac.
 
 ```bash
 npm run bump     # optional: move the internal version so two builds are told apart
 npm run ship     # typecheck + tests + package + install over this PC's copy + reopen
 ```
 
-`npm run ship` runs, in order: `typecheck` → `test` → `electron-builder` (writes
-`release/StudioForge Installer.exe`) → `node scripts/install.mjs`, which stops the installed
+On Windows, `npm run ship` runs, in order: `typecheck` → `test` → `electron-builder` (writes
+`release/StudioForge.Installer.exe`) → `node scripts/install.mjs`, which stops the installed
 copy by full exe path, installs silently, waits for the payload to land, and reopens the app. It
 exits non-zero and says which step failed, so a broken change never looks shipped.
 
@@ -25,7 +29,8 @@ npm run typecheck
 
 Pure logic (tool loop guards, provider mapping, device matrix, sharing) lives in
 `electron/*.ts` with a matching file in `tests/`, so most changes can be proven without opening the
-app. Anything that touches Roblox itself needs a real Studio: `npm run ship` then use the app.
+app. Anything that touches Roblox itself needs a real Studio: on Windows, `npm run ship`; on macOS,
+`npm start` builds and opens the app.
 
 ## Where things live
 
@@ -42,15 +47,16 @@ app. Anything that touches Roblox itself needs a real Studio: `npm run ship` the
 
 ## Publishing a trained model to other users
 
-Local contribution training never uploads anything. To deliberately send a trained model to every
-install, a maintainer runs:
+Local contribution training never uploads anything. The packaged contribution pass is
+Windows-only; the publisher below can also be run from a Mac with an explicit `--model` path. To
+deliberately send a trained model to every install, a maintainer runs:
 
 ```bash
 npm run publish:model                              # dry run against main
 npm run publish:model -- --write                   # commit own-model.json + manifest.json to main
 npm run publish:model -- --release                 # dry run against the live Release
 npm run publish:model -- --release --write         # replace the live Release assets
-npm run publish:watch:install                      # start automatically at login
+npm run publish:watch:install                      # Windows: start automatically at login
 ```
 
 It reads the newest local model by default (`--model <path>` overrides it), validates the weights,
@@ -84,17 +90,21 @@ publish. `npm run publish:watch` runs the watcher in the foreground for diagnost
 
 ## Things worth knowing before you ship
 
-- **The installer is unsigned.** Windows SmartScreen will warn on first run. Nothing in the code
-  claims otherwise.
-- **No keys travel with the build.** API keys are entered in the app, encrypted with Windows
-  DPAPI for the signed-in account, and stored in `%APPDATA%\StudioForge AI\settings.json`. The
-  packaged app.asar contains no credentials. A shared key is only shared as a passphrase-locked
-  code from the Sharing panel.
-- **Silent installs from Git Bash need care.** Git Bash rewrites a bare `/S` into a path, which makes
+- **The Windows installer is unsigned.** Windows SmartScreen will warn on first run. Nothing in
+  the code claims otherwise.
+- **The macOS build is unsigned.** Gatekeeper blocks the first launch until the user right-clicks
+  the app and chooses Open. Squirrel.Mac also refuses to apply an unsigned update, so macOS
+  updates are the manual `.dmg` replacement described in the README.
+- **No keys travel with the build.** API keys are entered in the app and encrypted with the OS
+  keychain (Windows DPAPI, macOS Keychain). On Windows the settings file is
+  `%APPDATA%\StudioForge AI\settings.json`; on macOS it is
+  `~/Library/Application Support/StudioForge AI/settings.json`. The packaged app.asar contains no
+  credentials. A shared key is only shared as a passphrase-locked code from the Sharing panel.
+- **Silent installs from Git Bash need care (Windows).** Git Bash rewrites a bare `/S` into a path, which makes
   the installer open its welcome page and wait. `scripts/install.mjs` avoids this by passing the
   switch through Node; if you ever run the installer by hand, use
-  `MSYS2_ARG_CONV_EXCL="*" MSYS_NO_PATHCONV=1 "./release/StudioForge Installer.exe" /S`.
-- **Verify an update actually landed** by checking the payload's timestamp:
+  `MSYS2_ARG_CONV_EXCL="*" MSYS_NO_PATHCONV=1 "./release/StudioForge.Installer.exe" /S`.
+- **Verify a Windows update actually landed** by checking the payload's timestamp:
   `ls -la "$LOCALAPPDATA/Programs/StudioForge AI/resources/app.asar"`.
 - **Studio behaviour can only be verified in Studio.** The suite covers the MCP protocol against
   `tests/fixtures/fake-studio.mjs`; the live check needs Roblox Studio open with its MCP server on.

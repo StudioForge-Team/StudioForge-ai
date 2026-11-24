@@ -62,9 +62,9 @@ function stageIndex(stage: Stage | undefined): number {
 
 /** What went wrong, in the words a Roblox creator uses, and the one action that fixes it. */
 const FAILURES: Record<PairingCode, { title: string; where: string; action: "retry" | "open-studio" | "guide" | "install" }> = {
-  platform: { title: "Roblox Studio pairing needs Windows", where: "This build is not running on Windows", action: "retry" },
-  "not-installed": { title: "Roblox Studio is not installed", where: "StudioForge looked in your local Roblox folder", action: "install" },
-  "no-launcher": { title: "Studio's MCP launcher is missing", where: "Roblox ships mcp.bat with Studio itself", action: "guide" },
+  platform: { title: "Roblox Studio pairing needs Windows or macOS", where: "This build is not running on Windows or macOS", action: "retry" },
+  "not-installed": { title: "Roblox Studio is not installed", where: "StudioForge looked in the usual Roblox Studio install locations", action: "install" },
+  "no-launcher": { title: "Studio's MCP launcher is missing", where: "Roblox ships the MCP launcher with Studio itself", action: "guide" },
   "studio-closed": { title: "Roblox Studio is not running", where: "Pairing reached Studio but no window answered", action: "open-studio" },
   "mcp-disabled": { title: "Studio's MCP server is off", where: "Studio is open but declined the connection", action: "guide" },
   bridge: { title: "The MCP bridge would not start", where: "The launcher exited before Studio answered", action: "retry" },

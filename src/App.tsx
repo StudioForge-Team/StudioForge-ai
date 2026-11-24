@@ -11,6 +11,7 @@ import { TrainingMonitor } from "./TrainingMonitor";
 import { Turn, formatDuration, type TurnData, type Usage } from "./Turn";
 import { Resizer } from "./Resizer";
 import { Shortcuts } from "./Shortcuts";
+import { shortcutText } from "./shortcutText";
 import { CLASSIC_GOLD_THEME_ID, DEFAULT_THEME_ID, isThemeId, themeById, type ThemeId } from "./themes";
 import { contributionUnlocksTheme, loadOwnedThemes, saveOwnedThemes } from "./themeOwnership";
 import { Onboarding } from "./Onboarding";
@@ -1707,8 +1708,8 @@ export function App() {
     >
       <nav className="rail" aria-label="Main">
         <div className="rail-logo" title="StudioForge AI"><img src={studioforgeIcon} alt="" /></div>
-        <button className={`rail-btn ${view === "chat" ? "active" : ""}`} onClick={newChat} aria-label="New chat" title="New chat (Ctrl+N)"><Icon name="plus" /></button>
-        <button className={`rail-btn ${view === "models" ? "active" : ""}`} onClick={() => openModels()} aria-label="Free models" title="Free models (Ctrl+K)"><Icon name="sliders" /></button>
+        <button className={`rail-btn ${view === "chat" ? "active" : ""}`} onClick={newChat} aria-label="New chat" title={`New chat (${shortcutText("Ctrl", "N")})`}><Icon name="plus" /></button>
+        <button className={`rail-btn ${view === "models" ? "active" : ""}`} onClick={() => openModels()} aria-label="Free models" title={`Free models (${shortcutText("Ctrl", "K")})`}><Icon name="sliders" /></button>
         <button className={`rail-btn ${view === "skills" ? "active" : ""}`} onClick={() => setView("skills")} aria-label="Skills" title="Skills"><Icon name="sparkles" /></button>
         <button className={`rail-btn ${view === "training" ? "active" : ""}`} onClick={() => setView("training")} aria-label="Training monitor" title="Training monitor"><Icon name="activity" /></button>
         <span className="rail-gap" />
@@ -1717,14 +1718,14 @@ export function App() {
           onClick={() => patchShell({ showSidebar: !showSidebar })}
           aria-label="Toggle sidebar"
           disabled={!sidebarHasRoom}
-          title={sidebarHasRoom ? "Show or hide the sidebar (Ctrl+B)" : "Widen the window to show the sidebar"}
+          title={sidebarHasRoom ? `Show or hide the sidebar (${shortcutText("Ctrl", "B")})` : "Widen the window to show the sidebar"}
         ><Icon name="panel-left" /></button>
         <button
           className={`rail-btn ${showStudioNow ? "active" : ""}`}
           onClick={() => patchShell({ showStudio: !showStudio })}
           aria-label="Toggle Studio panel"
           disabled={!studioHasRoom}
-          title={studioHasRoom ? "Show or hide the Studio panel (Ctrl+Shift+S)" : "Widen the window to show the Studio panel"}
+          title={studioHasRoom ? `Show or hide the Studio panel (${shortcutText("Ctrl", "Shift", "S")})` : "Widen the window to show the Studio panel"}
         ><Icon name="panel-right" /></button>
         <button className={`rail-btn ${view === "settings" ? "active" : ""}`} onClick={() => setView("settings")} aria-label="Settings" title="Settings"><Icon name="settings" /></button>
         <button className="rail-btn" onClick={() => setShowShortcuts(true)} aria-label="Keyboard shortcuts" title="Keyboard shortcuts (?)"><Icon name="keyboard" /></button>
@@ -2033,7 +2034,7 @@ export function App() {
                   </div>
                   <div className="generator-result-note">
                     <span className="generator-info-mark">i</span>
-                    <span>Built and painted on this PC. Save the .glb, or insert it into the open place with no upload.</span>
+                    <span>Built and painted. Save the .glb, or insert it into the open place with no upload.</span>
                   </div>
                   <div className="generator-ai-note">
                     <span className="muted small">
@@ -2094,7 +2095,7 @@ export function App() {
                       {meshResult.inserted
                         ? <div className="generator-result-warning">Find it in {meshResult.insertAs === "tool" ? "StarterPack — equip it from the Backpack" : "Workspace.GeneratedMeshes"}. One MeshPart, welded topology{meshResult.attachments?.length ? `, ${meshResult.attachments.join(" + ")}` : ""}.</div>
                         : meshResult.engine === "offline"
-                          ? <div className="generator-result-warning">{meshResult.painted ? "Built and painted from all sides on this PC" : "Built on this PC"}{meshResult.textured ? ", with base colour, normal, AO and metallic-roughness maps." : "."} Press “Insert {robloxClass} in Studio” to place it with no upload, or save the .glb.</div>
+                          ? <div className="generator-result-warning">{meshResult.painted ? "Built and painted from the reference" : "Built on this PC"}{meshResult.textured ? ", with base colour, normal, AO and metallic-roughness maps." : "."} Press “Insert {robloxClass} in Studio” to place it with no upload, or save the .glb.</div>
                           : <div className="generator-result-warning">Saved to your output folder. Press “Insert {robloxClass} in Studio”, or run the matching .luau script.</div>}
                       {meshResult.engine === "offline" && meshResult.textureRequested && !meshResult.textured && (
                         <div className="generator-result-warning">

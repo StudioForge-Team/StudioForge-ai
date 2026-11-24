@@ -7,7 +7,7 @@ import { contributeDir, downloadsDir, importsDir, trainerDir } from "./storagePa
 
 /**
  * Training runs the app can see without any account or API key:
- *  - this PC's trainer (state.json + checkpoint in %LOCALAPPDATA%)
+ *  - this PC's trainer (state.json + checkpoint in the app-data folder)
  *  - this PC's private exports, plus runs from other PCs shared in Downloads
  * A trainer writes its own status file next to the model it exports.
  */
@@ -179,7 +179,7 @@ export async function trainingRuns(): Promise<TrainingRun[]> {
   }
   const state = (() => {
     try {
-      return JSON.parse(fs.readFileSync(path.join(process.env.LOCALAPPDATA ?? "", "StudioForge", "trainer", "state.json"), "utf8")) as Record<string, unknown>;
+      return JSON.parse(fs.readFileSync(path.join(trainerDir(), "state.json"), "utf8")) as Record<string, unknown>;
     } catch {
       return {} as Record<string, unknown>;
     }

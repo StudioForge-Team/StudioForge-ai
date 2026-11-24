@@ -19,8 +19,11 @@ import { fileURLToPath } from "node:url";
 const SCRIPTS = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(SCRIPTS, "..");
 const PUBLISHER = path.join(SCRIPTS, "publish-trained-data.mjs");
-const LOCAL = process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local");
-const ROAMING = process.env.APPDATA || path.join(os.homedir(), "AppData", "Roaming");
+const APPLICATION_SUPPORT = process.platform === "darwin"
+  ? path.join(os.homedir(), "Library", "Application Support")
+  : "";
+const LOCAL = process.env.LOCALAPPDATA || APPLICATION_SUPPORT || path.join(os.homedir(), "AppData", "Local");
+const ROAMING = process.env.APPDATA || APPLICATION_SUPPORT || path.join(os.homedir(), "AppData", "Roaming");
 const STATE = path.join(LOCAL, "StudioForge");
 const LOG = path.join(STATE, "auto-publish.log");
 const LOCK = process.platform === "win32"

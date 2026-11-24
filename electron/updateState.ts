@@ -29,6 +29,10 @@ export type UpdateStatus = {
   message: string;
   canCheck: boolean;
   canInstall: boolean;
+  /** The platform cannot use the built-in updater and updates from a fresh download instead. */
+  manual?: boolean;
+  /** Where to download the new build when `manual` is true. */
+  manualUrl?: string;
 };
 
 type ReleaseDetails = {
@@ -58,7 +62,12 @@ const nonNegative = (value: number | undefined, fallback: number): number =>
 export const canCheck = (phase: UpdatePhase): boolean =>
   phase === "idle" || phase === "up-to-date" || phase === "error";
 
-export function initialUpdateStatus(version: string, enabled: boolean): UpdateStatus {
+export function initialUpdateStatus(
+  version: string,
+  enabled: boolean,
+  options: { manual?: boolean; manualUrl?: string } = {},
+): UpdateStatus {
+  const manual = options.manual === true;
   return {
     phase: enabled ? "idle" : "disabled",
     version,
@@ -72,9 +81,12 @@ export function initialUpdateStatus(version: string, enabled: boolean): UpdateSt
     releaseDate: null,
     message: enabled
       ? "Updates are checked automatically, and you can check now."
-      : "This build has no update feed yet.",
+      : manual
+        ? "macOS updates are installed from a new DMG; this unsigned build cannot update itself."
+        : "This build has no update feed yet.",
     canCheck: enabled,
     canInstall: false,
+    ...(manual ? { manual: true, manualUrl: options.manualUrl } : {}),
   };
 }
 
@@ -182,7 +194,7 @@ export function reduceUpdateStatus(current: UpdateStatus, event: UpdateEvent): U
 export function updatePhaseLabel(status: UpdateStatus): string {
   switch (status.phase) {
     case "disabled":
-      return "Local build";
+      return status.manual ? "Manual update" : "Local build";
     case "idle":
       return "Automatic";
     case "checking":

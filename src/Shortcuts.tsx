@@ -1,3 +1,5 @@
+import { keyLabel } from "./shortcutText";
+
 const GROUPS: Array<{ title: string; items: Array<{ keys: string[]; action: string }> }> = [
   {
     title: "Chat",
@@ -48,7 +50,7 @@ export function Shortcuts({ onClose }: { onClose: () => void }) {
                 <div key={item.action} className="shortcut-row">
                   <span className="shortcut-keys">
                     {item.keys.map((k) => (
-                      <kbd key={k}>{k}</kbd>
+                      <kbd key={k}>{keyLabel(k)}</kbd>
                     ))}
                   </span>
                   <span>{item.action}</span>

@@ -188,14 +188,14 @@ export function TrainingMonitor() {
           <div>
             <div className="tm-eyebrow">STUDIOFORGE LABS <span> / </span> TRAINING</div>
             <h1 className="tm-title">Training</h1>
-            <p className="tm-sub">Training on this PC is available on Windows only.</p>
+            <p className="tm-sub">Automatic training is available on Windows x64 only.</p>
           </div>
         </header>
         <section className="tm-card tm-live">
           <h2 className="tm-card-title">Windows only</h2>
           <p className="tm-live-copy">
-            The automatic trainer uses the bundled Windows Python runtime. The macOS build still supports the
-            Studio bridge, Luau editing, playtests, interface building and cloud saves.
+            The automatic trainer uses the bundled Windows Python runtime. The macOS build still supports
+            the local 3D modeler, Studio bridge, Luau editing, playtests, interface building and cloud saves.
           </p>
         </section>
       </section>

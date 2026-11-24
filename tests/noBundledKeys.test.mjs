@@ -21,7 +21,7 @@ function walk(dir) {
 test("built bundles contain no API key-shaped strings", () => {
   for (const dir of ["dist-electron", "dist-renderer"]) {
     const full = path.join(root, dir);
-    if (!fs.existsSync(full)) continue;
+    assert.equal(fs.existsSync(full), true, `${dir} is missing; run npm run build before npm test`);
     for (const file of walk(full)) {
       if (!/\.(js|mjs|cjs|html|css|json)$/i.test(file)) continue;
       // The trained model ships as one huge base64 blob; random base64 can contain an "AIza" run
@@ -45,7 +45,7 @@ test("built bundles contain no API key-shaped strings", () => {
 test("no environment or settings file is packed into the app", () => {
   for (const dir of ["dist-electron", "dist-renderer"]) {
     const full = path.join(root, dir);
-    if (!fs.existsSync(full)) continue;
+    assert.equal(fs.existsSync(full), true, `${dir} is missing; run npm run build before npm test`);
     for (const file of walk(full)) {
       const name = path.basename(file).toLowerCase();
       assert.equal(name.startsWith(".env"), false, `${path.relative(root, file)} would ship secrets`);
@@ -231,15 +231,30 @@ test("the installer packages built output only and keeps user data on uninstall"
   assert.equal(pkg.build.nsis.deleteAppDataOnUninstall, false);
 });
 
-test("afterPack keeps Electron's renderer DLL and removes only dxcompiler", async () => {
+test("afterPack keeps Electron's renderer DLL and removes only dxcompiler on Windows", async () => {
   const appOutDir = fs.mkdtempSync(path.join(os.tmpdir(), "studioforge-afterpack-"));
   try {
     for (const name of ["dxcompiler.dll", "ffmpeg.dll"]) {
       fs.writeFileSync(path.join(appOutDir, name), "");
     }
-    await require("../scripts/afterPack.cjs")({ appOutDir });
+    await require("../scripts/afterPack.cjs")({ appOutDir, electronPlatformName: "win32" });
     assert.equal(fs.existsSync(path.join(appOutDir, "dxcompiler.dll")), false, "dxcompiler.dll should be removed");
     assert.equal(fs.existsSync(path.join(appOutDir, "ffmpeg.dll")), true, "ffmpeg.dll is required by the renderer");
+  } finally {
+    fs.rmSync(appOutDir, { recursive: true, force: true });
+  }
+});
+
+test("afterPack leaves the macOS bundle untouched", async () => {
+  const appOutDir = fs.mkdtempSync(path.join(os.tmpdir(), "studioforge-afterpack-mac-"));
+  try {
+    const runtime = path.join(appOutDir, "Contents", "Resources", "trainer", "runtime", "Lib", "site-packages", "torch");
+    fs.mkdirSync(runtime, { recursive: true });
+    fs.writeFileSync(path.join(appOutDir, "dxcompiler.dll"), "macOS does not ship this");
+    fs.writeFileSync(path.join(runtime, "__init__.py"), "");
+    await require("../scripts/afterPack.cjs")({ appOutDir, electronPlatformName: "darwin" });
+    assert.equal(fs.existsSync(path.join(appOutDir, "dxcompiler.dll")), true);
+    assert.equal(fs.existsSync(path.join(runtime, "__init__.py")), true);
   } finally {
     fs.rmSync(appOutDir, { recursive: true, force: true });
   }

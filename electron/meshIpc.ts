@@ -325,7 +325,7 @@ export function registerMeshIpc(settings: MeshSettings, studio: MeshStudioBridge
     let paintedReference = false;
     let referenceSource: "local" | "remote" | null = null;
     if (!uploaded.image && prompt && !skipReference) {
-      report("image", 6, "Painting a reference on this PC…");
+      report("image", 6, sdxsAvailable() ? "Painting a reference on this PC…" : "Asking the free painter for a reference…");
       if (sdxsAvailable()) {
         try {
           const local = await generatePromptReference({

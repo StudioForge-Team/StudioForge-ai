@@ -69,6 +69,11 @@ function prunePythonRuntime(appOutDir) {
 }
 
 module.exports = async function afterPack(context) {
+  // This hook prunes payloads that exist only in the Windows package: Electron's DirectX
+  // dxcompiler and the bundled Windows Python runtime. On macOS the app directory is an .app
+  // bundle, so touching these Windows-only paths is either a no-op or the wrong tree.
+  const platform = context.electronPlatformName ?? process.platform;
+  if (platform !== "win32") return;
   fs.rmSync(path.join(context.appOutDir, "dxcompiler.dll"), { force: true });
   prunePythonRuntime(context.appOutDir);
 };

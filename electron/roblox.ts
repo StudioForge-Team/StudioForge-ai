@@ -16,6 +16,13 @@ export type StudioTarget = { id: string; name: string; connection: number; selec
 /** How the bridge is launched. Overridable so tests can run a fake MCP server. */
 export type LaunchConfig = { command: string; args: string[] };
 
+/** The MCP launch command is a direct executable on macOS and a .bat through cmd.exe on Windows. */
+export function studioLaunch(platform: NodeJS.Platform, launcher: string | null): LaunchConfig {
+  return platform === "darwin"
+    ? { command: launcher ?? MAC_STUDIO_MCP, args: [] }
+    : { command: "cmd.exe", args: ["/c", launcher ?? ""] };
+}
+
 /** Step in the pairing flow, so the panel can show a checklist instead of a bare spinner. */
 export type StudioStage = "check" | "bridge" | "verify" | "retry";
 
@@ -48,17 +55,24 @@ export type StudioTool = {
 
 export type RefreshResult = { ok: boolean; message: string };
 
-/** Studio's support folder. macOS keeps it in Documents; Windows under LOCALAPPDATA. */
+/** Windows Roblox install root. macOS keeps Studio in /Applications, not Documents. */
 function robloxDir(): string {
-  if (process.platform === "darwin") return path.join(os.homedir(), "Documents", "Roblox");
   const base = process.env.LOCALAPPDATA ?? path.join(process.env.USERPROFILE ?? "", "AppData", "Local");
   return path.join(base, "Roblox");
+}
+
+/** The two locations Roblox's macOS MCP documentation names. */
+function macStudioApps(): string[] {
+  return [
+    "/Applications/RobloxStudio.app",
+    path.join(os.homedir(), "Applications", "RobloxStudio.app"),
+  ];
 }
 
 /** Every place Studio may put its MCP launcher: the Roblox folder and each installed version. */
 export function launcherCandidates(): string[] {
   if (process.platform === "darwin") {
-    return [MAC_STUDIO_MCP, path.join(os.homedir(), "Applications", "RobloxStudio.app", "Contents", "MacOS", "StudioMCP")];
+    return macStudioApps().map((app) => path.join(app, "Contents", "MacOS", "StudioMCP"));
   }
   const root = robloxDir();
   const candidates = [path.join(root, "mcp.bat")];
@@ -81,14 +95,27 @@ export function findLauncher(): string | null {
 
 export function studioInstalled(): boolean {
   if (process.platform === "darwin") {
-    return fs.existsSync("/Applications/RobloxStudio.app") || fs.existsSync(path.join(os.homedir(), "Applications", "RobloxStudio.app")) || findLauncher() !== null;
+    return macStudioApps().some((app) => fs.existsSync(app)) || findLauncher() !== null;
   }
   const root = robloxDir();
   return fs.existsSync(path.join(root, "RobloxStudioBeta.exe")) || fs.existsSync(path.join(root, "Versions"));
 }
 
+/** Where the installed Studio app or install root lives, for the diagnostic report. */
+export function studioInstallDetail(): string {
+  if (process.platform === "darwin") {
+    return macStudioApps().find((app) => fs.existsSync(app)) ?? "Not found. Install Studio from create.roblox.com.";
+  }
+  return robloxDir();
+}
+
 /** The Studio binary, newest installed version first. */
 export function studioExe(): string | null {
+  if (process.platform === "darwin") {
+    const app = macStudioApps().find((candidate) => fs.existsSync(candidate));
+    const exe = app ? path.join(app, "Contents", "MacOS", "RobloxStudio") : "";
+    return fs.existsSync(exe) ? exe : null;
+  }
   const root = robloxDir();
   const direct = path.join(root, "RobloxStudioBeta.exe");
   if (fs.existsSync(direct)) return direct;
@@ -111,6 +138,9 @@ export function studioExe(): string | null {
  */
 export function openStudio(): { ok: boolean; message: string } {
   if (process.platform === "darwin") {
+    if (!studioInstalled()) {
+      return { ok: false, message: "Roblox Studio was not found. Install Studio from create.roblox.com, then try again." };
+    }
     try {
       spawn("open", ["-a", "RobloxStudio"], { detached: true, stdio: "ignore" }).unref();
       return { ok: true, message: "Opening Roblox Studio…" };
@@ -315,9 +345,7 @@ export class RobloxBridge {
 
     const running = studioRunning();
     this.set({ status: "connecting", step: "Starting the Studio MCP bridge", stage: "bridge" });
-    const launch = this.launch ?? (process.platform === "darwin"
-      ? { command: launcher ?? MAC_STUDIO_MCP, args: [] }
-      : { command: "cmd.exe", args: ["/c", launcher ?? ""] });
+    const launch = this.launch ?? studioLaunch(process.platform, launcher);
     try {
       this.transport = new StdioClientTransport({ ...launch, stderr: "pipe" });
       this.client = new Client({ name: "studioforge-ai", version: "0.1.0" });
@@ -429,7 +457,7 @@ export class RobloxBridge {
     const steps: DiagnosticStep[] = [];
     steps.push({ name: "Platform", ok: process.platform === "win32" || process.platform === "darwin", detail: `${process.platform} ${process.arch}` });
     const installed = studioInstalled();
-    steps.push({ name: "Roblox Studio installed", ok: installed, detail: installed ? robloxDir() : "Not found. Install Studio from create.roblox.com." });
+    steps.push({ name: "Roblox Studio installed", ok: installed, detail: installed ? studioInstallDetail() : "Not found. Install Studio from create.roblox.com." });
     const running = studioRunning();
     steps.push({ name: "Studio open", ok: running, detail: running ? "Studio is running" : "Studio is not running" });
     const launcher = findLauncher();

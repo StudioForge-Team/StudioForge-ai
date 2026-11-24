@@ -13,7 +13,7 @@
  * and no chat/message count cap, so old conversations are never trimmed to make room. The only
  * limit left is the project's total storage quota.
  *
- * The session is encrypted with Electron safeStorage (DPAPI on Windows) and never leaves the main
+ * The session is encrypted with Electron safeStorage (DPAPI on Windows, Keychain on macOS) and never leaves the main
  * process. The renderer only receives the status and the sanitized payload.
  */
 import { app, dialog, ipcMain, safeStorage } from "electron";

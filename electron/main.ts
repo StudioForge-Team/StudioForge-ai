@@ -482,7 +482,9 @@ function createWindow() {
       sandbox: false,
     },
   });
-  win.setMenuBarVisibility(false);
+  // The menu bar is a window chrome feature on Windows/Linux. macOS keeps its application
+  // menu in the global menu bar, which must not be hidden with the window.
+  if (process.platform !== "darwin") win.setMenuBarVisibility(false);
   win.webContents.setWindowOpenHandler(({ url }) => {
     void shell.openExternal(url);
     return { action: "deny" };
@@ -534,7 +536,7 @@ ipcMain.handle("settings:get", () => {
     hasKey: isKeylessProvider(s.providerId) || Boolean(activeKeyItem(s)),
     keyedProviders: keyedProviders(s),
     keyCounts: Object.fromEntries(Object.entries(s.keyList ?? {}).map(([id, list]) => [id, list.items.length])),
-    localAIInstalled: localAI.isInstalled(),
+    localAIInstalled: localAI.supported && localAI.isInstalled(),
     askBeforeEdits: s.askBeforeEdits === true,
     allowAiMeshTool: s.allowAiMeshTool === true,
     showTips: s.showTips !== false,
@@ -660,7 +662,7 @@ ipcMain.handle(
     if (!item || !list) return { ok: false, message: "That key is no longer saved on this PC." };
     if (item.shared) return { ok: false, message: "A key someone shared with you cannot be shared again." };
     const key = decryptKey(item.enc);
-    if (!key) return { ok: false, message: "The key could not be unlocked for your Windows account." };
+    if (!key) return { ok: false, message: "The key could not be unlocked on this computer." };
     const from = (input.label ?? "").trim().slice(0, 60) || undefined;
     const limits = normalizeLimits(input.limits);
     const code = sealShare(
@@ -711,7 +713,7 @@ ipcMain.handle("share:inspect", (_e, input: { code: string; passphrase: string }
   }
 });
 
-/** Imports a shared key, encrypted for this Windows account, with its allowance attached. */
+/** Imports a shared key, encrypted for this computer, with its allowance attached. */
 ipcMain.handle("share:import", (_e, input: { code: string; passphrase: string }) => {
   try {
     const p = openShare(input.code, input.passphrase);
@@ -3163,7 +3165,16 @@ app.whenReady().then(() => {
   // An installed local model is started in the background; chat still works online until it is ready.
   void localAI.autoStart();
   app.on("activate", () => {
-    if (BrowserWindow.getAllWindows().length === 0) createWindow();
+    const [existing] = BrowserWindow.getAllWindows();
+    if (existing) {
+      // Clicking the Dock icon should bring a minimized window back, not just leave it behind.
+      if (existing.isMinimized()) existing.restore();
+      existing.show();
+      existing.focus();
+      return;
+    }
+    createWindow();
+    void autoConnectNow();
   });
 });
 
@@ -3171,10 +3182,18 @@ let quitRequested = false;
 
 app.on("window-all-closed", () => {
   // A stuck Studio bridge must not keep the whole Electron process (and the trainer) alive
-  // after the window is gone. Give it two seconds, then quit anyway.
+  // after the window is gone. Give it two seconds, then release it.
   const disconnected = bridge.disconnect().catch(() => undefined);
   const timeout = new Promise<void>((resolve) => setTimeout(resolve, 2_000));
-  void Promise.race([disconnected, timeout]).finally(() => app.quit());
+  void Promise.race([disconnected, timeout]).finally(() => {
+    if (process.platform === "darwin") {
+      // macOS apps stay in the Dock after their last window closes. Release the Studio bridge
+      // and the local server, then reopen and reconnect when the user clicks the Dock icon.
+      void localAI.stop();
+      return;
+    }
+    app.quit();
+  });
 });
 
 app.on("before-quit", (event) => {

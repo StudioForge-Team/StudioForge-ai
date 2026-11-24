@@ -10,6 +10,11 @@ import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 
+if (process.platform !== "win32") {
+  console.error("install: the NSIS install loop is Windows-only. On macOS, use the packaged .dmg.");
+  process.exit(1);
+}
+
 const root = path.resolve(import.meta.dirname, "..");
 const releaseDir = path.join(root, "release");
 const installedExe = path.join(process.env.LOCALAPPDATA ?? "", "Programs", "StudioForge AI", "StudioForge AI.exe");

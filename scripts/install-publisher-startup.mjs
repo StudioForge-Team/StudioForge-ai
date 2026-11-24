@@ -7,6 +7,11 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+if (process.platform !== "win32") {
+  console.error("install-publisher-startup: Windows Startup shortcuts are Windows-only. On macOS, use launchd or run the watcher in the foreground.");
+  process.exit(1);
+}
+
 const remove = process.argv.includes("--remove");
 const scripts = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(scripts, "..");

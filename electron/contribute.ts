@@ -481,7 +481,7 @@ async function runPass(epoch: number) {
   const qualityReport = path.join(outDir, "quality-report.json");
   const exportBefore = fs.existsSync(out) ? fs.statSync(out).mtimeMs : 0;
   const checkpoint = path.join(trainerDir(), "own-unet.pt");
-  const installed = path.join(process.env.APPDATA ?? "", "StudioForge AI", "own-model", "model.json");
+  const installed = path.join(app.getPath("userData"), "own-model", "model.json");
   const trainerScript = (name: string): string => app.isPackaged
     ? path.join(process.resourcesPath, "trainer", name)
     : path.join(app.getAppPath(), "trainer", name);

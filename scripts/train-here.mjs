@@ -13,10 +13,14 @@ import os from "node:os";
 import path from "node:path";
 
 const steps = Number(process.argv[2] ?? 3000);
-const trainerDir = path.join(process.env.LOCALAPPDATA ?? os.homedir(), "StudioForge", "trainer");
-const importsDir = path.join(process.env.LOCALAPPDATA ?? os.homedir(), "StudioForge", "imports");
+const storageRoot = process.platform === "darwin"
+  ? path.join(os.homedir(), "Library", "Application Support", "StudioForge")
+  : path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local"), "StudioForge");
+const trainerDir = path.join(storageRoot, "trainer");
+const importsDir = path.join(storageRoot, "imports");
 const portable = path.join(import.meta.dirname, "..", "trainer", "runtime", "python.exe");
-const python = fs.existsSync(portable) ? portable : "python";
+// macOS and Linux have no bare `python` on a clean install; the dev trainer uses python3 there.
+const python = fs.existsSync(portable) ? portable : process.platform === "win32" ? "python" : "python3";
 fs.mkdirSync(importsDir, { recursive: true });
 
 const cache = path.join(trainerDir, "scenes_cache.npz");
@@ -43,13 +47,15 @@ if (fs.existsSync(checkpoint)) {
   console.log(`continuing from ${checkpoint}`);
 }
 
-console.log(`training ${steps} steps on 4 CPU threads (below normal priority)...`);
+const priorityNote = process.platform === "win32" ? " at below-normal priority" : "";
+console.log(`training ${steps} steps on 4 CPU threads${priorityNote}...`);
 const child = spawn(python, args, {
   stdio: "inherit",
   env: { ...process.env, OMP_NUM_THREADS: "4", MKL_NUM_THREADS: "4", ...(python !== "python" ? { PYTHONNOUSERSITE: "1", PYTHONUTF8: "1" } : {}) },
 });
 
-// Keep the desktop responsive: Windows lets us demote the process priority.
+// Keep the desktop responsive: Windows lets us demote the process priority; macOS and Linux
+// leave it at normal priority, and the thread cap still bounds the load.
 if (process.platform === "win32") {
   try {
     execFileSync("powershell", [

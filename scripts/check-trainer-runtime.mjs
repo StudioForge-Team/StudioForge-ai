@@ -3,6 +3,11 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 
+if (process.platform !== "win32") {
+  console.error("check-trainer-runtime: the bundled trainer runtime is Windows-only. Run this before a Windows package.");
+  process.exit(1);
+}
+
 const root = path.resolve(import.meta.dirname, "..");
 const python = path.join(root, "trainer", "runtime", "python.exe");
 if (!fs.existsSync(python)) {

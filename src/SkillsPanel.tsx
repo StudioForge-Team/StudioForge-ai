@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { copyText } from "./clipboard";
 import { Icon } from "./icons";
+import { shortcutText } from "./shortcutText";
 
 type Studio = { name: string; summary: string; short: string };
 type Training = { name: string; summary: string; short: string; enabled: boolean; chars: number };
@@ -184,7 +185,7 @@ export function SkillsPanel({ onClose }: { onClose: () => void }) {
     }
   };
 
-  // Ctrl+S saves the open skill; the editor is a long form, so the mouse should not be required.
+  // Ctrl+S / Cmd+S saves the open skill; the editor is a long form, so the mouse should not be required.
   useEffect(() => {
     if (!draft) return;
     const onKey = (e: KeyboardEvent) => {
@@ -555,7 +556,7 @@ export function SkillsPanel({ onClose }: { onClose: () => void }) {
                   <span>{draft.enabled ? "Enabled" : "Disabled"}</span>
                 </label>
                 <button className="btn ghost" onClick={closeEditor}><Icon name="x" size={14} />Cancel</button>
-                <button className="btn primary" onClick={() => void save()} disabled={busy || !!problem} title="Ctrl+S">
+                <button className="btn primary" onClick={() => void save()} disabled={busy || !!problem} title={shortcutText("Ctrl", "S")}>
                   <Icon name={busy ? "loader" : "check"} size={14} />{busy ? "Saving…" : draft.id ? "Save changes" : "Add skill"}
                 </button>
               </div>

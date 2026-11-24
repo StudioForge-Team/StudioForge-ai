@@ -1,7 +1,8 @@
 """Generate the StudioForge AI app icon: a forged S on a deep, faceted cobalt tile.
 
-Writes build/icon.png (512px) and build/icon.ico (multi-size). Requires Pillow.
-The committed PNG/ICO files are used by the app and installer; this script is the source recipe.
+Writes build/icon.png (512px), build/icon.ico (multi-size) and build/icon.icns (macOS). Requires
+Pillow. The committed icon files are used by the app and installers; this script is the source
+recipe.
 """
 import math
 from pathlib import Path
@@ -12,6 +13,9 @@ OUT = Path(__file__).parent
 SIZE = 1024
 FONT_CANDIDATES = (
     Path("C:/Windows/Fonts/segoeuib.ttf"),
+    Path("/System/Library/Fonts/Supplemental/Arial Bold.ttf"),
+    Path("/System/Library/Fonts/Supplemental/Arial.ttf"),
+    Path("/System/Library/Fonts/Helvetica.ttc"),
     Path("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"),
 )
 
@@ -145,10 +149,11 @@ def build_icon():
 
 if __name__ == "__main__":
     icon = build_icon()
+    icon.save(OUT / "icon.icns", format="ICNS")
     icon.resize((512, 512), Image.Resampling.LANCZOS).save(OUT / "icon.png", optimize=True)
     icon.save(
         OUT / "icon.ico",
         format="ICO",
         sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)],
     )
-    print("wrote build/icon.png and build/icon.ico")
+    print("wrote build/icon.png, build/icon.ico and build/icon.icns")

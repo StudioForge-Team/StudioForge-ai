@@ -139,9 +139,18 @@ export function initUpdates(): void {
   // Squirrel.Mac refuses to apply an unsigned build. Until the macOS app is signed and notarized,
   // keep those users on the documented download-the-new-DMG path instead of offering an install
   // that cannot finish.
-  enabled = process.platform !== "darwin" && hasUpdateConfig();
-  status = initialUpdateStatus(app.getVersion(), enabled);
-  record(`init version=${status.version} enabled=${enabled}`);
+  const hasFeed = hasUpdateConfig();
+  // The macOS build is unsigned, so Squirrel.Mac cannot install an update even when a feed
+  // exists. Keep the DMG path visible instead of falling back to a generic "no feed" message.
+  const manual = process.platform === "darwin";
+  enabled = process.platform !== "darwin" && hasFeed;
+  status = initialUpdateStatus(app.getVersion(), enabled, {
+    manual,
+    manualUrl: manual
+      ? "https://github.com/j9smilesss-spec/studioforge-ai/releases/tag/studioforge"
+      : undefined,
+  });
+  record(`init version=${status.version} enabled=${enabled} manual=${manual}`);
 
   if (!enabled) {
     broadcast(status);

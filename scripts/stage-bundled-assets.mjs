@@ -10,6 +10,11 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 
+if (process.platform !== "win32") {
+  console.error("stage-bundled-assets: the SDXS/trainer payload is staged for the Windows package only. The macOS package has its own electron-builder config.");
+  process.exit(1);
+}
+
 const root = path.resolve(import.meta.dirname, "..");
 const bundle = path.join(root, "build", "bundle");
 const appData = process.env.APPDATA ?? "";

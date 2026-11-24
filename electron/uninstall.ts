@@ -9,6 +9,8 @@ export type UninstallInfo = {
   supported: boolean;
   version: string;
   installDir: string | null;
+  /** The platform that produced this report, so Settings can explain how apps are removed there. */
+  platform: string;
   reason?: string;
 };
 
@@ -45,13 +47,23 @@ function uninstallInfo(): UninstallInfo {
   const version = app.getVersion();
   const installDir = app.isPackaged ? installDirectory() : null;
   if (process.platform !== "win32") {
-    return { supported: false, version, installDir, reason: "Uninstall is available on Windows." };
+    return {
+      supported: false,
+      version,
+      installDir,
+      platform: process.platform,
+      reason:
+        process.platform === "darwin"
+          ? "macOS apps are removed by dragging StudioForge AI from Applications to the Trash."
+          : "Uninstall is available on Windows and macOS.",
+    };
   }
   if (!app.isPackaged) {
     return {
       supported: false,
       version,
       installDir,
+      platform: process.platform,
       reason: "Uninstall is available in the installed app. This is a development or unpacked build.",
     };
   }
@@ -60,10 +72,11 @@ function uninstallInfo(): UninstallInfo {
       supported: false,
       version,
       installDir,
+      platform: process.platform,
       reason: "The uninstaller was not found next to StudioForge AI. Reinstall the app to repair it.",
     };
   }
-  return { supported: true, version, installDir };
+  return { supported: true, version, installDir, platform: process.platform };
 }
 
 function readOptions(raw: unknown): UninstallDataOptions {

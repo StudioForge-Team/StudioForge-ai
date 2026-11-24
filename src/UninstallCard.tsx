@@ -7,6 +7,7 @@ type UninstallInfo = {
   supported: boolean;
   version: string;
   installDir: string | null;
+  platform?: string;
   reason?: string;
 };
 type ChoiceState = Record<DataChoice, boolean>;
@@ -79,6 +80,7 @@ export function UninstallCard() {
             supported: false,
             version: "",
             installDir: null,
+            platform: "",
             reason: errorText(err),
           });
         }
@@ -139,6 +141,29 @@ export function UninstallCard() {
     );
   }
 
+  if (info.platform === "darwin") {
+    return (
+      <section className="uninstall-card" aria-labelledby="uninstall-title">
+        <div className="localai-head">
+          <div className="localai-mark uninstall-mark" aria-hidden="true">!</div>
+          <div className="grow-min">
+            <div className="localai-title-row">
+              <h3 id="uninstall-title" className="localai-title">Uninstall StudioForge AI</h3>
+              {info.version && <span className="chip">{updateLabel(info.version)}</span>}
+            </div>
+            <p className="localai-sub">macOS apps are removed in Finder, not from inside the app.</p>
+          </div>
+        </div>
+        <div className="uninstall-note">
+          Quit StudioForge AI, open <strong>Applications</strong>, and drag <strong>StudioForge AI</strong> to the Trash.
+        </div>
+        <p className="localai-sub">
+          Your chats, settings and imported models stay in <code>~/Library/Application Support/StudioForge AI</code>; training data and trainer exports stay in <code>~/Library/Application Support/StudioForge</code>, unless you remove those folders yourself.
+        </p>
+      </section>
+    );
+  }
+
   return (
     <section className="uninstall-card" aria-labelledby="uninstall-title">
       <div className="localai-head">
@@ -149,8 +174,7 @@ export function UninstallCard() {
             {info.version && <span className="chip">{updateLabel(info.version)}</span>}
           </div>
           <p className="localai-sub">
-            Removes the app, its Start menu entry and desktop shortcut. Choose what else should be
-            removed from this PC.
+            Removes the app and its shortcuts. Choose what else should be removed from this PC.
           </p>
         </div>
       </div>

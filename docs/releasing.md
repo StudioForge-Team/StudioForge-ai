@@ -58,9 +58,15 @@ without bumping the version, nobody is prompted — that is deliberate and is wh
   update, so until signing is in place macOS users update by downloading the new `.dmg` and
   replacing the app; the README says so next to the macOS instructions. The `.zip` files still
   ship because they are the payload `electron-updater` consumes once a signed build exists.
-- **No trainer.** The macOS bundle deliberately excludes the bundled Python trainer runtime and
-  the Contribute launcher, so training stays Windows-only. Everything else — the Studio bridge,
-  the local 3D builder and cloud saves — is cross-platform.
+- **No trainer, SDXS model or Local AI.** The macOS bundle deliberately excludes the bundled Python
+  trainer runtime, the Contribute launcher and the packaged SDXS reference model, so training,
+  reference-texture generation and the built-in Local AI server stay Windows-only. Mesh building,
+  procedural texture painting,
+  image and sound generation, the Studio bridge, Luau editing, playtests, interface building and
+  cloud saves are cross-platform.
+- **Icon and app contents.** `electron-builder.mac.yml` points at `build/icon.icns` and lists the
+  built app files explicitly because a `--config` file replaces package.json's `build` field. The
+  packaging test validates the ICNS table of contents and the Windows icon/NSIS paths too.
 
 ## Publishing
 

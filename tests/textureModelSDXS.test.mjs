@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { backViewLooksUsable, backViewPrompt, textureViewNegativePrompt, textureViewPrompt } from "../dist-electron/textureModelSDXS.js";
+import { backViewLooksUsable, backViewPrompt, sdxsAvailable, textureViewNegativePrompt, textureViewPrompt } from "../dist-electron/textureModelSDXS.js";
+
+test("the local SDXS model is not advertised on macOS or Linux", () => {
+  assert.equal(sdxsAvailable("win32"), sdxsAvailable());
+  assert.equal(sdxsAvailable("darwin"), false);
+  assert.equal(sdxsAvailable("linux"), false);
+});
 
 test("the local back-view prompt names the unseen side and blocks a repeated face", () => {
   const prompt = backViewPrompt(

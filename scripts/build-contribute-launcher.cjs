@@ -2,6 +2,11 @@ const { execFileSync } = require("node:child_process");
 const fs = require("node:fs");
 const path = require("node:path");
 
+if (process.platform !== "win32") {
+  console.error("contribute launcher: the Windows .NET launcher is only built in the Windows package.");
+  process.exit(1);
+}
+
 const root = path.resolve(__dirname, "..");
 const windows = process.env.WINDIR || "C:\\Windows";
 const candidates = [

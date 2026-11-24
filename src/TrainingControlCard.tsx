@@ -245,7 +245,7 @@ export function TrainingControlCard() {
         <span className="ai-tool-switch" aria-hidden="true" />
         <span className="ai-tool-toggle-copy">
           <strong>Open StudioForge at login</strong>
-          <small>Training resumes automatically when Windows starts and StudioForge opens.</small>
+          <small>Training resumes automatically when this PC starts and StudioForge opens.</small>
         </span>
       </label>
 

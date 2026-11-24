@@ -115,7 +115,7 @@ function modelsInFolder(dir: string, label: string, local: boolean, minSteps = 0
     if (candidateSteps !== null && candidateSteps <= minSteps && !(local && newerThanInstalled(file))) continue;
     try {
       const model = validateModel(parseModelFile(fs.readFileSync(file, "utf8")));
-      models.push({ file, model: { ...model, meta: { ...model.meta, source: `${label}\\${name}` } }, local });
+      models.push({ file, model: { ...model, meta: { ...model.meta, source: `${label}${path.sep}${name}` } }, local });
     } catch {
       // A run-status.json or a half-written export in the folder is simply skipped.
     }

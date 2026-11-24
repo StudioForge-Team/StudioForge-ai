@@ -6,7 +6,10 @@ import path from "node:path";
  * The packaged app carries its own Windows Python + PyTorch CPU runtime. Keeping the trainer on
  * that interpreter means a clean PC needs no Python install, no pip, and no admin rights.
  */
-export function portableTrainerPython(): string | null {
+export function portableTrainerPython(platform: NodeJS.Platform = process.platform): string | null {
+  // The portable Python runtime is Windows-only. A checkout copied from Windows can leave
+  // trainer/runtime behind on macOS; never hand that .exe to a Mac trainer or import job.
+  if (platform !== "win32") return null;
   const file = app.isPackaged
     ? path.join(process.resourcesPath, "trainer", "runtime", "python.exe")
     : path.join(app.getAppPath(), "trainer", "runtime", "python.exe");

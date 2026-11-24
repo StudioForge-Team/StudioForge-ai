@@ -32,6 +32,11 @@ const PUBLISH_LOCK_BRANCH = "studioforge-publish-lock";
 const PUBLISH_LOCK_TTL_MS = 15 * 60_000;
 const PUBLISH_LOCK_WAIT_MS = 3 * 60_000;
 const PUBLISH_LOCK_POLL_MS = 4_000;
+const APPLICATION_SUPPORT = process.platform === "darwin"
+  ? path.join(os.homedir(), "Library", "Application Support")
+  : "";
+const LOCAL_APP_DATA = process.env.LOCALAPPDATA || APPLICATION_SUPPORT || path.join(os.homedir(), "AppData", "Local");
+const ROAMING_APP_DATA = process.env.APPDATA || APPLICATION_SUPPORT || path.join(os.homedir(), "AppData", "Roaming");
 const SAFE_META_NUMBERS = [
   "steps",
   "loss",
@@ -201,12 +206,10 @@ export function buildPublishedManifest(previous, ownModel, version, publishedAt)
 }
 
 function modelCandidates() {
-  const local = process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local");
-  const roaming = process.env.APPDATA || path.join(os.homedir(), "AppData", "Roaming");
   return [
-    path.join(local, "StudioForge", "contribute", "own-model.json"),
-    path.join(local, "StudioForge", "trainer", "own-model.json"),
-    path.join(roaming, "StudioForge AI", "own-model", "model.json"),
+    path.join(LOCAL_APP_DATA, "StudioForge", "contribute", "own-model.json"),
+    path.join(LOCAL_APP_DATA, "StudioForge", "trainer", "own-model.json"),
+    path.join(ROAMING_APP_DATA, "StudioForge AI", "own-model", "model.json"),
   ];
 }
 
@@ -498,9 +501,8 @@ function assetMatches(asset, entry) {
 }
 
 function localPublishedFile(name) {
-  const roaming = process.env.APPDATA || path.join(os.homedir(), "AppData", "Roaming");
-  if (name === "text-model.json") return path.join(roaming, "StudioForge AI", "trained-data", "text-model.json");
-  if (name === "own-field.bin") return path.join(roaming, "StudioForge AI", "own-field.bin");
+  if (name === "text-model.json") return path.join(ROAMING_APP_DATA, "StudioForge AI", "trained-data", "text-model.json");
+  if (name === "own-field.bin") return path.join(ROAMING_APP_DATA, "StudioForge AI", "own-field.bin");
   return "";
 }
 

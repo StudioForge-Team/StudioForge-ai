@@ -41,7 +41,7 @@ export function Onboarding({ model, providerName, studio, onChooseModel, onConne
             <div className="muted small">
               {modelDone
                 ? `${providerName} · ${model}`
-                : "Start keyless with Pollinations or LLM7, or add a free API key for Groq, Gemini or NVIDIA. Ollama, LM Studio and Local AI run on this PC. No paid APIs and no billing."}
+                : "Start keyless with Pollinations or LLM7, or add a free API key for Groq, Gemini or NVIDIA. Ollama and LM Studio run on this PC; Local AI is available on Windows x64. No paid APIs and no billing."}
             </div>
             {!modelDone && (
               <div className="onboard-actions">

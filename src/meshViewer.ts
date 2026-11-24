@@ -59,9 +59,9 @@ void main() {
   gl_Position = uMvp * vec4(p, 1.0);
 }`;
 
-// The precision token is replaced at link time with the best one this driver reports. Medium
-// precision is half float on Windows (ANGLE/D3D11), which quantises UVs and bands the smooth
-// shading gradients; a desktop GPU has full float to spare.
+// The precision token is replaced at link time with the best one this driver reports. ANGLE
+// drivers commonly report medium precision as half float, which quantises UVs and bands the
+// smooth shading gradients; a desktop GPU has full float to spare.
 const FRAGMENT_SHADER = `
 precision mediump float;
 varying vec3 vNor;

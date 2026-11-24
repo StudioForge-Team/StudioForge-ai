@@ -21,6 +21,19 @@ test("a build without a feed stays disabled and cannot check", () => {
   assert.equal(updatePhaseLabel(status), "Local build");
 });
 
+test("a macOS manual update explains the DMG path", () => {
+  const status = initialUpdateStatus("0.1.2", false, {
+    manual: true,
+    manualUrl: "https://example.test/studioforge",
+  });
+  assert.equal(status.phase, "disabled");
+  assert.equal(status.canCheck, false);
+  assert.equal(status.manual, true);
+  assert.equal(status.manualUrl, "https://example.test/studioforge");
+  assert.match(status.message, /DMG/);
+  assert.equal(updatePhaseLabel(status), "Manual update");
+});
+
 test("checking, downloading and ready expose the right action", () => {
   let status = initialUpdateStatus("0.1.1", true);
   status = reduceUpdateStatus(status, { type: "checking" });

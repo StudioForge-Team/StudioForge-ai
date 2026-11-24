@@ -325,8 +325,28 @@
   const os = detect();
   const labels = { windows: "Windows", macos: "macOS", other: "your system" };
 
-  const MAC_DMG = "https://github.com/j9smilesss-spec/studioforge-ai/releases/download/studioforge/StudioForge-0.1.17-arm64.dmg";
+  /** Apple Silicon and Intel Macs need different DMGs. Browsers only expose this as a GPU
+   *  renderer hint; when it is hidden, send the visitor to the release page to choose. */
+  const macArch = () => {
+    try {
+      const canvas = document.createElement("canvas");
+      const gl = canvas.getContext("webgl");
+      const ext = gl && gl.getExtension("WEBGL_debug_renderer_info");
+      const renderer = ext && gl ? String(gl.getParameter(ext.UNMASKED_RENDERER_WEBGL)) : "";
+      if (/apple\s*(?:m\d|gpu)/i.test(renderer)) return "arm";
+      if (/intel|amd|radeon/i.test(renderer)) return "intel";
+    } catch {
+      /* WebGL can be unavailable; the release page still lists both builds. */
+    }
+    return null;
+  };
+
+  const MAC_ARM_DMG = "https://github.com/j9smilesss-spec/studioforge-ai/releases/download/studioforge/StudioForge-0.1.17-arm64.dmg";
+  const MAC_X64_DMG = "https://github.com/j9smilesss-spec/studioforge-ai/releases/download/studioforge/StudioForge-0.1.17-x64.dmg";
+  const MAC_RELEASE = "https://github.com/j9smilesss-spec/studioforge-ai/releases/tag/studioforge";
   const WIN_EXE = "https://github.com/j9smilesss-spec/studioforge-ai/releases/download/studioforge/StudioForge.Installer.exe";
+  const arch = os === "macos" ? macArch() : null;
+  const macDmg = arch === "intel" ? MAC_X64_DMG : arch === "arm" ? MAC_ARM_DMG : MAC_RELEASE;
 
   const card = document.querySelector(`.platform[data-os="${os}"]`);
   if (card) {
@@ -345,15 +365,29 @@
     }
   }
 
+  const macCardDownload = document.getElementById("mac-card-download");
+  if (macCardDownload) {
+    if (arch === "intel") {
+      macCardDownload.href = MAC_X64_DMG;
+      macCardDownload.textContent = "Download Intel .dmg · 271 MB";
+    } else if (arch === "arm") {
+      macCardDownload.href = MAC_ARM_DMG;
+      macCardDownload.textContent = "Download Apple Silicon .dmg · 271 MB";
+    } else {
+      macCardDownload.href = MAC_RELEASE;
+      macCardDownload.textContent = "Choose Apple Silicon or Intel .dmg";
+    }
+  }
+
   const heroDownload = document.getElementById("hero-download");
   const heroMac = document.getElementById("hero-download-mac");
   const heroMeta = document.getElementById("hero-download-meta");
   const label = document.getElementById("hero-download-label");
 
   if (heroDownload && os === "macos") {
-    heroDownload.href = MAC_DMG;
+    heroDownload.href = macDmg;
     if (label) label.textContent = "Download for macOS";
-    if (heroMeta) heroMeta.textContent = "271 MB";
+    if (heroMeta) heroMeta.textContent = arch ? "271 MB" : "Choose your build";
     const glyph = heroDownload.querySelector(".os-glyph");
     if (glyph) {
       glyph.className = "os-glyph mac";

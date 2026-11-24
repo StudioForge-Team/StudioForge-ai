@@ -1,5 +1,9 @@
 # 3D library, training and quality checks
 
+> The packaged contribution trainer and its bundled Python runtime are Windows-only. The Python
+> scripts can also run from a development checkout on macOS or Linux when Python and PyTorch are
+> installed; the packaged macOS app does not offer training.
+
 StudioForge trains one local model on text and a reference image. The library is the
 trainer's scene cache; it grows append-only and never replaces old scenes.
 
@@ -81,7 +85,12 @@ can run.
 Run it directly:
 
 ```bash
+# Windows package:
 trainer/runtime/python.exe trainer/test_generated.py \
+  --checkpoint own-unet.pt --cache scenes_cache.npz --report quality.json
+
+# Development checkout on macOS/Linux:
+python3 trainer/test_generated.py \
   --checkpoint own-unet.pt --cache scenes_cache.npz --report quality.json
 ```
 

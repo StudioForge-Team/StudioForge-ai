@@ -627,9 +627,13 @@ export class LocalAI {
       child.once("exit", finish);
       child.kill();
       const timer = setTimeout(() => {
-        // A wedged llama-server can ignore the polite signal; kill only this known PID tree.
+        // A wedged llama-server can ignore the polite signal; kill only this known PID.
         try {
-          spawn("taskkill", ["/PID", String(child.pid), "/T", "/F"], { windowsHide: true, stdio: "ignore" });
+          if (this.platform === "win32") {
+            spawn("taskkill", ["/PID", String(child.pid), "/T", "/F"], { windowsHide: true, stdio: "ignore" });
+          } else {
+            child.kill("SIGKILL");
+          }
         } catch {
           /* best effort */
         }
@@ -641,7 +645,7 @@ export class LocalAI {
 
   /** Start the installed server after a restart, without blocking the window. */
   async autoStart(): Promise<void> {
-    if (!this.isInstalled()) return;
+    if (!this.supported || !this.isInstalled()) return;
     try {
       await this.start();
     } catch (error) {

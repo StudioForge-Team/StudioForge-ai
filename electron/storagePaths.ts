@@ -8,11 +8,14 @@ import path from "node:path";
  * files. The app still watches Downloads for files shared from another PC, but it never creates its
  * folders there.
  */
-export const studioForgeRoot = (): string => {
-  if (process.platform === "darwin") {
-    return path.join(os.homedir(), "Library", "Application Support", "StudioForge");
+export const studioForgeRoot = (
+  platform: NodeJS.Platform = process.platform,
+  home: string = os.homedir(),
+): string => {
+  if (platform === "darwin") {
+    return path.join(home, "Library", "Application Support", "StudioForge");
   }
-  return path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local"), "StudioForge");
+  return path.join(process.env.LOCALAPPDATA || path.join(home, "AppData", "Local"), "StudioForge");
 };
 
 export const trainerDir = (): string => path.join(studioForgeRoot(), "trainer");

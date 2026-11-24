@@ -126,7 +126,9 @@ export function SettingsPanel({ onClose, onChanged, theme, themeId, ownedThemes,
   }, [onClose, busy, accountOpen]);
 
   const chosen = useMemo(() => status?.models.find((m) => m.id === choice), [status, choice]);
-  const installed = status?.installed === true;
+  // A data folder copied from a Windows install can leave model files behind; they are not
+  // usable on a platform without the bundled server, so do not offer controls for them.
+  const installed = status?.installed === true && status.supported !== false;
   const running = status?.running === true;
   const switching = installed && status?.modelId !== null && status?.modelId !== choice;
   const active = progress ?? status?.progress ?? null;
@@ -136,7 +138,7 @@ export function SettingsPanel({ onClose, onChanged, theme, themeId, ownedThemes,
     : tab === "themes"
       ? "Choose a preset. Dark and light are appearances of the selected theme."
       : tab === "addons"
-        ? "Optional extras that run on this PC. Nothing here needs an account."
+        ? "Optional extras. Nothing here needs an account."
         : "Remove StudioForge AI and choose which local data goes with it.";
 
   const install = async () => {
@@ -277,7 +279,9 @@ export function SettingsPanel({ onClose, onChanged, theme, themeId, ownedThemes,
                       </span>
                     </div>
                     <p className="localai-sub">
-                      Runs on this PC. No key, account, or prompts sent anywhere.
+                      {status.supported
+                        ? "Runs on this PC. No key, account, or prompts sent anywhere."
+                        : "The built-in Local AI server is available in the Windows x64 build."}
                     </p>
                   </div>
                 </div>
@@ -286,6 +290,7 @@ export function SettingsPanel({ onClose, onChanged, theme, themeId, ownedThemes,
                   <div className="localai-note error-text">This add-on is available on Windows x64.</div>
                 )}
 
+                {status.supported && (
                 <div className="localai-models" role="radiogroup" aria-label="Local model">
                   {status.models.map((m) => {
                     const isCurrent = installed && status.modelId === m.id;
@@ -314,10 +319,13 @@ export function SettingsPanel({ onClose, onChanged, theme, themeId, ownedThemes,
                     );
                   })}
                 </div>
+                )}
 
-                <div className="localai-meta muted small">
-                  {chosen?.note} · GitHub + Hugging Face downloads. Remove deletes both.
-                </div>
+                {status.supported && (
+                  <div className="localai-meta muted small">
+                    {chosen?.note} · GitHub + Hugging Face downloads. Remove deletes both.
+                  </div>
+                )}
 
                 {active && busy === "install" && (
                   <div className={`localai-progress-wrap stage-${active.stage}`}>
@@ -356,7 +364,7 @@ export function SettingsPanel({ onClose, onChanged, theme, themeId, ownedThemes,
                 )}
 
                 <div className="localai-actions">
-                  {!installed && (
+                  {!installed && status.supported && (
                     <button
                       className="btn primary"
                       onClick={() => void install()}
@@ -497,7 +505,9 @@ export function SettingsPanel({ onClose, onChanged, theme, themeId, ownedThemes,
               </section>
 
               <div className="localai-footer muted small">
-                Local AI is free and offline. For long Studio jobs, switch to a keyless or free API-key provider in Models. No paid APIs.
+                {status.supported
+                  ? "Local AI is free and offline. For long Studio jobs, switch to a keyless or free API-key provider in Models. No paid APIs."
+                  : "The built-in Local AI is Windows x64 only; keyless and API-key providers work here. No paid APIs."}
               </div>
               </div>
             </>

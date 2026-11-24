@@ -131,7 +131,8 @@ function writeValue(bin: Buffer, info: AccessorInfo, vertex: number, channel: nu
 /** Electron's image decoder is used lazily, so the mesh tests can import this module in Node. */
 export async function decodeImage(bytes: Buffer, preferredSize = 512): Promise<RgbaImage | null> {
   try {
-    // The reference painter can return WebP, which nativeImage cannot open on Windows.
+    // The reference painter can return WebP; decode it explicitly instead of relying on the
+    // platform image codecs behind nativeImage.
     if (bytes.length > 12 && bytes.toString("ascii", 0, 4) === "RIFF" && bytes.toString("ascii", 8, 12) === "WEBP") {
       // webp-wasm only offers a callback API, and it reads `buffer.buffer`, so hand it an exact copy.
       const exact = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
@@ -153,7 +154,8 @@ export async function decodeImage(bytes: Buffer, preferredSize = 512): Promise<R
     const bitmap = resized.toBitmap();
     if (!bitmap?.length) return null;
     const data = new Uint8Array(size * size * 4);
-    // nativeImage returns BGRA on Windows; normalise it to RGBA for sampling.
+    // Chromium's native image bitmap is BGRA on little-endian platforms (Windows and macOS);
+    // normalise it to RGBA for sampling.
     for (let index = 0; index < data.length; index += 4) {
       data[index] = bitmap[index + 2];
       data[index + 1] = bitmap[index + 1];

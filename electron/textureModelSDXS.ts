@@ -15,7 +15,7 @@ import os from "node:os";
 import path from "node:path";
 import { bundledSdxsModelDir } from "./bundledAssets";
 import { downloadFile } from "./localAI";
-import { isGpuRuntimeError, ort } from "./ortRuntime";
+import { isGpuRuntimeError, ort, sdxsSupported } from "./ortRuntime";
 import { encodePng, removeImageBackground, type RgbaImage } from "./meshTexture";
 
 const MODEL_BASE = "https://huggingface.co/blinkfy/CVClass-SDXS-ONNX/resolve/main";
@@ -138,8 +138,13 @@ function fileSize(file: string): number {
   }
 }
 
-/** True only when every graph and tokenizer file is present at its published size. */
-export function sdxsAvailable(): boolean {
+/**
+ * True only on a build that ships the ONNX runtime and when every graph and tokenizer file is
+ * present at its published size. The macOS package deliberately omits both, so checking the
+ * model directory alone would advertise a feature that cannot start.
+ */
+export function sdxsAvailable(platform: NodeJS.Platform = process.platform): boolean {
+  if (!sdxsSupported(platform)) return false;
   const dir = sdxsModelDir();
   return MODEL_FILES.every((file) => fileSize(path.join(dir, file.path)) === file.bytes);
 }
@@ -149,6 +154,9 @@ export function sdxsAvailable(): boolean {
  * checks the final size, so an interrupted first build does not discard 690 MB of progress.
  */
 async function ensureSdxsModel(onProgress?: (message: string, percent: number) => void): Promise<string> {
+  if (!sdxsSupported()) {
+    throw new Error("The local reference-texture model is included in the Windows build only.");
+  }
   const dir = sdxsModelDir();
   fs.mkdirSync(dir, { recursive: true });
   let completed = MODEL_FILES.reduce((total, file) => total + (fileSize(path.join(dir, file.path)) === file.bytes ? file.bytes : 0), 0);

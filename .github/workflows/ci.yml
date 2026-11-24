@@ -1,9 +1,9 @@
 name: CI
 
 on:
+  # No branch filter: a push can never miss the repository's default branch,
+  # even if that branch is renamed or differs between mirrors.
   push:
-    branches:
-      - main
   pull_request:
   workflow_dispatch:
 
@@ -19,7 +19,22 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
           cache: npm
       - run: npm ci
       - run: npm run typecheck
+
+  macos:
+    name: macOS build and tests
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      # `npm run build` also typechecks both TypeScript projects.
+      - run: npm run build
+      - run: npm test

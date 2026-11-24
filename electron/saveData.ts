@@ -91,8 +91,9 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 /**
- * Replace the user's home directory and any other Windows/macOS home path with a marker.
+ * Replace the user's home directory and any other Windows/macOS home path with a portable marker.
  * Tool details are where absolute paths leak most often, so they are scrubbed on the way out.
+ * A Windows-style `%USERPROFILE%` here would be misleading in a macOS build, so use `<home>`.
  */
 export function redactLocalPaths(input: string, home?: string): string {
   let out = input;
@@ -100,11 +101,11 @@ export function redactLocalPaths(input: string, home?: string): string {
   if (trimmedHome) {
     const variants = new Set([trimmedHome, trimmedHome.replace(/\\/g, "/"), trimmedHome.replace(/\//g, "\\")]);
     for (const variant of variants) {
-      if (variant.length >= 4) out = out.split(variant).join("%USERPROFILE%");
+      if (variant.length >= 4) out = out.split(variant).join("<home>");
     }
   }
-  out = out.replace(/[A-Za-z]:\\Users\\[^\\\s"']+/g, "%USERPROFILE%");
-  out = out.replace(/\/(?:Users|home)\/[^/\s"']+/g, "%USERPROFILE%");
+  out = out.replace(/[A-Za-z]:\\Users\\[^\\\s"']+/g, "<home>");
+  out = out.replace(/\/(?:Users|home)\/[^/\s"']+/g, "<home>");
   return out;
 }
 

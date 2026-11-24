@@ -29,7 +29,7 @@ Describe the game, system, interface, or asset you want. StudioForge plans it, w
 
 StudioForge is a game-making agent that works alongside Roblox Studio through its MCP bridge. It can read your place and scripts, edit code, run Luau, build interfaces, arrange scenes, start playtests, and inspect the result — then keep going until the work matches the brief.
 
-The 3D modeler, texture and sound tools, and local training are part of the kit. The rest of the assistant is built for the whole game.
+The 3D modeler and image/sound tools are part of the kit. The SDXS reference-texture model, the built-in Local AI server and local training are Windows-only; the rest of the assistant is built for the whole game.
 
 ## Game maker capabilities
 
@@ -120,10 +120,12 @@ refuses to apply an update. A new version means downloading the new `.dmg` and r
 in Applications; your chats, settings and cloud saves stay in place. Auto-update starts working
 once the build is signed and notarized.
 
-**What the macOS build leaves out.** Asset generation (mesh, texture, image and sound) and local
-training need the bundled Python runtime, so those tools stay Windows-only, and the
-**StudioForge Contribute** training helper ships only inside the Windows installer. The Studio
-bridge, Luau editing, playtests, interface building and cloud saves all work on macOS.
+**What the macOS build leaves out.** Local training needs the bundled Windows Python runtime, the
+**StudioForge Contribute** training helper ships only inside the Windows installer, the packaged
+SDXS reference model stays in the Windows build, and the built-in Local AI server is Windows x64
+only. The local mesh builder, procedural texture painter, image and sound generators work on
+macOS. The Studio bridge, Luau editing, playtests, interface building and cloud saves also work
+on macOS.
 
 ### Requirements
 
@@ -147,7 +149,7 @@ bridge, Luau editing, playtests, interface building and cloud saves all work on 
 
 ## Built with
 
-Electron, React, TypeScript, and the Model Context Protocol. The Studio integration runs through a local bridge; asset generation and training run on this PC.
+Electron, React, TypeScript, and the Model Context Protocol. The Studio integration runs through a local bridge; asset generation runs on this PC, and the packaged trainer is Windows-only.
 
 The Windows installer is self-contained: the 3D model, texture model, portable runtime, and training cache are included. No separate model download or cloud 3D service is required.
 

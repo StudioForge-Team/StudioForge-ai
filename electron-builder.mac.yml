@@ -7,6 +7,27 @@ artifactName: StudioForge-${version}-${arch}.${ext}
 directories:
   output: release-mac
   buildResources: build
+# A separate --config file replaces package.json's build field, so the app contents must be
+# listed here explicitly. Keep only the built output and the dependencies used by the mac main
+# process. ONNX Runtime is excluded entirely: the Darwin binaries are not shipped, and leaving
+# the Windows payload in the .app would add hundreds of megabytes without being usable.
+files:
+  - dist-electron/**/*
+  - dist-renderer/**/*
+  - package.json
+  - build/icon.png
+  - "!node_modules/react/**/*"
+  - "!node_modules/react-dom/**/*"
+  - "!node_modules/scheduler/**/*"
+  - "!node_modules/marked/**/*"
+  - "!node_modules/onnxruntime-node/**/*"
+  - "!node_modules/**/*.map"
+  - "!node_modules/**/*.d.ts"
+  - "!node_modules/**/README*"
+  - "!node_modules/**/CHANGELOG*"
+  - "!node_modules/**/HISTORY*"
+# The Windows prune hook runs for every platform; it is a no-op on macOS.
+afterPack: scripts/afterPack.cjs
 asarUnpack:
   - dist-electron/soundWorker.js
   - dist-electron/soundDesign.js
@@ -18,13 +39,21 @@ extraResources:
     filter:
       - "*.py"
       - "*.json"
+      # The bundled Python runtime is Windows-only. A developer checkout may have it under
+      # trainer/runtime, so exclude that tree even when only .py/.json files are selected.
+      - "!**/runtime/**/*"
+electronLanguages:
+  - en-US
 publish:
   provider: github
   owner: j9smilesss-spec
   repo: studioforge-ai
 mac:
+  icon: build/icon.icns
   category: public.app-category.developer-tools
   # Unsigned for now: signing needs an Apple Developer certificate and notarization credentials.
+  # identity: null also disables signing and notarization, so no entitlements are required yet.
+  # A future signed build must turn on hardenedRuntime and provide entitlements for the helper.
   identity: null
   hardenedRuntime: false
   gatekeeperAssess: false

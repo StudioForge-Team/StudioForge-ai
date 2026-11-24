@@ -15,6 +15,11 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 
+if (process.platform !== "win32") {
+  console.error("prepare-trainer-runtime: the portable Python + PyTorch runtime is Windows-only. Run this on Windows.");
+  process.exit(1);
+}
+
 const root = path.resolve(import.meta.dirname, "..");
 const output = path.join(root, "trainer", "runtime");
 const python = process.env.SF_TRAINER_PYTHON || "python";

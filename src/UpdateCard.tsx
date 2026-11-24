@@ -80,6 +80,7 @@ export function UpdateCard() {
   };
 
   const active = status?.phase === "downloading" || status?.phase === "available";
+  const manual = status?.manual === true;
   const percent = Math.max(0, Math.min(100, status?.percent ?? 0));
   const transfer = active && status && status.total > 0
     ? `${formatBytes(status.transferred)} of ${formatBytes(status.total)}`
@@ -99,8 +100,10 @@ export function UpdateCard() {
               {status && <span className={`chip ${tone(status)}`}>{updatePhaseLabel(status)}</span>}
             </div>
             <p className="localai-sub">
-              {status ? `StudioForge AI · ${updateLabel(status.version)}` : "Reading this build's update…"} · downloaded over
-              HTTPS and verified against the installer's SHA-512. Updates install only when you choose Restart.
+              {status ? `StudioForge AI · ${updateLabel(status.version)}` : "Reading this build's update…"}
+              {manual
+                ? " · macOS updates arrive as a new DMG. Your chats and settings stay in place."
+                : " · downloaded over HTTPS and verified against the installer's SHA-512. Updates install only when you choose Restart."}
             </p>
           </div>
         </div>
@@ -151,10 +154,15 @@ export function UpdateCard() {
             className="btn"
             onClick={() => void check()}
             disabled={!status?.canCheck || busy}
-            title={status?.canCheck ? "Check the configured update feed now" : "This build has no update feed"}
+            title={status?.canCheck ? "Check the configured update feed now" : manual ? "macOS updates use a new DMG" : "This build has no update feed"}
           >
             <Icon name={busy ? "loader" : "refresh"} size={14} />{busy ? "Working…" : status?.phase === "error" ? "Retry check" : "Check for updates"}
           </button>
+          {manual && status?.manualUrl && (
+            <a className="btn" href={status.manualUrl} target="_blank" rel="noreferrer">
+              <Icon name="download" size={14} />Download the latest DMG
+            </a>
+          )}
           {status?.canInstall && (
             <button type="button" className="btn primary" onClick={() => void restart()} disabled={busy}>
               <Icon name={busy ? "loader" : "download"} size={14} />{busy ? "Restarting…" : "Restart to update"}
@@ -173,7 +181,9 @@ export function UpdateCard() {
 
         {status?.phase === "disabled" && (
           <div className="localai-footer muted small">
-            This local build has no public update feed. The release log is bundled, and Status shows what the updater has done.
+            {manual
+              ? "This unsigned macOS build cannot use Squirrel.Mac. Download the new DMG and drag it into Applications; your chats and settings stay in place."
+              : "This local build has no public update feed. The release log is bundled, and Status shows what the updater has done."}
           </div>
         )}
       </section>

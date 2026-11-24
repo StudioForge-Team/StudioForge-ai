@@ -15,9 +15,13 @@ const home = "C:\\Users\\J9smi";
 test("redacts the home directory in tool details", () => {
   assert.equal(
     redactLocalPaths("opened C:\\Users\\J9smi\\Models\\robot.blend", home),
-    "opened %USERPROFILE%\\Models\\robot.blend",
+    "opened <home>\\Models\\robot.blend",
   );
-  assert.equal(redactLocalPaths("see /home/jane/project", home), "see %USERPROFILE%/project");
+  assert.equal(redactLocalPaths("see /home/jane/project", home), "see <home>/project");
+  assert.equal(
+    redactLocalPaths("see /Users/jane/Models/robot.blend", "/Users/jane"),
+    "see <home>/Models/robot.blend",
+  );
 });
 
 test("sanitizes chats, drops secrets and attachment bytes, keeps metadata", () => {
@@ -65,7 +69,7 @@ test("sanitizes chats, drops secrets and attachment bytes, keeps metadata", () =
   assert.equal(chat.messages.length, 2);
   assert.equal(chat.messages[0].imageName, "secret.png");
   assert.equal("image" in chat.messages[0], false);
-  assert.equal(chat.messages[1].tools?.[0]?.detail, "cat %USERPROFILE%\\keys.txt");
+  assert.equal(chat.messages[1].tools?.[0]?.detail, "cat <home>\\keys.txt");
   assert.deepEqual(payload.themes, ["neon", "retro"]);
   assert.equal(payload.shell?.sidebarW, 400);
   assert.deepEqual(payload.settings, { askBeforeEdits: false });

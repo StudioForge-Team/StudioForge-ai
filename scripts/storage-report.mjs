@@ -23,8 +23,11 @@ import os from "node:os";
 import path from "node:path";
 
 const args = new Set(process.argv.slice(2));
-const userData = process.env.SF_USER_DATA
-  ?? path.join(process.env.APPDATA ?? path.join(os.homedir(), "AppData", "Roaming"), "StudioForge AI");
+const appData = process.env.APPDATA
+  ?? (process.platform === "darwin"
+    ? path.join(os.homedir(), "Library", "Application Support")
+    : path.join(os.homedir(), "AppData", "Roaming"));
+const userData = process.env.SF_USER_DATA ?? path.join(appData, "StudioForge AI");
 
 const MB = (bytes) => `${(bytes / 1024 ** 2).toFixed(1)} MB`;
 

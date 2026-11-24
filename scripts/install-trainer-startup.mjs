@@ -5,6 +5,11 @@
 import { execFileSync } from "node:child_process";
 import path from "node:path";
 
+if (process.platform !== "win32") {
+  console.error("install-trainer-startup: Windows Startup shortcuts are Windows-only. The packaged trainer is Windows-only too.");
+  process.exit(1);
+}
+
 const remove = process.argv.includes("--remove");
 const target = path.resolve("trainer", "Start Training Hidden.vbs");
 const startup = path.join(process.env.APPDATA ?? "", "Microsoft", "Windows", "Start Menu", "Programs", "Startup");

@@ -4,6 +4,7 @@ dist/
 dist-electron/
 dist-renderer/
 release/
+release-mac/
 release-next/
 artifacts/
 build/bundle/

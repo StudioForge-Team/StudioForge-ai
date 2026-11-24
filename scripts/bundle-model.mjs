@@ -7,6 +7,7 @@
  *   node scripts/bundle-model.mjs --restore # put the placeholder back
  */
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -14,13 +15,18 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, "..");
 const target = path.join(root, "electron", "ownVoxelWeights.ts");
 const binary = path.join(root, "electron", "ownVoxelWeights.bin");
+const home = os.homedir();
+const localAppData = process.env.LOCALAPPDATA
+  || (process.platform === "darwin" ? path.join(home, "Library", "Application Support") : path.join(home, "AppData", "Local"));
+const roamingAppData = process.env.APPDATA
+  || (process.platform === "darwin" ? path.join(home, "Library", "Application Support") : path.join(home, "AppData", "Roaming"));
 const candidates = [
-  path.join(process.env.LOCALAPPDATA ?? "", "StudioForge", "trainer", "own-model.json"),
-  path.join(process.env.LOCALAPPDATA ?? "", "StudioForge", "imports", "own-model.json"),
-  path.join(process.env.LOCALAPPDATA ?? "", "StudioForge", "contribute", "own-model.json"),
-  path.join(process.env.APPDATA ?? "", "StudioForge AI", "own-model", "model.json"),
-  path.join(process.env.USERPROFILE ?? "", "Downloads", "own-model.json"),
-  path.join(process.env.USERPROFILE ?? "", "Downloads", "StudioForge Imports", "own-model.json"),
+  path.join(localAppData, "StudioForge", "trainer", "own-model.json"),
+  path.join(localAppData, "StudioForge", "imports", "own-model.json"),
+  path.join(localAppData, "StudioForge", "contribute", "own-model.json"),
+  path.join(roamingAppData, "StudioForge AI", "own-model", "model.json"),
+  path.join(home, "Downloads", "own-model.json"),
+  path.join(home, "Downloads", "StudioForge Imports", "own-model.json"),
 ];
 
 const PLACEHOLDER = `/**
