@@ -7,6 +7,8 @@ import type { UninstallDataOptions } from "./uninstallPlan";
 type SaveStatus = {
   configured: boolean;
   signedIn: boolean;
+  /** The account owner's local theme entitlement; ordinary accounts always receive false. */
+  owner: boolean;
   email: string;
   displayName: string;
   avatarUrl: string;

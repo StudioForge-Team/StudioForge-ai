@@ -12,7 +12,7 @@ import { Turn, formatDuration, type TurnData, type Usage } from "./Turn";
 import { Resizer } from "./Resizer";
 import { Shortcuts } from "./Shortcuts";
 import { shortcutText } from "./shortcutText";
-import { CLASSIC_GOLD_THEME_ID, DEFAULT_THEME_ID, DONATION_LEADERBOARD_THEME_ID, TRAINING_LEADERBOARD_THEME_ID, isThemeId, themeById, type ThemeId } from "./themes";
+import { CLASSIC_GOLD_THEME_ID, DEFAULT_THEME_ID, DONATION_LEADERBOARD_THEME_ID, THEMES, TRAINING_LEADERBOARD_THEME_ID, isThemeId, themeById, type ThemeId } from "./themes";
 import { contributionUnlocksTheme, loadOwnedThemes, saveOwnedThemes } from "./themeOwnership";
 import { Onboarding } from "./Onboarding";
 import { ContributionPrompt } from "./ContributionPrompt";
@@ -88,6 +88,7 @@ type Settings = {
 };
 
 const sf = window.sf;
+const ALL_THEME_IDS: readonly ThemeId[] = THEMES.map((theme) => theme.id);
 
 type Chat = { id: string; title: string; updatedAt: number; messages: Msg[] };
 type ToolRun = NonNullable<TurnData["tools"]>[number];
@@ -533,12 +534,15 @@ export function App() {
   const [shell, setShell] = useState<ShellPrefs>(loadShell);
   const [ownedThemes, setOwnedThemes] = useState<ThemeId[]>(loadOwnedThemes);
   const ownedThemesRef = useRef(ownedThemes);
+  // Owner access is an overlay, never written into the normal ownership record or cloud save,
+  // so signing out immediately restores the account's real unlocks.
+  const effectiveOwnedThemes = accountStatus?.owner === true ? ALL_THEME_IDS : ownedThemes;
   const [showShortcuts, setShowShortcuts] = useState(false);
   const { sidebarW, studioW, showSidebar, showStudio, theme, themeId } = shell;
   const patchShell = (patch: Partial<ShellPrefs>) => setShell((s) => ({ ...s, ...patch }));
   const toggleTheme = () => patchShell({ theme: theme === "dark" ? "light" : "dark" });
   const setTheme = (nextThemeId: ThemeId) => {
-    if (!ownedThemes.includes(nextThemeId)) return;
+    if (!effectiveOwnedThemes.includes(nextThemeId)) return;
     patchShell({ themeId: nextThemeId });
   };
   // Redeemable presets claim once and apply immediately. Aurora additionally needs an account,
@@ -651,9 +655,10 @@ export function App() {
   }, [ownedThemes]);
 
   useEffect(() => {
-    if (ownedThemes.includes(themeId)) return;
+    // Wait for the account status before judging a preset: the owner overlay arrives with it.
+    if (!accountStatus || effectiveOwnedThemes.includes(themeId)) return;
     setShell((current) => ({ ...current, themeId: DEFAULT_THEME_ID }));
-  }, [ownedThemes, themeId]);
+  }, [accountStatus, effectiveOwnedThemes, themeId]);
 
   useEffect(() => {
     let live = true;
@@ -1943,7 +1948,7 @@ export function App() {
 
         {view === "leaderboards" && (
           <LeaderboardsPanel
-            ownedThemes={ownedThemes}
+            ownedThemes={effectiveOwnedThemes}
             signedIn={accountSignedIn}
             onOpenDonations={() => setView("donations")}
             onOpenAccount={(startSignIn) => {
@@ -1955,7 +1960,7 @@ export function App() {
 
         {view === "account" && (
           <AccountPanel
-            ownedThemes={ownedThemes}
+            ownedThemes={effectiveOwnedThemes}
             signInSignal={signInSignal}
             onSignInOpened={() => setSignInSignal(0)}
             onChanged={() => { refreshAccount(); reload(); }}
@@ -1967,7 +1972,7 @@ export function App() {
         {view === "settings" && (
           <SettingsPanel
             accountSignedIn={accountSignedIn}
-            ownedThemes={ownedThemes}
+            ownedThemes={effectiveOwnedThemes}
             onThemeRedeem={redeemTheme}
             onClose={() => {
               setView("chat");

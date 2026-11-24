@@ -20,6 +20,7 @@ import { app, dialog, ipcMain, safeStorage } from "electron";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { isOwnerAccount } from "./ownerAccess";
 import { SUPABASE_PUBLISHABLE_KEY, SUPABASE_URL } from "./supabaseConfig";
 import { encodeMessages, expandMessages } from "./saveCompression";
 import {
@@ -315,6 +316,7 @@ function status() {
   return {
     configured: Boolean(SUPABASE_URL && SUPABASE_PUBLISHABLE_KEY),
     signedIn: Boolean(session),
+    owner: isOwnerAccount(session?.user.email),
     email: session?.user.email ?? "",
     displayName: session?.user.displayName ?? "",
     avatarUrl: session?.user.avatarUrl ?? "",
