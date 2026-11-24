@@ -6,6 +6,8 @@ export const AURORA_THEME_ID = "studioforge-aurora" as const;
 export const EMBER_THEME_ID = "studioforge-ember" as const;
 export const NEBULA_THEME_ID = "studioforge-nebula" as const;
 export const AURUM_THEME_ID = "studioforge-aurum" as const;
+export const STREAK_FIRE_THEME_ID = "studioforge-streak-fire" as const;
+export const STREAK_GOLD_THEME_ID = "studioforge-streak-gold" as const;
 export const DONATION_LEADERBOARD_THEME_ID = "studioforge-patron" as const;
 export const TRAINING_LEADERBOARD_THEME_ID = "studioforge-artisan" as const;
 
@@ -18,6 +20,8 @@ export type ThemeId =
   | typeof EMBER_THEME_ID
   | typeof NEBULA_THEME_ID
   | typeof AURUM_THEME_ID
+  | typeof STREAK_FIRE_THEME_ID
+  | typeof STREAK_GOLD_THEME_ID
   | typeof DONATION_LEADERBOARD_THEME_ID
   | typeof TRAINING_LEADERBOARD_THEME_ID;
 export type ThemeAppearance = "dark" | "light";
@@ -47,7 +51,9 @@ export type ThemeAcquisition =
    /** Unlocked with a signed donation code; `minTotal` is the cumulative donation in USD. */
   | { source: "sponsor"; minTotal: number; ownedNote: string; lockedNote: string }
   /** Earned by finishing in the top three of a leaderboard category. */
-  | { source: "leaderboard"; category: LeaderboardCategory; ownedNote: string; lockedNote: string };
+  | { source: "leaderboard"; category: LeaderboardCategory; ownedNote: string; lockedNote: string }
+  /** Earned by opening StudioForge on consecutive local days. */
+  | { source: "streak"; days: number; ownedNote: string; lockedNote: string };
 
 export type ThemeDefinition = {
   id: ThemeId;
@@ -197,6 +203,40 @@ export const THEMES: readonly ThemeDefinition[] = [
     },
   },
   {
+    id: STREAK_FIRE_THEME_ID,
+    name: "Forgefire",
+    description: "Hammered iron, ember orange and a white-hot core. A 7-day streak reward.",
+    family: "studioforge",
+    appearances: ["dark", "light"],
+    preview: {
+      dark: { bg: "#0d0805", panel: "#180e08", border: "#4c2a18", muted: "#c3a18b", accent: "#ff8a4c", accentAlt: "#ffd166" },
+      light: { bg: "#fff7f0", panel: "#fffdfa", border: "#e9d2bf", muted: "#7b6155", accent: "#c2410c", accentAlt: "#a16207" },
+    },
+    acquisition: {
+      source: "streak",
+      days: 7,
+      ownedNote: "Forged with a 7-day StudioForge streak.",
+      lockedNote: "Open StudioForge for 7 days in a row to unlock.",
+    },
+  },
+  {
+    id: STREAK_GOLD_THEME_ID,
+    name: "Goldforge",
+    description: "Black steel, molten gold and a slow pour of light. A 14-day streak reward.",
+    family: "studioforge",
+    appearances: ["dark", "light"],
+    preview: {
+      dark: { bg: "#0a0804", panel: "#151008", border: "#4e3b19", muted: "#c6b18a", accent: "#f7d36b", accentAlt: "#e39a35" },
+      light: { bg: "#fdf8e9", panel: "#fffdf6", border: "#e5d5af", muted: "#716146", accent: "#8a5f16", accentAlt: "#b98a2e" },
+    },
+    acquisition: {
+      source: "streak",
+      days: 14,
+      ownedNote: "Forged with a 14-day StudioForge streak.",
+      lockedNote: "Open StudioForge for 14 days in a row to unlock.",
+    },
+  },
+  {
     id: DONATION_LEADERBOARD_THEME_ID,
     name: "Patron",
     description: "Evergreen and champagne gold, with a gilded patron seal.",
@@ -231,6 +271,16 @@ export const THEMES: readonly ThemeDefinition[] = [
     },
   },
 ];
+
+/** The two preset rewards on the Forge streak ladder, in the order they unlock. */
+export const STREAK_THEME_UNLOCKS = [
+  { days: 7, themeId: STREAK_FIRE_THEME_ID },
+  { days: 14, themeId: STREAK_GOLD_THEME_ID },
+] as const;
+
+export function streakThemeIdsForDays(days: number): ThemeId[] {
+  return STREAK_THEME_UNLOCKS.filter((entry) => days >= entry.days).map((entry) => entry.themeId);
+}
 
 export function leaderboardThemeForCategory(category: LeaderboardCategory): ThemeId {
   return category === "donations" ? DONATION_LEADERBOARD_THEME_ID : TRAINING_LEADERBOARD_THEME_ID;

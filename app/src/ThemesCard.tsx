@@ -66,6 +66,8 @@ export function ThemesCard({
           const needsSponsor = !unlocked && theme.acquisition.source === "sponsor";
           const needsLeaderboard = !unlocked && theme.acquisition.source === "leaderboard";
           const leaderboardCategory = theme.acquisition.source === "leaderboard" ? theme.acquisition.category : "";
+          const needsStreak = !unlocked && theme.acquisition.source === "streak";
+          const streakDays = theme.acquisition.source === "streak" ? theme.acquisition.days : 0;
           const active = unlocked && theme.id === themeId;
           const preview = theme.preview[appearance];
           const tipId = `theme-tip-${theme.id}`;
@@ -88,10 +90,10 @@ export function ThemesCard({
               key={theme.id}
               type="button"
               data-theme-preset={theme.id}
-              className={`theme-preset ${active ? "active" : ""} ${unlocked ? "owned" : canRedeem ? "locked redeemable" : needsSponsor ? "locked sponsor" : needsLeaderboard ? "locked leaderboard" : "locked"}`}
+              className={`theme-preset ${active ? "active" : ""} ${unlocked ? "owned" : canRedeem ? "locked redeemable" : needsSponsor ? "locked sponsor" : needsLeaderboard ? "locked leaderboard" : needsStreak ? "locked streak" : "locked"}`}
               aria-pressed={active}
               aria-disabled={!unlocked && !canRedeem}
-              aria-label={unlocked ? `Use ${theme.name}` : canRedeem ? `Redeem ${theme.name}` : needsSignIn ? `${theme.name}, sign in to redeem` : needsSponsor ? `${theme.name}, donate to unlock` : needsLeaderboard ? `${theme.name}, finish top three on the ${leaderboardCategory} leaderboard` : `${theme.name}, locked`}
+              aria-label={unlocked ? `Use ${theme.name}` : canRedeem ? `Redeem ${theme.name}` : needsSignIn ? `${theme.name}, sign in to redeem` : needsSponsor ? `${theme.name}, donate to unlock` : needsLeaderboard ? `${theme.name}, finish top three on the ${leaderboardCategory} leaderboard` : needsStreak ? `${theme.name}, reach a ${streakDays}-day streak` : `${theme.name}, locked`}
               aria-describedby={tipId}
               onClick={() => {
                 if (unlocked) onThemeChange(theme.id);
@@ -112,7 +114,7 @@ export function ThemesCard({
                 {!unlocked && (
                   <span className="theme-preset-lock">
                     <span>
-                      <Icon name={needsSponsor ? "heart" : needsLeaderboard ? "trophy" : "lock"} size={13} />{needsSponsor ? "Donation" : needsLeaderboard ? "Top 3" : "Locked"}
+                      <Icon name={needsSponsor ? "heart" : needsLeaderboard ? "trophy" : needsStreak ? "flame" : "lock"} size={13} />{needsSponsor ? "Donation" : needsLeaderboard ? "Top 3" : needsStreak ? "Streak" : "Locked"}
                     </span>
                   </span>
                 )}
@@ -140,7 +142,9 @@ export function ThemesCard({
                           ? ` · Donation ${theme.acquisition.minTotal === 1 ? "any amount" : `$${theme.acquisition.minTotal}+`}`
                           : needsLeaderboard && theme.acquisition.source === "leaderboard"
                             ? ` · Top 3 ${theme.acquisition.category}`
-                            : " · Locked"}
+                            : needsStreak
+                              ? ` · ${streakDays}-day streak`
+                              : " · Locked"}
                   </span>
                 )}
               </span>

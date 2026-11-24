@@ -299,7 +299,7 @@
     "build:renderer": "vite build",
     "build:electron": "tsc -p tsconfig.electron.json && node scripts/pack-own-weights.mjs",
     "typecheck": "tsc -p tsconfig.electron.json --noEmit && tsc -p tsconfig.renderer.json --noEmit",
-    "test": "npm run build:electron && node --test test/pathSafety.test.cjs test/meshOutput.test.cjs test/sponsorCodes.test.cjs test/moderation.test.cjs test/ownerAccess.test.cjs",
+    "test": "npm run build:electron && node --test test/pathSafety.test.cjs test/meshOutput.test.cjs test/sponsorCodes.test.cjs test/moderation.test.cjs test/ownerAccess.test.cjs test/streak.test.cjs",
     "build": "npm run typecheck && npm run build:electron && npm run build:renderer",
     "start": "npm run build && electron .",
     "package": "npm run check:trainer && npm run typecheck && node scripts/build-contribute-launcher.cjs && node scripts/bundle-model.mjs && npm run stage:assets && npm run build:electron && npm run build:renderer && electron-builder --win --x64 --publish never",

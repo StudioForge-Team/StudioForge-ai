@@ -1,0 +1,350 @@
+/* ---- Forge streak presets: Forgefire (7 days), Goldforge (14 days) ---- */
+
+/* ============================================================
+   FORGEFIRE - hammered iron, ember orange, white-hot core
+   ============================================================ */
+
+:root[data-theme-id="studioforge-streak-fire"][data-theme="dark"] {
+  --bg: #0d0805;
+  --panel: #180e08;
+  --panel-2: #23140c;
+  --border: #4c2a18;
+  --text: #fff1e4;
+  --muted: #c3a18b;
+  --accent: #ff8a4c;
+  --accent-2: #ffd166;
+  --ok: #7bdca4;
+  --warn: #ffd27a;
+  --err: #ff8897;
+  --ring: 0 0 0 3px rgba(255, 138, 76, 0.24);
+  --accent-grad: linear-gradient(135deg, #ffb26b 0%, #ff7a3d 48%, #ffd166 100%);
+  color-scheme: dark;
+}
+:root[data-theme-id="studioforge-streak-fire"][data-theme="light"] {
+  --bg: #fff7f0;
+  --panel: #fffdfa;
+  --panel-2: #fdeee2;
+  --border: #e8d2c2;
+  --text: #2b160e;
+  --muted: #7b6155;
+  --accent: #bd3d0b;
+  --accent-2: #a16207;
+  --ok: #0c8054;
+  --warn: #98630c;
+  --err: #bd3d4b;
+  --ring: 0 0 0 3px rgba(189, 61, 11, 0.2);
+  --accent-grad: linear-gradient(135deg, #e2632a 0%, #c2410c 50%, #b7790c 100%);
+  color-scheme: light;
+}
+
+:root[data-theme-id="studioforge-streak-fire"] .btn.primary,
+:root[data-theme-id="studioforge-streak-fire"] .theme-mode-switch button.on {
+  background: var(--accent-grad);
+  border-color: transparent;
+  color: #2a1208;
+  font-weight: 680;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.34), 0 4px 16px rgba(143, 45, 8, 0.2);
+}
+:root[data-theme-id="studioforge-streak-fire"][data-theme="light"] .btn.primary,
+:root[data-theme-id="studioforge-streak-fire"][data-theme="light"] .theme-mode-switch button.on { color: #fff; }
+:root[data-theme-id="studioforge-streak-fire"] .btn.primary:hover:not(:disabled) { background: var(--accent-grad); filter: brightness(1.06); }
+:root[data-theme-id="studioforge-streak-fire"][data-theme="dark"] .chat {
+  background:
+    radial-gradient(800px 340px at 12% -8%, rgba(255, 134, 58, 0.15), transparent 64%),
+    radial-gradient(620px 280px at 90% 0%, rgba(255, 207, 102, 0.08), transparent 62%),
+    var(--bg);
+}
+:root[data-theme-id="studioforge-streak-fire"][data-theme="light"] .chat {
+  background:
+    radial-gradient(760px 300px at 12% -8%, rgba(255, 138, 76, 0.13), transparent 66%),
+    radial-gradient(600px 260px at 90% 0%, rgba(189, 61, 11, 0.05), transparent 64%),
+    var(--bg);
+}
+:root[data-theme-id="studioforge-streak-fire"][data-theme="dark"] .rail {
+  background:
+    repeating-linear-gradient(135deg, rgba(255, 168, 100, 0.03) 0 1px, transparent 1px 9px),
+    linear-gradient(180deg, #190e08, #0d0805);
+  box-shadow: inset -1px 0 0 rgba(255, 138, 76, 0.12);
+}
+:root[data-theme-id="studioforge-streak-fire"][data-theme="dark"] .sidebar { background: linear-gradient(180deg, #190e08, #0f0906); }
+:root[data-theme-id="studioforge-streak-fire"] .rail-logo {
+  border-color: rgba(255, 156, 88, 0.44);
+  box-shadow: 0 0 28px rgba(255, 112, 42, 0.26), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+:root[data-theme-id="studioforge-streak-fire"][data-theme="dark"] .rail-btn.active {
+  background: linear-gradient(135deg, rgba(255, 138, 76, 0.24), rgba(255, 209, 102, 0.1));
+  color: #ffe1c2;
+  box-shadow: inset 2px 0 0 #ff9a52, 0 0 22px rgba(255, 138, 76, 0.13);
+}
+:root[data-theme-id="studioforge-streak-fire"] .side-item:hover { background: rgba(255, 138, 76, 0.08); }
+:root[data-theme-id="studioforge-streak-fire"][data-theme="dark"] .side-item.primary {
+  background: linear-gradient(135deg, rgba(255, 138, 76, 0.14), rgba(255, 209, 102, 0.06)), #1a100a;
+  border-color: #58321d;
+}
+:root[data-theme-id="studioforge-streak-fire"][data-theme="dark"] .chat-item.on {
+  background: rgba(255, 138, 76, 0.08);
+  box-shadow: inset 2px 0 0 rgba(255, 154, 82, 0.62);
+}
+:root[data-theme-id="studioforge-streak-fire"][data-theme="dark"] .bubble { background: #1c110b; border-color: #45271a; }
+:root[data-theme-id="studioforge-streak-fire"][data-theme="dark"] .bubble-row.user .bubble {
+  background: linear-gradient(135deg, #2d1710, #34200e);
+  border-color: #673a20;
+}
+:root[data-theme-id="studioforge-streak-fire"][data-theme="light"] .bubble-row.user .bubble {
+  background: linear-gradient(135deg, #ffe9d8, #fff1ce);
+  border-color: #e8cbb4;
+}
+:root[data-theme-id="studioforge-streak-fire"][data-theme="dark"] .composer {
+  background: linear-gradient(180deg, #24140d, #180e09);
+  border-color: #4c2a18;
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.04);
+}
+:root[data-theme-id="studioforge-streak-fire"][data-theme="light"] .composer {
+  background: linear-gradient(180deg, #fffdfa, #fff7ef);
+  border-color: #e8d2c2;
+}
+:root[data-theme-id="studioforge-streak-fire"] .composer:focus-within {
+  border-color: color-mix(in srgb, var(--accent) 62%, var(--border));
+  box-shadow: 0 0 0 3px rgba(255, 138, 76, 0.16), 0 12px 34px rgba(0, 0, 0, 0.3);
+}
+:root[data-theme-id="studioforge-streak-fire"] .send { background: var(--accent-grad); color: #2a1208; }
+:root[data-theme-id="studioforge-streak-fire"][data-theme="dark"] .code-block { background: #170e0a; border-color: #45271a; }
+:root[data-theme-id="studioforge-streak-fire"] .empty-mark {
+  border-color: rgba(255, 154, 82, 0.42);
+  background: radial-gradient(120% 120% at 30% 20%, rgba(255, 174, 95, 0.2), transparent 62%), #1a0f08;
+  color: #ffb07a;
+  box-shadow: 0 0 44px rgba(255, 112, 42, 0.25);
+}
+:root[data-theme-id="studioforge-streak-fire"] .empty-title {
+  background-image: linear-gradient(100deg, #ffe4c4, #ff9a52 52%, #ffd166);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+:root[data-theme-id="studioforge-streak-fire"][data-theme="light"] .empty-title {
+  background-image: linear-gradient(100deg, #9a3412, #c2410c 52%, #a16207);
+}
+:root[data-theme-id="studioforge-streak-fire"] .localai-card,
+:root[data-theme-id="studioforge-streak-fire"] .tm-card,
+:root[data-theme-id="studioforge-streak-fire"] .settings-menu {
+  border-color: color-mix(in srgb, var(--accent) 20%, var(--border));
+}
+:root[data-theme-id="studioforge-streak-fire"] ::selection { background: rgba(255, 138, 76, 0.3); }
+:root[data-theme-id="studioforge-streak-fire"] *::-webkit-scrollbar-thumb {
+  background: #5a3422;
+  border: 3px solid transparent;
+  background-clip: content-box;
+}
+
+/* ============================================================
+   GOLDFORGE - black steel, molten gold, slow pour of light
+   ============================================================ */
+
+:root[data-theme-id="studioforge-streak-gold"][data-theme="dark"] {
+  --bg: #0a0804;
+  --panel: #151008;
+  --panel-2: #1f180b;
+  --border: #4e3b19;
+  --text: #fff8e3;
+  --muted: #c6b18a;
+  --accent: #f7d36b;
+  --accent-2: #e39a35;
+  --ok: #d7c07a;
+  --warn: #ffd27a;
+  --err: #ff93a0;
+  --ring: 0 0 0 3px rgba(247, 211, 107, 0.22);
+  --accent-grad: linear-gradient(135deg, #fff0b3 0%, #f7d36b 44%, #c9902f 100%);
+  color-scheme: dark;
+}
+:root[data-theme-id="studioforge-streak-gold"][data-theme="light"] {
+  --bg: #fdf8e9;
+  --panel: #fffdf6;
+  --panel-2: #f6edd8;
+  --border: #e5d5af;
+  --text: #2a2214;
+  --muted: #716146;
+  --accent: #8a5f16;
+  --accent-2: #b98a2e;
+  --ok: #0c8054;
+  --warn: #98630c;
+  --err: #bd3d4b;
+  --ring: 0 0 0 3px rgba(138, 95, 22, 0.2);
+  --accent-grad: linear-gradient(135deg, #d5a844 0%, #b08022 52%, #7a5310 100%);
+  color-scheme: light;
+}
+
+:root[data-theme-id="studioforge-streak-gold"] .btn.primary,
+:root[data-theme-id="studioforge-streak-gold"] .theme-mode-switch button.on {
+  position: relative;
+  overflow: hidden;
+  background: var(--accent-grad);
+  border-color: transparent;
+  color: #241a06;
+  font-weight: 720;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.42), 0 4px 16px rgba(133, 91, 19, 0.2);
+}
+:root[data-theme-id="studioforge-streak-gold"][data-theme="light"] .btn.primary,
+:root[data-theme-id="studioforge-streak-gold"][data-theme="light"] .theme-mode-switch button.on { color: #fffaf0; }
+:root[data-theme-id="studioforge-streak-gold"] .btn.primary::after,
+:root[data-theme-id="studioforge-streak-gold"] .send::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -60%;
+  width: 40%;
+  background: linear-gradient(100deg, transparent, rgba(255, 255, 255, 0.5), transparent);
+  transform: skewX(-18deg);
+  animation: sf-streak-gold-sheen 6.5s ease-in-out infinite;
+  pointer-events: none;
+}
+:root[data-theme-id="studioforge-streak-gold"] .btn.primary:hover:not(:disabled) { background: var(--accent-grad); filter: brightness(1.05); }
+:root[data-theme-id="studioforge-streak-gold"][data-theme="dark"] .chat {
+  background:
+    radial-gradient(820px 340px at 18% -8%, rgba(247, 211, 107, 0.11), transparent 66%),
+    radial-gradient(620px 280px at 88% 2%, rgba(227, 154, 53, 0.08), transparent 64%),
+    var(--bg);
+}
+:root[data-theme-id="studioforge-streak-gold"][data-theme="light"] .chat {
+  background:
+    radial-gradient(780px 300px at 18% -8%, rgba(247, 211, 107, 0.2), transparent 66%),
+    radial-gradient(600px 260px at 88% 2%, rgba(138, 95, 22, 0.05), transparent 64%),
+    var(--bg);
+}
+:root[data-theme-id="studioforge-streak-gold"][data-theme="dark"] .rail {
+  background:
+    repeating-linear-gradient(135deg, rgba(247, 211, 107, 0.025) 0 1px, transparent 1px 10px),
+    linear-gradient(180deg, #151008, #0a0804);
+  box-shadow: inset -1px 0 0 rgba(247, 211, 107, 0.12);
+}
+:root[data-theme-id="studioforge-streak-gold"][data-theme="dark"] .sidebar { background: linear-gradient(180deg, #151008, #0d0905); }
+:root[data-theme-id="studioforge-streak-gold"] .rail-logo {
+  border-color: rgba(247, 211, 107, 0.44);
+  box-shadow: 0 0 30px rgba(247, 211, 107, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.1);
+}
+:root[data-theme-id="studioforge-streak-gold"][data-theme="dark"] .rail-btn.active {
+  background: linear-gradient(135deg, rgba(247, 211, 107, 0.22), rgba(227, 154, 53, 0.12));
+  color: #fff2c5;
+  box-shadow: inset 2px 0 0 #f7d36b, 0 0 22px rgba(247, 211, 107, 0.13);
+}
+:root[data-theme-id="studioforge-streak-gold"] .side-item:hover { background: rgba(247, 211, 107, 0.07); }
+:root[data-theme-id="studioforge-streak-gold"][data-theme="dark"] .side-item.primary {
+  background: linear-gradient(135deg, rgba(247, 211, 107, 0.12), rgba(227, 154, 53, 0.05)), #161109;
+  border-color: #5b4722;
+}
+:root[data-theme-id="studioforge-streak-gold"][data-theme="dark"] .chat-item.on {
+  background: rgba(247, 211, 107, 0.07);
+  box-shadow: inset 2px 0 0 rgba(247, 211, 107, 0.6);
+}
+:root[data-theme-id="studioforge-streak-gold"][data-theme="dark"] .bubble { background: #18130b; border-color: #4e3b19; }
+:root[data-theme-id="studioforge-streak-gold"][data-theme="dark"] .bubble-row.user .bubble {
+  background: linear-gradient(135deg, #241d10, #2d2210);
+  border-color: #5b4722;
+}
+:root[data-theme-id="studioforge-streak-gold"][data-theme="light"] .bubble-row.user .bubble {
+  background: linear-gradient(135deg, #f7ecd2, #fbf3e0);
+  border-color: #e0cfa8;
+}
+:root[data-theme-id="studioforge-streak-gold"][data-theme="dark"] .composer {
+  background: linear-gradient(180deg, #1b150b, #120d07);
+  border-color: #4e3b19;
+  box-shadow: 0 16px 42px rgba(0, 0, 0, 0.48), inset 0 1px 0 rgba(255, 255, 255, 0.04);
+}
+:root[data-theme-id="studioforge-streak-gold"][data-theme="light"] .composer {
+  background: linear-gradient(180deg, #fffdf6, #fdf8e9);
+  border-color: #e5d5af;
+}
+:root[data-theme-id="studioforge-streak-gold"] .composer:focus-within {
+  border-color: color-mix(in srgb, var(--accent) 58%, var(--border));
+  box-shadow: 0 0 0 3px rgba(247, 211, 107, 0.15), 0 12px 36px rgba(0, 0, 0, 0.32);
+}
+:root[data-theme-id="studioforge-streak-gold"] .send {
+  position: relative;
+  overflow: hidden;
+  background: var(--accent-grad);
+  color: #241a06;
+}
+:root[data-theme-id="studioforge-streak-gold"][data-theme="dark"] .code-block { background: #151009; border-color: #4e3b19; }
+:root[data-theme-id="studioforge-streak-gold"] .empty-mark {
+  border-color: rgba(247, 211, 107, 0.42);
+  background: radial-gradient(120% 120% at 30% 20%, rgba(255, 235, 166, 0.18), transparent 62%), #171208;
+  color: #f7d36b;
+  box-shadow: 0 0 48px rgba(247, 211, 107, 0.24);
+}
+:root[data-theme-id="studioforge-streak-gold"] .empty-title {
+  background-image: linear-gradient(100deg, #fff4c9, #f7d36b 50%, #c9902f);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+:root[data-theme-id="studioforge-streak-gold"][data-theme="light"] .empty-title {
+  background-image: linear-gradient(100deg, #6b4710, #8a5f16 50%, #b98a2e);
+}
+:root[data-theme-id="studioforge-streak-gold"] .localai-card,
+:root[data-theme-id="studioforge-streak-gold"] .tm-card,
+:root[data-theme-id="studioforge-streak-gold"] .settings-menu {
+  border-color: color-mix(in srgb, var(--accent) 20%, var(--border));
+}
+:root[data-theme-id="studioforge-streak-gold"] ::selection { background: rgba(247, 211, 107, 0.3); }
+:root[data-theme-id="studioforge-streak-gold"] *::-webkit-scrollbar-thumb {
+  background: #5b4722;
+  border: 3px solid transparent;
+  background-clip: content-box;
+}
+
+/* ---- Gallery previews: a streak card should look like its reward ---- */
+.theme-preset[data-theme-preset="studioforge-streak-fire"] .theme-preset-art {
+  background-image:
+    radial-gradient(140px 100px at 12% -12%, rgba(255, 138, 76, 0.24), transparent 70%),
+    radial-gradient(120px 90px at 94% 108%, rgba(255, 209, 102, 0.12), transparent 72%),
+    repeating-linear-gradient(135deg, rgba(255, 168, 100, 0.03) 0 1px, transparent 1px 9px);
+}
+.theme-preset[data-theme-preset="studioforge-streak-gold"] .theme-preset-art {
+  background-image:
+    radial-gradient(140px 100px at 88% -12%, rgba(247, 211, 107, 0.23), transparent 70%),
+    radial-gradient(120px 90px at 10% 108%, rgba(227, 154, 53, 0.12), transparent 72%),
+    repeating-linear-gradient(135deg, rgba(247, 211, 107, 0.028) 0 1px, transparent 1px 10px);
+}
+.theme-preset[data-theme-preset="studioforge-streak-fire"] .theme-preset-art::after,
+.theme-preset[data-theme-preset="studioforge-streak-gold"] .theme-preset-art::after {
+  content: "STREAK";
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 2;
+  padding: 2px 5px;
+  border-radius: 4px;
+  font-size: 7.5px;
+  font-weight: 750;
+  letter-spacing: 0.12em;
+  pointer-events: none;
+}
+.theme-preset[data-theme-preset="studioforge-streak-fire"] .theme-preset-art::after {
+  border: 1px solid rgba(255, 154, 82, 0.46);
+  background: rgba(20, 11, 7, 0.76);
+  color: #ffc49a;
+}
+.theme-preset[data-theme-preset="studioforge-streak-gold"] .theme-preset-art::after {
+  border: 1px solid rgba(247, 211, 107, 0.44);
+  background: rgba(15, 11, 5, 0.78);
+  color: #ffe6a3;
+}
+.theme-preset[data-theme-preset="studioforge-streak-fire"] .theme-art-dots,
+.theme-preset[data-theme-preset="studioforge-streak-fire"] .theme-art-window,
+.theme-preset[data-theme-preset="studioforge-streak-gold"] .theme-art-dots,
+.theme-preset[data-theme-preset="studioforge-streak-gold"] .theme-art-window {
+  position: relative;
+  z-index: 1;
+}
+
+@keyframes sf-streak-gold-sheen {
+  0%, 58% { left: -60%; }
+  86%, 100% { left: 130%; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root[data-theme-id="studioforge-streak-gold"] .btn.primary::after,
+  :root[data-theme-id="studioforge-streak-gold"] .send::after {
+    animation: none;
+  }
+}

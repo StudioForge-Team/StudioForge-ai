@@ -47,11 +47,13 @@ type IconName =
   | "shield"
   | "heart"
   | "trophy"
+  | "flame"
   | "user";
 
 const paths: Record<IconName, ReactNode> = {
   plus: <path d="M12 5v14M5 12h14" />,
   heart: <path d="M12 20.2 5.6 14a4.5 4.5 0 0 1 6.4-6.3A4.5 4.5 0 0 1 18.4 14L12 20.2Z" />,
+  flame: <path d="M12 3c1.6 4.7 5.3 6.1 5.3 11a5.3 5.3 0 0 1-10.6 0c0-2.7 1.5-4.3 2.9-6.2.2 2.2 1 3.6 2 4.2 1-2.5 2.2-4.5 2.4-9Z" />,
   trophy: (
     <>
       <path d="M8 4h8v5a4 4 0 0 1-8 0V4Z" />

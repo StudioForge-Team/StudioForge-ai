@@ -12,7 +12,7 @@ import { Turn, formatDuration, type TurnData, type Usage } from "./Turn";
 import { Resizer } from "./Resizer";
 import { Shortcuts } from "./Shortcuts";
 import { shortcutText } from "./shortcutText";
-import { CLASSIC_GOLD_THEME_ID, DEFAULT_THEME_ID, DONATION_LEADERBOARD_THEME_ID, THEMES, TRAINING_LEADERBOARD_THEME_ID, isThemeId, themeById, type ThemeId } from "./themes";
+import { CLASSIC_GOLD_THEME_ID, DEFAULT_THEME_ID, DONATION_LEADERBOARD_THEME_ID, THEMES, TRAINING_LEADERBOARD_THEME_ID, isThemeId, streakThemeIdsForDays, themeById, type ThemeId } from "./themes";
 import { contributionUnlocksTheme, loadOwnedThemes, saveOwnedThemes } from "./themeOwnership";
 import { Onboarding } from "./Onboarding";
 import { ContributionPrompt } from "./ContributionPrompt";
@@ -27,6 +27,8 @@ import { LEADERBOARD_CHANGED, awardForCategory, loadLeaderboardAwards, saveLeade
 import { DonationsPanel } from "./DonationsPanel";
 import { LeaderboardsPanel } from "./LeaderboardsPanel";
 import { AccountPanel } from "./AccountPanel";
+import { ForgeStreakBar, ForgeStreakDialog } from "./ForgeStreak";
+import { loadStreak, recordStreakVisit, type StreakState } from "./streak";
 import { MeshBriefCard, type MeshBriefData } from "./MeshBriefCard";
 import { SAVE_REQUEST, SAVE_SYNC, reportSave, type SaveStatus } from "./saveEvents";
 import { mergeTombstones, type CloudChat, type CloudPayload, type CloudTombstone } from "../electron/saveData";
@@ -563,6 +565,8 @@ export function App() {
   const [showPicker, setShowPicker] = useState(false);
   const [shell, setShell] = useState<ShellPrefs>(loadShell);
   const [ownedThemes, setOwnedThemes] = useState<ThemeId[]>(loadOwnedThemes);
+  const [streak, setStreak] = useState<StreakState>(loadStreak);
+  const [showStreak, setShowStreak] = useState(false);
   const ownedThemesRef = useRef(ownedThemes);
   // Owner access is an overlay, never written into the normal ownership record or cloud save,
   // so signing out immediately restores the account's real unlocks.
@@ -665,6 +669,39 @@ export function App() {
       }
     })();
   }, [accountSignedIn, accountEmail, awardTick]);
+
+  // A visit is recorded on launch, on focus after an overnight pause, and once a minute while the
+  // app stays open. Crossing a milestone adds its preset permanently, the same way an earned
+  // leaderboard preset does. The streak itself stays local to this PC.
+  useEffect(() => {
+    const sync = () => {
+      const update = recordStreakVisit();
+      setStreak((current) => (
+        current.current === update.state.current
+        && current.best === update.state.best
+        && current.lastDay === update.state.lastDay
+          ? current
+          : update.state
+      ));
+      const earned = streakThemeIdsForDays(update.state.current);
+      if (earned.length === 0) return;
+      setOwnedThemes((current) => {
+        const missing = earned.filter((id) => !current.includes(id));
+        return missing.length > 0 ? [...current, ...missing] : current;
+      });
+    };
+    sync();
+    const onFocus = () => sync();
+    const onVisibility = () => { if (document.visibilityState === "visible") sync(); };
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onVisibility);
+    const timer = window.setInterval(sync, 60_000);
+    return () => {
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.clearInterval(timer);
+    };
+  }, []);
 
   // Remember panel sizes, visibility and theme between launches.
   useEffect(() => {
@@ -1980,6 +2017,7 @@ export function App() {
           <Icon name="heart" size={15} />Donations
           <span className="side-value">{loadSponsorTotal() > 0 ? `$${loadSponsorTotal().toLocaleString()}` : "—"}</span>
         </button>
+        <ForgeStreakBar streak={streak} onOpen={() => setShowStreak(true)} />
         <div className="side-label"><Icon name="plug" size={11} />Roblox Studio</div>
         <div className="side-item static" title={studioOk ? studioInfo.name ?? "Connected" : studioInfo.message ?? "Not connected"}>
           <span className={`dot ${studioOk ? "ok" : studioInfo.status === "connecting" ? "warn" : ""}`} />
@@ -2781,6 +2819,14 @@ export function App() {
       )}
 
       <UpdateBanner previewSignal={updateSignal} />
+      <ForgeStreakDialog
+        open={showStreak}
+        streak={streak}
+        ownedThemes={ownedThemes}
+        activeThemeId={themeId}
+        onUseTheme={setTheme}
+        onClose={() => setShowStreak(false)}
+      />
       <SponsorPrompt
         active={view === "chat"}
         blocked={streaming || Boolean(input.trim()) || showPicker || showShortcuts}
