@@ -844,7 +844,7 @@ export function contributionStatus(): ContributionStatus {
  * waiting, so a bad prompt fails with a clear message before the trainer is restarted. Automatic
  * training remains the fallback: the focus request is consumed by one pass and then cleared.
  */
-export function startFocusTraining(rawPrompt: string): ContributionStatus {
+export async function startFocusTraining(rawPrompt: string): Promise<ContributionStatus> {
   if (!TRAINER_SUPPORTED) {
     status.message = "Training on this PC is available on Windows only.";
     return contributionStatus();
@@ -856,7 +856,7 @@ export function startFocusTraining(rawPrompt: string): ContributionStatus {
   }
   let scene: FocusScene;
   try {
-    scene = buildFocusScene(prompt);
+    scene = await buildFocusScene(prompt);
   } catch (error) {
     status.message = error instanceof Error ? error.message : String(error);
     return contributionStatus();

@@ -23,7 +23,7 @@ import { Icon } from "./icons";
 import { MeshPreview } from "./MeshPreview";
 import { SponsorPrompt } from "./Sponsor";
 import { loadSponsorTotal, sponsorThemeIdsForTotal, topSponsorThemeForTotal } from "./sponsorAccess";
-import { LEADERBOARD_CHANGED, awardForCategory, loadLeaderboardAwards, saveLeaderboardAward, syncDonationStatus } from "./donationStats";
+import { LEADERBOARD_CHANGED, awardForCategory, loadLeaderboardAwards, pendingAwardMonth, recordAwardMonth, saveLeaderboardAward, syncDonationStatus } from "./donationStats";
 import { DonationsPanel } from "./DonationsPanel";
 import { LeaderboardsPanel } from "./LeaderboardsPanel";
 import { AccountPanel } from "./AccountPanel";
@@ -545,6 +545,43 @@ export function App() {
       // The texture is still on for this session.
     }
   };
+  // Texture controls are stored per machine: resolution affects bake time enough that a user
+  // who chose 1024 on a laptop should not silently be handed 2048 on the next launch.
+  const [textureSettings, setTextureSettings] = useState<{
+    resolution: number;
+    quality: "standard" | "high" | "ultra";
+    materialDetail: number;
+    roughness: number;
+    realism: number;
+    variation: number;
+    aiRefinement: boolean;
+  }>(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem("studioforge.mesh.textureSettings") ?? "null");
+      return {
+        resolution: [512, 1024, 2048].includes(saved?.resolution) ? saved.resolution : 1024,
+        quality: saved?.quality === "standard" || saved?.quality === "high" || saved?.quality === "ultra" ? saved.quality : "high",
+        materialDetail: typeof saved?.materialDetail === "number" ? saved.materialDetail : 0.72,
+        roughness: typeof saved?.roughness === "number" ? saved.roughness : 0,
+        realism: typeof saved?.realism === "number" ? saved.realism : 0.7,
+        variation: typeof saved?.variation === "number" ? saved.variation : 0.32,
+        aiRefinement: saved?.aiRefinement !== false,
+      };
+    } catch {
+      return { resolution: 1024, quality: "high", materialDetail: 0.72, roughness: 0, realism: 0.7, variation: 0.32, aiRefinement: true };
+    }
+  });
+  const patchTextureSettings = (patch: Partial<typeof textureSettings>) => {
+    setTextureSettings((current) => {
+      const next = { ...current, ...patch };
+      try {
+        localStorage.setItem("studioforge.mesh.textureSettings", JSON.stringify(next));
+      } catch {
+        // The settings still apply for this session.
+      }
+      return next;
+    });
+  };
   const [pickingMeshReference, setPickingMeshReference] = useState(false);
   const visibleMeshViews: MeshView[] = meshMultiView ? [...MESH_VIEWS] : ["front"];
   // In single-view mode the extra images stay available when the switch is turned back on, but
@@ -597,9 +634,10 @@ export function App() {
     if (top) setTheme(top);
   };
 
-  // Each leaderboard has one permanent preset. The top three on donations unlock Patron, and the
-  // top three on training unlock Artisan. The check runs at sign-in, on focus, on a donation or
-  // profile change, and every fifteen minutes; once earned a preset never resets.
+  // Each leaderboard has one monthly preset. The boards are read once, after a month closes, and
+  // the top three then unlock that board's preset for good; holding a top-three rank mid-month
+  // earns nothing yet. The check runs at sign-in, on focus, on a donation or profile change, and
+  // every fifteen minutes, so a close while the app stays open is picked up promptly.
   const awardCheck = useRef(false);
   const accountSignedIn = accountStatus?.signedIn === true;
   const accountEmail = accountStatus?.email ?? "";
@@ -614,7 +652,7 @@ export function App() {
     tick();
     window.addEventListener("focus", tick);
     window.addEventListener(LEADERBOARD_CHANGED, tick);
-    // Also catches a contributor moving into the top three while the app stays open.
+    // Also catches a month closing while the app stays open.
     const timer = window.setInterval(tick, 15 * 60_000);
     return () => {
       window.removeEventListener("focus", tick);
@@ -635,6 +673,14 @@ export function App() {
     awardCheck.current = true;
     void (async () => {
       try {
+        // Only the first check after a month ends can award. A PC that has never recorded a month
+        // starts the clock here instead, so a rank held today is never read as a finished month.
+        const close = pendingAwardMonth();
+        if (!close) return;
+        if (close.baseline) {
+          recordAwardMonth(close.month);
+          return;
+        }
         // Donations made before this build have a saved total but no status file yet. Wait for the
         // file so the boards below are never read before the profile name is in it.
         const savedTotal = loadSponsorTotal();
@@ -658,12 +704,15 @@ export function App() {
           saveLeaderboardAward({ category: "training", themeId: TRAINING_LEADERBOARD_THEME_ID, at: Date.now() });
           earned.push(TRAINING_LEADERBOARD_THEME_ID);
         }
+        // Record the close only after both boards were read, so a board that could not be reached
+        // leaves the month open for the next check instead of costing the award.
+        recordAwardMonth(close.month);
         if (earned.length > 0) {
           setOwnedThemes((current) => [...new Set([...current, ...earned])]);
           setShell((current) => ({ ...current, themeId: earned[0] }));
         }
       } catch {
-        // The boards are optional; without them no award is recorded.
+        // An unreachable board leaves the month open; the next check retries it.
       } finally {
         awardCheck.current = false;
       }
@@ -1427,6 +1476,8 @@ export function App() {
     parts: number;
     painted?: boolean;
     textured?: boolean;
+    textureQa?: { ok: boolean; triangles: number; uvTriangles: number; charts: number; maxStretch: number; issues: string[] };
+    textureDiagnostic?: string;
     triangles: number;
     bytes: number;
     size: { x: number; y: number; z: number };
@@ -1445,7 +1496,8 @@ export function App() {
   const [meshCanceled, setMeshCanceled] = useState(false);
   const [insertingMesh, setInsertingMesh] = useState(false);
   const [meshProgress, setMeshProgress] = useState<MeshProgress | null>(null);
-  const [meshPreview, setMeshPreview] = useState<{ glb: string; buildKey: number; family: string; size?: { x: number; y: number; z: number } } | null>(null);
+  const [meshExportFormat, setMeshExportFormat] = useState<"glb" | "obj" | "fbx">("glb");
+  const [meshPreview, setMeshPreview] = useState<{ glb: string; buildKey: number; size?: { x: number; y: number; z: number } } | null>(null);
   const [meshResult, setMeshResult] = useState<MeshResult | null>(null);
   const [meshBlockedBrief, setMeshBlockedBrief] = useState<MeshBriefData | null>(null);
   const [meshApiBlocked, setMeshApiBlocked] = useState(false);
@@ -1601,6 +1653,7 @@ export function App() {
           ? activeMeshReferences.map((ref) => ({ name: ref.name, dataUrl: ref.dataUrl, view: ref.view }))
           : undefined,
         texture: meshTexture,
+        textureSettings: meshTexture ? textureSettings : undefined,
       });
       if (!built.ok) {
         if (built.canceled) {
@@ -1613,7 +1666,7 @@ export function App() {
         setMeshBlockedBrief(built.brief ?? null);
         throw new Error(built.message || "The mesh was not built.");
       }
-      setMeshPreview(built.preview ? { glb: built.preview, buildKey: Date.now(), family: built.family ?? "mesh", size: built.size } : null);
+      setMeshPreview(built.preview ? { glb: built.preview, buildKey: Date.now(), size: built.size } : null);
       setMeshResult({
         id: built.id,
         prompt: description,
@@ -1641,6 +1694,8 @@ export function App() {
         parts: built.parts ?? 0,
         painted: built.painted,
         textured: built.textured,
+        textureQa: built.textureQa,
+        textureDiagnostic: built.textureDiagnostic,
         triangles: built.triangles ?? 0,
         vertices: built.vertices,
         faces: built.faces,
@@ -1675,7 +1730,7 @@ export function App() {
       const made = await sf.mesh.humanoid({ id: meshResult.id, texture: meshTexture });
       if (!made.ok) throw new Error(made.message || "The humanoid version was not built.");
       if (!made.preview) throw new Error("The humanoid version was built without a preview. Rebuild the mesh and try again.");
-      setMeshPreview({ glb: made.preview, buildKey: Date.now(), family: made.family ?? "humanoid", size: made.size });
+      setMeshPreview({ glb: made.preview, buildKey: Date.now(), size: made.size });
       setMeshResult((current) => current && {
         ...current,
         engine: made.engine ?? "offline",
@@ -1762,7 +1817,7 @@ export function App() {
     if (!meshResult?.id) return;
     setGeneratorError("");
     try {
-      const saved = await sf.mesh.save(meshResult.id);
+      const saved = await sf.mesh.save(meshResult.id, meshExportFormat);
       if (saved.canceled) return;
       if (!saved.ok || !saved.path) throw new Error(saved.message || "The mesh file was not saved.");
       setMeshResult((current) => current && { ...current, savedPath: saved.path });
@@ -2088,28 +2143,27 @@ export function App() {
                 <div>
                   <div className="generator-eyebrow">STUDIOFORGE LABS <span> / </span> ROBLOX MESH STUDIO</div>
                   <h1 id="generator-title">Sculpt a Roblox mesh</h1>
-                  <p className="muted">One modeler, built in. The prompt is read into a deliberate part plan — proportions, layered materials, a closed surface — then meshed and texture-baked on this PC. No download, no API key and no training: a subject outside the built-in knowledge still gets a planned object rather than a blob. Ask for any subject “as a humanoid”, or press Make humanoid after a build.</p>
+                  <p className="muted">One modeler, built in. The prompt is read into a deliberate part plan — proportions, layered materials, a closed surface — then meshed and texture-baked on this PC. No download and no API key: the local shape and trained material models do the work; a subject outside the built-in knowledge still gets a planned object rather than a blob. Ask for any subject “as a humanoid”, or press Make humanoid after a build.</p>
                 </div>
                 <div className="generator-engine generator-engine-single" role="status" aria-label="Mesh engine: StudioForge modeler">
                   <span className="generator-engine-active">StudioForge modeler</span>
                   <span className="generator-engine-runtime">
-                    {trainedInfo?.installed ? `${trainedInfo.steps.toLocaleString()} steps · ${trainedSource}` : "built in · no training needed"}
+                    {trainedInfo?.installed ? `${trainedInfo.steps.toLocaleString()} steps · ${trainedSource}` : "built in · trained models"}
                   </span>
                 </div>
               </header>
 
-              {meshPreview ? (
+              {meshPreview && !meshIsStale ? (
                 <MeshPreview
                   glb={meshPreview.glb}
                   buildKey={meshPreview.buildKey}
-                  family={meshPreview.family}
                   size={meshPreview.size}
                 />
               ) : (
                 <div className="generator-preview-empty">
                   <span className="generator-preview-icon"><Icon name="cube" size={30} /></span>
-                  <strong>{meshResult ? "Your mesh is ready to save" : "Your mesh will appear here"}</strong>
-                  <span>{meshResult ? "Too large to preview here. Use Save a copy, then open the .glb in Studio." : "Describe a model to start."}</span>
+                  <strong>{meshIsStale ? "Preview hidden" : meshResult ? "Your mesh is ready to save" : "Your mesh will appear here"}</strong>
+                  <span>{meshIsStale ? "The settings changed since this build. Rebuild the mesh to preview it." : meshResult ? "Too large to preview here. Use Save a copy, then open the .glb in Studio." : "Describe a model to start."}</span>
                 </div>
               )}
 
@@ -2124,7 +2178,16 @@ export function App() {
                     <textarea
                       className="textarea generator-input"
                       value={modelDescription}
-                      onChange={(event) => { setModelDescription(event.target.value); setGeneratorError(""); setMeshBlockedBrief(null); }}
+                      onChange={(event) => {
+                        setModelDescription(event.target.value);
+                        setGeneratorError("");
+                        setMeshBlockedBrief(null);
+                        // The viewport shows the last built model, not a live prompt render. Keeping
+                        // it under a newly edited prompt made a door request look like the previous
+                        // chair. Clear it so every visible model belongs to the current prompt.
+                        setMeshPreview(null);
+                        setMeshResult(null);
+                      }}
                       placeholder="Describe a Roblox asset: a golden sword, a red dragon, or a sword as a humanoid…"
                       maxLength={800}
                       rows={7}
@@ -2288,7 +2351,13 @@ export function App() {
                         "a cozy wooden cottage with a red roof and lanterns",
                         "a stone golem with mossy shoulders",
                       ].map((example, index) => (
-                        <button key={example} className="generator-example" disabled={generatingMesh} onClick={() => { setModelDescription(example); setGeneratorError(""); setMeshCanceled(false); }}>
+                        <button key={example} className="generator-example" disabled={generatingMesh} onClick={() => {
+                          setModelDescription(example);
+                          setGeneratorError("");
+                          setMeshCanceled(false);
+                          setMeshPreview(null);
+                          setMeshResult(null);
+                        }}>
                           <span className="generator-example-index">0{index + 1}</span><span>{example}</span><span aria-hidden="true">↗</span>
                         </button>
                       ))}
@@ -2341,7 +2410,6 @@ export function App() {
                       </div>
                       <div className="generator-result-meta">
                         <span>{meshResult.subject ?? "StudioForge model"}</span>
-                        <span>{meshResult.category ?? robloxClass}</span>
                         <span>{meshResult.triangles.toLocaleString()} / 20k tris</span>
                         {meshResult.quads !== undefined && <span>{meshResult.quads.toLocaleString()} quads</span>}
                         {meshResult.vertices !== undefined && <span>{meshResult.vertices.toLocaleString()} verts</span>}
@@ -2377,6 +2445,17 @@ export function App() {
                       {meshResult.reference && (
                         <div className="generator-result-warning">
                           Reference: {meshResult.reference.title} ({meshResult.reference.source}) — {meshResult.reference.description || meshResult.reference.extract.slice(0, 180)}
+                        </div>
+                      )}
+                      {meshResult.textureQa && (
+                        <div className="generator-result-warning">
+                          Texture QA: {meshResult.textureQa.ok ? "clean" : meshResult.textureQa.issues.join(", ")} · {meshResult.textureQa.uvTriangles.toLocaleString()} / {meshResult.textureQa.triangles.toLocaleString()} triangles · {meshResult.textureQa.charts} UV charts · worst stretch {meshResult.textureQa.maxStretch.toFixed(2)}×.
+                        </div>
+                      )}
+                      {meshResult.textureDiagnostic && (
+                        <div className="generator-result-diagnostic">
+                          <span>UV diagnostic</span>
+                          <img src={`data:image/png;base64,${meshResult.textureDiagnostic}`} alt="UV coverage diagnostic: charts coloured, collapsed UVs red" />
                         </div>
                       )}
                       {meshResult.savedPath && <div className="generator-result-path">Saved {meshResult.savedPath}</div>}
@@ -2423,8 +2502,18 @@ export function App() {
                       </button>
                     )}
                     {meshResult?.id && (
+                      <label className="generator-export-format" title="Save the baked UV mesh and its maps">
+                        <span>Format</span>
+                        <select value={meshExportFormat} onChange={(event) => setMeshExportFormat(event.target.value as "glb" | "obj" | "fbx")}>
+                          <option value="glb">GLB · embedded maps</option>
+                          <option value="obj">OBJ · sidecar textures</option>
+                          <option value="fbx">FBX · sidecar textures</option>
+                        </select>
+                      </label>
+                    )}
+                    {meshResult?.id && (
                       <button className="btn generator-submit generator-save" onClick={() => void saveMesh()}>
-                        <Icon name="download" size={16} /> Save a copy
+                        <Icon name="download" size={16} /> Save {meshExportFormat.toUpperCase()}
                       </button>
                     )}
                   </div>
@@ -2460,6 +2549,67 @@ export function App() {
                         <span className="generator-option-copy"><strong>{meshTexture ? "Textured" : "Texture off"}</strong><small>{meshTexture ? "Full PBR surface bake · click to turn off" : "Vertex colours only · click to turn back on"}</small></span>
                         <span className="generator-recommended">{meshTexture ? "ON" : "OFF"}</span>
                       </button>
+                    </div>
+                    <div className="generator-texture-controls" aria-label="Texture quality controls">
+                      <div className="generator-texture-row">
+                        <span>Resolution</span>
+                        <div className="generator-resolution" role="radiogroup" aria-label="Texture resolution">
+                          {[512, 1024, 2048].map((size) => (
+                            <button
+                              key={size}
+                              type="button"
+                              role="radio"
+                              aria-checked={textureSettings.resolution === size}
+                              className={textureSettings.resolution === size ? "selected" : ""}
+                              disabled={generatingMesh || !meshTexture}
+                              onClick={() => patchTextureSettings({ resolution: size })}
+                            >{size}</button>
+                          ))}
+                        </div>
+                      </div>
+                      <div className="generator-texture-row">
+                        <span>Quality</span>
+                        <div className="generator-resolution" role="radiogroup" aria-label="Texture quality">
+                          {([["standard", "1×"], ["high", "2×"], ["ultra", "3×"]] as const).map(([quality, label]) => (
+                            <button
+                              key={quality}
+                              type="button"
+                              role="radio"
+                              aria-checked={textureSettings.quality === quality}
+                              className={textureSettings.quality === quality ? "selected" : ""}
+                              disabled={generatingMesh || !meshTexture}
+                              onClick={() => patchTextureSettings({ quality })}
+                            >{label}</button>
+                          ))}
+                        </div>
+                      </div>
+                      {([
+                        ["materialDetail", "Material detail", 0.15, 1, 0.05],
+                        ["roughness", "Surface roughness", -0.3, 0.3, 0.05],
+                        ["realism", "Realism", 0, 1, 0.05],
+                        ["variation", "Texture variation", 0, 1, 0.05],
+                      ] as const).map(([key, label, min, max, step]) => (
+                        <label key={key} className="generator-texture-range">
+                          <span>{label}<b>{Math.round(((textureSettings[key] - min) / (max - min)) * 100)}%</b></span>
+                          <input
+                            type="range"
+                            min={min}
+                            max={max}
+                            step={step}
+                            value={textureSettings[key]}
+                            disabled={generatingMesh || !meshTexture}
+                            onChange={(event) => patchTextureSettings({ [key]: Number(event.target.value) } as Partial<typeof textureSettings>)}
+                          />
+                        </label>
+                      ))}
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={textureSettings.aiRefinement}
+                        className={`generator-texture-refine ${textureSettings.aiRefinement ? "is-on" : ""}`}
+                        disabled={generatingMesh || !meshTexture}
+                        onClick={() => patchTextureSettings({ aiRefinement: !textureSettings.aiRefinement })}
+                      ><span /><strong>AI texture refinement</strong><small>{textureSettings.aiRefinement ? "Second paint pass" : "Single pass"}</small></button>
                     </div>
                   </fieldset>
 

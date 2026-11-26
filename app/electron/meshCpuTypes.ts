@@ -29,6 +29,10 @@ export type MeshShapeJob = {
   /** A higher-resolution front mask for the silhouette volume. */
   shapeSilhouette?: ArrayLike<number>;
   shapeSilhouetteSize?: number;
+  /** Trace a painted text reference instead of letting the plan own the shape. */
+  preferReferenceShape?: boolean;
+  /** Prompt shape prior for generated/text references; uploaded images keep their exact path. */
+  applyCoarse?: boolean;
 };
 
 export type MeshTextureJob = {

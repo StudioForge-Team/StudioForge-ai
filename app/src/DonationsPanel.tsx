@@ -108,8 +108,9 @@ export function DonationsPanel({
         <div>
           <h2 id="donation-award-title" className="tm-card-title">The donor preset</h2>
           <p className="tm-card-sub">
-            Top three signed-in donors on the all-time donations board earn Patron, a permanent
-            champion-green and champagne-gold preset. It is awarded automatically.
+            Top three signed-in donors on the all-time donations board when a month closes earn
+            Patron, a permanent champion-green and champagne-gold preset. It is awarded
+            automatically at the close, not while the month is still open.
           </p>
         </div>
         <button type="button" className="btn ghost" onClick={onOpenLeaderboards}>

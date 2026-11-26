@@ -30,7 +30,7 @@ const REAR_NEGATIVE_PROMPT = `${NEGATIVE_SHARED}, side view, face, eyes, snout, 
 /** A profile needs one eye and a snout; the old rear negative erased them and produced rear views. */
 const SIDE_NEGATIVE_PROMPT = `${NEGATIVE_SHARED}, frontal, both eyes, symmetrical front view, centered face, full face, front-facing snout`;
 /** A material swatch must not turn into a picture of an object wearing that material. */
-export const TEXTURE_SWATCH_NEGATIVE = "3d object, product photo, still life, box, chest, trunk, container, furniture, bag, character, person, animal, face, scene, perspective, depth of field, shadow, specular highlight, reflection, frame, border, text, watermark, logo, letters, writing, label, blurry, low quality";
+export const TEXTURE_SWATCH_NEGATIVE = "3d object, product photo, still life, cube, block, box, chest, trunk, container, furniture, bag, character, person, animal, face, scene, perspective, depth of field, shadow, specular highlight, reflection, folded fabric, seams, grid lines, frame, border, text, watermark, logo, letters, writing, label, blurry, low quality";
 
 type ModelFile = { path: string; bytes: number };
 const MODEL_FILES: ModelFile[] = [
@@ -634,7 +634,7 @@ export type TextureSwatchResult = {
  */
 export function textureSwatchPrompt(prompt: string): string {
   const subject = prompt.trim().replace(/\s+/g, " ").slice(0, 180);
-  return `full-frame seamless material sample of ${subject}, extreme close-up flat surface texture, top-down orthographic scan, even diffuse lighting, no shadows, no objects, no product, no box, no packaging, no text, no watermark, high detail, photorealistic`;
+  return `seamless ${subject} texture wallpaper, flat 2D material background filling the entire frame edge to edge, straight-on orthographic view, even diffuse lighting, no shadows, no objects, no product, no box, no container, no scene, no perspective, no border, no text, no watermark, high detail, photorealistic`;
 }
 
 function defaultSeed(view: TextureView): number {
@@ -794,7 +794,7 @@ const PROMPT_REFERENCE_NEGATIVE = "multiple views, grid, collage, contact sheet,
 /** A centred front reference for the own model's image branch, painted by the local SDXS model. */
 export function promptReferencePrompt(prompt: string): string {
   const subject = prompt.trim().replace(/\s+/g, " ").slice(0, 180);
-  return `front view of ${subject}, centred full subject, entire object visible, plain pale studio background, soft even lighting, product reference photo, sharp focus, no text, no watermark`;
+  return `three-quarter view of ${subject}, centred full subject, entire object visible, isolated on a pure white seamless studio background, bright high-key even lighting, no shadows, no shadow under the object, complete silhouette, product reference photo, sharp focus, no text, no watermark`;
 }
 
 /**

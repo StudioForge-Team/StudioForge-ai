@@ -210,7 +210,9 @@ def main() -> int:
             mlp = 1.0 / (1.0 + np.exp(-mlp_logits(loaded, tokens, image)[: GRID ** 3]))
             padded = torch.zeros(1, 16, dtype=torch.long)
             padded[0, : len(tokens)] = torch.tensor(tokens, dtype=torch.long)
-            logits, _ = unet(padded, torch.from_numpy(image).reshape(1, 3, GRID, GRID))
+            logits, _ = unet(
+                padded, torch.from_numpy(image).reshape(1, 3, GRID, GRID), apply_coarse=False
+            )
             net = torch.sigmoid(logits).reshape(-1).numpy()
             scores["mlp"].append(occupancy_iou(mlp > 0.5, truth))
             scores["unet"].append(occupancy_iou(net > 0.5, truth))

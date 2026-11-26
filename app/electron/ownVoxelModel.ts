@@ -1,4 +1,5 @@
 import { meshFromBlocks } from "./blockMesh";
+import { CORPUS_COLOURS } from "./corpusColours";
 import { headsOf, outputSize } from "./modelFile";
 import { ownTrainedField } from "./ownTrainer";
 import { planPromptField, type MakerDetail, type MakerResult, type PromptPlan } from "./meshMaker";
@@ -7,6 +8,7 @@ import { meshFromField, upsample, type ColourSampler, type Field } from "./surfa
 import { getTextModel } from "./ownTextModelRuntime";
 import { SPATIAL_UNET } from "./ownUnetWeights";
 import { spatialForward } from "./ownUnetInference";
+import { FRAME_CENTRED, canonicalViews, canonicalVolume, frameOf } from "./voxelFrame";
 
 /**
  * StudioForge's own model: text in, a density field out.
@@ -41,7 +43,13 @@ export type OwnModel = {
   image?: { size: number; channels?: number };
   /** Optional 360° colour panorama encoder (RGB, row-major). */
   texture?: { width: number; height: number };
-  meta?: { steps?: number; loss?: number; scenes?: number; trainedAt?: string; source?: string; styles?: string; image?: string; texture?: string; valLoss?: number; bestStep?: number; imageIou?: number; textIou?: number; focusPrompt?: string; focusIou?: number };
+  /** Checkpoints exported with the public-corpus colour prior opt into the new texture palette. */
+  texturePrior?: boolean;
+  /** v7 spatial models add a prompt-conditioned 4³ volume prior. */
+  textVolume?: boolean;
+  /** v7 spatial models also add a supervised prompt-to-8³ occupancy residual. */
+  textCoarse?: boolean;
+  meta?: { steps?: number; loss?: number; scenes?: number; trainedAt?: string; source?: string; styles?: string; image?: string; texture?: string; valLoss?: number; bestStep?: number; imageIou?: number; textIou?: number; focusPrompt?: string; focusIou?: number; frame?: string; modelRevision?: number };
 };
 
 export class ModelNotTrainedError extends Error {
@@ -155,9 +163,9 @@ const sigmoid = (value: number): number => 1 / (1 + Math.exp(-value));
  * -> image residual -> selected style head. The attention/residual layers only exist in v4
  * models; older files keep their exact original layout and behaviour.
  */
-function forward(prompt: string, head: OwnHead, silhouette?: ArrayLike<number>, textureInput?: ArrayLike<number>): Float32Array {
+function forward(prompt: string, head: OwnHead, silhouette?: ArrayLike<number>, textureInput?: ArrayLike<number>, applyCoarse?: boolean): Float32Array {
   if (active.arch === "spatial-unet") {
-    return ensembleField(spatialForward(active, tokenise(prompt), silhouette), prompt, head, silhouette, textureInput);
+    return ensembleField(spatialForward(active, tokenise(prompt), silhouette, applyCoarse), prompt, head, silhouette, textureInput);
   }
   return textModelForward(active, prompt, head, silhouette, textureInput);
 }
@@ -182,6 +190,11 @@ const ENSEMBLE_WEIGHT = 0.1;
  * returned as logits, which is what every caller below expects.
  */
 function ensembleField(spatial: Float32Array, prompt: string, head: OwnHead, silhouette?: ArrayLike<number>, textureInput?: ArrayLike<number>): Float32Array {
+  // The bundled text model predicts in the library's own frame (each object anchored at a corner
+  // of its grid). A checkpoint that records `frame: "centred"` outputs a centred volume, so
+  // averaging the two frames would leave a ghost of the shape in the old corner. The text share
+  // is worth about 0.0002 held-out IoU, so a canonical model simply runs on its own.
+  if (active.meta?.frame === "centred") return spatial;
   const text = getTextModel();
   const partner = headForModel(text, head.style);
   // Without a reference view the U-Net is reading text alone (0.22 held-out text IoU) and the
@@ -564,7 +577,48 @@ function promptTint(prompt: string): [number, number, number] | null {
   return null;
 }
 
-function colourSampler(out: Float32Array, head: OwnHead, tint: [number, number, number] | null = null): ColourSampler {
+/** Words that describe the request rather than the material being requested. */
+const CORPUS_TINT_STOP = new Set([
+  "the", "and", "with", "for", "from", "that", "this", "into", "over", "under", "its", "their",
+  "model", "style", "styled", "low", "poly", "realistic", "cartoon", "anime", "chibi", "toy",
+  "small", "large", "tall", "wide", "thin", "detailed", "simple", "single", "complete", "front",
+]);
+
+/**
+ * A colour prior read from the public training captions.
+ *
+ * The trained colour head is a spatial predictor: it knows where a surface is, but its palette
+ * averages toward the ABO corpus mean. This lookup adds the corpus's own measured colour for the
+ * words the user actually typed (piano, barrel, wooden, metal…). It is a weighted average of the
+ * occupied albedo of every public scene whose caption contains the word, so it is evidence rather
+ * than a hand-written material table. Explicit colour words and an uploaded/reference image still
+ * take precedence.
+ */
+function corpusTint(prompt: string): [number, number, number] | null {
+  const words = prompt.toLowerCase().split(/[^a-z]+/).filter((word) => word.length >= 3 && !CORPUS_TINT_STOP.has(word));
+  let red = 0, green = 0, blue = 0, total = 0;
+  for (const word of words) {
+    const prior = CORPUS_COLOURS[word];
+    if (!prior) continue;
+    // A word seen in a handful of scenes is useful evidence but must not outweigh a common
+    // material word. The square root keeps the corpus's long tail present without letting one
+    // unusual object dominate a two-word prompt.
+    const weight = Math.min(1.2, Math.sqrt(prior[3] / 20));
+    red += prior[0] * weight;
+    green += prior[1] * weight;
+    blue += prior[2] * weight;
+    total += weight;
+  }
+  if (total <= 0) return null;
+  return [red / total, green / total, blue / total];
+}
+
+function colourSampler(
+  out: Float32Array,
+  head: OwnHead,
+  tint: [number, number, number] | null = null,
+  tintStrength = 0.65,
+): ColourSampler {
   const grid = head.grid;
   const colourGrid = head.colourGrid;
   const base = grid ** 3;
@@ -626,7 +680,7 @@ function colourSampler(out: Float32Array, head: OwnHead, tint: [number, number, 
       if (!tint) return shaded;
       // Keep the model's light/dark structure, move the hue most of the way to the named colour.
       const shade = (shaded[0] + shaded[1] + shaded[2]) / (3 * 255);
-      const strength = 0.65;
+      const strength = Math.min(0.85, Math.max(0.0, tintStrength));
       return [
         Math.min(255, shaded[0] * (1 - strength) + tint[0] * strength * (0.55 + shade * 0.9)),
         Math.min(255, shaded[1] * (1 - strength) + tint[1] * strength * (0.55 + shade * 0.9)),
@@ -688,6 +742,53 @@ export function silhouetteDepthField(reference: ArrayLike<number>, referenceSize
     }
   }
   if (maxRow < minRow || maxColumn < minColumn) return null;
+
+  // One reference is one subject. A matte that leaves a handle plus a few detached panel specks
+  // must not be extruded as several floating shells, so keep the largest 4-connected region and
+  // reject a frame that is mostly disconnected fragments. The old code accepted the fragments and
+  // turned them into the floating shards a "door" build showed.
+  const seenMask = new Uint8Array(mask.length);
+  const queueMask: number[] = [];
+  let maskCount = 0;
+  let bestCount = 0;
+  let bestPixels: number[] = [];
+  for (let start = 0; start < mask.length; start += 1) {
+    if (!mask[start]) continue;
+    maskCount += 1;
+    if (seenMask[start]) continue;
+    const pixels: number[] = [];
+    seenMask[start] = 1;
+    queueMask.length = 0;
+    queueMask.push(start);
+    for (let head = 0; head < queueMask.length; head += 1) {
+      const index = queueMask[head];
+      pixels.push(index);
+      const x = index % side;
+      const y = (index - x) / side;
+      const visit = (nx: number, ny: number) => {
+        if (nx < 0 || ny < 0 || nx >= side || ny >= side) return;
+        const next = ny * side + nx;
+        if (!mask[next] || seenMask[next]) return;
+        seenMask[next] = 1;
+        queueMask.push(next);
+      };
+      visit(x + 1, y); visit(x - 1, y); visit(x, y + 1); visit(x, y - 1);
+    }
+    if (pixels.length > bestCount) { bestCount = pixels.length; bestPixels = pixels; }
+  }
+  if (maskCount === 0 || bestCount / maskCount < 0.55) return null;
+  if (bestCount < side * side * 0.005) return null;
+  if (bestCount !== maskCount) {
+    mask.fill(0);
+    for (const index of bestPixels) mask[index] = 1;
+    minRow = side; maxRow = -1; minColumn = side; maxColumn = -1;
+    for (const index of bestPixels) {
+      const x = index % side;
+      const y = (index - x) / side;
+      minRow = Math.min(minRow, y); maxRow = Math.max(maxRow, y);
+      minColumn = Math.min(minColumn, x); maxColumn = Math.max(maxColumn, x);
+    }
+  }
 
   // Distance from each foreground pixel to the nearest empty pixel. This is the thickness
   // budget: a thin blade stays thin, while a head or torso can round out.
@@ -754,7 +855,9 @@ export function silhouetteDepthField(reference: ArrayLike<number>, referenceSize
       }
     }
   }
-  if (filled < Math.max(64, grid * grid * 0.01)) return null;
+  // 0.5% of the volume, not 1% of one face. The face-sized test let a 2,700-voxel fragment pass
+  // at 72³ and become the entire model; a real subject fills far more than this.
+  if (filled < Math.max(64, grid ** 3 * 0.005)) return null;
   // Two rounds remove the stair-step of the low-resolution mask; one left visible bands in the
   // finished surface when the reference was a smooth object such as a plush or a figurine.
   return smoothField({ size: grid, values }, 2);
@@ -807,25 +910,99 @@ export function planColourSampler(plan: PromptPlan): ColourSampler | null {
     colours[index * 3 + 1] * 255,
     colours[index * 3 + 2] * 255,
   ];
+  // A surface vertex can sit just outside the planned solid: the trained contour expands a
+  // shoulder, the extractor puts a cap one cell past the plan, or a rounded part has no solid
+  // sample at the exact grid coordinate. The old sampler searched two cells and then returned a
+  // neutral [188, 190, 188] colour. Those vertices baked as grey faces in the final texture
+  // (measured on the robot and table lamp). Propagate the nearest solid part's colour through
+  // the empty cells once, so every surface point inherits the part it belongs to instead of a
+  // fallback paint that is not present in the prompt.
+  const nearest = new Int32Array(size ** 3).fill(-1);
+  const queue: number[] = [];
+  let meanR = 0, meanG = 0, meanB = 0, solid = 0;
+  for (let index = 0; index < nearest.length; index += 1) {
+    if (plan.values[index] <= 0.5) continue;
+    nearest[index] = index;
+    queue.push(index);
+    meanR += colours[index * 3];
+    meanG += colours[index * 3 + 1];
+    meanB += colours[index * 3 + 2];
+    solid += 1;
+  }
+  for (let head = 0; head < queue.length; head += 1) {
+    const index = queue[head];
+    const owner = nearest[index];
+    const x = index % size;
+    const y = Math.floor(index / size) % size;
+    const z = Math.floor(index / (size * size));
+    const visit = (nx: number, ny: number, nz: number) => {
+      if (nx < 0 || ny < 0 || nz < 0 || nx >= size || ny >= size || nz >= size) return;
+      const next = at(nx, ny, nz);
+      if (nearest[next] >= 0) return;
+      nearest[next] = owner;
+      queue.push(next);
+    };
+    visit(x + 1, y, z); visit(x - 1, y, z);
+    visit(x, y + 1, z); visit(x, y - 1, z);
+    visit(x, y, z + 1); visit(x, y, z - 1);
+  }
+  // A plan with no solid cells cannot be meshed; this also keeps the sampler total for callers
+  // that probe empty volumes. Use the plan mean rather than the old neutral grey.
+  const mean: [number, number, number] = solid
+    ? [meanR / solid * 255, meanG / solid * 255, meanB / solid * 255]
+    : [0, 0, 0];
   return (x: number, y: number, z: number): [number, number, number] => {
     const gx = Math.max(0, Math.min(size - 1, Math.round(x * size - 0.5)));
     const gy = Math.max(0, Math.min(size - 1, Math.round(y * size - 0.5)));
     const gz = Math.max(0, Math.min(size - 1, Math.round(z * size - 0.5)));
-    for (let radius = 0; radius <= 2; radius += 1) {
-      for (let dz = -radius; dz <= radius; dz += 1) {
-        for (let dy = -radius; dy <= radius; dy += 1) {
-          for (let dx = -radius; dx <= radius; dx += 1) {
-            if (Math.max(Math.abs(dx), Math.abs(dy), Math.abs(dz)) !== radius) continue;
-            const nx = gx + dx, ny = gy + dy, nz = gz + dz;
-            if (nx < 0 || ny < 0 || nz < 0 || nx >= size || ny >= size || nz >= size) continue;
-            const index = at(nx, ny, nz);
-            if (plan.values[index] > 0.5) return rgbAt(index);
-          }
-        }
-      }
-    }
-    return [188, 190, 188];
+    const owner = nearest[at(gx, gy, gz)];
+    return owner >= 0 ? rgbAt(owner) : mean;
   };
+}
+
+/**
+ * Solid count and largest 6-connected component of a field. A shape that is mostly detached
+ * specks is a failed prediction or a failed matte, not a subject; it must not replace the plan.
+ */
+function fieldSolidStats(field: Field): { solid: number; largest: number } {
+  const { size, values } = field;
+  const seen = new Uint8Array(values.length);
+  const queue: number[] = [];
+  let solid = 0;
+  for (const value of values) if (value > 0.5) solid += 1;
+  let largest = 0;
+  for (let start = 0; start < values.length; start += 1) {
+    if (values[start] <= 0.5 || seen[start]) continue;
+    let count = 0;
+    seen[start] = 1;
+    queue.length = 0;
+    queue.push(start);
+    for (let head = 0; head < queue.length; head += 1) {
+      const index = queue[head];
+      count += 1;
+      const x = index % size;
+      const y = Math.floor(index / size) % size;
+      const z = Math.floor(index / (size * size));
+      const visit = (nx: number, ny: number, nz: number) => {
+        if (nx < 0 || ny < 0 || nz < 0 || nx >= size || ny >= size || nz >= size) return;
+        const next = nx + ny * size + nz * size * size;
+        if (values[next] <= 0.5 || seen[next]) return;
+        seen[next] = 1;
+        queue.push(next);
+      };
+      visit(x + 1, y, z); visit(x - 1, y, z);
+      visit(x, y + 1, z); visit(x, y - 1, z);
+      visit(x, y, z + 1); visit(x, y, z - 1);
+    }
+    if (count > largest) largest = count;
+  }
+  return { solid, largest };
+}
+
+function fieldIsUsable(field: Field): boolean {
+  const stats = fieldSolidStats(field);
+  return stats.solid >= Math.max(128, field.values.length * 0.005)
+    && stats.largest >= stats.solid * 0.55;
 }
 
 export function generateOwnModel(
@@ -845,6 +1022,10 @@ export function generateOwnModel(
   /** A higher-resolution copy of the front mask for the silhouette volume. */
   shapeSilhouette?: ArrayLike<number>,
   shapeSilhouetteSize?: number,
+  /** A painted text reference is the shape authority; legacy sketch/hull callers keep their path. */
+  preferReferenceShape = false,
+  /** Generated references may combine the prompt prior with their silhouette; uploaded refs do not. */
+  applyCoarse = false,
 ): MakerResult {
   const buildSeed = variationSeed && Number.isFinite(variationSeed)
     ? Math.abs(Math.trunc(variationSeed)) >>> 0
@@ -855,12 +1036,48 @@ export function generateOwnModel(
   // required to use this.
   const trained = isOwnModelTrained();
   const head = trained ? headFor(style) : null;
-  const out = head ? forward(prompt, head, imageInput ?? silhouette, textureInput) : null;
+  // The app side of the one frame rule (trainer/train_anywhere.py::canonical_volume, bound in
+  // voxelFrame). A checkpoint that records the centred frame was trained on canonical volumes, so
+  // every spatial input is mapped into that frame before the network sees it: a sketch drawn
+  // anywhere, or a scene scaled differently, is the same subject. A legacy or frame-less
+  // checkpoint keeps the exact previous path, byte for byte.
+  if (frameOf(active) === FRAME_CENTRED) {
+    const squareSide = (length: number): number => {
+      const side = Math.round(Math.sqrt(length));
+      return side >= 4 && side * side === length ? side : 0;
+    };
+    if (silhouette) {
+      const side = squareSide(silhouette.length);
+      if (side) silhouette = canonicalViews(silhouette, side);
+    }
+    if (shapeSilhouette) {
+      const side = shapeSilhouetteSize && Number.isFinite(shapeSilhouetteSize)
+        ? Math.max(8, Math.floor(shapeSilhouetteSize))
+        : squareSide(shapeSilhouette.length);
+      if (side) {
+        shapeSilhouette = canonicalViews(shapeSilhouette, side);
+        shapeSilhouetteSize = side;
+      }
+    }
+    const imageSide = active.image?.size ?? 0;
+    if (imageInput && imageSide) imageInput = canonicalViews(imageInput, imageSide, active.image?.channels ?? 1);
+    if (hull) hull = canonicalVolume(hull);
+  }
+  const out = head ? forward(prompt, head, imageInput ?? silhouette, textureInput, applyCoarse) : null;
   // A colour named in the prompt is a deliberate instruction; the reference's average colour is
   // only the fallback for a prompt that does not name one. Otherwise a grey reference would turn
   // "a golden sword" white.
+  const namedTint = promptTint(prompt);
+  // Old checkpoints keep their exact legacy texture path. The corpus prior is opt-in metadata on
+  // an export, so the frame-invariance and byte-for-byte compatibility fixtures still hold.
+  const publicTint = active.texturePrior === true ? corpusTint(prompt) : null;
+  // A named colour and an uploaded image are the user's instructions. The public corpus prior
+  // comes after them: it is measured from the training captions, while an AI-painted reference's
+  // overall tint is only one image (the caller omits that tint for generated references).
+  const learnedTint = namedTint ?? imageTint ?? publicTint ?? null;
+  const tintStrength = publicTint && !namedTint && !imageTint ? 0.50 : 0.65;
   const neuralSampler = out && head
-    ? colourSampler(out, head, promptTint(prompt) ?? imageTint ?? null)
+    ? colourSampler(out, head, learnedTint, tintStrength)
     : null;
   const neuralGrid = head?.grid ?? 32;
   const occupancy = new Float32Array(neuralGrid ** 3);
@@ -897,7 +1114,12 @@ export function generateOwnModel(
   const planSampler = plan ? planColourSampler(plan) : null;
   const materialAt = plan ? planMaterialSampler(plan) ?? undefined : undefined;
   const meshOptions = materialAt ? { materialAt } : {};
-  const colourCreativity = detail === "Detailed" ? 0.2 : 0.14;
+  // The colour head is trained on the same public corpus as the shape head. New exports give it a
+  // real minority share instead of the old 14% accent so the surface is not only the prompt plan's
+  // hand-picked palette; legacy models keep their recorded output byte for byte.
+  const colourCreativity = active.texturePrior === true
+    ? (detail === "Detailed" ? 0.32 : 0.22)
+    : (detail === "Detailed" ? 0.2 : 0.14);
   const sampler: ColourSampler = planSampler && neuralSampler
     ? (x, y, z) => {
       const authored = planSampler(x, y, z);
@@ -934,22 +1156,53 @@ export function generateOwnModel(
   // An uploaded image is evidence of the actual subject; a prompt archetype is a guess. When the
   // caller marks it as the priority, trace the image instead of letting the plan overrule it.
   const imageFirst = Boolean(referencePriority && usesImage && reference);
-  // A recognised subject already has a connected, intentional shape. Prefer that shape over a
-  // silhouette-masked neural field: masking raw density by a photo outline produced disconnected
-  // slabs in the real generator. The reference remains authoritative for colour and painting.
+  // The installed model decides the shape whenever it has a reference to read. The app paints a
+  // prompt-specific reference before every text build, so the spatial U-Net sees a real front /
+  // side / rear silhouette and predicts occupancy from the corpus it was trained on. The plan is
+  // still built, but only as a material and naming guide: its subject branches no longer replace
+  // the learned silhouette with a hand-authored arrangement of primitives.
+  const learnedShape = out && plan && (imageInput || silhouette)
+    ? upsample(neural, plan.size)
+    : null;
+  // A bad reference (a flat logo, a nearly empty crop) can make the network answer with no solid
+  // at all. That is a failed prediction, not a subject the app cannot build, so the plan remains
+  // the fallback instead of returning an empty mesh.
+  const learnedStats = learnedShape ? fieldSolidStats(learnedShape) : null;
+  let learnedUsable = Boolean(learnedShape && learnedStats
+    && learnedStats.solid >= Math.max(128, learnedShape.values.length * 0.005)
+    && learnedStats.largest >= learnedStats.solid * 0.55);
+  // The network can still answer with nothing when a reference is hard (a very thin subject, a
+  // matte that removed too much). Turn the reference's own silhouette into a rounded volume
+  // before falling back to the prompt plan, so the picture the user was shown still decides the
+  // shape instead of a keyword recipe taking over.
+  let referenceShape = plan && preferReferenceShape && (shapeSilhouette ?? silhouette)
+    ? silhouetteDepthField(
+      shapeSilhouette ?? silhouette!,
+      shapeSilhouetteSize && Number.isFinite(shapeSilhouetteSize)
+        ? shapeSilhouetteSize
+        : Math.round(Math.sqrt((shapeSilhouette ?? silhouette!).length)),
+      plan.size,
+    )
+    : null;
+  // A recognised subject already has an authored, articulated plan. A generated reference is a
+  // single painted view: tracing it flattens a chair into a ladder and a door into a warped slab
+  // (measured on the eight-prompt batch). Keep that reference for colour and surface detail, but
+  // let the plan own the geometry. An uploaded image is still the user's own evidence and keeps
+  // the reference-authority path below.
+  if (plan?.recognised && !imageFirst) {
+    referenceShape = null;
+    learnedUsable = false;
+  }
   const neuralAtPlan = plan && plan.size !== neural.size ? upsample(neural, plan.size) : neural;
-  // The trained field smooths whatever it is given toward an average blob, which is fine for a
-  // subject the plan knows precisely but erased the appendages of a prompt the app invented. An
-  // unrecognised subject therefore keeps almost all of its plan, so the words the reader typed
-  // still decide the silhouette.
+  // Fallbacks only: an untrained model, a build with no reference at all, or a checkpoint whose
+  // head is missing. The plan keeps those paths usable without a network.
   const creativeShape = plan && !plan.recognised
     ? 0.04
     : detail === "Detailed" ? 0.18 : 0.12;
-  // Without a trained head the plan is the field: it is already a soft signed-distance volume, and
-  // blending it with a zero grid would only erode the shape by the creativity share.
-  let field = plan
-    ? (out ? guidedField(neuralAtPlan, plan, creativeShape) : { size: plan.size, values: plan.values })
-    : ensureSurface(neural);
+  let field = (referenceShape ?? (learnedUsable ? learnedShape : null))
+    ?? (plan
+      ? (out ? guidedField(neuralAtPlan, plan, creativeShape) : { size: plan.size, values: plan.values })
+      : ensureSurface(neural));
   if (usesImage && !plan) {
     // Use the connected neural surface as the image geometry. The prompt plan is made of
     // separately placed parts; masking those parts to a silhouette produced a pile of floating
@@ -1079,7 +1332,10 @@ export function generateOwnModel(
   // four shells, because depth from one silhouette is ambiguous. Authored archetypes therefore
   // keep their exact geometry; the trained field owns the subjects the tables do not know, which
   // is precisely where the app used to fall back to a stock prop.
-  const trainedRaw = style === "smooth" && !imageFirst && !plan?.recognised
+  // The spatial U-Net above is the trained path. This older silhouette -> occupancy model is
+  // only a fallback for checkpoints that have no spatial head; running it when the U-Net already
+  // answered would swap a corpus-trained shape back to a small MLP prediction.
+  const trainedRaw = style === "smooth" && !imageFirst && !learnedUsable && !referenceShape && !out
     ? ownTrainedField(silhouette ?? [], plan ? plan.size : 40)
     : null;
   // The network predicts at 16³ and is interpolated up, so a part that touches by one cell can
@@ -1095,7 +1351,24 @@ export function generateOwnModel(
         : trainedRaw.values,
     }
     : null;
-  const source = trainedField ?? field;
+  let source = referenceShape ?? (learnedUsable && learnedShape ? learnedShape : trainedField ?? field);
+  // A generated reference can be a crop, a logo, or a mostly erased cut-out. If the resulting
+  // surface is disconnected specks, the prompt plan is the better shape: it is the subject the
+  // user named, while the bad reference is only one image. Uploaded images keep their authority.
+  if (!imageFirst && !fieldIsUsable(source)) {
+    const fallback = plan
+      ? guidedField(neuralAtPlan, plan, creativeShape)
+      : ensureSurface(neural);
+    if (fieldIsUsable(fallback)) {
+      source = fallback;
+      field = fallback;
+      referenceShape = null;
+      learnedUsable = false;
+      usedFrontVolume = false;
+      usedImageVolume = false;
+      usedHull = false;
+    }
+  }
 
   let made: MakerResult;
   if (style === "block") {
@@ -1123,7 +1396,7 @@ export function generateOwnModel(
     }
     made = surface ?? meshFromField(upsample(source, 24), sampler, prompt, meshOptions);
     if (trainedField) {
-      made.notes.unshift(`Shape reconstructed by the trained StudioForge field (own-field.bin, ${Math.round(trainedField.iou * 100)}% held-out IoU); the plan supplied its colours and materials.`);
+      made.notes.unshift(`Shape reconstructed by the trained StudioForge field (own-field.bin, ${Math.round(trainedField.iou * 100)}% held-out IoU); the plan supplied its colours and surface codes, and the trained material model supplies the finishes.`);
     }
   }
   if (usesImage && plan) {
@@ -1131,8 +1404,12 @@ export function generateOwnModel(
     made.family = plan.family;
     made.parts = plan.parts;
     made.notes.unshift(usedImageVolume
-      ? "Shape traced from your uploaded image; the prompt plan supplied materials and named details. Add right/back views to carve the depth more tightly."
-      : "Shape planned from the prompt and kept connected; the reference image supplies surface shading and paint over the planned materials.");
+      ? "Shape traced from your uploaded image; the prompt plan supplied surface codes and named details, and the material model supplies the finish. Add right/back views to carve the depth more tightly."
+      : referenceShape
+        ? "Shape traced from the reference silhouette; the prompt plan supplied its colours and surface codes, and the trained material model supplies the finishes."
+        : learnedUsable
+          ? "Shape predicted by the trained StudioForge model from the reference silhouette; the prompt plan supplied its colours and surface codes, and the trained material model supplies the finishes."
+          : "Shape planned from the prompt and kept connected; the reference image supplies surface shading and paint, and the trained material model supplies the finish.");
   } else if (usesImage) {
     made.notes.unshift(usedFrontVolume
       ? "Multi-step silhouette sculpt: AI front outline → inward thickness map → rounded volume → surface relaxation. The reference's full-colour atlas covers the result."
@@ -1144,7 +1421,11 @@ export function generateOwnModel(
     const referenceNote = silhouette && !usesImage
       ? " The reference image silhouette was read, but the planned body stayed authoritative so it could not split the model into parts."
       : "";
-    made.notes.unshift(`Shape planned from the prompt (${plan.subject.toLowerCase()}, ${plan.parts} parts); the trained model supplies the smooth surface, and the plan supplies its materials.${referenceNote}`);
+    made.notes.unshift(referenceShape
+      ? `Shape traced from the reference silhouette (${plan.subject.toLowerCase()}); the prompt plan supplied its colours and surface codes, and the trained material model supplies the finishes.${referenceNote}`
+      : learnedUsable
+        ? `Shape predicted by the trained StudioForge model from the reference silhouette (${plan.subject.toLowerCase()}); the prompt plan supplied its colours and surface codes, and the trained material model supplies the finishes.${referenceNote}`
+        : `Shape planned from the prompt (${plan.subject.toLowerCase()}, ${plan.parts} parts); the trained model supplies the smooth surface, the plan supplies the surface codes, and the trained material model supplies the finishes.${referenceNote}`);
   }
   if (usedHull) {
     made.notes.unshift(usedImageVolume

@@ -216,6 +216,8 @@ export type ModelStatus = {
   trainerLoss: number;
   styles: string[];
   blockLoss: number;
+  texturePrior: boolean;
+  modelRevision: number;
 };
 
 type TrainerState = { steps?: number; loss?: number; blockLoss?: number; scenes?: number; updated?: string };
@@ -253,6 +255,8 @@ export function modelStatus(): ModelStatus {
     trainerLoss: state?.loss ?? 0,
     blockLoss: state?.blockLoss ?? 0,
     styles: hasWeights ? headsOf(model).map((head) => head.style) : [],
+    texturePrior: model.texturePrior === true,
+    modelRevision: Number(model.meta?.modelRevision ?? 0) || 0,
   };
 }
 
@@ -495,6 +499,20 @@ function installModelObject(model: OwnModel, source: string): ModelStatus {
 
 export function importModelText(text: string, source: string): ModelStatus {
   return installModelObject(validateModel(parseModelFile(text)), source);
+}
+
+/**
+ * Installs a downloaded/remote model only when it is a real upgrade. Public trained-data
+ * releases can lag behind the model bundled with the app; letting them overwrite the active
+ * model unconditionally made a fresh install briefly load an older checkpoint (and its old
+ * validation split) before the local export watcher corrected it.
+ */
+export function importModelTextIfPreferred(text: string, source: string): ModelStatus | null {
+  const candidate = validateModel(parseModelFile(text));
+  const current = getActiveModel();
+  if (!compatibleUpgrade(current, candidate)) return null;
+  if (!validationAllows(current, candidate)) return null;
+  return installModelObject(candidate, source);
 }
 
 export function importModelFile(file: string): ModelStatus {

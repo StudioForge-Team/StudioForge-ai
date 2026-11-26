@@ -179,7 +179,9 @@ export function imagePrompt(prompt: string, reference: SubjectReference | null, 
   // follows this short framing far more reliably than a long design brief; the brief's extra
   // construction prose made it invent a scene around the object.
   if (!humanoid && !creature && !portrait) {
-    const concise = `Whole object reference. A single complete ${displaySubject}${title}, ${view}, entire subject in frame, complete silhouette, not cropped, camera pulled back, wide empty margin around the entire object. One subject only, no hand, no stand, no extra objects. Neutral light grey studio background, even soft key and fill, no dramatic shadows, ${finish}, sharp focus, no text, no watermark, no logo.`;
+    // White, not grey: the border matte can remove a pure-white backdrop without eating a dark
+    // subject (a black piano on a grey studio floor lost its body and kept only the keys).
+    const concise = `Whole object reference. A single complete ${displaySubject}${title}, ${view}, entire subject in frame, complete silhouette, not cropped, camera pulled back, wide empty margin around the entire object. One subject only, no hand, no stand, no extra objects. Pure white seamless studio background, isolated cutout, bright high-key even lighting, no shadows, no shadow under the object, ${finish}, sharp focus, no text, no watermark, no logo.`;
     return concise.replace(/\s+/g, " ").trim();
   }
   const text = `${presentation} A single complete ${displaySubject}${title}.${details}${designBrief} Camera: ${view}, entire subject in frame, complete silhouette, not cropped. One subject only, no collage, no multiple panels, no side-by-side views. Neutral light grey studio background, even soft key and fill, no dramatic shadows, ${finish}, sharp focus, no text, no watermark, no logo.`.replace(/\s+/g, " ").trim();

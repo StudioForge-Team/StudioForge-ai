@@ -18,6 +18,8 @@ export type ImageConditioning = {
   textureHeight?: number;
   /** The matted reference pixels, kept so the generated mesh can use the real image as its material. */
   image?: RgbaImage;
+  /** The same pixels with a painted reference's pale backdrop removed, for shape reading only. */
+  shapeImage?: RgbaImage;
   /** Real front/back/side views when the local painter supplied them. */
   views360?: Texture360Views;
   /** Intersection of front, rear and side silhouettes, row-major at the model's image size. */
@@ -368,18 +370,72 @@ export function visualHullFromViews(
   return values;
 }
 
+/**
+ * Painted references are asked for a pure-white backdrop. The local painter can still leave
+ * opaque paper-white patches and pale shadow wash, and those join the subject into one giant
+ * connected blob. Remove pale pixels for shape reading only; the colour image keeps them so the
+ * texture bake is unchanged.
+ *
+ * Only pale pixels connected to the image border are backdrop. The old pass removed every pale
+ * pixel, including enclosed light panels: a white or cream door then survived as a handle and a
+ * few edge specks, which the shape tracer happily turned into floating shards. A border flood
+ * keeps the subject's own light interior.
+ */
+export function dropPaleBackdrop(image: RgbaImage): RgbaImage {
+  const { width, height } = image;
+  const data = new Uint8Array(image.data);
+  const pale = new Uint8Array(width * height);
+  for (let index = 0; index < pale.length; index += 1) {
+    const at = index * 4;
+    if (data[at + 3] < 16) continue;
+    const high = Math.max(data[at], data[at + 1], data[at + 2]);
+    const low = Math.min(data[at], data[at + 1], data[at + 2]);
+    const luma = 0.299 * data[at] + 0.587 * data[at + 1] + 0.114 * data[at + 2];
+    if (luma >= 220 && high - low <= 30) pale[index] = 1;
+  }
+
+  // A pale region is backdrop only when it reaches the border. Interior pale pixels are part of
+  // the subject (door panels, a white plush's belly) and must keep their alpha. Already-transparent
+  // pixels are passable: a paper-white patch left outside the matte must still connect to the
+  // border through them and be cleared.
+  const backdrop = new Uint8Array(width * height);
+  const queue: number[] = [];
+  const open = (index: number): boolean => pale[index] === 1 || data[index * 4 + 3] < 16;
+  const seed = (x: number, y: number) => {
+    if (x < 0 || y < 0 || x >= width || y >= height) return;
+    const index = y * width + x;
+    if (!open(index) || backdrop[index]) return;
+    backdrop[index] = 1;
+    queue.push(index);
+  };
+  for (let x = 0; x < width; x += 1) { seed(x, 0); seed(x, height - 1); }
+  for (let y = 0; y < height; y += 1) { seed(0, y); seed(width - 1, y); }
+  for (let head = 0; head < queue.length; head += 1) {
+    const index = queue[head];
+    const x = index % width;
+    const y = (index - x) / width;
+    seed(x + 1, y); seed(x - 1, y); seed(x, y + 1); seed(x, y - 1);
+  }
+  for (let index = 0; index < backdrop.length; index += 1) {
+    if (backdrop[index] && pale[index]) data[index * 4 + 3] = 0;
+  }
+  return { width, height, data };
+}
+
 export async function conditioningFromUpload(
   bytes: Buffer,
   size = 32,
   textureWidth?: number,
   textureHeight?: number,
+  paleBackdrop = false,
 ): Promise<ImageConditioning | null> {
   const decoded = await decodeImage(bytes, 512);
   if (!decoded) return null;
   const matted = removeImageBackground(decoded);
-  const silhouette = silhouetteFromImage(matted, size);
+  const shapeImage = paleBackdrop ? dropPaleBackdrop(matted) : matted;
+  const silhouette = silhouetteFromImage(shapeImage, size);
   if (!silhouette) return null;
-  if (!textureWidth || !textureHeight) return silhouette;
+  if (!textureWidth || !textureHeight) return { ...silhouette, image: matted, shapeImage };
   const texture = textureFromImage(matted, textureWidth, textureHeight);
-  return { ...silhouette, texture: texture.values, textureWidth: texture.width, textureHeight: texture.height, image: matted };
+  return { ...silhouette, texture: texture.values, textureWidth: texture.width, textureHeight: texture.height, image: matted, shapeImage };
 }

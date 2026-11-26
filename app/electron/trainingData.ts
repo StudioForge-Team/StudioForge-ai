@@ -10,7 +10,15 @@ import path from "node:path";
 import { trainerEnv, trainerPython } from "./trainerRuntime";
 import { contributeDir, downloadsDir, trainerDir, trainingDataDir } from "./storagePaths";
 
-export type TrainingImport = { file: string; added: number; dropped: number; scenes: number; at: string };
+export type TrainingImport = {
+  file: string;
+  added: number;
+  dropped: number;
+  /** Scenes the importer refused because they were empty, debris, or wrongly labelled. */
+  rejected: number;
+  scenes: number;
+  at: string;
+};
 /** Compact view of the last automatic quality report, shown in the Training monitor. */
 export type QualitySummary = {
   passed: boolean;
@@ -60,7 +68,7 @@ const cachePath = () => path.join(trainerDir(), "scenes_cache.npz");
 const README = `StudioForge AI - training data
 
 Drop a .npz scene pack here. The app merges it into the trainer's corpus automatically,
-moves the file into imported\\, and the next training pass learns from the new scenes.
+deletes the pack once every scene is merged, and the next training pass learns the new scenes.
 
 The pack must hold:
   occ    occupancy (packed bits with a "packed" flag, or plain bool/uint8)
@@ -69,9 +77,16 @@ The pack must hold:
 
 Other .npz files are ignored until they have those arrays.
 
+Every incoming scene is checked before it enters the corpus: empty volumes, solid blocks,
+disconnected debris and rows without a real caption are refused instead of trained on.
+The count is reported in Training. To review the weakest rows already in the corpus, run
+  python trainer/audit_scenes.py --cache <cache.npz> --out audit --worst 10
+which exports their images, angles, mesh and caption.
+
 StudioForge also grows the library automatically: it streams a fresh Cap3D Objaverse batch
-from Hugging Face and appends every object the library does not already have. Nothing is
-dropped, so the library keeps growing. Old scene packs are deleted after a successful merge.
+from Hugging Face and appends every object the library does not already have. A pack is deleted
+as soon as its scenes are in the corpus, so nothing but the corpus itself stays on disk;
+the caption table is removed once the source has no unseen objects left.
 About 1 GB is downloaded per 1,000 fresh scenes, and it never downloads a whole source shard.
 The source object id is the identity, so two different objects with the same caption are both
 kept. Each item carries its description, a reference image, four rendered angles and the
@@ -100,6 +115,9 @@ let nextRefreshAt = 0;
 let refreshShard = 0;
 let refreshSeed = 17;
 let autoChecking = false;
+// Shards that reported no unseen captioned objects. Without this, a refresh rotates back onto
+// them forever and spends four shard scans a day to learn the same thing again.
+let exhaustedShards = new Set<number>();
 
 function readJson(file: string): Record<string, unknown> | null {
   try {
@@ -148,6 +166,7 @@ function loadState() {
       file: String(entry.file ?? ""),
       added: Number(entry.added ?? 0),
       dropped: Number(entry.dropped ?? 0),
+      rejected: Number(entry.rejected ?? 0),
       scenes: Number(entry.scenes ?? 0),
       at: String(entry.at ?? ""),
     };
@@ -157,6 +176,12 @@ function loadState() {
   nextRefreshAt = Number(saved?.nextRefreshAt ?? 0) || 0;
   refreshShard = Math.max(0, Math.min(SHARD_COUNT - 1, Number(saved?.refreshShard ?? 0) || 0));
   refreshSeed = Math.max(1, Number(saved?.refreshSeed ?? 17) || 17);
+  const exhausted = Array.isArray(saved?.exhaustedShards) ? saved.exhaustedShards : [];
+  exhaustedShards = new Set(
+    exhausted
+      .map((value) => Number(value))
+      .filter((value) => Number.isInteger(value) && value >= 0 && value < SHARD_COUNT),
+  );
   status.lastRefreshAt = lastRefreshAt;
   status.nextRefreshAt = nextRefreshAt;
   status.scenes = status.scenes || corpusScenes();
@@ -171,6 +196,7 @@ function persist() {
       nextRefreshAt,
       refreshShard,
       refreshSeed,
+      exhaustedShards: [...exhaustedShards].sort((a, b) => a - b),
     }, null, 2));
   } catch {
     // Losing the last-import badge is harmless.
@@ -223,11 +249,11 @@ function fetchScriptPath(): string {
     : path.join(app.getAppPath(), "trainer", "fetch_more_scenes.py");
 }
 
-function runOne(file: string, keep?: number): Promise<{ ok: boolean; added: number; dropped: number; scenes: number; error?: string }> {
+function runOne(file: string, keep?: number): Promise<{ ok: boolean; added: number; dropped: number; rejected: number; scenes: number; error?: string }> {
   return new Promise((resolve) => {
     const script = scriptPath();
     if (!fs.existsSync(script)) {
-      resolve({ ok: false, added: 0, dropped: 0, scenes: 0, error: `import script missing at ${script}` });
+      resolve({ ok: false, added: 0, dropped: 0, rejected: 0, scenes: 0, error: `import script missing at ${script}` });
       return;
     }
     let out = "";
@@ -245,12 +271,12 @@ function runOne(file: string, keep?: number): Promise<{ ok: boolean; added: numb
     proc.stderr.on("data", (chunk: Buffer) => { err += chunk.toString(); });
     proc.on("error", (error) => {
       child = null;
-      resolve({ ok: false, added: 0, dropped: 0, scenes: 0, error: String(error) });
+      resolve({ ok: false, added: 0, dropped: 0, rejected: 0, scenes: 0, error: String(error) });
     });
     proc.on("exit", (code) => {
       child = null;
       const lines = out.trim().split(/\r?\n/).filter(Boolean);
-      let parsed: { ok?: boolean; added?: number; dropped?: number; scenes?: number; error?: string } = {};
+      let parsed: { ok?: boolean; added?: number; dropped?: number; rejected?: number; scenes?: number; error?: string } = {};
       for (const line of lines.reverse()) {
         try {
           parsed = JSON.parse(line);
@@ -264,10 +290,11 @@ function runOne(file: string, keep?: number): Promise<{ ok: boolean; added: numb
           ok: true,
           added: Number(parsed.added ?? 0),
           dropped: Number(parsed.dropped ?? 0),
+          rejected: Number(parsed.rejected ?? 0),
           scenes: Number(parsed.scenes ?? 0),
         });
       } else {
-        resolve({ ok: false, added: 0, dropped: 0, scenes: 0, error: parsed.error || err.trim().split(/\r?\n/).at(-1) || `exit ${code ?? "?"}` });
+        resolve({ ok: false, added: 0, dropped: 0, rejected: 0, scenes: 0, error: parsed.error || err.trim().split(/\r?\n/).at(-1) || `exit ${code ?? "?"}` });
       }
     });
   });
@@ -293,32 +320,48 @@ async function importAll(
         persist();
         return status;
       }
+      // Every row is in the corpus now, so the pack is a duplicate. Delete it instead of
+      // archiving it; a delete the filesystem refuses (a scanner holding the file) falls back
+      // to the archive, which the next prune clears.
       try {
-        fs.renameSync(file, path.join(archiveDir(), path.basename(file)));
+        fs.rmSync(file, { force: true });
       } catch {
         try {
-          fs.copyFileSync(file, path.join(archiveDir(), path.basename(file)));
-          fs.unlinkSync(file);
+          fs.renameSync(file, path.join(archiveDir(), path.basename(file)));
         } catch {
-          // It stays in place; a later poll retries, and the merge above is idempotent.
+          try {
+            fs.copyFileSync(file, path.join(archiveDir(), path.basename(file)));
+            fs.unlinkSync(file);
+          } catch {
+            // It stays in place; a later poll retries, and the merge above is idempotent.
+          }
         }
       }
       status.lastImport = {
         file: path.basename(file),
         added: result.added,
         dropped: result.dropped,
+        rejected: result.rejected,
         scenes: result.scenes,
         at: new Date().toISOString(),
       };
       status.scenes = result.scenes;
+      // Naming the refused scenes is the point of the gate: a silent drop looks like a bug,
+      // and a user whose pack was mostly broken needs to know why nothing changed.
+      const refused = result.rejected
+        ? `, refused ${result.rejected.toLocaleString()} unusable scene${result.rejected === 1 ? "" : "s"}`
+        : "";
       status.message = result.added
-        ? `added ${result.added.toLocaleString()} new scene${result.added === 1 ? "" : "s"}${result.dropped ? ` and removed ${result.dropped.toLocaleString()} oldest` : ""} — ${result.scenes.toLocaleString()} in the corpus`
-        : "no new scenes (captions already in the corpus)";
+        ? `added ${result.added.toLocaleString()} new scene${result.added === 1 ? "" : "s"}${refused}${result.dropped ? ` and removed ${result.dropped.toLocaleString()} oldest` : ""} — ${result.scenes.toLocaleString()} in the corpus`
+        : refused
+          ? `no new scenes: ${result.rejected.toLocaleString()} refused by the quality check (empty, debris, or no usable caption)`
+          : "no new scenes (captions already in the corpus)";
       persist();
       onImported({ ...status });
     }
   } finally {
     importing = false;
+    pruneMergedPacks();
     status.waiting = waitingFiles().length;
   }
   return status;
@@ -343,11 +386,18 @@ function markRefresh(ok: boolean): void {
   persist();
 }
 
-/** Old scene packs are redundant once their scenes live in the cache. */
-function pruneOldScenePacks(): void {
+/**
+ * Packs and half-written copies are redundant once their scenes live in the cache.
+ *
+ * The corpus keeps the occupancy, colours, views and caption of every scene, so a merged pack
+ * is only a duplicate: about 100 MB per refresh, or tens of GB over the life of the library.
+ * A failed import leaves its pack alone; this only clears packs whose rows are already merged
+ * (the archive only ever receives files after a successful merge).
+ */
+function pruneMergedPacks(): void {
   try {
     for (const name of fs.readdirSync(archiveDir())) {
-      if (/^.*\.npz$/i.test(name)) fs.rmSync(path.join(archiveDir(), name), { force: true });
+      if (/\.npz$/i.test(name)) fs.rmSync(path.join(archiveDir(), name), { force: true });
     }
   } catch {
     // The archive may not exist yet.
@@ -365,9 +415,71 @@ function pruneOldScenePacks(): void {
   // not rebuild the whole corpus. A trim still rebuilds because the row order changes.
 }
 
+/**
+ * Half-written copies a killed merge or store build left behind are corpus-sized in the worst
+ * case. Startup is the only safe time to clear them: during a pass, `<cache>.sqlite.tmp` is a
+ * store rebuild that may have been running for minutes.
+ */
+function pruneStaleTemporaries(): void {
+  try {
+    for (const name of fs.readdirSync(trainerDir())) {
+      if (/^scenes_cache\.(?:npz|sqlite)\.tmp/i.test(name)) {
+        fs.rmSync(path.join(trainerDir(), name), { force: true });
+      }
+    }
+  } catch {
+    // Nothing half-written.
+  }
+}
+
+/**
+ * The 255 MB Cap3D caption table is a fetch-time lookup, not training data. Once every shard
+ * has given all it has, no refresh will read it again, so keeping it would be pure storage.
+ */
+function pruneCaptionTable(): void {
+  const data = path.join(trainerDir(), "data");
+  try {
+    for (const name of fs.readdirSync(data)) {
+      if (/^Cap3D_.*\.csv(\.part)?$/i.test(name) || /\.csv\.part$/i.test(name)) {
+        fs.rmSync(path.join(data, name), { force: true });
+      }
+    }
+  } catch {
+    // No table was downloaded on this PC.
+  }
+}
+
 function trainingEnabled(): boolean {
   const saved = readJson(path.join(app.getPath("userData"), "contribution.json"));
   return saved?.enabled !== false;
+}
+
+/** The next shard with data left, or -1 when every shard is in the library already. */
+function nextShard(from: number): number {
+  for (let offset = 0; offset < SHARD_COUNT; offset += 1) {
+    const shard = (from + offset) % SHARD_COUNT;
+    if (!exhaustedShards.has(shard)) return shard;
+  }
+  return -1;
+}
+
+/** Remember shards the fetcher found empty so later refreshes skip them. */
+function markShardsExhausted(first: number, scan: number, quiet = false): void {
+  const added: number[] = [];
+  for (let offset = 0; offset < Math.max(1, scan); offset += 1) {
+    const shard = (first + offset) % SHARD_COUNT;
+    if (!exhaustedShards.has(shard)) {
+      exhaustedShards.add(shard);
+      added.push(shard);
+    }
+  }
+  if (!added.length) return;
+  persist();
+  if (exhaustedShards.size >= SHARD_COUNT) pruneCaptionTable();
+  if (quiet) return;
+  status.message = exhaustedShards.size >= SHARD_COUNT
+    ? "the scene source is exhausted: every Cap3D shard is already in the library, and its caption table was removed"
+    : `shard${added.length === 1 ? "" : "s"} ${added.join(", ")} had no unseen scenes left; ${SHARD_COUNT - exhaustedShards.size} still have data`;
 }
 
 async function waitForTrainerIdle(timeoutMs: number): Promise<boolean> {
@@ -411,11 +523,20 @@ async function maybeAutoRefresh(onImported: (status: TrainingDataStatus) => void
   if (trainerBusy()) status.message = "Downloading fresh scenes while the current training pass finishes.";
   autoChecking = true;
   try {
-    const shard = refreshShard;
+    const shard = nextShard(refreshShard);
+    if (shard < 0) {
+      status.message = `the scene source is exhausted: all ${SHARD_COUNT} Cap3D shards are in the library`;
+      // Do not ask again for a month: the source has no new objects to give.
+      nextRefreshAt = Date.now() + 30 * 24 * 60 * 60_000;
+      status.nextRefreshAt = nextRefreshAt;
+      persist();
+      pruneCaptionTable();
+      return;
+    }
     const seed = refreshSeed;
     // Advance before downloading: a shard with no unseen objects must not wedge every future
     // refresh on the same shard.
-    refreshShard = (refreshShard + 1) % SHARD_COUNT;
+    refreshShard = (shard + 1) % SHARD_COUNT;
     refreshSeed = refreshSeed + 1;
     persist();
     // No keep: the corpus is the library, and the library never forgets a scene.
@@ -438,6 +559,12 @@ export function growMoreScenes(
   ensureTrainingDataFolder();
   if (growth || child || importing) {
     status.message = "another training-data job is already running";
+    return Promise.resolve({ ...status });
+  }
+  // The caption table is deleted once every shard is used up. Refusing here keeps a manual
+  // request from spending 255 MB to download it again just to learn the same thing.
+  if (exhaustedShards.size >= SHARD_COUNT) {
+    status.message = `the scene source is exhausted: all ${SHARD_COUNT} Cap3D shards are in the library`;
     return Promise.resolve({ ...status });
   }
   const wanted = Math.max(100, Math.round(Number(count) || MORE_SCENES));
@@ -493,6 +620,11 @@ export function growMoreScenes(
         }
         status.message = `could not get more scenes: ${detail}`;
         try { fs.rmSync(pack, { force: true }); } catch { /* nothing to clean */ }
+        // "No new captioned scenes remain" is the source saying these shards are used up, not a
+        // network failure. Remember it so the next refresh moves on instead of rescanning.
+        if (options.automatic && /no new captioned scenes remain/i.test(detail)) {
+          markShardsExhausted(options.shard ?? 0, options.scan ?? 1);
+        }
         if (options.automatic) markRefresh(false);
         onImported({ ...status });
         resolve({ ...status });
@@ -517,7 +649,7 @@ export function growMoreScenes(
         await importAll(() => undefined, options.keep, pack);
         const fresh = status.lastImport?.at !== beforeImportAt && Number(status.lastImport?.added ?? 0) > 0;
         if (fresh) {
-          pruneOldScenePacks();
+          pruneMergedPacks();
           markRefresh(true);
         } else {
           try { fs.rmSync(pack, { force: true }); } catch { /* nothing to clean */ }
@@ -540,7 +672,13 @@ export function growMoreScenes(
       resolve({ ...status });
     };
     proc.stdout.on("data", (chunk: Buffer) => {
-      out += chunk.toString();
+      const text = chunk.toString();
+      out += text;
+      // The helper names each shard it skips on the way to one with data; remember them so the
+      // next refresh does not pay to scan them again.
+      for (const match of text.matchAll(/shard (\d+): no new captioned scenes/gi)) {
+        markShardsExhausted(Number(match[1]), 1, true);
+      }
       const matches = [...out.matchAll(/progress (\d+)\/(\d+)/g)];
       const match = matches.at(-1);
       if (match && match[0] !== progress) {
@@ -571,6 +709,10 @@ export function triggerTrainingImport(onImported?: (status: TrainingDataStatus) 
 export function registerTrainingData(onImported: (status: TrainingDataStatus) => void): () => void {
   loadState();
   ensureTrainingDataFolder();
+  // A pack left behind by a previous launch (or by a build that archived merged packs) is a
+  // duplicate of corpus rows; clear it now rather than carrying it for the life of the profile.
+  pruneMergedPacks();
+  pruneStaleTemporaries();
   status.waiting = waitingFiles().length;
   // Anything left in the folder at launch is data the user expected to be used.
   setTimeout(() => void importAll(onImported), 4_000);

@@ -51,6 +51,14 @@
         "to": "trainer/scene_library.py"
       },
       {
+        "from": "trainer/scene_quality.py",
+        "to": "trainer/scene_quality.py"
+      },
+      {
+        "from": "trainer/audit_scenes.py",
+        "to": "trainer/audit_scenes.py"
+      },
+      {
         "from": "trainer/test_generated.py",
         "to": "trainer/test_generated.py"
       },
@@ -297,13 +305,15 @@
     "bump": "npm version patch --no-git-tag-version",
     "dev": "node scripts/dev.mjs",
     "build:renderer": "vite build",
-    "build:electron": "tsc -p tsconfig.electron.json && node scripts/pack-own-weights.mjs",
+    "build:electron": "tsc -p tsconfig.electron.json && node scripts/pack-own-weights.mjs && node scripts/copy-xatlas-wasm.cjs",
+    "train:material": "npm run build:material",
+    "build:material": "npm run build:electron && node scripts/train-material-model.cjs && npm run build:electron",
     "typecheck": "tsc -p tsconfig.electron.json --noEmit && tsc -p tsconfig.renderer.json --noEmit",
-    "test": "npm run build:electron && node --test test/pathSafety.test.cjs test/meshOutput.test.cjs test/sponsorCodes.test.cjs test/moderation.test.cjs test/ownerAccess.test.cjs test/streak.test.cjs",
+    "test": "npm run build:electron && node --test test/pathSafety.test.cjs test/meshOutput.test.cjs test/sponsorCodes.test.cjs test/moderation.test.cjs test/ownerAccess.test.cjs test/streak.test.cjs test/leaderboardPeriod.test.cjs test/voxelFrame.test.cjs test/frameInvariance.test.cjs test/meshQuality.test.cjs test/textureQuality.test.cjs test/generatorRegression.test.cjs test/materialModel.test.cjs",
     "build": "npm run typecheck && npm run build:electron && npm run build:renderer",
     "start": "npm run build && electron .",
-    "package": "npm run check:trainer && npm run typecheck && node scripts/build-contribute-launcher.cjs && node scripts/bundle-model.mjs && npm run stage:assets && npm run build:electron && npm run build:renderer && electron-builder --win --x64 --publish never",
-    "package:mac": "npm run build:electron && npm run build:renderer && electron-builder --mac --x64 --arm64 --config electron-builder.mac.yml --publish never",
+    "package": "npm run check:trainer && npm run typecheck && node scripts/build-contribute-launcher.cjs && node scripts/bundle-model.mjs && npm run stage:assets && npm run build:material && npm run build:renderer && electron-builder --win --x64 --publish never",
+    "package:mac": "npm run build:material && npm run build:renderer && electron-builder --mac --x64 --arm64 --config electron-builder.mac.yml --publish never",
     "release:prepare": "node scripts/release.mjs",
     "prepare:trainer": "node scripts/prepare-trainer-runtime.mjs",
     "stage:assets": "node scripts/stage-bundled-assets.mjs",
@@ -320,6 +330,7 @@
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "webp-wasm": "^1.0.6",
+    "xatlas-wasm": "^0.2.0",
     "zod": "^4.6.7"
   },
   "devDependencies": {

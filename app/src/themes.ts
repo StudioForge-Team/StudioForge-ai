@@ -50,7 +50,7 @@ export type ThemeAcquisition =
   | { source: "account"; ownedNote: string; lockedNote: string }
    /** Unlocked with a signed donation code; `minTotal` is the cumulative donation in USD. */
   | { source: "sponsor"; minTotal: number; ownedNote: string; lockedNote: string }
-  /** Earned by finishing in the top three of a leaderboard category. */
+  /** Earned by finishing a month in the top three of a leaderboard category. */
   | { source: "leaderboard"; category: LeaderboardCategory; ownedNote: string; lockedNote: string }
   /** Earned by opening StudioForge on consecutive local days. */
   | { source: "streak"; days: number; ownedNote: string; lockedNote: string };
@@ -249,8 +249,8 @@ export const THEMES: readonly ThemeDefinition[] = [
     acquisition: {
       source: "leaderboard",
       category: "donations",
-      ownedNote: "Awarded for finishing in the top 3 of the donations leaderboard.",
-      lockedNote: "Finish in the top 3 of the donations leaderboard to earn this.",
+      ownedNote: "Awarded for finishing a month in the top 3 of the donations leaderboard.",
+      lockedNote: "Finish a month in the top 3 of the donations leaderboard to earn this.",
     },
   },
   {
@@ -266,8 +266,8 @@ export const THEMES: readonly ThemeDefinition[] = [
     acquisition: {
       source: "leaderboard",
       category: "training",
-      ownedNote: "Awarded for finishing in the top 3 of the training leaderboard.",
-      lockedNote: "Finish in the top 3 of the training leaderboard to earn this.",
+      ownedNote: "Awarded for finishing a month in the top 3 of the training leaderboard.",
+      lockedNote: "Finish a month in the top 3 of the training leaderboard to earn this.",
     },
   },
 ];

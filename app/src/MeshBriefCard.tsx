@@ -61,7 +61,6 @@ export function MeshBriefCard({ brief, meshId }: { brief: MeshBriefData; meshId?
         <div>
           <span className="mesh-brief-eyebrow">Reasoned read</span>
           <strong>{brief.subject}</strong>
-          <span className="mesh-brief-category">{brief.category}</span>
         </div>
         {brief.learned > 0 && <span className="mesh-brief-learned">Using {brief.learned} taught example{brief.learned === 1 ? "" : "s"}</span>}
       </header>

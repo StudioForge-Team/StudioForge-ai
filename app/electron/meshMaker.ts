@@ -17,6 +17,7 @@
 
 import { classifyDescription, dictionaryCategory, resolveWorldKnowledge, type KnowledgeCategory } from "./worldKnowledge";
 import { readAnatomy } from "./anatomyKnowledge";
+import { planResearchShapes } from "./researchPlan";
 import { normalizePart, STARTING_STRENGTH, type StudyApplication, type StudySurface } from "./subjectStudy";
 
 type V3 = [number, number, number];
@@ -77,7 +78,13 @@ function noise3(x: number, y: number, z: number, seed = 1): number {
 /* ------------------------------------------------------------------ */
 
 /** What a part's surface looks like up close, painted on every face. */
-type Surface = "plain" | "wood" | "stone" | "metal" | "cloth" | "leaf" | "roof" | "membrane";
+type Surface =
+  | "plain" | "wood" | "stone" | "metal" | "cloth" | "leaf" | "roof" | "membrane" | "brushedMetal"
+  // Material classes the planner can tag explicitly. They map onto the trained model's nearest
+  // family and then receive a class-specific PBR correction in generatedMaterial, so glass is
+  // not just shiny stone and leather is not just brown cloth.
+  | "glass" | "leather" | "ceramic" | "rubber" | "plastic" | "painted" | "weathered"
+  | "concrete" | "brick" | "darkWood" | "paleWood" | "goldMetal" | "rustMetal";
 
 export type Shape = {
   name: string;
@@ -236,9 +243,16 @@ export function applyStudyToShapes(
  * this code travels with the geometry as a vertex attribute so the baker can pick the material
  * per texel instead of guessing from the prompt.
  */
-export type SurfaceCode = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7;
+export type SurfaceCode = number;
 const SURFACE_CODES: Record<Surface, SurfaceCode> = {
   plain: 0, wood: 1, stone: 2, metal: 3, cloth: 4, leaf: 5, roof: 6, membrane: 7,
+  // Same metal family as code 3, but its own atlas slot and a flat, directional finish. Large
+  // hull plates and chest hardware read as brushed sheet; the blade and bucket keep code 3.
+  brushedMetal: 11,
+  // Distinct compact material classes. Codes are vertex attributes and atlas chart separators;
+  // they stay under 256 so the existing 8-bit _MATERIAL path carries them unchanged.
+  glass: 12, leather: 13, ceramic: 14, rubber: 15, plastic: 16, painted: 17,
+  weathered: 18, concrete: 19, brick: 20, darkWood: 21, paleWood: 22, goldMetal: 23, rustMetal: 24,
 };
 export const surfaceCodeOf = (surface: Surface): SurfaceCode => SURFACE_CODES[surface] ?? 0;
 
@@ -265,6 +279,179 @@ const surfacesFor = (parts: Shape[], rules: Array<[RegExp, Surface]>): Shape[] =
     for (const [pattern, surface] of rules) if (pattern.test(shape.name)) return withSurface(base, surface);
     return base;
   });
+
+/**
+ * Applies material words the recipe would otherwise miss. The recipe already knows a chair is
+ * joinery, but it cannot know that this particular chair is walnut, leather or painted. Only
+ * surfaces that are compatible with the prompt are remapped, so a steel hinge stays steel in a
+ * wooden door and a stone wall stays stone in a brick prompt only if the user asked for brick.
+ */
+function refinePromptSurfaces(parts: Shape[], prompt: string): Shape[] {
+  const text = prompt.toLowerCase();
+  const species: Surface | null = /\b(?:oak|walnut|mahogany|ebony|teak|dark\s+wood|rosewood)\b/.test(text)
+    ? "darkWood"
+    : /\b(?:pine|birch|maple|ash|bamboo|pale\s+wood|light\s+wood)\b/.test(text) ? "paleWood" : null;
+  const hardware: Surface | null = /\b(?:gold|golden|brass|bronze)\b/.test(text)
+    ? "goldMetal"
+    : /\b(?:rust|rusted|rusty|corroded|oxidized)\b/.test(text) ? "rustMetal" : null;
+  const refined = parts.map((shape) => {
+    const name = shape.name.toLowerCase();
+    let surface = shape.surface;
+    if (/\b(?:glass|window|windowpane|pane|lens|mirror)\b/.test(text) && (surface === "plain" || /pane|glass|window|lens|mirror/.test(name))) surface = "glass";
+    if (/\b(?:leather|suede|hide|upholstery)\b/.test(text) && (surface === "cloth" || surface === "plain" || /seat|cushion|back|arm|pad|upholst/.test(name))) surface = "leather";
+    if (/\b(?:ceramic|porcelain|pottery|clay|terracotta)\b/.test(text) && (surface === "plain" || surface === "stone")) surface = "ceramic";
+    if (/\b(?:rubber|tyre|tire)\b/.test(text) && (surface === "plain" || surface === "cloth")) surface = "rubber";
+    if (/\b(?:plastic|acrylic|resin)\b/.test(text) && (surface === "plain" || surface === "cloth")) surface = "plastic";
+    if (/\b(?:painted|enamel|lacquer|glossy)\b/.test(text) && (surface === "plain" || surface === "wood")) surface = "painted";
+    if (/\b(?:weathered|aged|distressed|worn|barn\s+wood)\b/.test(text) && (surface === "wood" || surface === "plain" || surface === "metal")) surface = "weathered";
+    if (/\b(?:concrete|cement)\b/.test(text) && (surface === "stone" || surface === "plain" || surface === "wood")) surface = "concrete";
+    if (/\b(?:brick|masonry|brickwork)\b/.test(text) && (surface === "stone" || surface === "plain" || surface === "wood")) surface = "brick";
+    if (species && (surface === "wood" || surface === "roof")) surface = species;
+    if (hardware && surface === "metal") surface = hardware;
+    return surface === shape.surface ? shape : withSurface(shape, surface);
+  });
+  return applyPromptRegions(refined, prompt);
+}
+
+/* ------------------------------------------------------------------ */
+/* Smart regions: different colours and finishes on different parts.   */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Part nouns a prompt can aim a colour or material at. The left pattern is the noun as a user
+ * writes it; the right one selects the planner's part names for that area. A door's slab is
+ * `DoorPanel` and its joinery is `PostL`/`Stile`/`Rail`, so "a red door with a black frame"
+ * paints the two areas separately instead of flooding the whole model with the first colour.
+ */
+const REGION_TARGETS: Array<{ noun: RegExp; parts: RegExp }> = [
+  { noun: /\bhinges?\b/, parts: /hinge/i },
+  { noun: /\bknobs?\b/, parts: /knob/i },
+  { noun: /\bhandles?\b/, parts: /handle|grip/i },
+  { noun: /\b(?:locks?|keyholes?|latches?|bolts?|hasps?)\b/, parts: /lock|keyhole|latch|bolt|hasp/i },
+  { noun: /\b(?:frames?|trim|edging|borders?)\b/, parts: /frame|post|stile|rail|lintel|sill|trim|border|edging/i },
+  { noun: /\bpanels?\b/, parts: /panel/i },
+  { noun: /\b(?:planks?|boards?|slabs?)\b/, parts: /plank|board|panel|slab/i },
+  { noun: /\bdoors?\b/, parts: /door/i },
+  { noun: /\b(?:roofs?|shingles?)\b/, parts: /roof|shingle/i },
+  { noun: /\bwalls?\b/, parts: /wall/i },
+  { noun: /\b(?:floors?|floorboards?)\b/, parts: /floor/i },
+  { noun: /\bseats?\b/, parts: /seat/i },
+  { noun: /\b(?:legs?|feet)\b/, parts: /leg|foot|feet/i },
+  { noun: /\b(?:backrests?|backs?)\b/, parts: /back|backrest/i },
+  { noun: /\b(?:cushions?|pads?|upholstery)\b/, parts: /cushion|pad|upholster/i },
+  { noun: /\b(?:wheels?|tyres?|tires?)\b/, parts: /wheel|tyre|tire/i },
+  { noun: /\b(?:blades?|edges?)\b/, parts: /blade|edge/i },
+  { noun: /\b(?:lids?|crowns?|tops?)\b/, parts: /lid|crown|top/i },
+  { noun: /\b(?:bases?|plinths?)\b/, parts: /base|plinth|foot/i },
+  { noun: /\b(?:straps?|bands?)\b/, parts: /strap|band|trim/i },
+  { noun: /\bwindows?\b/, parts: /window|pane|glass/i },
+];
+
+/** Material words a prompt can aim at one area, with the finish each one asks for. */
+const REGION_MATERIALS: Array<{ word: RegExp; surface: Surface; colour?: Rgb }> = [
+  { word: /\b(?:brass|gold|golden|gilded)\b/, surface: "goldMetal", colour: [246, 190, 58] },
+  { word: /\b(?:rust|rusted|rusty|corroded|oxidized|oxidised)\b/, surface: "rustMetal", colour: [150, 82, 48] },
+  { word: /\b(?:iron|steel|gunmetal|forged)\b/, surface: "metal", colour: [96, 102, 112] },
+  { word: /\b(?:metal|metallic|chrome|silver)\b/, surface: "metal" },
+  { word: /\b(?:walnut|mahogany|ebony|teak|rosewood|dark\s+wood)\b/, surface: "darkWood" },
+  { word: /\b(?:oak|cedar|warm\s+wood)\b/, surface: "wood", colour: [152, 104, 58] },
+  { word: /\b(?:pine|birch|maple|ash|bamboo|pale\s+wood|light\s+wood)\b/, surface: "paleWood" },
+  { word: /\b(?:wood|wooden|timber|plank)\b/, surface: "wood" },
+  { word: /\b(?:stone|rock|granite|marble|slate)\b/, surface: "stone" },
+  { word: /\b(?:brick|masonry)\b/, surface: "brick", colour: [160, 78, 58] },
+  { word: /\b(?:concrete|cement)\b/, surface: "concrete" },
+  { word: /\b(?:glass|clear|transparent)\b/, surface: "glass" },
+  { word: /\b(?:leather|suede)\b/, surface: "leather", colour: [116, 78, 52] },
+  { word: /\b(?:cloth|fabric|linen|canvas|velvet|wool)\b/, surface: "cloth" },
+  { word: /\b(?:ceramic|porcelain|pottery|clay|terracotta)\b/, surface: "ceramic" },
+  { word: /\b(?:plastic|acrylic|resin)\b/, surface: "plastic" },
+  { word: /\b(?:rubber)\b/, surface: "rubber" },
+  { word: /\b(?:painted|enamel|lacquer|glossy)\b/, surface: "painted" },
+  { word: /\b(?:weathered|aged|distressed|barn\s+wood)\b/, surface: "weathered" },
+];
+
+/**
+ * Parts that keep their own finish when a colour names the whole subject. A red car has a red
+ * body, not red tyres and windows; a red door keeps its iron fittings. An explicit target
+ * ("red wheels") still overrides this.
+ */
+const REGION_DETAIL = /hinge|lock|keyhole|knob|latch|bolt|screw|nail|rivet|bracket|chain|wheel|tyre|tire|window|pane|glass|lens|mirror|light|lamp|bulb|blade|edge|handle|grip|eye|nose/i;
+
+const luminanceOf = (colour: Rgb): number => colour[0] * 0.2126 + colour[1] * 0.7152 + colour[2] * 0.0722;
+
+/**
+ * Paints a colour over a part while keeping that part's own light and shade. A flat `mixRgb`
+ * toward the named colour would flatten the metal gradient and the speckle a recipe painted;
+ * scaling the colour to the part's current luminance keeps the relief and only changes its hue.
+ */
+function tintPaint(paint: Paint, colour: Rgb, amount: number): Paint {
+  return (point, normal) => {
+    const base = paint(point, normal);
+    const scale = (luminanceOf(base) + 6) / Math.max(1, luminanceOf(colour));
+    return mixRgb(base, [colour[0] * scale, colour[1] * scale, colour[2] * scale], amount);
+  };
+}
+
+/** Families that are close enough for a material word to colour them. */
+function surfaceFamilyOf(surface: Surface): string {
+  switch (surface) {
+    case "wood": case "darkWood": case "paleWood": return "wood";
+    case "metal": case "brushedMetal": case "goldMetal": case "rustMetal": return "metal";
+    case "stone": case "brick": case "concrete": case "weathered": return "stone";
+    case "cloth": case "leather": return "cloth";
+    case "painted": case "plastic": return "painted";
+    default: return surface;
+  }
+}
+
+/** Splits a prompt where one area description ends and the next begins. */
+function regionClauses(prompt: string): string[] {
+  return prompt
+    .toLowerCase()
+    .split(/\s*(?:[,;.!?]|\band\b|\bwith\b|\bplus\b|\btrimmed\s+with\b|\bcovered\s+in\b)\s*/)
+    .map((clause) => clause.trim())
+    .filter(Boolean);
+}
+
+/**
+ * Applies prompt colours and material words per area.
+ *
+ * The old reading took only the first colour for the entire build, so "a red wooden door with
+ * brass hinges and a black frame" could only produce one of those three finishes. Each clause is
+ * now read for a colour, a material and the part noun it names, and only matching parts change:
+ * a colour with a named part paints that part, a material word switches that part's finish, and
+ * a colour with no part paints the body while leaving fittings and glass alone.
+ */
+export function applyPromptRegions(parts: Shape[], prompt: string): Shape[] {
+  const hints: Array<{ colour: Rgb | null; material: (typeof REGION_MATERIALS)[number] | null; target: RegExp | null }> = [];
+  for (const clause of regionClauses(prompt)) {
+    const colour = COLOR_WORDS.find(([pattern]) => pattern.test(clause))?.[1] ?? null;
+    const material = REGION_MATERIALS.find((rule) => rule.word.test(clause)) ?? null;
+    const target = REGION_TARGETS.find((rule) => rule.noun.test(clause))?.parts ?? null;
+    if (!colour && !material) continue;
+    hints.push({ colour, material, target });
+  }
+  if (!hints.length) return parts;
+  return parts.map((shape) => {
+    let next = shape;
+    for (const hint of hints) {
+      const named = hint.target ? hint.target.test(next.name) : false;
+      if (hint.target && !named) continue;
+      // No named area: a material word colours its own family, and a bare colour paints the body.
+      if (!hint.target && hint.material && surfaceFamilyOf(next.surface) !== surfaceFamilyOf(hint.material.surface)) continue;
+      if (!hint.target && !hint.material && REGION_DETAIL.test(next.name)) continue;
+      let paint = next.paint;
+      let surface = next.surface;
+      if (hint.material) {
+        surface = hint.material.surface;
+        if (!hint.colour && hint.material.colour) paint = tintPaint(paint, hint.material.colour, 0.5);
+      }
+      if (hint.colour) paint = tintPaint(paint, hint.colour, named || hint.material ? 0.82 : 0.72);
+      next = { ...next, paint, surface };
+    }
+    return next;
+  });
+}
 
 const frac = (value: number): number => value - Math.floor(value);
 
@@ -665,7 +852,7 @@ function lastFamilyMatch(text: string): { family: Family; word: string; index: n
 function readFamily(prompt: string, hint?: KnowledgeCategory | null, reference = ""): { family: Family; subject: string; recognised: boolean } {
   // Read the main clause only. Looking through the whole prompt made an accessory the subject:
   // "a copper teapot with a dragon spout" became a dragon. An unrecognised head noun is better
-  // handled by the AI design pass than by a keyword found later in the sentence.
+  // handled by the research planner than by a keyword found later in the sentence.
   const head = headClause(prompt);
   const found = lastFamilyMatch(head);
   if (asksForHumanoid(prompt)) {
@@ -1062,8 +1249,8 @@ const quadruped: Recipe = ({ look, subject }) => {
   const parts: Shape[] = [
     ball("Body", [0, 0.46, 0], [0.16, 0.15, 0.26], paint),
     ball("Chest", [0, 0.46, 0.16], [0.15, 0.14, 0.12], paint),
-    box("Head", [0, headY, headZ], [0.19, 0.18, 0.18], solid(fur), { round: 0.03 }),
-    box("Snout", [0, headY - 0.035, headZ + 0.10], [0.105, 0.095, 0.09], solid(mixRgb(fur, DARK, 0.25)), { round: 0.02 }),
+    box("Head", [0, headY, headZ], canid ? [0.17, 0.165, 0.17] : [0.19, 0.18, 0.18], solid(fur), { round: 0.03 }),
+    box("Snout", [0, headY - 0.035, headZ + (canid ? 0.12 : 0.10)], canid ? [0.088, 0.075, 0.11] : [0.105, 0.095, 0.09], solid(mixRgb(fur, DARK, 0.25)), { round: 0.02 }),
     box("EyeL", [-0.058, headY + 0.038, headZ + 0.102], [0.045, 0.045, 0.055], solid(dragon ? look.glow : DARK)),
     box("EyeR", [0.058, headY + 0.038, headZ + 0.102], [0.045, 0.045, 0.055], solid(dragon ? look.glow : DARK)),
     box("Nose", [0, headY - 0.032, headZ + 0.152], [0.045, 0.035, 0.035], solid(DARK)),
@@ -1080,9 +1267,11 @@ const quadruped: Recipe = ({ look, subject }) => {
     // reference can leave the whole animal as one red silhouette; the white points are anatomy,
     // not a prompt-specific colour override.
     const marking = mixRgb(WHITE, bellyTone, 0.12);
-    parts.push(box("MuzzleMark", [0, headY - 0.052, headZ + 0.155], [0.078, 0.055, 0.024], solid(marking)));
+    parts.push(box("MuzzleMark", [0, headY - 0.052, headZ + 0.178], [0.070, 0.048, 0.028], solid(marking)));
     parts.push(ball("ChestMark", [0, 0.43, 0.255], [0.086, 0.10, 0.038], solid(marking)));
-    parts.push(ball("TailTip", [0, 0.635, -0.55], [0.055, 0.05, 0.075], solid(marking)));
+    parts.push(ball("CheekL", [-0.075, headY - 0.035, headZ + 0.06], [0.045, 0.055, 0.07], solid(marking)));
+    parts.push(ball("CheekR", [0.075, headY - 0.035, headZ + 0.06], [0.045, 0.055, 0.07], solid(marking)));
+    parts.push(ball("TailTip", [0, 0.69, -0.64], [0.065, 0.055, 0.085], solid(marking)));
   }
   const legPaint = solid(mixRgb(fur, DARK, 0.18));
   const pawPaint = solid(mixRgb(fur, DARK, 0.34));
@@ -1099,8 +1288,8 @@ const quadruped: Recipe = ({ look, subject }) => {
   parts.push(limb("Tail", [0, 0.50, -0.26], [0, 0.62, -0.42], 0.028, solid(fur)));
   if (canid) {
     // A fox tail is a brush, not a wire: overlap two ellipsoids so the white tip has a body.
-    parts.push(ball("TailBase", [0, 0.53, -0.30], [0.065, 0.065, 0.12], solid(fur)));
-    parts.push(ball("TailBrush", [0, 0.60, -0.43], [0.082, 0.075, 0.15], solid(mixRgb(fur, bellyTone, 0.22))));
+    parts.push(ball("TailBase", [0, 0.52, -0.30], [0.075, 0.075, 0.14], solid(fur)));
+    parts.push(ball("TailBrush", [0, 0.61, -0.47], [0.105, 0.095, 0.19], solid(mixRgb(fur, bellyTone, 0.22))));
   }
   if (dragon) {
     parts.push(limb("TailEnd", [0, 0.62, -0.42], [0, 0.55, -0.56], 0.022, solid(fur)));
@@ -1109,29 +1298,29 @@ const quadruped: Recipe = ({ look, subject }) => {
   if (!dragon) {
     // A dragon's head carries horns, not canine ears; the old ear pair is what made a winged
     // dragon still read as a blue dog.
-    parts.push(cone("EarL", [-0.075, headY + 0.12, headZ - 0.03], 0.038, 0.10, solid(fur), [0.15, 0, 0.2]));
-    parts.push(cone("EarR", [0.075, headY + 0.12, headZ - 0.03], 0.038, 0.10, solid(fur), [0.15, 0, -0.2]));
+    parts.push(cone("EarL", [-0.072, headY + 0.145, headZ - 0.025], 0.048, 0.155, solid(fur), [0.12, 0, 0.16]));
+    parts.push(cone("EarR", [0.072, headY + 0.145, headZ - 0.025], 0.048, 0.155, solid(fur), [0.12, 0, -0.16]));
+    parts.push(ball("EarInnerL", [-0.072, headY + 0.115, headZ + 0.005], [0.028, 0.06, 0.02], solid(mixRgb(fur, WHITE, 0.35))));
+    parts.push(ball("EarInnerR", [0.072, headY + 0.115, headZ + 0.005], [0.028, 0.06, 0.02], solid(mixRgb(fur, WHITE, 0.35))));
   }
   if (look.wings) {
-    const wing = mixRgb(fur, look.secondary, 0.5);
+    // The membrane must separate from the body in the atlas. Halfway between the fur and the
+    // secondary colour put the dragon's wings within a few levels of its own hide, so the
+    // surface code varied while the pixels did not.
+    const wing = mixRgb(mixRgb(fur, look.secondary, 0.5), DARK, 0.34);
     const wingBone = mixRgb(wing, DARK, 0.3);
-    const span = dragon ? 0.34 : 0.26;
-    const depth = dragon ? 0.38 : 0.30;
-    // Grow a short root into the wing: a rotated wing box can miss the torso at coarse voxel
-    // grids, which used to leave the wing floating beside the animal.
-    parts.push(limb("WingRootL", [-0.10, 0.57, 0.0], [-0.20, 0.60, -0.04], 0.035, solid(wing)));
-    parts.push(limb("WingRootR", [0.10, 0.57, 0.0], [0.20, 0.60, -0.04], 0.035, solid(wing)));
-    parts.push(box("WingL", [-0.20 - span * 0.35, 0.60, -0.04], [span, 0.045, depth], solid(wing), { rot: [0, 0.2, 0.35] }));
-    parts.push(box("WingR", [0.20 + span * 0.35, 0.60, -0.04], [span, 0.045, depth], solid(wing), { rot: [0, -0.2, -0.35] }));
-    // Structural spars run from the shoulder root into the membrane, so the wing reads as a
-    // limb with a leading edge instead of a floating paddle.
-    parts.push(limb("WingSparL", [-0.18, 0.59, -0.02], [-0.42, 0.615, -0.06], 0.017, solid(wingBone)));
-    parts.push(limb("WingSparR", [0.18, 0.59, -0.02], [0.42, 0.615, -0.06], 0.017, solid(wingBone)));
-    parts.push(limb("WingRibL", [-0.20, 0.59, -0.04], [-0.35, 0.585, -0.20], 0.014, solid(wingBone)));
-    parts.push(limb("WingRibR", [0.20, 0.59, -0.04], [0.35, 0.585, -0.20], 0.014, solid(wingBone)));
-    if (dragon) {
-      parts.push(box("WingEdgeL", [-0.30, 0.52, -0.02], [0.05, 0.16, 0.34], solid(mixRgb(wing, DARK, 0.3)), { rot: [0, 0.15, 0.5] }));
-      parts.push(box("WingEdgeR", [0.30, 0.52, -0.02], [0.05, 0.16, 0.34], solid(mixRgb(wing, DARK, 0.3)), { rot: [0, -0.15, -0.5] }));
+    // Two overlapping swept panels make a tapered bat wing; one wide box read as a table top
+    // bolted to the shoulders. The outer panel is narrower, swept further back and raised.
+    const rise = dragon ? 0.16 : 0.11;
+    for (const side of [-1, 1]) {
+      const tag = side < 0 ? "L" : "R";
+      parts.push(limb(`WingRoot${tag}`, [side * 0.10, 0.57, 0.0], [side * 0.20, 0.61, -0.04], 0.035, solid(wing)));
+      parts.push(box(`WingInner${tag}`, [side * 0.28, 0.635, -0.07], [0.30, 0.028, 0.24], solid(wing), { rot: [0, side * 0.38, side * 0.26] }));
+      parts.push(box(`WingOuter${tag}`, [side * 0.44, 0.665 + rise, -0.20], [0.24, 0.022, 0.20], solid(wing), { rot: [0, side * 0.62, side * 0.38] }));
+      // A thick leading edge and two fingers carry the membrane, so the wing reads as a limb.
+      parts.push(limb(`WingSpar${tag}`, [side * 0.12, 0.62, 0.04], [side * 0.54, 0.70 + rise, -0.26], 0.018, solid(wingBone)));
+      parts.push(limb(`WingRib${tag}`, [side * 0.30, 0.635, -0.06], [side * 0.40, 0.60, -0.30], 0.013, solid(wingBone)));
+      parts.push(limb(`WingFinger${tag}`, [side * 0.54, 0.70 + rise, -0.26], [side * 0.34, 0.60, -0.34], 0.012, solid(wingBone)));
     }
   }
   if (look.horns) {
@@ -1565,7 +1754,7 @@ const food: Recipe = ({ look, subject }) => {
   return surfacesFor(parts, [[/Board/, "wood"]]);
 };
 
-/** Headwear gets a crown and a brim; a garment gets a mannequin stand to hang on. */
+/** Headwear gets a crown and a brim; footwear is its own silhouette; other garments get a stand. */
 const wearable: Recipe = ({ look, subject }) => {
   const lower = subject.toLowerCase();
   const tone: Rgb = look.hasAccent ? look.accent : [96, 74, 58];
@@ -1573,7 +1762,27 @@ const wearable: Recipe = ({ look, subject }) => {
   const trim = solid(scaleRgb(tone, 1.15));
   const head = /hat|cap|beret|sombrero|fedora|helmet|crown|tiara|visor|goggles|mask/.test(lower);
   const metal = /helmet|visor|goggles/.test(lower);
+  const footwear = /boot|shoe|sneaker|sandal|slipper|loafer|trainer|footwear/.test(lower);
   const parts: Shape[] = [];
+  if (footwear) {
+    // A boot is a sole, a toe box and a shaft. The old accessory branch put it on a mannequin
+    // stand with a waist and chest, so "boot" rendered as a post. The shaft meets the foot inside
+    // the toe box so the finished silhouette is one solid boot rather than two stacked props.
+    const sole = solid([54, 50, 52]);
+    const lace = solid(scaleRgb(tone, 1.4));
+    const high = /boot|work|hiking/.test(lower);
+    parts.push(box("Sole", [0, 0.035, 0.10], [0.44, 0.07, 0.82], sole, { round: 0.012 }));
+    parts.push(box("Heel", [0, 0.035, -0.27], [0.36, 0.07, 0.16], sole, { round: 0.008 }));
+    parts.push(box("Foot", [0, 0.13, 0.10], [0.40, 0.12, 0.70], cloth, { round: 0.05 }));
+    parts.push(box("Toe", [0, 0.13, 0.42], [0.38, 0.10, 0.16], cloth, { round: 0.045 }));
+    parts.push(box("Shaft", [0, high ? 0.35 : 0.28, -0.14], [0.36, high ? 0.42 : 0.26, 0.30], cloth, { round: 0.04 }));
+    parts.push(box("Cuff", [0, high ? 0.57 : 0.43, -0.14], [0.38, 0.055, 0.32], trim, { round: 0.015 }));
+    parts.push(box("Tongue", [0, high ? 0.36 : 0.29, 0.01], [0.22, 0.18, 0.08], lace, { rot: [0.25, 0, 0], round: 0.02 }));
+    for (let i = 0; i < 3; i += 1) {
+      parts.push(box(`Lace${i + 1}`, [0, (high ? 0.24 : 0.18) + i * 0.07, 0.035], [0.26, 0.022, 0.028], lace, { round: 0.004 }));
+    }
+    return surfacesFor(parts, [[/Sole|Heel/, "cloth"], [/.*/, "cloth"]]);
+  }
   if (head) {
     parts.push(ball("Crown", [0, 0.26, 0], [0.22, 0.16, 0.22], cloth));
     parts.push(ball("Brim", [0, 0.12, 0], /sombrero|fedora/.test(lower) ? [0.42, 0.022, 0.42] : [0.30, 0.02, 0.30], solid(scaleRgb(tone, 0.92))));
@@ -1660,7 +1869,42 @@ const vehicle: Recipe = ({ look, subject }) => {
   const tyre = solid([34, 34, 38]);
   const lower = subject.toLowerCase();
   const parts: Shape[] = [];
-  if (/plane|jet|aircraft|rocket|helicopter/.test(lower)) {
+  // A spacecraft is not a car with a wing. "Spaceship" used to fall through to the road-car
+  // branch and came out as a pickup with wheels, which is the one silhouette the word cannot
+  // mean. Build the hull, cockpit, swept wings, engine pods and landing skids explicitly.
+  if (/spaceship|spacecraft|starship|starfighter|space\s*fighter|space\s*shuttle|rocket|ufo|saucer|space\s*station/.test(lower)) {
+    // A grey hull by default: "spaceship" names no colour, and the vehicle recipe's default red
+    // made a pink rocket. A prompt that names a colour still tints it.
+    const hullTone = look.hasAccent ? body : mixRgb(look.metal, WHITE, 0.22);
+    const hull = solid(scaleRgb(hullTone, 0.88));
+    const hullPanel = solid(scaleRgb(hullTone, 1.05));
+    const engine = metalTone(scaleRgb(look.metal, 0.72));
+    parts.push(ball("Hull", [0, 0.44, 0], [0.115, 0.105, 0.34], hull));
+    parts.push(cone("Nose", [0, 0.44, 0.40], 0.10, 0.30, hullPanel, [Math.PI / 2, 0, 0]));
+    parts.push(cone("TailCone", [0, 0.44, -0.38], 0.095, 0.14, hull, [-Math.PI / 2, 0, 0]));
+    parts.push(box("Stripe", [0, 0.545, 0.02], [0.05, 0.012, 0.40], solid(mixRgb(hullTone, DARK, 0.45)), { round: 0.004 }));
+    // A shallow canopy disappeared into the hull at 72³ and baked as a blue smear. Give the
+    // bubble enough height to survive voxelisation so the glass reads as its own part.
+    parts.push(ball("Canopy", [0, 0.552, 0.15], [0.092, 0.07, 0.135], solid(glass)));
+    parts.push(box("CanopyFrame", [0, 0.55, 0.235], [0.115, 0.045, 0.02], hullPanel, { round: 0.006 }));
+    for (const side of [-1, 1]) {
+      // Swept delta wings: the yaw rotation pulls the tips back, the roll lifts them slightly.
+      parts.push(box(`Wing${side < 0 ? "L" : "R"}`, [side * 0.30, 0.42, -0.10], [0.52, 0.018, 0.28], hull, { rot: [0, side * 0.45, side * -0.07], round: 0.01 }));
+      // 12 mm thick at 72³ is under one voxel: the inset panel merged into the wing and its
+      // accent colour baked as a paint smear. Lift and thicken it into a real raised plate.
+      parts.push(box(`WingPanel${side < 0 ? "L" : "R"}`, [side * 0.42, 0.445, -0.12], [0.155, 0.026, 0.165], solid(mixRgb(hullTone, DARK, 0.5)), { rot: [0, side * 0.45, side * -0.07] }));
+      // Engine pods sit under the wing root with a glowing exhaust cone.
+      parts.push(box(`Pylon${side < 0 ? "L" : "R"}`, [side * 0.16, 0.405, -0.24], [0.035, 0.05, 0.14], engine, { round: 0.008 }));
+      parts.push(limb(`Engine${side < 0 ? "L" : "R"}`, [side * 0.18, 0.37, -0.18], [side * 0.20, 0.37, -0.42], 0.05, engine));
+      parts.push(cone(`Nozzle${side < 0 ? "L" : "R"}`, [side * 0.20, 0.37, -0.47], 0.055, 0.09, solid(look.glowing ? look.glow : [244, 132, 62]), [-Math.PI / 2, 0, 0]));
+      parts.push(box(`Strut${side < 0 ? "L" : "R"}`, [side * 0.15, 0.26, -0.04], [0.032, 0.32, 0.032], engine));
+      parts.push(box(`Skid${side < 0 ? "L" : "R"}`, [side * 0.15, 0.13, 0.0], [0.038, 0.04, 0.36], engine, { round: 0.01 }));
+    }
+    parts.push(box("Fin", [0, 0.60, -0.26], [0.02, 0.20, 0.15], hullPanel, { round: 0.008 }));
+    parts.push(box("FinCap", [0, 0.71, -0.30], [0.026, 0.03, 0.10], solid(scaleRgb(hullTone, 1.15)), { round: 0.008 }));
+    return surfacesFor(parts, [[/Hull|Nose|TailCone|Wing|Fin|Engine|Strut|Skid|Pylon/, "brushedMetal"], [/Canopy|Nozzle|Stripe|WingPanel/, "plain"]]);
+  }
+  if (/plane|jet|aircraft|helicopter/.test(lower)) {
     parts.push(ball("Fuselage", [0, 0.42, 0], [0.13, 0.13, 0.46], paint));
     parts.push(cone("Nose", [0, 0.42, 0.52], 0.13, 0.20, paint, [Math.PI / 2, 0, 0]));
     parts.push(box("WingL", [-0.30, 0.40, 0.02], [0.42, 0.035, 0.20], solid(scaleRgb(body, 0.9)), { rot: [0, 0, 0.06] }));
@@ -1755,20 +1999,27 @@ const building: Recipe = ({ look, subject }) => {
     const roofTone: Rgb = look.hasAccent ? look.accent : [148, 88, 62];
     const parts: Shape[] = [];
     // Ten blocks around a circle: an open ring, not a disc closing the mouth.
-    for (let i = 0; i < 10; i += 1) {
-      const angle = (i / 10) * Math.PI * 2;
-      parts.push(box(`Ring${i}`, [Math.cos(angle) * 0.30, 0.17, Math.sin(angle) * 0.30], [0.23, 0.34, 0.11], stone, { rot: [0, -angle, 0], round: 0.012 }));
-      parts.push(box(`Rim${i}`, [Math.cos(angle) * 0.30, 0.345, Math.sin(angle) * 0.30], [0.25, 0.05, 0.14], solid(scaleRgb(wall, 1.06)), { rot: [0, -angle, 0], round: 0.01 }));
+    // Eight stones with alternating heights give the wall a castellated silhouette. Ten equal
+    // blocks merged into one smooth crown at the plan's extraction resolution.
+    for (let i = 0; i < 12; i += 1) {
+      const angle = (i / 12) * Math.PI * 2;
+      const lift = i % 2 === 0 ? 0.022 : -0.012;
+      parts.push(box(`Ring${i}`, [Math.cos(angle) * 0.30, 0.16 + lift, Math.sin(angle) * 0.30], [0.17, 0.30, 0.11], stone, { rot: [0, -angle, 0], round: 0.01 }));
+      parts.push(box(`Rim${i}`, [Math.cos(angle) * 0.30, 0.315 + lift, Math.sin(angle) * 0.30], [0.185, 0.045, 0.14], solid(scaleRgb(wall, 1.06)), { rot: [0, -angle, 0], round: 0.008 }));
     }
     for (const side of [-1, 1]) {
       parts.push(box(`Post${side < 0 ? "L" : "R"}`, [side * 0.27, 0.56, 0], [0.10, 0.44, 0.10], solid(look.wood), { round: 0.012 }));
       parts.push(box(`Brace${side < 0 ? "L" : "R"}`, [side * 0.20, 0.66, 0], [0.16, 0.05, 0.06], solid(scaleRgb(look.wood, 0.9)), { rot: [0, 0, side * 0.7] }));
     }
     parts.push(box("Beam", [0, 0.70, 0], [0.66, 0.09, 0.09], solid(scaleRgb(look.wood, 1.06)), { round: 0.01 }));
-    parts.push(roof("Roof", [0, 0.74, 0], 0.82, 0.24, 0.54, solid(roofTone)));
-    parts.push(limb("Rope", [0, 0.66, 0], [0, 0.44, 0], 0.011, solid([186, 166, 122])));
-    parts.push(ball("Bucket", [0, 0.36, 0], [0.10, 0.09, 0.10], metalTone(look.metal)));
-    parts.push(ball("BucketRim", [0, 0.405, 0], [0.105, 0.018, 0.105], metalTone(scaleRgb(look.metal, 0.85))));
+    // A conical shingle cap, not a gable: a 0.24-tall gable is only three cells at the grid the
+    // well actually meshes at, so it arrived as a flat slab. A cone keeps its silhouette.
+    parts.push(cone("Roof", [0, 0.90, 0], 0.38, 0.36, solid(roofTone)));
+    parts.push(ball("Finial", [0, 1.095, 0], [0.04, 0.045, 0.04], metalTone(look.metal)));
+    parts.push(limb("Rope", [0, 0.70, 0], [0, 0.42, 0], 0.011, solid([186, 166, 122])));
+    parts.push(limb("Bucket", [0, 0.29, 0], [0, 0.385, 0], 0.07, metalTone(look.metal)));
+    parts.push(ball("BucketRim", [0, 0.39, 0], [0.077, 0.014, 0.077], metalTone(scaleRgb(look.metal, 0.85))));
+    parts.push(box("BucketHandle", [0, 0.405, 0], [0.13, 0.011, 0.011], metalTone(scaleRgb(look.metal, 0.8))));
     parts.push(limb("Crank", [0.29, 0.70, 0.02], [0.38, 0.63, 0.10], 0.015, metalTone(look.metal)));
     parts.push(ball("CrankKnob", [0.38, 0.63, 0.10], [0.03, 0.03, 0.03], solid(look.wood)));
     return surfacesFor(parts, [[/^(Ring|Rim)/, "stone"], [/^(Post|Brace|Beam|Roof|CrankKnob)/, "wood"], [/Bucket|Crank/, "metal"]]);
@@ -1853,6 +2104,54 @@ const furniture: Recipe = ({ look, subject }) => {
   // generated maps supply the grain, relief and tonal range.
   const woodTone = solid(scaleRgb(look.wood, 0.9));
   const lower = subject.toLowerCase();
+  // A door is not a chair. It shares the furniture table because both are household joinery,
+  // but the chair recipe at the bottom of this function is what a door fell through to. Build
+  // the slab, stiles, rails, frame and hardware here, before the chair's default geometry.
+  if (/\b(?:door|doorway|hatch|shutter|barrier)\b/.test(lower)) {
+    const width = 1.28;
+    const height = 2.02;
+    const thickness = 0.14;
+    const face = solid(scaleRgb(look.wood, 0.94));
+    const trim = solid(scaleRgb(look.wood, 0.72));
+    // A house door's hardware is dark iron or aged brass, not the same pale steel a sword
+    // uses. The stock metal tone baked into bright blue-white chips against the wood, which
+    // read as missing texture rather than hinges and a lock. Keep the metal response but use
+    // a dark, warm hardware tone so the small parts read as fittings.
+    const doorMetal: Rgb = /\b(gold|golden|brass)\b/i.test(lower) ? [174, 132, 62] : [78, 70, 62];
+    const metal = metalTone(doorMetal);
+    const faceZ = thickness / 2 + 0.006;
+    const parts: Shape[] = [
+      box("DoorPanel", [0, height / 2, 0], [width, height, thickness], face, { round: 0.02 }),
+      // The side and top boards are the door frame; they also give the silhouette the
+      // unmistakable vertical opening a chair's ladder back does not have.
+      box("PostL", [-(width / 2 + 0.09), height / 2 + 0.06, 0], [0.12, height + 0.24, 0.18], trim, { round: 0.018 }),
+      box("PostR", [width / 2 + 0.09, height / 2 + 0.06, 0], [0.12, height + 0.24, 0.18], trim, { round: 0.018 }),
+      box("Lintel", [0, height + 0.18, 0], [width + 0.30, 0.14, 0.18], trim, { round: 0.018 }),
+      box("Sill", [0, 0.035, 0], [width + 0.30, 0.07, 0.24], trim, { round: 0.01 }),
+    ];
+    // Raised stiles and rails on both faces. A plain slab reads as a cupboard door; the
+    // repeated frame around four panels reads as a panelled door from either side.
+    for (const side of [1, -1]) {
+      const z = side * faceZ;
+      parts.push(box(`StileL${side > 0 ? "F" : "B"}`, [-(width / 2 - 0.08), height / 2, z], [0.15, height - 0.20, 0.032], trim, { round: 0.008 }));
+      parts.push(box(`StileR${side > 0 ? "F" : "B"}`, [width / 2 - 0.08, height / 2, z], [0.15, height - 0.20, 0.032], trim, { round: 0.008 }));
+      parts.push(box(`RailTop${side > 0 ? "F" : "B"}`, [0, height - 0.16, z], [width - 0.16, 0.16, 0.032], trim, { round: 0.008 }));
+      parts.push(box(`RailBottom${side > 0 ? "F" : "B"}`, [0, 0.16, z], [width - 0.16, 0.16, 0.032], trim, { round: 0.008 }));
+      for (const x of [-width * 0.25, width * 0.25]) {
+        for (const y of [height * 0.32, height * 0.68]) {
+          parts.push(box(`Panel${x < 0 ? "L" : "R"}${y < height / 2 ? "Bottom" : "Top"}${side > 0 ? "F" : "B"}`, [x, y, side * (thickness / 2 + 0.017)], [width * 0.34, height * 0.25, 0.034], trim, { round: 0.01 }));
+        }
+      }
+    }
+    for (const y of [height * 0.30, height * 0.70]) {
+      parts.push(box("Hinge", [-width / 2 - 0.055, y, thickness / 2 + 0.038], [0.11, 0.055, 0.045], metal, { round: 0.008 }));
+    }
+    parts.push(box("LockPlate", [width * 0.33, height * 0.48, thickness / 2 + 0.038], [0.12, 0.15, 0.035], metal, { round: 0.01 }));
+    parts.push(box("Keyhole", [width * 0.33, height * 0.47, thickness / 2 + 0.059], [0.035, 0.075, 0.018], solid([30, 27, 25]), { round: 0.008 }));
+    parts.push(ball("Knob", [width * 0.34, height * 0.48, thickness / 2 + 0.085], [0.07, 0.07, 0.07], metal));
+    parts.push(limb("KnobStem", [width * 0.34, height * 0.48, thickness / 2 + 0.04], [width * 0.34, height * 0.48, thickness / 2 + 0.085], 0.024, metal));
+    return surfacesFor(parts, [[/Hinge|LockPlate|Keyhole|Knob|KnobStem/, "metal"], [/.*/, "wood"]]);
+  }
   if (/lamp/.test(lower)) {
     return [
       box("Base", [0, 0.03, 0], [0.20, 0.06, 0.20], metalTone(look.metal), { round: 0.02 }),
@@ -1871,27 +2170,51 @@ const furniture: Recipe = ({ look, subject }) => {
     return parts;
   }
   if (/chest|crate|box|barrel|shelf/.test(lower)) {
-    return [
-      box("Body", [0, 0.20, 0], [0.40, 0.40, 0.30], woodTone, { round: 0.02 }),
-      box("Lid", [0, 0.42, 0], [0.42, 0.06, 0.32], solid(scaleRgb(look.wood, 1.1)), { round: 0.02 }),
-      // Straps run down the front corners. A full-depth plate here covered the entire left
-      // and right sides with metal, so one box read as two different chests.
-      box("TrimL", [-0.19, 0.20, 0.145], [0.025, 0.34, 0.03], metalTone(look.metal)),
-      box("TrimR", [0.19, 0.20, 0.145], [0.025, 0.34, 0.03], metalTone(look.metal)),
-      box("Lock", [0, 0.30, 0.16], [0.06, 0.07, 0.02], metalTone(look.metal)),
+    // A treasure chest reads from a domed lid, a band around the seam, corner straps that continue
+    // over the lid, a hasp and feet. The old flat lid was a box on a box: from three-quarters it
+    // looked like a filing cabinet, and the thin straps sank into the body at coarse grids.
+    const metal = metalTone(look.metal);
+    const lidTone = solid(scaleRgb(look.wood, 1.12));
+    const parts: Shape[] = [
+      box("Body", [0, 0.19, 0], [0.40, 0.34, 0.30], woodTone, { round: 0.02 }),
+      box("LidBase", [0, 0.378, 0], [0.42, 0.05, 0.32], lidTone, { round: 0.015 }),
+      ball("LidDome", [0, 0.395, 0], [0.21, 0.10, 0.16], lidTone),
+      box("LidRim", [0, 0.353, 0], [0.43, 0.032, 0.33], metal, { round: 0.008 }),
+      box("Lock", [0, 0.36, 0.175], [0.09, 0.10, 0.032], metal, { round: 0.008 }),
+      box("Keyhole", [0, 0.353, 0.193], [0.022, 0.04, 0.012], solid([28, 26, 30])),
     ];
+    for (const x of [-0.195, 0.195]) {
+      const side = x < 0 ? "L" : "R";
+      parts.push(box(`Trim${side}`, [x, 0.19, 0.152], [0.045, 0.34, 0.035], metal));
+      parts.push(box(`TrimTop${side}`, [x, 0.385, 0], [0.045, 0.045, 0.34], metal, { round: 0.008 }));
+      parts.push(box(`TrimCrown${side}`, [x, 0.432, 0], [0.045, 0.03, 0.30], metal, { round: 0.008 }));
+      parts.push(box(`Hinge${side}`, [x * 0.72, 0.36, -0.155], [0.075, 0.045, 0.025], metal));
+      parts.push(box(`FootFront${side}`, [x * 0.72, 0.025, 0.115], [0.06, 0.05, 0.05], metal));
+      parts.push(box(`FootBack${side}`, [x * 0.72, 0.025, -0.115], [0.06, 0.05, 0.05], metal));
+    }
+    return surfacesFor(parts, [[/Trim|Lock|Keyhole|Hinge|Foot|LidRim/, "brushedMetal"], [/./, "wood"]]);
   }
   // Chair and anything else seatable.
+  // A ladder-back chair: two stiles and three slats leave real gaps, so the back reads as
+  // joinery instead of a solid plate. Stretchers tie the legs together, which is most of the
+  // difference between a chair and four posts holding a board.
   const parts: Shape[] = [
-    box("Seat", [0, 0.28, 0], [0.34, 0.05, 0.32], woodTone, { round: 0.015 }),
-    box("Back", [0, 0.44, -0.14], [0.34, 0.30, 0.05], woodTone, { round: 0.015 }),
+    box("Seat", [0, 0.28, 0], [0.36, 0.05, 0.34], woodTone, { round: 0.015 }),
+    box("BackPostL", [-0.155, 0.45, -0.145], [0.035, 0.34, 0.05], woodTone, { round: 0.012 }),
+    box("BackPostR", [0.155, 0.45, -0.145], [0.035, 0.34, 0.05], woodTone, { round: 0.012 }),
   ];
+  for (const y of [0.35, 0.44, 0.53]) {
+    parts.push(box("BackSlat", [0, y, -0.145], [0.30, 0.045, 0.045], woodTone, { round: 0.01 }));
+  }
   for (const x of [-0.14, 0.14]) {
     for (const z of [-0.13, 0.13]) {
       parts.push(box(`Leg${x < 0 ? "L" : "R"}${z < 0 ? "B" : "F"}`, [x, 0.13, z], [0.05, 0.26, 0.05], woodTone));
     }
+    parts.push(box(`Stretcher${x < 0 ? "L" : "R"}`, [x, 0.10, 0], [0.028, 0.035, 0.28], woodTone));
   }
-  return parts;
+  parts.push(box("StretcherBack", [0, 0.10, -0.13], [0.28, 0.035, 0.028], woodTone));
+  parts.push(box("StretcherFront", [0, 0.10, 0.13], [0.28, 0.035, 0.028], woodTone));
+  return surfacesFor(parts, [[/.*/, "wood"]]);
 };
 
 const crate: Recipe = ({ look, subject }) => {
@@ -2073,6 +2396,8 @@ type VoxelBuild = {
   positions: Float32Array;
   normals: Float32Array;
   colours: Float32Array;
+  /** Per-vertex surface code, so the bake can keep components on their own material. */
+  materials: Uint8Array;
   indices: Uint32Array;
   quads: number;
   resolution: number;
@@ -2137,6 +2462,7 @@ function voxelise(shapes: Shape[], resolution: number): VoxelBuild | null {
   const positions: number[] = [];
   const normals: number[] = [];
   const colours: number[] = [];
+  const materials: number[] = [];
   const indices: number[] = [];
   const palette = new Set<string>();
   let quads = 0;
@@ -2146,7 +2472,7 @@ function voxelise(shapes: Shape[], resolution: number): VoxelBuild | null {
    * resolution: a flat wall costs one quad instead of thousands, so blocks can get smaller
    * without passing Roblox's triangle limit.
    */
-  const emit = (axis: number, sign: number, plane: number, u0: number, v0: number, w: number, h: number, rgb: Rgb) => {
+  const emit = (axis: number, sign: number, plane: number, u0: number, v0: number, w: number, h: number, rgb: Rgb, surfaceCode: number) => {
     const u = (axis + 1) % 3;
     const v = (axis + 2) % 3;
     const normal: V3 = [0, 0, 0];
@@ -2191,6 +2517,7 @@ function voxelise(shapes: Shape[], resolution: number): VoxelBuild | null {
       positions.push(point[0], point[1], point[2]);
       normals.push(normal[0], normal[1], normal[2]);
       colours.push(clamp01((rgb[0] * factor) / 255), clamp01((rgb[1] * factor) / 255), clamp01((rgb[2] * factor) / 255));
+      materials.push(surfaceCode);
     }
     indices.push(start, start + 1, start + 2, start, start + 2, start + 3);
     quads += 1;
@@ -2202,7 +2529,7 @@ function voxelise(shapes: Shape[], resolution: number): VoxelBuild | null {
     const v = (axis + 2) % 3;
     for (const sign of [1, -1] as const) {
       for (let d = 0; d < dims[axis]; d += 1) {
-        const mask: Array<{ shape: Shape; key: string; rgb: Rgb } | null> = new Array(dims[u] * dims[v]).fill(null);
+        const mask: Array<{ shape: Shape; key: string; rgb: Rgb; surfaceCode: number } | null> = new Array(dims[u] * dims[v]).fill(null);
         for (let bv = 0; bv < dims[v]; bv += 1) {
           for (let au = 0; au < dims[u]; au += 1) {
             const p: V3 = [0, 0, 0];
@@ -2220,7 +2547,7 @@ function voxelise(shapes: Shape[], resolution: number): VoxelBuild | null {
             const rgb = faceColour(shape, centre, facing, 1, cell);
             // Coarse colour buckets let near-identical faces merge without visible banding.
             const key = `${Math.round(rgb[0] / 8)},${Math.round(rgb[1] / 8)},${Math.round(rgb[2] / 8)}`;
-            mask[au + dims[u] * bv] = { shape, key, rgb };
+            mask[au + dims[u] * bv] = { shape, key, rgb, surfaceCode: surfaceCodeOf(shape.surface) };
             palette.add(key);
           }
         }
@@ -2245,7 +2572,7 @@ function voxelise(shapes: Shape[], resolution: number): VoxelBuild | null {
               }
               h += 1;
             }
-            emit(axis, sign, d + (sign > 0 ? 1 : 0), au, bv, w, h, here.rgb);
+            emit(axis, sign, d + (sign > 0 ? 1 : 0), au, bv, w, h, here.rgb, here.surfaceCode);
             for (let hh = 0; hh < h; hh += 1) {
               for (let k = 0; k < w; k += 1) mask[au + k + dims[u] * (bv + hh)] = null;
             }
@@ -2282,6 +2609,7 @@ function voxelise(shapes: Shape[], resolution: number): VoxelBuild | null {
     positions: posArray,
     normals: new Float32Array(normals),
     colours: new Float32Array(colours),
+    materials: Uint8Array.from(materials),
     indices: new Uint32Array(indices),
     quads,
     resolution,
@@ -2310,7 +2638,7 @@ export function makeVoxelModel(prompt: string, detail: MakerDetail = "Balanced")
   const look = readLook(text);
   const { family, subject } = readFamily(text);
   const bust = family === "humanoid" && readsAsBust(text);
-  const shapes = RECIPES[family]({ look, subject, prompt: text, detail, bust });
+  const shapes = refinePromptSurfaces(RECIPES[family]({ look, subject, prompt: text, detail, bust }), text);
   if (!shapes.length) throw new Error("The maker could not plan any shape for this prompt.");
 
   let resolution = RESOLUTION[detail];
@@ -2325,7 +2653,9 @@ export function makeVoxelModel(prompt: string, detail: MakerDetail = "Balanced")
     throw new Error("This model is too detailed for Roblox's 20,000 triangle limit. Try Game-ready.");
   }
 
-  const glb = encodeGlb(built.positions, built.normals, built.colours, built.indices);
+  // The surface code is the component/material assignment. Dropping it here made every part
+  // look up material 0 in the bake, so a door's wood, iron and glass all shared one finish.
+  const glb = encodeGlb(built.positions, built.normals, built.colours, built.indices, built.materials);
   const notes: string[] = [];
   if (built.resolution < RESOLUTION[detail]) {
     notes.push(`Built at ${built.resolution} blocks for detail instead of ${RESOLUTION[detail]} to stay inside Roblox's triangle budget.`);
@@ -2419,7 +2749,7 @@ export function makeAiPartsModel(parts: AiPart[], detail: MakerDetail = "Balance
     notes.push(`Built at ${built.resolution} blocks instead of ${RESOLUTION[detail]} to stay inside Roblox's triangle budget.`);
   }
   return {
-    glb: encodeGlb(built.positions, built.normals, built.colours, built.indices),
+    glb: encodeGlb(built.positions, built.normals, built.colours, built.indices, built.materials),
     triangles: built.indices.length / 3,
     quads: built.quads,
     vertices: built.positions.length / 3,
@@ -2452,7 +2782,7 @@ export type PromptPlan = {
   family: string;
   subject: string;
   parts: number;
-  /** False when no subject word matched and the plan is only the generic fallback. */
+  /** True when research or the prompt's own structure decided the parts, not a fallback guess. */
   recognised: boolean;
   /** Surface code per grid cell, from the part that owns the cell. */
   materials?: Uint8Array;
@@ -2554,20 +2884,73 @@ export function planShapes(
   const text = prompt.trim();
   if (!text) return null;
   try {
+    // The prompt's own head noun decides the subject first. Research is for a noun the word
+    // tables do not know; a researched page can otherwise rename an obvious object ("Golden
+    // Sword" is a racehorse on Wikipedia) and turn a sword into a quadruped. Known archetypes
+    // keep their authored recipe and still receive the study's material/anatomy facts below.
+    const known = resolveWorldKnowledge(text);
+    const knownText = [known?.identity ?? "", ...(known?.build ?? []), ...(known?.look ?? [])].join(" ");
+    const knowledge = [options.description ?? "", options.study?.study.extract ?? "", known?.identity ?? "", ...(known?.look ?? [])].join(" ");
+    const look = readLook(text, knowledge);
+    const wordFamily = readFamily(
+      text,
+      options.description ? classifyDescription(options.description) : null,
+      options.description ?? "",
+    );
+    if (options.study && !wordFamily.recognised) {
+      const researched = planResearchShapes(text, options.study, knownText);
+      if (researched) {
+        let shapes = refinePromptSurfaces(membraneParts(researched.shapes), text);
+        const result = applyStudyToShapes(shapes, options.study);
+        shapes = varyShapes(result.shapes, options.variationSeed ?? 0);
+        return {
+          family: researched.family,
+          subject: researched.subject,
+          recognised: true,
+          bust: researched.bust,
+          shapes,
+          studied: result.applied,
+        };
+      }
+    }
+    // Without a lookup, a prompt whose own head noun or curated knowledge gives a structure is
+    // still built from that structure. This is what keeps a door a panel and a house a building
+    // offline, instead of dropping both into a family recipe's default chair.
+    if (!options.study) {
+      const fallback = planResearchShapes(text, {
+        study: {
+          query: text,
+          title: text,
+          extract: [options.description ?? "", knownText].join(" ").trim(),
+          materials: [],
+          scales: [],
+          colours: [],
+          source: "Wikipedia",
+          studiedAt: 0,
+        },
+        lesson: { runs: 0, strength: STARTING_STRENGTH, bestScore: 0, updatedAt: 0 },
+      }, knownText);
+      if (fallback && (fallback.family !== "object" || knownText.trim())) {
+        const shapes = varyShapes(refinePromptSurfaces(membraneParts(fallback.shapes), text), options.variationSeed ?? 0);
+        return {
+          family: fallback.family,
+          subject: fallback.subject,
+          recognised: true,
+          bust: fallback.bust,
+          shapes,
+          studied: [],
+        };
+      }
+    }
     // A subject the word lists do not name can still be classified from what the reference says
-    // it is; the caller passes that description in.
-    const { family, subject, recognised } = readFamily(text, options.description ? classifyDescription(options.description) : null, options.description ?? "");
+    // it is; the caller passes that description in. The same reading was taken before research
+    // so a recognized prompt can keep its recipe.
+    const { family, subject, recognised } = wordFamily;
     // A caller with no trained field has nothing else to build from, so it asks for the generic
     // object plan instead of the raw density grid.
     if (!recognised && !options.generic) return null;
-    // The studied description is deliberately not merged into the prompt here. It decides
-    // materials and proportions by naming a part, which is precise; its colour words would also
-    // repaint a recipe's deliberate palette from a sentence about something else on the page.
-    const known = resolveWorldKnowledge(text);
-    const knowledge = [options.description ?? "", options.study?.study.extract ?? "", known?.identity ?? "", ...(known?.look ?? [])].join(" ");
-    const look = readLook(text, knowledge);
     const bust = family === "humanoid" && readsAsBust(text);
-    let shapes = membraneParts(RECIPES[family]({ look, subject, prompt: text, detail, bust }));
+    let shapes = refinePromptSurfaces(membraneParts(RECIPES[family]({ look, subject, prompt: text, detail, bust })), text);
     if (!shapes.length) return null;
     let studied: string[] = [];
     if (options.study) {
@@ -2586,8 +2969,8 @@ export function planShapes(
 
 /**
  * Occupancy of the parts a modeller would block out for this prompt, in the same frame the mesh
- * ends up in: longest side one unit, centred on X/Z, standing on y = 0. Only a subject the family
- * table actually recognises returns a plan; a guess would be worse than the model's own shape.
+ * ends up in: longest side one unit, centred on X/Z, standing on y = 0. Research decides the
+ * structure first; the family recipes are the offline fallback, not the default reading.
  */
 export function planPromptField(
   prompt: string,
@@ -2623,6 +3006,12 @@ export function planPromptField(
     const values = new Float32Array(grid ** 3);
     const colours = new Float32Array(grid ** 3 * 3);
     const materials = new Uint8Array(grid ** 3);
+    // Which solid cells actually received a part's colour. The fill below paints only a thin shell
+    // around each part's surface, because that is the only place the model's own surface can be;
+    // everything deeper stays black. The colour sampler then reads the nearest solid cell, which
+    // on a thick part is an interior one, so a third of the visible texels baked black. Growing the
+    // painted shell inward through the solid volume gives every solid cell a colour instead.
+    const painted = new Uint8Array(grid ** 3);
     // A quarter-cell reach keeps thin blades, straps and eyes from falling between samples
     // without inflating every part. The old half-cell margin rounded a 3cm blade into a pill;
     // the narrow ramp still gives surface nets a clean diagonal rather than a staircase.
@@ -2691,7 +3080,35 @@ export function planPromptField(
             colours[offset * 3 + 1] = rgb[1] / 255;
             colours[offset * 3 + 2] = rgb[2] / 255;
             materials[offset] = surfaceCodeOf(owner.surface);
+            painted[offset] = 1;
           }
+        }
+      }
+    }
+    // Flood the painted shell inward: every solid cell inherits the colour and surface code of the
+    // nearest painted cell. Breadth-first from the whole shell keeps a thick part's centre in its
+    // own material instead of black, and a junction stays on the side the ownership test chose.
+    const queue: number[] = [];
+    for (let offset = 0; offset < painted.length; offset += 1) if (painted[offset]) queue.push(offset);
+    for (let head = 0; head < queue.length; head += 1) {
+      const offset = queue[head];
+      const i = offset % grid;
+      const j = Math.floor(offset / grid) % grid;
+      const k = Math.floor(offset / (grid * grid));
+      for (let axis = 0; axis < 3; axis += 1) {
+        for (const step of [-1, 1]) {
+          const ni = i + (axis === 0 ? step : 0);
+          const nj = j + (axis === 1 ? step : 0);
+          const nk = k + (axis === 2 ? step : 0);
+          if (ni < 0 || nj < 0 || nk < 0 || ni >= grid || nj >= grid || nk >= grid) continue;
+          const next = ni + nj * grid + nk * grid * grid;
+          if (painted[next] || values[next] <= 0.5) continue;
+          painted[next] = 1;
+          colours[next * 3] = colours[offset * 3];
+          colours[next * 3 + 1] = colours[offset * 3 + 1];
+          colours[next * 3 + 2] = colours[offset * 3 + 2];
+          materials[next] = materials[offset];
+          queue.push(next);
         }
       }
     }

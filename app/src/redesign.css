@@ -1259,6 +1259,34 @@ body { letter-spacing: 0.002em; }
 .generator-destination span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #8995a9; font-size: 10px; }
 .generator-destination i { padding: 0 3px; color: #586984; font-style: normal; }
 .generator-settings-foot { margin-top: -8px; padding-top: 11px; border-top: 1px solid #222935; font-size: 10px; }
+
+/* Texture quality controls: compact enough to sit under the texture switch without turning the
+   settings rail into a second page. */
+.generator-texture-controls { display: flex; flex-direction: column; gap: 8px; margin-top: 9px; padding: 10px; border: 1px solid #242c38; border-radius: 8px; background: #0b0f15; }
+.generator-texture-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: #aeb7c6; font-size: 10px; }
+.generator-resolution { display: flex; gap: 3px; }
+.generator-resolution button { min-width: 42px; padding: 3px 6px; color: #8e9bad; font-size: 9.5px; border: 1px solid #2a3342; border-radius: 5px; background: #101620; cursor: pointer; }
+.generator-resolution button:hover:not(:disabled) { border-color: #45546d; color: #dce5f3; }
+.generator-resolution button.selected { color: #dce8ff; border-color: #6079ad; background: #1a2538; }
+.generator-resolution button:disabled { opacity: .45; cursor: default; }
+.generator-texture-range { display: flex; flex-direction: column; gap: 3px; color: #8e9bad; font-size: 9.5px; }
+.generator-texture-range > span { display: flex; justify-content: space-between; gap: 8px; }
+.generator-texture-range b { color: #b9c6db; font-weight: 500; }
+.generator-texture-range input[type="range"] { width: 100%; height: 3px; accent-color: #8da6df; cursor: pointer; }
+.generator-texture-range input[type="range"]:disabled { opacity: .45; cursor: default; }
+.generator-texture-refine { display: flex; align-items: center; gap: 6px; width: 100%; padding: 5px 0 0; color: #aeb7c6; text-align: left; border: 0; background: none; cursor: pointer; }
+.generator-texture-refine > span { width: 22px; height: 12px; border-radius: 7px; border: 1px solid #374354; background: #141b25; position: relative; flex: 0 0 auto; }
+.generator-texture-refine > span::after { content: ""; position: absolute; top: 2px; left: 2px; width: 6px; height: 6px; border-radius: 50%; background: #7c8ba0; transition: transform .15s ease; }
+.generator-texture-refine.is-on > span { border-color: #657fb4; background: #1e2b44; }
+.generator-texture-refine.is-on > span::after { transform: translateX(9px); background: #b8cdf8; }
+.generator-texture-refine strong { font-size: 9.8px; font-weight: 550; }
+.generator-texture-refine small { margin-left: auto; color: #818da1; font-size: 9px; }
+.generator-texture-refine:disabled { opacity: .45; cursor: default; }
+.generator-export-format { display: flex; align-items: center; gap: 6px; color: #8e9bad; font-size: 9.5px; }
+.generator-export-format select { padding: 6px 7px; color: #c4d0e3; border: 1px solid #334054; border-radius: 6px; background: #101620; font-size: 9.5px; }
+.generator-result-diagnostic { display: flex; flex-direction: column; gap: 4px; padding: 7px; border: 1px solid #29313e; border-radius: 7px; background: #0b1016; }
+.generator-result-diagnostic span { color: #8795aa; font-size: 9.5px; text-transform: uppercase; letter-spacing: .07em; }
+.generator-result-diagnostic img { width: 100%; max-width: 190px; border-radius: 4px; image-rendering: pixelated; }
 .generator-ai-note { min-height: 42px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 9px; padding: 8px 11px; border: 1px solid #252d3b; border-radius: 8px; background: #0a0d13; font-size: 12px; }
 .generator-error { padding: 9px 11px; border: 1px solid #5a2a2a; border-radius: 8px; background: #1b1214; color: #f08b8b; font-size: 12px; line-height: 1.5; }
 .generator-success { border-color: #315d48; background: #102018; color: #9be0b3; }

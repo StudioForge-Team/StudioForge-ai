@@ -33,6 +33,7 @@ from scene_library import (
     iter_views,
     render_views,
 )
+from scene_quality import assess
 
 
 def load_scenes(path):
@@ -107,11 +108,23 @@ def merge(cache, incoming, keep=0):
 
     known = set(old_identities)
     added: list[int] = []
+    rejected: list[dict] = []
     new_identities: list[str] = []
     for index, text in enumerate(new_texts):
         identity = new_ids[index] if index < len(new_ids) and new_ids[index] else "text:" + text
         new_identities.append(identity)
         if identity in known:
+            continue
+        # Check before marking the id as known: a rejected scene is not in the library, so a
+        # corrected copy in a later pack must still be importable.
+        report = assess(
+            new_occ[index],
+            new_col[index],
+            text,
+            new_views[index] if new_views is not None else None,
+        )
+        if not report["ok"]:
+            rejected.append({"id": identity, "reasons": report["reasons"], "score": report["score"]})
             continue
         known.add(identity)
         added.append(index)
@@ -122,14 +135,19 @@ def merge(cache, incoming, keep=0):
     kept_new = added[max(0, start - old_count):]
     final_count = kept_old + len(kept_new)
     if final_count == 0:
-        raise ValueError("the merge would leave no scenes")
+        # Tell the user what was wrong instead of the old, unhelpful "no scenes" message: a pack
+        # that is entirely broken and a pack that was trimmed to nothing are different problems.
+        detail = "; ".join(rejected[0]["reasons"]) if rejected else "the pack has no usable scenes"
+        raise ValueError(
+            f"every scene in the pack failed the quality check ({len(rejected)} rejected): {detail}"
+        )
     dropped = total - final_count
     grid = new_occ.shape[1]
     colour_shape = tuple(new_col.shape[1:])
     packed_bytes = int(np.ceil(grid ** 3 / 8))
-
     if not kept_new and not dropped:
-        return {"added": 0, "dropped": 0, "scenes": old_count}
+        return {"added": 0, "dropped": 0, "scenes": old_count,
+                "rejected": len(rejected), "rejections": rejected[:5]}
 
     kept_texts = old_texts[start:old_count] + [new_texts[index] for index in kept_new]
     kept_ids = (
@@ -168,7 +186,8 @@ def merge(cache, incoming, keep=0):
         if os.path.exists(temporary):
             os.remove(temporary)
 
-    return {"added": len(kept_new), "dropped": dropped, "scenes": final_count}
+    return {"added": len(kept_new), "dropped": dropped, "scenes": final_count,
+            "rejected": len(rejected), "rejections": rejected[:5]}
 
 
 def _occupancy_rows(cache, start, kept_old, packed, new_occ, kept_new):

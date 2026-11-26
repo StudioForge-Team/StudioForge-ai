@@ -20,6 +20,7 @@ import io
 import json
 import os
 import random
+import re
 import sys
 import time
 import urllib.request
@@ -34,9 +35,15 @@ if HERE not in sys.path:
 from train_anywhere import read_ascii_ply  # noqa: E402
 from import_training_data import save_scenes  # noqa: E402
 from scene_library import render_views  # noqa: E402
+from scene_quality import assess, caption_problem  # noqa: E402
 
 SHARD_URL = "https://huggingface.co/datasets/tiange/Cap3D/resolve/main/PointCloud_zips/compressed_pcs_{shard:02d}.zip"
-CAPTIONS_URL = "https://huggingface.co/datasets/tiange/Cap3D/resolve/main/misc/Cap3D_automated_Objaverse.csv"
+# The full table covers 785k Objaverse objects; `misc/Cap3D_automated_Objaverse.csv` is the
+# older, smaller release. Using a versioned local name matters: the download is skipped when a
+# file of that name already exists, so a new table under the old name would never reach a PC
+# that had already fetched the previous one.
+CAPTIONS_URL = "https://huggingface.co/datasets/tiange/Cap3D/resolve/main/Cap3D_automated_Objaverse_full.csv"
+CAPTIONS_FILE = "Cap3D_automated_Objaverse_full.csv"
 PREFIXES = ("A 3D model of ", "3D model of ", "An image of ")
 SHARD_COUNT = 47
 
@@ -115,14 +122,36 @@ class HTTPRangeFile(io.RawIOBase):
         return len(data)
 
 
+def short_caption(text: str) -> str:
+    """One clean caption line: first sentence, boilerplate removed, 120 characters."""
+    short = str(text).strip().split(". ")[0].rstrip(". ")[:160]
+    # Generated captions are not consistently capitalised, and stripping once can expose a
+    # second prefix ("A 3D model of An image of ..."), so repeat until nothing changes.
+    changed = True
+    while changed:
+        changed = False
+        lowered = short.lower()
+        for prefix in PREFIXES:
+            if lowered.startswith(prefix.lower()):
+                short = short[len(prefix):].strip()
+                changed = True
+                break
+    # "3D model of" alone names no object; treat the leftover connector as no caption.
+    if short.lower().strip(" .") in {"", "of", "a", "an", "the"}:
+        return ""
+    if re.fullmatch(r"(?:an?\s+)?(?:3d\s+model|image)(?:\s+of)?", short.strip(" ."), re.IGNORECASE):
+        return ""
+    return short[:120]
+
+
 def download_captions(data_dir: str) -> dict[str, str]:
     """Download the Objaverse caption table once and return uid -> short caption."""
     os.makedirs(data_dir, exist_ok=True)
-    target = os.path.join(data_dir, "Cap3D_automated_Objaverse.csv")
+    target = os.path.join(data_dir, CAPTIONS_FILE)
     if not (os.path.exists(target) and os.path.getsize(target) > 1_000_000):
         part = target + ".part"
-        print("captions: downloading the Cap3D Objaverse table (about 68 MB)", flush=True)
-        with urllib.request.urlopen(CAPTIONS_URL, timeout=120) as response, open(part, "wb") as handle:
+        print("captions: downloading the Cap3D Objaverse table (about 200 MB)", flush=True)
+        with urllib.request.urlopen(CAPTIONS_URL, timeout=180) as response, open(part, "wb") as handle:
             while True:
                 chunk = response.read(8 * 1024 * 1024)
                 if not chunk:
@@ -134,14 +163,15 @@ def download_captions(data_dir: str) -> dict[str, str]:
         for row in csv.reader(handle):
             if len(row) < 2:
                 continue
-            text = row[1].strip()
-            if not text:
+            uid = row[0].strip()
+            # Objaverse-XL rows use 64-character SHA256 hashes. Their point clouds are not in
+            # the Objaverse shards this fetch reads, so keeping them would only waste memory.
+            if not uid or len(uid) > 32:
                 continue
-            short = text.split(". ")[0].rstrip(".")[:120]
-            for prefix in PREFIXES:
-                if short.startswith(prefix):
-                    short = short[len(prefix):]
-            captions[row[0].strip()] = short
+            short = short_caption(row[1])
+            if not short:
+                continue
+            captions[uid] = short
     print(f"captions: {len(captions):,} usable", flush=True)
     return captions
 
@@ -201,6 +231,13 @@ def voxelise(points, grid: int, colour_grid: int):
 
     safe = np.maximum(counts, 1)
     colours = colour_sum / safe[..., None]
+    # Keep this in step with train_anywhere.voxelise: 0..1 float colours and colourless files
+    # must not become black scenes.
+    peak = float(colours.max()) if colours.size else 0.0
+    if peak <= 0.0:
+        colours[...] = 160.0
+    elif peak <= 1.5:
+        colours *= 255.0
     mean = colours[counts > 0].mean(axis=0) if (counts > 0).any() else np.array([160, 160, 160], dtype=np.float32)
     colours[counts == 0] = mean
     step = grid // colour_grid
@@ -209,9 +246,14 @@ def voxelise(points, grid: int, colour_grid: int):
 
 
 def known_items(cache: str) -> tuple[set[str], set[str]]:
-    """Object ids and captions already in the library."""
+    """Object ids and captions already in the library.
+
+    A missing cache is normal on a profile that has never imported anything; the fetch then
+    has nothing to exclude and the importer creates the cache from the pack.
+    """
     if not os.path.exists(cache):
-        raise RuntimeError(f"scene cache not found: {cache}")
+        print(f"cache: {cache} does not exist yet; nothing to exclude", flush=True)
+        return set(), set()
     with np.load(cache, allow_pickle=False) as saved:
         if "texts" not in saved.files:
             raise RuntimeError("scene cache has no captions")
@@ -241,7 +283,8 @@ def fetch_pack(cache: str, data_dir: str, out: str, count: int, shard: int, seed
     for name in names:
         uid = os.path.basename(name)[:-4]
         text = captions.get(uid)
-        if not text:
+        # Do not spend a download on a caption the importer would refuse anyway.
+        if not text or caption_problem(text):
             continue
         identity = uid if use_ids else text
         if identity in selected:
@@ -273,6 +316,10 @@ def fetch_pack(cache: str, data_dir: str, out: str, count: int, shard: int, seed
             continue
         result = voxelise(points, 32, 16)
         if result is None:
+            continue
+        # The same gate the importer uses, run before the scene is packed: a solid block or a
+        # cloud of debris would otherwise cost its place in the pack and be dropped on import.
+        if not assess(result[0], result[1], text)["ok"]:
             continue
         occupancies.append(result[0])
         colours.append(result[1])

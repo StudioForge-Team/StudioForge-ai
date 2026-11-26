@@ -3,7 +3,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { parseModelFile, validateModel } from "./modelFile";
-import { importModelText, installedPath, modelStatus, type ModelStatus } from "./modelStore";
+import { importModelTextIfPreferred, installedPath, modelStatus, type ModelStatus } from "./modelStore";
 import { forgetOwnField } from "./ownTrainer";
 import { setRuntimeTextModel, setRuntimeTextModelLoader } from "./ownTextModelRuntime";
 import {
@@ -202,7 +202,10 @@ export async function syncTrainedData(): Promise<TrainedDataSyncResult> {
 
     replaceFile(downloaded.get("own-field.bin")!, paths.ownField);
     replaceFile(downloaded.get("text-model.json")!, paths.textModel);
-    importModelText(activeText, "GitHub trained data");
+    // Public trained data must not downgrade a newer bundled/local model. The text model and
+    // field are still updated; only the main checkpoint is gated by the same upgrade rules as
+    // user imports and the trainer watcher.
+    importModelTextIfPreferred(activeText, "GitHub trained data");
     setRuntimeTextModel(textModel);
     forgetOwnField();
     writeState(paths.state, { version: manifest.version, installedAt: new Date().toISOString() });

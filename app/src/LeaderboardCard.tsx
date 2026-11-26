@@ -40,7 +40,7 @@ export function LeaderboardCard({ signedIn }: { signedIn: boolean }) {
     <LeaderboardBoard
       id="training-board-title"
       title="Training"
-      subtitle="Most training steps behind the shared model · top 3 earn Artisan."
+      subtitle="Most training steps behind the shared model · top 3 when the month closes earn Artisan."
       badge={
         <span className={`tm-chip ${rank ? "on" : ""}`}>
           {rank ? `You're #${rank}` : signedIn ? "No passes yet" : "Sign in to join"}

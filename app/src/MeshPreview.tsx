@@ -8,7 +8,6 @@ type Props = {
   glb: string;
   /** Changes for every new build, so the assembly animation replays. */
   buildKey: number;
-  family?: string;
   size?: { x: number; y: number; z: number };
 };
 
@@ -16,13 +15,18 @@ type Props = {
  * The generator's viewport: draws the model that was just built and plays the assembly
  * animation. It owns no application state — give it new bytes and it rebuilds the scene.
  */
-export function MeshPreview({ glb, buildKey, family, size }: Props) {
+export function MeshPreview({ glb, buildKey, size }: Props) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const viewerRef = useRef<MeshViewer | null>(null);
   const drag = useRef<{ x: number; y: number } | null>(null);
   const [error, setError] = useState("");
   const [phase, setPhase] = useState<"mounting" | "building" | "ready">("mounting");
   const [progress, setProgress] = useState(0);
+  const [previewMode, setPreviewMode] = useState<"uv" | "triplanar">("uv");
+
+  useEffect(() => {
+    viewerRef.current?.setPreviewMode(previewMode);
+  }, [previewMode]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -110,7 +114,7 @@ export function MeshPreview({ glb, buildKey, family, size }: Props) {
       <canvas
         ref={canvasRef}
         className="mesh-canvas"
-        aria-label={`3D preview of the generated ${family ?? "model"}${size ? `, ${size.x} by ${size.y} by ${size.z} studs` : ""}`}
+        aria-label={`3D preview of the generated model${size ? `, ${size.x} by ${size.y} by ${size.z} studs` : ""}`}
         onPointerDown={(event) => {
           drag.current = {
             x: event.clientX,
@@ -141,11 +145,17 @@ export function MeshPreview({ glb, buildKey, family, size }: Props) {
       />
       <div className="mesh-viewport-top">
         <span className={`mesh-chip ${phase === "building" ? "live" : ""}`}>
-          {phase === "building" ? "Assembling" : phase === "ready" ? "Live preview" : "Loading"}
+          {phase === "building" ? "Assembling" : phase === "ready" ? "Preview" : "Loading"}
         </span>
-        {family && <span className="mesh-chip quiet">{family}</span>}
       </div>
       <div className="mesh-viewport-actions">
+        <button
+          type="button"
+          className={previewMode === "triplanar" ? "on" : ""}
+          aria-pressed={previewMode === "triplanar"}
+          title="Preview the material in world space without UV seams; exports keep the baked atlas"
+          onClick={() => setPreviewMode((mode) => mode === "uv" ? "triplanar" : "uv")}
+        ><Icon name="sparkles" size={12} />{previewMode === "triplanar" ? "Triplanar preview" : "UV preview"}</button>
         <button type="button" onClick={() => viewerRef.current?.replay()} disabled={phase === "mounting"}><Icon name="play" size={12} />Replay build</button>
         <button type="button" onClick={() => viewerRef.current?.resetView()} disabled={phase === "mounting"}><Icon name="refresh" size={12} />Reset view</button>
       </div>

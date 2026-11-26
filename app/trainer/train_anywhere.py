@@ -22,6 +22,7 @@ import io
 import json
 import math
 import os
+import re
 import sqlite3
 import sys
 import time
@@ -152,6 +153,14 @@ def voxelise(points, grid: int, colour_grid: int):
         return None
     safe = np.maximum(counts, 1)
     colours = colour_sum / safe[..., None]
+    # PLY colours are usually 0..255 bytes, but some packs store 0..1 floats, and a file with no
+    # colour properties arrives as zeros. Dividing those by 255 produced near-black scenes with
+    # no colour signal; scale and fall back instead.
+    peak = float(colours.max()) if colours.size else 0.0
+    if peak <= 0.0:
+        colours[...] = 160.0
+    elif peak <= 1.5:
+        colours *= 255.0
     mean = colours[counts > 0].mean(axis=0) if (counts > 0).any() else np.array([160, 160, 160], dtype=np.float32)
     colours[counts == 0] = mean
     step = grid // colour_grid
@@ -289,7 +298,10 @@ def load_cache():
     occ, col = saved["occ"], saved["col"]
     if "packed" in saved.files:
         shape = tuple(int(v) for v in saved["shape"])
-        occ = np.unpackbits(occ, axis=1)[:, : shape[0] * shape[1] * shape[2]].reshape(shape).astype(bool)
+        # save_scenes stores the whole batch shape; the lazy store writes a single scene shape.
+        # Both pack one scene per row, so the row length is the product of the last three axes.
+        cells = int(np.prod(shape[-3:]))
+        occ = np.unpackbits(occ, axis=1)[:, :cells].reshape(len(occ), *shape[-3:]).astype(bool)
         # Keep the cache's half-precision colours. Scenes converts one augmented sample at a
         # time, so a large corpus does not need a full float32 duplicate in memory.
         col = np.asarray(col, dtype=np.float16)
@@ -478,6 +490,127 @@ def image_input(occ, size: int, channels: int):
     right = silhouette(np.transpose(np.asarray(occ), (1, 2, 0)), size)
     rear = silhouette(np.asarray(occ)[:, :, ::-1], size)
     return np.concatenate([front, right, rear], axis=0).reshape(-1)
+
+
+# ---------------------------------------------------------------- frame
+
+FRAME_LEGACY = "legacy"
+FRAME_CENTRED = "centred"
+FRAME = FRAME_LEGACY
+
+
+def set_frame(name: str) -> str:
+    """Choose the voxel frame this process consumes.
+
+    "legacy" is the library's own frame: the corpus was voxelised with each object anchored at
+    the low corner of its longest axis, so where a scene sat in the grid and how big it was were
+    part of what the model learned. "centred" normalises every sample into one canonical frame
+    first, which makes a translated or rescaled scene the same shape. A checkpoint records the
+    frame it trained with and a pass must reuse it: mixing frames silently changes every target.
+    """
+    global FRAME
+    name = str(name).strip().lower()
+    FRAME = FRAME_CENTRED if name in {"centred", "centered", "canonical"} else FRAME_LEGACY
+    return FRAME
+
+
+def canonical_volume(occupancy, colour=None):
+    """The one shared centring/scaling rule for every voxel consumer.
+
+    The occupied bounding box is moved to the middle of the grid and its longest side is scaled
+    to the same inner margin the corpus voxeliser uses, keeping the aspect ratio. Sampling is
+    nearest-neighbour through one forward mapping, so a translated scene - and an exactly
+    rescaled one - lands on the same cells and yields the same shape. An empty volume stays
+    empty, and a colour grid is sampled through the same mapping at its own cell centres.
+
+    Returns ``(occupancy, colour)``; colour is ``None`` when it was not supplied.
+    """
+    solid = np.asarray(occupancy).astype(bool)
+    if solid.ndim != 3 or len(set(solid.shape)) != 1:
+        raise ValueError(f"occupancy must be a cube, got {solid.shape}")
+    size = int(solid.shape[0])
+    source_colour = None if colour is None else np.asarray(colour, dtype=np.float32)
+    if not solid.any():
+        empty = np.zeros((size, size, size), dtype=bool)
+        return empty, (None if source_colour is None else np.zeros_like(source_colour))
+
+    occupied = np.nonzero(solid)
+    lo = np.array([int(axis.min()) for axis in occupied])
+    hi = np.array([int(axis.max()) for axis in occupied])
+    extent = hi - lo + 1
+    inner = max(1, size - 4)
+    scale = inner / float(extent.max())
+    target = np.maximum(1, np.rint(extent * scale).astype(np.int64))
+    start = (size - target) // 2
+
+    indices = []
+    for axis in range(3):
+        steps = (np.arange(int(target[axis])) + 0.5) * extent[axis] / float(target[axis])
+        indices.append(lo[axis] + np.minimum(extent[axis] - 1, np.floor(steps).astype(np.int64)))
+    out = np.zeros((size, size, size), dtype=bool)
+    out[start[0]:start[0] + target[0],
+        start[1]:start[1] + target[1],
+        start[2]:start[2] + target[2]] = solid[np.ix_(*indices)]
+
+    if source_colour is None:
+        return out, None
+    colour_grid = int(source_colour.shape[0])
+    colour_indices = []
+    for axis in range(3):
+        centres = (np.arange(colour_grid) + 0.5) * size / float(colour_grid)
+        offset = np.rint(centres).astype(np.int64) - start[axis]
+        inside = (offset >= 0) & (offset < target[axis])
+        source_voxel = np.full(colour_grid, lo[axis], dtype=np.int64)
+        if inside.any():
+            source_voxel[inside] = lo[axis] + np.minimum(
+                extent[axis] - 1,
+                np.floor((offset[inside] + 0.5) * extent[axis] / float(target[axis])).astype(np.int64),
+            )
+        colour_indices.append(np.clip((source_voxel * colour_grid) // size, 0, colour_grid - 1))
+    return out, np.asarray(source_colour[np.ix_(*colour_indices)], dtype=np.float32)
+
+
+SHORT_PROMPT_STOP = {
+    "a", "an", "the", "of", "with", "and", "or", "for", "in", "on", "to", "from", "by",
+    "this", "that", "into", "over", "under", "at", "as", "is", "are", "its", "their",
+}
+
+
+def short_prompts(text: str) -> list[str]:
+    """Subject-phrase variants of a public caption, for short user prompts.
+
+    ABO captions are full sentences ("King size 3D bed model with a tufted..."), while a user
+    often asks for "a wooden barrel". Training only on the full sentence leaves the text branch
+    without examples of the short wording. These variants keep the same scene and its label,
+    but clip the descriptive tail at a natural clause boundary. Nothing is invented and no
+    subject is mapped to a hand-written shape: the geometry is still the caption's own scene.
+    """
+    value = re.sub(r"\s+", " ", str(text)).strip()
+    if not value:
+        return []
+    head = re.split(
+        r"\b(?:with|featuring|that|which|including|made of|consisting of|showing|depicting|used for|designed for)\b|[,;:(]",
+        value,
+        maxsplit=1,
+        flags=re.IGNORECASE,
+    )[0].strip(" .,;:-–—")
+    variants: list[str] = []
+    if len(head.split()) >= 3:
+        variants.append(head)
+    words = value.split()
+    for count in (10, 7, 5):
+        candidate = " ".join(words[:count]).strip(" .,;:-–—")
+        if candidate and candidate.lower() not in {item.lower() for item in variants}:
+            variants.append(candidate)
+    cleaned: list[str] = []
+    for candidate in variants:
+        tokens = candidate.split()
+        while tokens and tokens[-1].lower().strip(".,;:") in SHORT_PROMPT_STOP:
+            tokens.pop()
+        candidate = " ".join(tokens).strip(" .,;:-–—")
+        if candidate and candidate.lower() not in {item.lower() for item in cleaned}:
+            cleaned.append(candidate)
+    return cleaned[:4]
 
 
 class SceneStore:
@@ -698,10 +831,15 @@ def open_scene_store(cache: str, tokeniser: Tokeniser | None = None) -> SceneSto
 
 
 class Scenes(Dataset):
-    def __init__(self, occ, col, tokeniser: Tokeniser, aug: int, indices=None, textures=None, override_tokens=None, blocks=True, store: SceneStore | None = None):
+    def __init__(self, occ, col, tokeniser: Tokeniser, aug: int, indices=None, textures=None, override_tokens=None, blocks=True, store: SceneStore | None = None,
+                 captions=None, short_prompt: float = 0.0):
         # A focused pass keeps the target wording while borrowing shapes from related scenes.
         self.override_tokens = override_tokens
         self.store = store
+        # Short prompts are sampled from the same public captions the scenes were trained with.
+        # This is augmentation, not a second corpus: the shape and its label stay paired.
+        self.short_prompt = min(1.0, max(0.0, float(short_prompt)))
+        self.short_tokens = None
         if store is not None:
             self.occ = self.col = None
             self.tokens = None
@@ -714,6 +852,15 @@ class Scenes(Dataset):
             self.occ = np.asarray(occ)
             self.col = np.asarray(col)
             length = len(self.occ)
+        if self.override_tokens is None and self.short_prompt > 0:
+            source_texts = captions if captions is not None else (TEXTS if store is None else None)
+            if source_texts is not None and len(source_texts) == length:
+                self.short_tokens = [
+                    [tokeniser.encode(prompt) for prompt in short_prompts(text) if prompt]
+                    for text in source_texts
+                ]
+                if not any(self.short_tokens):
+                    self.short_tokens = None
         self.textures = textures
         self.aug = aug
         # The spatial U-Net never reads the coarse block fields; skipping them avoids two
@@ -736,6 +883,13 @@ class Scenes(Dataset):
             base_tokens = self.tokens[base]
             occ = np.rot90(self.occ[base], k, axes=(0, 2))
             col = np.asarray(np.rot90(self.col[base], k, axes=(0, 2)), dtype=np.float32)
+        # Train on the short wording a person actually types, while every target still comes
+        # from its own public-caption scene. The model sees both the full ABO description and
+        # the clipped subject phrase for the same geometry.
+        if self.short_tokens is not None and np.random.random() < self.short_prompt:
+            variants = self.short_tokens[base]
+            if variants:
+                base_tokens = variants[int(np.random.randint(len(variants)))]
         texture = None
         if self.textures is not None:
             texture = self.textures[base]
@@ -746,6 +900,10 @@ class Scenes(Dataset):
         if mirror:
             occ = occ[:, :, ::-1]
             col = col[:, :, ::-1]
+        if FRAME == FRAME_CENTRED:
+            # One canonical frame for every sample, so position and size stop being part of the
+            # label. The image, block grid and colour grid below all derive from this volume.
+            occ, col = canonical_volume(occ, col)
         occ_float = np.asarray(occ, dtype=np.float32)
         image = image_input(occ_float, ARGS.image_size, ARGS.image_channels)
         block = block_col = None

@@ -4,7 +4,7 @@ import { Avatar } from "./Avatar";
 import { LeaderboardBoard, type LeaderboardRow } from "./LeaderboardBoard";
 import { LeaderboardCard } from "./LeaderboardCard";
 import { Icon } from "./icons";
-import { monthKey, requestLeaderboardCheck } from "./donationStats";
+import { monthKey, nextResetDate, requestLeaderboardCheck } from "./donationStats";
 import {
   DONATION_LEADERBOARD_THEME_ID,
   TRAINING_LEADERBOARD_THEME_ID,
@@ -37,6 +37,12 @@ export function LeaderboardsPanel({
   const [entries, setEntries] = useState<DonationEntry[] | null>(null);
   const [profile, setProfile] = useState<Profile | null>(null);
   const month = monthKey();
+  // The boards are read once, after this date, and that is when the presets are decided.
+  const closeLabel = nextResetDate().toLocaleDateString(undefined, {
+    day: "numeric",
+    month: "long",
+    year: "numeric",
+  });
 
   useEffect(() => {
     let alive = true;
@@ -86,13 +92,13 @@ export function LeaderboardsPanel({
       category: "donations",
       themeId: DONATION_LEADERBOARD_THEME_ID,
       board: "Donations",
-      rule: "Top 3 on the all-time donations board",
+      rule: "Top 3 on the donations board when the month closes",
     },
     {
       category: "training",
       themeId: TRAINING_LEADERBOARD_THEME_ID,
       board: "Training",
-      rule: "Top 3 on the training leaderboard",
+      rule: "Top 3 on the training board when the month closes",
     },
   ];
 
@@ -148,7 +154,7 @@ export function LeaderboardsPanel({
         <LeaderboardBoard
           id="donation-board-title"
           title="Donations"
-          subtitle="All-time total · top 3 earn Patron."
+          subtitle="All-time total · top 3 when the month closes earn Patron."
           badge={<span className="tm-chip on">All time</span>}
           rows={donationRows}
           loadingText="Reading donation status files…"
@@ -163,8 +169,9 @@ export function LeaderboardsPanel({
           <div>
             <h2 id="category-presets-title" className="tm-card-title">Leaderboard presets</h2>
             <p className="tm-card-sub">
-              The top three on each board earn that category's preset. Presets are permanent and
-              awarded automatically — no code, claim step or monthly rotation.
+              The top three on each board when a month closes earn that category's preset. The
+              boards are read once after the close — the next one is {closeLabel} — and a preset
+              stays owned once it is awarded. Nothing is awarded mid-month.
             </p>
           </div>
           {!signedIn && (

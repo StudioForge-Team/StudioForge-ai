@@ -216,6 +216,9 @@ def evaluate_checkpoint(
     saved = torch.load(checkpoint, map_location="cpu", weights_only=False)
     if saved.get("arch") != "spatial-unet":
         raise ValueError(f"{checkpoint} is not a spatial U-Net checkpoint")
+    # The checkpoint records the voxel frame it trained with. Legacy checkpoints stay on the
+    # library's own frame; canonical ones are scored against the same centred truth they learned.
+    frame = str(saved.get("frame") or data.FRAME_LEGACY)
     model = SpatialModel()
     model.load_state_dict(saved["model"])
     model.eval()
@@ -236,7 +239,9 @@ def evaluate_checkpoint(
         if samples and samples > 0:
             chosen = chosen[:samples]
         indices = [int(index) for index in chosen.tolist()]
-        views = _load_views(cache, indices)
+        # Stored angles were rendered in the library frame. A canonical checkpoint is compared
+        # against the canonical truth instead, rendered from the same shared normalisation.
+        views = {} if frame == data.FRAME_CENTRED else _load_views(cache, indices)
         texts = summary["texts"]
 
         results: list[dict] = []
@@ -245,7 +250,12 @@ def evaluate_checkpoint(
                 occupancy, colour, _tokens = store.get(index)
                 text = texts[index]
                 item_views = views.get(index)
-                if item_views is not None:
+                if frame == data.FRAME_CENTRED:
+                    occupancy, colour = data.canonical_volume(occupancy, colour)
+                    item_views = render_views(occupancy, colour)
+                    # Feed the exact silhouette the trainer fed, not the app's upload ordering.
+                    image = data.image_input(occupancy, GRID, 3).astype(np.float32)
+                elif item_views is not None:
                     image = conditioning_from_views(item_views, GRID).astype(np.float32)
                 else:
                     image = data.image_input(occupancy, GRID, 3).astype(np.float32)
@@ -253,8 +263,8 @@ def evaluate_checkpoint(
                 token_tensor = torch.zeros(1, 16, dtype=torch.long)
                 token_tensor[0, : len(tokens)] = torch.tensor(tokens[:16], dtype=torch.long)
                 image_tensor = torch.from_numpy(image).reshape(1, 3, GRID, GRID)
-                logits, colour_logits = model(token_tensor, image_tensor)
-                text_logits, _ = model(token_tensor, torch.zeros_like(image_tensor))
+                logits, colour_logits = model(token_tensor, image_tensor, apply_coarse=False)
+                text_logits, _ = model(token_tensor, torch.zeros_like(image_tensor), apply_coarse=True)
                 predicted = (torch.sigmoid(logits)[0, 0] > 0.5).numpy()
                 predicted_text = (torch.sigmoid(text_logits)[0, 0] > 0.5).numpy()
                 predicted_colour = torch.sigmoid(colour_logits)[0].permute(1, 2, 3, 0).numpy()
@@ -336,6 +346,7 @@ def evaluate_checkpoint(
             "scenes": count,
             "samples": len(results),
             "seed": seed,
+            "frame": frame,
             "metrics": metrics,
             "thresholds": thresholds,
             "failures": failures,

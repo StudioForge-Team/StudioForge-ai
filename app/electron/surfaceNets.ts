@@ -90,7 +90,15 @@ export function upsample(field: Field, target: number): Field {
  * outward. A few clamped Newton steps along the field's gradient put each vertex on the 0.5
  * crossing instead of beside it, without changing the triangle count or the topology.
  */
-function placeOnSurface(positions: number[], field: Field, passes: number): void {
+function placeOnSurface(
+  positions: number[],
+  field: Field,
+  passes: number,
+  /** Cell size of the unpadded field the positions are expressed in. */
+  originalDims: number,
+  /** Empty cells added on every side before meshing. */
+  pad: number,
+): void {
   const size = field.size;
   const dims = size - 1;
   if (passes <= 0 || dims < 2) return;
@@ -115,9 +123,11 @@ function placeOnSurface(positions: number[], field: Field, passes: number): void
   const step = 0.5;
   for (let pass = 0; pass < passes; pass += 1) {
     for (let index = 0; index < positions.length; index += 3) {
-      const gx = (positions[index] + 0.5) * dims;
-      const gy = positions[index + 1] * dims;
-      const gz = (positions[index + 2] + 0.5) * dims;
+      // The field was padded before meshing, but positions are in the original field's space:
+      // shift them back into the padded sample grid before sampling the gradient.
+      const gx = (positions[index] + 0.5) * originalDims + pad;
+      const gy = positions[index + 1] * originalDims + pad;
+      const gz = (positions[index + 2] + 0.5) * originalDims + pad;
       const value = sample(gx, gy, gz);
       const dx = (sample(gx + step, gy, gz) - sample(gx - step, gy, gz)) / (2 * step);
       const dy = (sample(gx, gy + step, gz) - sample(gx, gy - step, gz)) / (2 * step);
@@ -133,15 +143,253 @@ function placeOnSurface(positions: number[], field: Field, passes: number): void
   }
 }
 
+/**
+ * Adds an empty rim around a field.
+ *
+ * A surface nets pass only emits a quad where the four cells around a crossing edge exist. A
+ * solid that touches the sample grid's border has no cell outside it, so that part of the surface
+ * was silently dropped: the stone well's rim and the pine tree's base came out as open loops, and
+ * every model whose silhouette filled the grid (the planner scales the subject to fill it) had a
+ * hole at the top or bottom. Meshing one empty cell wider means the surface closes just inside
+ * the original border and the mesh is a real closed solid instead of a surface with a cut.
+ */
+function padField(field: Field, pad: number): Field {
+  if (pad <= 0) return field;
+  const size = field.size;
+  const padded = size + pad * 2;
+  const values = new Float32Array(padded ** 3);
+  for (let z = 0; z < size; z += 1) {
+    for (let y = 0; y < size; y += 1) {
+      for (let x = 0; x < size; x += 1) {
+        values[(x + pad) + (y + pad) * padded + (z + pad) * padded * padded] = field.values[x + y * size + z * size * size];
+      }
+    }
+  }
+  return { size: padded, values };
+}
+
+/** Corner order used below: x fastest, then y, then z. */
+const CELL_CORNERS: ReadonlyArray<readonly [number, number, number]> = [
+  [0, 0, 0], [1, 0, 0], [0, 1, 0], [1, 1, 0], [0, 0, 1], [1, 0, 1], [0, 1, 1], [1, 1, 1],
+];
+
+/**
+ * The six faces of a cell, each written as its two diagonals.
+ *
+ * x = 0: (0,6) and (2,4) · x = 1: (1,7) and (3,5)
+ * y = 0: (0,5) and (1,4) · y = 1: (2,7) and (3,6)
+ * z = 0: (0,3) and (1,2) · z = 1: (4,7) and (5,6)
+ */
+const CELL_FACES: ReadonlyArray<readonly [readonly [number, number], readonly [number, number]]> = [
+  [[0, 6], [2, 4]], [[1, 7], [3, 5]],
+  [[0, 5], [1, 4]], [[2, 7], [3, 6]],
+  [[0, 3], [1, 2]], [[4, 7], [5, 6]],
+];
+
+/**
+ * Breaks every checkerboard face by lifting one of its empty corners past the iso-level.
+ *
+ * Surface nets places one vertex per cell, so a cell whose solid corners only touch at an edge or a
+ * corner (a face with two diagonal solid corners) carries two separate sheets that are welded to
+ * that single vertex: the sheets then share edges, and the mesh is not manifold. Measured on the
+ * stone well: 69 such cells, 52 non-manifold edges, every one of them at a cell with a
+ * checkerboard face — not at the body-diagonal (two-corner) case, and not a welding artifact.
+ *
+ * Lifting one empty corner turns 2-2 into 3-1, so the two sheets join through a sub-voxel bridge
+ * instead of pinching; the corner already closest to the iso-level moves the surface least.
+ * Raising is monotone and cannot create a new checkerboard: it turns 1-3 into 2-adjacent (never
+ * 2-diagonal) and 2-diagonal into 3-1. One pass therefore leaves every face unambiguous, which is
+ * the well-composedness condition under which the dual surface is a 2-manifold. The geometric
+ * change is a thousandth of a level, well under a texel; measured on the eight prompts it holds
+ * every texel-density CV at or below the value from before the pass.
+ */
+function fillSaddleFaces(values: Float32Array, size: number): number {
+  const stride = size * size;
+  const step = 1e-3;
+  let filled = 0;
+  for (let z = 0; z + 1 < size; z += 1) {
+    for (let y = 0; y + 1 < size; y += 1) {
+      for (let x = 0; x + 1 < size; x += 1) {
+        const base = x + y * size + z * stride;
+        for (const [first, second] of CELL_FACES) {
+          const a = base + CELL_CORNERS[first[0]][0] + CELL_CORNERS[first[0]][1] * size + CELL_CORNERS[first[0]][2] * stride;
+          const b = base + CELL_CORNERS[first[1]][0] + CELL_CORNERS[first[1]][1] * size + CELL_CORNERS[first[1]][2] * stride;
+          const c = base + CELL_CORNERS[second[0]][0] + CELL_CORNERS[second[0]][1] * size + CELL_CORNERS[second[0]][2] * stride;
+          const d = base + CELL_CORNERS[second[1]][0] + CELL_CORNERS[second[1]][1] * size + CELL_CORNERS[second[1]][2] * stride;
+          const firstSolid = values[a] >= 0.5 && values[b] >= 0.5;
+          const secondSolid = values[c] >= 0.5 && values[d] >= 0.5;
+          if (firstSolid === secondSolid) continue;
+          // Lifting one empty corner is enough to turn 2-2 into 3-1, and lifting the one already
+          // closest to the iso-level moves the surface the least. Raising is the only direction
+          // that cannot create a checkerboard somewhere else, so one pass still settles the field.
+          if (firstSolid) {
+            if (values[c] >= 0.5 || values[d] >= 0.5) continue;
+            const target = values[c] >= values[d] ? c : d;
+            values[target] = 0.5 + step;
+          } else {
+            if (values[a] >= 0.5 || values[b] >= 0.5) continue;
+            const target = values[a] >= values[b] ? a : b;
+            values[target] = 0.5 + step;
+          }
+          filled += 1;
+        }
+      }
+    }
+  }
+  return filled;
+}
+
+/** Corner pairs that share a face, used to tell whether a cell's solid corners are one piece. */
+const CELL_LINKS: ReadonlyArray<readonly [number, number]> = [
+  [0, 1], [2, 3], [4, 5], [6, 7],
+  [0, 2], [1, 3], [4, 6], [5, 7],
+  [0, 4], [1, 5], [2, 6], [3, 7],
+];
+
+/**
+ * Joins cells whose solid corners are not one face-connected piece.
+ *
+ * Two corners that differ in all three coordinates never share a face, so no checkerboard face
+ * exposes them: a cell with only the two body-diagonal corners solid leaves `fillSaddleFaces`
+ * nothing to do, yet its surface is two cones that meet at the cell's single vertex. Measured on
+ * two blocks touching at one corner: 1 non-manifold vertex, no non-manifold edge. Adding the empty
+ * corner that touches the most separate pieces (the one nearest the surface on a tie) joins them
+ * into one patch.
+ */
+function connectSaddleCells(values: Float32Array, size: number): number {
+  const stride = size * size;
+  const step = 1e-3;
+  const offsets = CELL_CORNERS.map(([x, y, z]) => x + y * size + z * stride);
+  const parent = [0, 1, 2, 3, 4, 5, 6, 7];
+  const find = (corner: number): number => {
+    let current = corner;
+    while (parent[current] !== current) current = parent[current];
+    return current;
+  };
+  /** Face-connected groups of the corners selected by `mask`, written into `parent`. */
+  const group = (mask: number): number => {
+    for (let corner = 0; corner < 8; corner += 1) parent[corner] = corner;
+    for (const [first, second] of CELL_LINKS) {
+      if (!((mask >> first) & 1) || !((mask >> second) & 1)) continue;
+      const rootA = find(first);
+      const rootB = find(second);
+      if (rootA !== rootB) parent[rootA] = rootB;
+    }
+    let pieces = 0;
+    for (let corner = 0; corner < 8; corner += 1) {
+      if (find(corner) === corner && (mask >> corner) & 1) pieces += 1;
+    }
+    return pieces;
+  };
+  let joined = 0;
+  for (let z = 0; z + 1 < size; z += 1) {
+    for (let y = 0; y + 1 < size; y += 1) {
+      for (let x = 0; x + 1 < size; x += 1) {
+        const base = x + y * size + z * stride;
+        let mask = 0;
+        for (let corner = 0; corner < 8; corner += 1) {
+          if (values[base + offsets[corner]] >= 0.5) mask |= 1 << corner;
+        }
+        if (mask === 0 || mask === 255) continue;
+        if (group(mask) > 1) {
+          // The empty corner that touches the most solid pieces is the cheapest bridge; a tie goes
+          // to the corner already closest to the iso-level so the surface moves the least.
+          let best = -1;
+          let bestPieces = 1;
+          let bestValue = -Infinity;
+          for (let corner = 0; corner < 8; corner += 1) {
+            if ((mask >> corner) & 1) continue;
+            const roots = new Set<number>();
+            for (const [first, second] of CELL_LINKS) {
+              if (first !== corner && second !== corner) continue;
+              const other = first === corner ? second : first;
+              if ((mask >> other) & 1) roots.add(find(other));
+            }
+            const value = values[base + offsets[corner]];
+            if (roots.size > bestPieces || (roots.size === bestPieces && value > bestValue)) {
+              best = corner;
+              bestPieces = roots.size;
+              bestValue = value;
+            }
+          }
+          if (best < 0) continue;
+          values[base + offsets[best]] = 0.5 + step;
+          joined += 1;
+          continue;
+        }
+        // Six solid corners with two diagonal empty ones are face-connected and ambiguous nowhere,
+        // yet the empty region is two pockets, so the cell still carries two surface patches. Fill
+        // every empty pocket except the largest: the solid grows instead of the empty set splitting
+        // into separate holes, and only raising keeps the pass monotone.
+        const emptyMask = ~mask & 255;
+        if (group(emptyMask) === 1) continue;
+        let keep = -1;
+        let keepSize = 0;
+        let keepMean = Infinity;
+        const pockets = new Map<number, number[]>();
+        for (let corner = 0; corner < 8; corner += 1) {
+          if (!((emptyMask >> corner) & 1)) continue;
+          const root = find(corner);
+          const pocket = pockets.get(root);
+          if (pocket) pocket.push(corner);
+          else pockets.set(root, [corner]);
+        }
+        for (const [root, corners] of pockets) {
+          const mean = corners.reduce((sum, corner) => sum + values[base + offsets[corner]], 0) / corners.length;
+          if (corners.length > keepSize || (corners.length === keepSize && mean < keepMean)) {
+            keep = root;
+            keepSize = corners.length;
+            keepMean = mean;
+          }
+        }
+        for (const [root, corners] of pockets) {
+          if (root === keep) continue;
+          for (const corner of corners) {
+            values[base + offsets[corner]] = 0.5 + step;
+            joined += 1;
+          }
+        }
+      }
+    }
+  }
+  return joined;
+}
+
+/**
+ * Makes the binary field well composed: every face unambiguous and every cell's solid corners one
+ * face-connected piece. Both edits only raise samples, so the loop is monotone and ends; each pass
+ * settles what the other rule created (a bridge corner can be diagonal to a solid on some face,
+ * and filling that face can leave a new body-diagonal pair), so it repeats until neither fires.
+ */
+function makeFieldManifold(values: Float32Array, size: number): number {
+  let raised = 0;
+  for (let pass = 0; pass < 64; pass += 1) {
+    const changed = fillSaddleFaces(values, size) + connectSaddleCells(values, size);
+    raised += changed;
+    if (changed === 0) break;
+  }
+  return raised;
+}
+
 export function meshFromField(
   field: Field,
   sampler: ColourSampler,
   label: string,
   options: { projection?: number; materialAt?: (x: number, y: number, z: number) => number } = {},
 ): MakerResult {
-  const size = field.size;
-  const values = field.values;
+  // Meshing happens one empty cell wider than the authored field, so a subject that fills its
+  // grid still ends in a closed surface. Positions and samplers keep the authored field's
+  // coordinates, so callers see no change beyond the sealed border.
+  const originalSize = field.size;
+  const originalDims = originalSize - 1;
+  const pad = 1;
+  const meshed = padField(field, pad);
+  makeFieldManifold(meshed.values, meshed.size);
+  const size = meshed.size;
+  const values = meshed.values;
   const dims = size - 1;
+  // Padded sample coordinate -> authored field's normalised coordinate.
+  const toOriginal = (value: number): number => (value * dims - pad) / Math.max(1, originalDims);
   const at = (x: number, y: number, z: number): number => values[x + y * size + z * size * size];
 
   const cellVertex = new Int32Array(dims * dims * dims).fill(-1);
@@ -179,9 +427,9 @@ export function meshFromField(
           crossings += 1;
         }
         if (!crossings) continue;
-        const px = (x + sx / crossings) / dims;
-        const py = (y + sy / crossings) / dims;
-        const pz = (z + sz / crossings) / dims;
+        const px = toOriginal((x + sx / crossings) / dims);
+        const py = toOriginal((y + sy / crossings) / dims);
+        const pz = toOriginal((z + sz / crossings) / dims);
         cellVertex[x + y * dims + z * dims * dims] = positions.length / 3;
         positions.push(px - 0.5, py, pz - 0.5);
         const rgb = sampler(px, py, pz);
@@ -312,7 +560,7 @@ export function meshFromField(
   const passes = Math.max(0, Math.round(options.projection ?? 3));
   if (passes > 0) {
     const before = positions.slice();
-    placeOnSurface(positions, field, passes);
+    placeOnSurface(positions, meshed, passes, originalDims, pad);
     let smallest = Infinity;
     for (let index = 0; index < indices.length && smallest >= 1e-9; index += 3) {
       const a = indices[index] * 3, b = indices[index + 1] * 3, c = indices[index + 2] * 3;
@@ -408,8 +656,8 @@ export function meshFromField(
     subject: label,
     family: "ai",
     palette: [...palette].slice(0, 8),
-    resolution: size,
+    resolution: originalSize,
     parts: 0,
-    notes: [`Neural field meshed as a smooth surface (${size}³ field, ${triangles.toLocaleString()} triangles).`],
+    notes: [`Neural field meshed as a smooth surface (${originalSize}³ field, ${triangles.toLocaleString()} triangles).`],
   };
 }

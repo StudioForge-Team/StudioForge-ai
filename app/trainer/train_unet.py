@@ -19,6 +19,15 @@ Improvements over the first run:
   - --minutes, --duty and --gpu-share let the app run a quiet pass without pinning the machine.
   - Best checkpoints and JSON exports are written atomically, and only when held-out
     image+text IoU actually improves.
+  - A resumed pass also restores the AdamW moments and the weight EMA, so consecutive
+    fifteen-minute passes accumulate instead of re-warming from scratch every time.
+  - The held-out split is fixed by each scene's own identity, so scores measured after the
+    library grows are still comparable with the checkpoint they are replacing.
+  - An image+text improvement is refused when it costs text-only accuracy, because the app
+    builds from the prompt alone far more often than from reference views.
+  - New passes train in the canonical centred/scaled frame from one shared implementation, so a
+    translated or rescaled scene is the same shape. A checkpoint records its frame and keeps
+    using it, so an existing best checkpoint still scores exactly as it did.
 
 Run:
     python trainer/train_unet.py --steps 12000 --batch 8
@@ -82,6 +91,31 @@ class SpatialModel(nn.Module):
         nn.init.zeros_(self.attention.weight)
         nn.init.zeros_(self.attention.bias)
         self.text = nn.Sequential(nn.Linear(64, condition), nn.SiLU(), nn.Linear(condition, condition))
+        # A prompt-conditioned coarse volume prior. FiLM can only rescale channels globally, so
+        # the old text-only path collapsed toward one average blob. This low-rank projection
+        # gives each prompt its own 4³ spatial code before the decoder expands to 32³. The last
+        # layer starts at zero, so an existing checkpoint resumes with exactly its old output.
+        self.text_volume = nn.Sequential(
+            nn.Linear(condition, 32),
+            nn.SiLU(),
+            nn.Linear(32, base * 4 ** 3),
+        )
+        nn.init.zeros_(self.text_volume[2].weight)
+        nn.init.zeros_(self.text_volume[2].bias)
+        # A directly supervised prompt-to-shape head. The 4³ feature prior above has to learn
+        # through several upsampling blocks; this 8³ occupancy head gets its own coarse target
+        # and is added back to the 32³ logits, so a caption cannot collapse to one average blob.
+        self.text_coarse = nn.Sequential(
+            nn.Linear(condition, 256),
+            nn.SiLU(),
+            nn.Linear(256, 8 ** 3),
+        )
+        nn.init.zeros_(self.text_coarse[2].weight)
+        nn.init.zeros_(self.text_coarse[2].bias)
+        # The coarse head is a residual prior, not a replacement for the decoder. A 0.5 scale
+        # was selected on the held-out corpus; it keeps the image path's detail while fixing
+        # the prompt-only volume. Keep this value in sync with ownUnetInference.ts.
+        self.coarse_scale = 0.5
 
         self.image = nn.Sequential(
             nn.Conv2d(3, 32, 3, stride=2, padding=1),
@@ -105,6 +139,7 @@ class SpatialModel(nn.Module):
         self.image_skip32 = nn.Conv2d(3, base // 4, 1)
         self.condition = nn.Sequential(nn.Linear(condition, condition), nn.SiLU())
 
+        self.base = base
         self.constant = nn.Parameter(torch.zeros(1, base, 4, 4, 4))
         nn.init.normal_(self.constant, 0.0, 0.02)
         self.block1 = FiLMBlock(base, condition)
@@ -117,7 +152,27 @@ class SpatialModel(nn.Module):
         self.occupancy = nn.Conv3d(base // 4, 1, 1)
         self.colour = nn.Conv3d(base // 4, 3, 1)
 
-    def forward(self, tokens: torch.Tensor, image: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    def load_state_dict(self, state_dict, strict: bool = True, assign: bool = False):
+        # Checkpoints written before the text-volume branch have no text_volume.* tensors.
+        # Missing only those leaves the new branch at its zero initialisation and reproduces
+        # the old model exactly; any other mismatch is still a hard error.
+        if strict:
+            own = self.state_dict()
+            allowed = {name for name in own if name.startswith("text_volume.") or name.startswith("text_coarse.")}
+            missing = [name for name in own if name not in state_dict and name not in allowed]
+            unexpected = [name for name in state_dict if name not in own]
+            if missing or unexpected:
+                return super().load_state_dict(state_dict, strict=True, assign=assign)
+            return super().load_state_dict(state_dict, strict=False, assign=assign)
+        return super().load_state_dict(state_dict, strict=False, assign=assign)
+
+    def forward(self, tokens: torch.Tensor, image: torch.Tensor, return_coarse: bool = False,
+                apply_coarse: bool = True):
+        # The public callers keep the two-output signature; training also asks for the coarse
+        # logits so they can be supervised directly against an 8³ target. The coarse residual is
+        # used only on the no-reference path; with a real silhouette the decoder already has the
+        # detail and the prior must not perturb the reference result.
+
         mask = tokens.ne(0)
         embedded = self.embedding(tokens)
         scores = self.attention(embedded).squeeze(-1).masked_fill(~mask, -1e4)
@@ -125,6 +180,8 @@ class SpatialModel(nn.Module):
         weights = weights / weights.sum(1, keepdim=True).clamp(min=1.0)
         text = (embedded * weights.unsqueeze(-1)).sum(1)
         text = self.text(text)
+        volume_prior = self.text_volume(text).reshape(-1, self.base, 4, 4, 4)
+        coarse_logits = self.text_coarse(text).reshape(-1, 1, 8, 8, 8)
         raw_image = image.reshape(-1, 3, GRID, GRID)
         image16 = self.image[:3](raw_image)
         image8 = self.image[3:6](image16)
@@ -132,14 +189,20 @@ class SpatialModel(nn.Module):
         pixels = feature.mean((2, 3))
         condition = self.condition(text + self.image_projection(pixels))
         spatial = self.image_spatial(feature).unsqueeze(2).expand(-1, -1, 4, -1, -1)
-        x = self.block1(self.constant.expand(tokens.shape[0], -1, -1, -1, -1) + spatial, condition)
+        x = self.block1(self.constant.expand(tokens.shape[0], -1, -1, -1, -1) + spatial + volume_prior, condition)
         skip8 = self.image_skip8(image8).unsqueeze(2).expand(-1, -1, 8, -1, -1)
         x = self.block2(self.up1(x) + skip8, condition)
         skip16 = self.image_skip16(image16).unsqueeze(2).expand(-1, -1, 16, -1, -1)
         x = self.block3(self.up2(x) + skip16, condition)
         skip32 = self.image_skip32(raw_image).unsqueeze(2).expand(-1, -1, 32, -1, -1)
         x = self.block4(self.up3(x) + skip32, condition)
-        return self.occupancy(x), self.colour(F.avg_pool3d(x, 2))
+        occupancy = self.occupancy(x)
+        if apply_coarse:
+            occupancy = occupancy + self.coarse_scale * F.interpolate(coarse_logits, size=GRID, mode="nearest")
+        colour = self.colour(F.avg_pool3d(x, 2))
+        if return_coarse:
+            return occupancy, colour, coarse_logits
+        return occupancy, colour
 
 
 def projection_loss(logits: torch.Tensor, image: torch.Tensor) -> torch.Tensor:
@@ -159,7 +222,17 @@ def projection_loss(logits: torch.Tensor, image: torch.Tensor) -> torch.Tensor:
     return (error * keep).sum() / keep.sum()
 
 
+def coarse_occupancy_loss(logits: torch.Tensor, truth: torch.Tensor) -> torch.Tensor:
+    """Unweighted coarse BCE + Dice; this calibrates the prompt's 8³ shape prior."""
+    bce = F.binary_cross_entropy_with_logits(logits, truth)
+    probability = torch.sigmoid(logits)
+    intersection = (probability * truth).sum((1, 2, 3, 4))
+    dice = (2 * intersection + 1) / (probability.sum((1, 2, 3, 4)) + truth.sum((1, 2, 3, 4)) + 1)
+    return bce + 2.0 * (1 - dice).mean()
+
+
 def occupancy_loss(logits: torch.Tensor, truth: torch.Tensor) -> torch.Tensor:
+
     positive = truth > 0.5
     weight = torch.where(positive, torch.full_like(truth, 4.0), torch.ones_like(truth))
     stable = torch.clamp(-logits, min=0) + torch.log1p(torch.exp(-torch.abs(logits)))
@@ -167,7 +240,10 @@ def occupancy_loss(logits: torch.Tensor, truth: torch.Tensor) -> torch.Tensor:
     probability = torch.sigmoid(logits)
     intersection = (probability * truth).sum((1, 2, 3, 4))
     dice = (2 * intersection + 1) / (probability.sum((1, 2, 3, 4)) + truth.sum((1, 2, 3, 4)) + 1)
-    return bce + 2.0 * (1 - dice).mean()
+    # A stronger Dice term calibrates the predicted volume. The shipped text path produced
+    # 7,106 occupied voxels for 3,151 truth voxels; improving overlap while shrinking the blob
+    # requires calibration, not just more BCE.
+    return bce + 3.0 * (1 - dice).mean()
 
 
 def colour_loss(logits: torch.Tensor, truth: torch.Tensor) -> torch.Tensor:
@@ -177,7 +253,8 @@ def colour_loss(logits: torch.Tensor, truth: torch.Tensor) -> torch.Tensor:
     return (((probability - truth) ** 2) * mask).sum() / (mask.sum() + 1e-6)
 
 
-def configure_data(cache: str):
+def configure_data(cache: str, frame: str = data.FRAME_LEGACY):
+    data.set_frame(frame)
     data.ARGS = argparse.Namespace(
         cache=cache,
         grid=GRID,
@@ -192,17 +269,17 @@ def configure_data(cache: str):
     data.BLOCK_GRID, data.BLOCK_COLOUR = BLOCK_GRID, BLOCK_COLOUR
 
 
-def build_dataset(cache: str, aug: int):
-    configure_data(cache)
+def build_dataset(cache: str, aug: int, frame: str = data.FRAME_LEGACY):
+    configure_data(cache, frame)
     occupancy, colour, texts = data.load_cache()
     data.TEXTS = texts
     tokeniser = data.Tokeniser(data.build_vocab(512), 512)
     return occupancy, colour, texts, tokeniser
 
 
-def build_store(cache: str):
+def build_store(cache: str, frame: str = data.FRAME_LEGACY):
     """Lazy corpus for ordinary passes: no full-corpus RAM copy."""
-    configure_data(cache)
+    configure_data(cache, frame)
     tokeniser = data.Tokeniser(data.build_vocab(512), 512)
     store = data.open_scene_store(cache, tokeniser)
     return store, tokeniser
@@ -221,7 +298,46 @@ def prompt_terms(text: str) -> list[str]:
     return [word for word in words if word not in FOCUS_STOPWORDS][:16]
 
 
-def load_focus_pack(path: str, prompt: str) -> tuple[np.ndarray, np.ndarray]:
+def stable_validation_split(identities, fraction: float, cap: int, seed: int, frame: str = "legacy"):
+    """Hold scenes out by their own identity instead of their position in a shuffle.
+
+    The library grows between passes on this PC, and a permutation over the current count moved
+    every existing scene to a different side each time a refresh appended rows. Two passes then
+    measured "best" on different scenes, so a checkpoint could be kept, replaced or refused for
+    reasons that had nothing to do with its weights. A row's identity fixes its side for good:
+    appended rows join one side or the other without disturbing the rows already held out.
+
+    Returns the held-out indices, the training indices and a short signature of the split. The
+    signature is stored in the checkpoint, so scores recorded against a different split are never
+    treated as comparable.
+    """
+    count = len(identities)
+    if count < 2:
+        return np.zeros(0, dtype=np.int64), np.arange(count, dtype=np.int64), "00000000"
+    fraction = min(0.5, max(0.005, float(fraction)))
+    threshold = max(1, int(round(fraction * 10_000)))
+    hashes = [data.fnv1a(f"{seed}:{index}\x1f{text}") for index, text in enumerate(identities)]
+    ordered = sorted(range(count), key=lambda index: (hashes[index], index))
+    held = [index for index in ordered if hashes[index] % 10_000 < threshold][: max(1, int(cap))]
+    # A first run or a smoke test has too few rows to honour the share. The lowest-hash rows are
+    # still deterministic, and at least one row always stays in training.
+    minimum = min(count - 1, max(1, min(int(cap), max(4, int(round(count * fraction))))))
+    if len(held) < minimum:
+        held = ordered[:minimum]
+    held_set = set(held)
+    val_indices = np.asarray(sorted(held_set), dtype=np.int64)
+    train_indices = np.asarray([index for index in range(count) if index not in held_set], dtype=np.int64)
+    # The frame changes every target, so it belongs in the signature: a checkpoint measured on a
+    # different frame is rescored instead of being compared. Legacy signatures are left exactly as
+    # they were, so a checkpoint trained before the frame existed still matches its split.
+    payload = ",".join(str(index) for index in val_indices)
+    if frame != data.FRAME_LEGACY:
+        payload = f"{frame}|{payload}"
+    signature = format(data.fnv1a(payload), "08x")
+    return val_indices, train_indices, signature
+
+
+def load_focus_pack(path: str, prompt: str, frame: str = data.FRAME_LEGACY) -> tuple[np.ndarray, np.ndarray]:
     """Read the planner target the app wrote for this exact prompt."""
     with open(path, encoding="utf8") as handle:
         payload = json.load(handle)
@@ -237,7 +353,13 @@ def load_focus_pack(path: str, prompt: str) -> tuple[np.ndarray, np.ndarray]:
     colour_expect = COLOUR_GRID ** 3 * 3
     if colour.size != colour_expect:
         raise ValueError(f"focus colour has {colour.size} values, expected {colour_expect}")
-    return occupancy.reshape(GRID, GRID, GRID).astype(np.float32), colour.reshape(COLOUR_GRID, COLOUR_GRID, COLOUR_GRID, 3)
+    occupancy = occupancy.reshape(GRID, GRID, GRID)
+    colour = colour.reshape(COLOUR_GRID, COLOUR_GRID, COLOUR_GRID, 3)
+    if frame == data.FRAME_CENTRED:
+        # The app plans this target in its own frame; the shared rule maps it into the frame this
+        # pass trains in, exactly like every corpus sample.
+        occupancy, colour = data.canonical_volume(occupancy, colour)
+    return np.asarray(occupancy, dtype=np.float32), np.asarray(colour, dtype=np.float32)
 
 
 def use_channels_last_3d(model: nn.Module) -> None:
@@ -323,9 +445,20 @@ def main() -> int:
     parser.add_argument("--ema-decay", type=float, default=0.999, help="EMA decay; 0 disables EMA")
     parser.add_argument("--ema-every", type=int, default=4, help="update EMA every N steps; decay is rescaled to preserve its horizon")
     parser.add_argument("--token-dropout", type=float, default=0.05, help="drop individual prompt tokens while training")
+    parser.add_argument("--short-prompt", type=float, default=0.35,
+                        help="share of samples trained on a clipped, user-length version of the public caption")
     parser.add_argument("--text-dropout", type=float, default=0.10, help="drop the whole prompt for this fraction of a batch")
-    parser.add_argument("--image-dropout", type=float, default=0.10, help="drop the reference image for this fraction of a batch")
+    parser.add_argument("--image-dropout", type=float, default=0.40,
+                        help="drop the reference image for this fraction of a batch; text-only builds are the common case")
+    parser.add_argument("--text-consistency", type=float, default=0.65,
+                        help="weight for training the prompt-only path against the full image+prompt path on every step")
+    parser.add_argument("--coarse-weight", type=float, default=1.0,
+                        help="weight for the prompt-to-8³ occupancy head")
     parser.add_argument("--projection-weight", type=float, default=0.5)
+    parser.add_argument("--text-guard", type=float, default=0.003,
+                        help="largest text-only IoU drop a checkpoint may accept")
+    parser.add_argument("--select-text-weight", type=float, default=0.65,
+                        help="share of the text-only score in checkpoint selection; text is the common app path")
     parser.add_argument("--focus-prompt", default="", help="train one user-supplied prompt toward a planned target")
     parser.add_argument("--focus-file", default="", help="planned focus scene written by the app (focus-scene.json)")
     parser.add_argument("--focus-scenes", type=int, default=96, help="matching corpus scenes to mix with the planned target")
@@ -336,6 +469,8 @@ def main() -> int:
     parser.add_argument("--test-min-iou", type=float, default=0.45)
     parser.add_argument("--test-min-view-iou", type=float, default=0.45)
     parser.add_argument("--test-max-colour", type=float, default=0.30)
+    parser.add_argument("--frame", choices=["auto", "centred", "legacy"], default="auto",
+                        help="voxel frame for new passes; a resumed checkpoint keeps its own")
     parser.add_argument("--seed", type=int, default=1234)
     parser.add_argument("--smoke", action="store_true")
     args = parser.parse_args()
@@ -378,21 +513,51 @@ def main() -> int:
             pass
     print(f"device {device} · gpu {gpu_name} · gpu share {args.gpu_share}% · threads {args.threads}", flush=True)
 
+    # A checkpoint keeps the voxel frame it was trained with, so an existing best checkpoint still
+    # loads and reproduces the held-out score it recorded. A fresh pass starts in the canonical
+    # frame; --frame pins either one explicitly.
+    resume_payload: dict = {}
+    if args.resume and os.path.exists(args.resume):
+        resume_payload = torch.load(args.resume, map_location="cpu", weights_only=False)
+
+    def resolve_frame() -> str:
+        recorded = resume_payload.get("frame")
+        if isinstance(recorded, str) and recorded:
+            return data.set_frame(recorded)
+        if resume_payload:
+            # A checkpoint from before the frame was recorded was trained on the library's own
+            # frame. Treating it as canonical would change every target and its held-out score,
+            # so a resumed lineage always keeps the frame it was trained with.
+            return data.set_frame(data.FRAME_LEGACY)
+        if args.init_from_model and os.path.exists(args.init_from_model):
+            try:
+                with open(args.init_from_model, encoding="utf8") as handle:
+                    meta = json.load(handle).get("meta") or {}
+                recorded = meta.get("frame")
+                if isinstance(recorded, str) and recorded:
+                    return data.set_frame(recorded)
+            except (OSError, ValueError, AttributeError):
+                pass
+        return data.set_frame(data.FRAME_CENTRED if args.frame == "auto" else args.frame)
+
+    frame = resolve_frame()
+    print(f"voxel frame {frame}", flush=True)
+
     focus_prompt = args.focus_prompt.strip().replace("  ", " ")
     # Prompt passes need to score caption matches over the corpus, so they keep the array path.
     # Ordinary contribution passes have no prompt search and use the disk-backed store instead;
     # their memory stays flat as the corpus grows.
     if focus_prompt:
-        occupancy, colour, texts, tokeniser = build_dataset(args.cache, 8)
+        occupancy, colour, texts, tokeniser = build_dataset(args.cache, 8, frame)
         store = None
     else:
-        store, tokeniser = build_store(args.cache)
+        store, tokeniser = build_store(args.cache, frame)
         occupancy = colour = None
         texts = []
     focus_index: int | None = None
     if focus_prompt and args.focus_file:
         try:
-            focus_occ, focus_colour = load_focus_pack(args.focus_file, focus_prompt)
+            focus_occ, focus_colour = load_focus_pack(args.focus_file, focus_prompt, frame)
             occupancy = np.concatenate([occupancy, focus_occ[None]], axis=0)
             colour = np.concatenate([colour, focus_colour[None]], axis=0)
             texts = texts + [focus_prompt]
@@ -437,6 +602,10 @@ def main() -> int:
             "modelPath": os.path.abspath(args.export_json or args.out),
             "focusPrompt": focus_prompt,
             "focusMatches": int(focus_matches),
+            "shortPrompt": round(float(args.short_prompt), 3),
+            "imageDropout": round(float(args.image_dropout), 3),
+            "textConsistency": round(float(args.text_consistency), 3),
+            "selectTextWeight": round(float(args.select_text_weight), 3),
             "note": note,
         }
         try:
@@ -450,10 +619,19 @@ def main() -> int:
     print(f"scenes {scenes:,} · grid {GRID}³ · device {device} · gpu {gpu_name} · threads {args.threads}", flush=True)
 
     rng = np.random.default_rng(args.seed)
-    split = rng.permutation(scenes)
-    val_size = min(max(4, int(round(scenes * args.val_fraction))), max(1, scenes // 5), 512)
-    val_indices = split[:val_size]
-    train_indices = split[val_size:]
+    if store is not None:
+        try:
+            identities = [str(text) for text in data.cache_summary(args.cache)["texts"]]
+        except Exception:
+            identities = []
+    else:
+        identities = [str(text) for text in texts]
+    if len(identities) != scenes:
+        # A header that disagrees with its rows must not silently reshuffle every scene's side.
+        identities = [str(index) for index in range(scenes)]
+    val_indices, train_indices, val_signature = stable_validation_split(
+        identities, args.val_fraction, 512, args.seed, frame)
+    print(f"validation {len(val_indices):,} held out of {scenes:,} · split {val_signature}", flush=True)
     # The planned target must be trained on, never used as a general validation scene.
     if focus_index is not None:
         val_indices = val_indices[val_indices != focus_index]
@@ -519,7 +697,8 @@ def main() -> int:
         train_data = ConcatDataset([focus_data, rehearsal_data])
         print(f"focus train {len(focus_train_indices):,} scenes (+{rehearsal_count:,} rehearsal)", flush=True)
     else:
-        train_data = data.Scenes(occupancy, colour, tokeniser, 8, train_indices, None, blocks=False, store=store)
+        train_data = data.Scenes(occupancy, colour, tokeniser, 8, train_indices, None, blocks=False, store=store,
+                                 captions=identities, short_prompt=args.short_prompt)
 
     val_data = data.Scenes(occupancy, colour, tokeniser, 1, val_indices, None, blocks=False, store=store)
     pin_memory = backend == "cuda"
@@ -527,7 +706,7 @@ def main() -> int:
                               num_workers=0, pin_memory=pin_memory)
     # Validation has no backward pass, so a larger batch amortizes the 3D convolution setup and
     # shortens the pause between training steps.
-    val_batch = min(max(args.batch, 16), val_size)
+    val_batch = max(1, min(max(args.batch, 16), max(1, len(val_indices))))
     val_loader = DataLoader(val_data, batch_size=max(1, val_batch), shuffle=False,
                             num_workers=0, pin_memory=pin_memory)
     focus_loader = None
@@ -542,12 +721,13 @@ def main() -> int:
     resumed_score: float | None = None
     resumed_text = 0.0
     resumed_step = 0
-    if args.resume and os.path.exists(args.resume):
-        saved = torch.load(args.resume, map_location="cpu", weights_only=False)
-        model.load_state_dict(saved["model"])
-        resumed_step = int(saved.get("step", 0))
-        resumed_score = float(saved.get("imageIou", 0)) or None
-        resumed_text = float(saved.get("textIou", 0))
+    resumed_signature = ""
+    if resume_payload:
+        model.load_state_dict(resume_payload["model"])
+        resumed_step = int(resume_payload.get("step", 0))
+        resumed_score = float(resume_payload.get("imageIou", 0)) or None
+        resumed_text = float(resume_payload.get("textIou", 0))
+        resumed_signature = str(resume_payload.get("valSignature") or "")
         print(f"resumed {args.resume} at step {resumed_step:,} · image+text IoU {resumed_score or 0:.4f}", flush=True)
     elif args.init_from_model and os.path.exists(args.init_from_model):
         # A fresh PC has the bundled spatial JSON but no training checkpoint. Continue from those
@@ -595,6 +775,19 @@ def main() -> int:
         return 0.08 + 0.92 * 0.5 * (1.0 + math.cos(math.pi * progress))
 
     scheduler = torch.optim.lr_scheduler.LambdaLR(optimiser, lr_lambda=lr_scale)
+    # The learning-rate schedule is deliberately per pass: a fifteen-minute continuation starts
+    # with a short warmup and anneals again. Adam's moments are not per pass, though: throwing
+    # them away made every pass pay the bias-correction cold start over again.
+    if isinstance(resume_payload.get("optimiser"), dict):
+        try:
+            optimiser.load_state_dict(resume_payload["optimiser"])
+            # The checkpoint carries the previous pass's learning rate in its param groups. This
+            # pass's --lr is the rate it should actually train at, so restore it after the load.
+            for group in optimiser.param_groups:
+                group["lr"] = args.lr
+            print(f"resumed the AdamW moments from the previous pass at lr {args.lr:g}", flush=True)
+        except (KeyError, RuntimeError, ValueError) as error:
+            print(f"could not resume the optimiser state ({error}); starting it fresh", flush=True)
     amp_enabled = backend == "cuda" and args.amp != "off"
     amp_dtype = torch.float16
     if amp_enabled:
@@ -614,8 +807,17 @@ def main() -> int:
     # A resumed run starts from the score the checkpoint already reached. Starting at -1 made the
     # first eval look like an improvement and overwrote a better checkpoint with a worse one.
     best_iou = resumed_score if resumed_score is not None else -1.0
+    # A resumed focused pass keeps the prompt score it already reached, so a pass that cannot beat
+    # it does not overwrite a better prompt-specific checkpoint. A different prompt has no
+    # comparable score, so that pass starts from scratch.
     best_focus = -1.0
+    if focus_prompt and str(resume_payload.get("focusPrompt") or "") == focus_prompt:
+        stored_focus = float(resume_payload.get("focusIou") or 0.0)
+        if math.isfinite(stored_focus) and stored_focus > 0:
+            best_focus = stored_focus
     best_text = resumed_text
+    select_text_weight = min(1.0, max(0.0, args.select_text_weight))
+    best_combined = (1.0 - select_text_weight) * best_iou + select_text_weight * best_text
     best_state = None
     best_step = resumed_step
     best_ema = False
@@ -627,6 +829,28 @@ def main() -> int:
         # Keep the EMA on the training device. Moving 880k parameters to the host every step is a
         # stall on CUDA and makes a low duty cycle much less useful.
         ema_state = {name: tensor.detach().clone() for name, tensor in model.state_dict().items()}
+        # A 0.999 EMA needs thousands of steps to become an average at all. Restarting it from
+        # the raw weights every fifteen-minute pass meant the EMA candidate was always young; a
+        # resumed average keeps its horizon across passes.
+        saved_ema = resume_payload.get("ema")
+        if isinstance(saved_ema, dict) and set(saved_ema) == set(ema_state):
+            try:
+                carried = {name: saved_ema[name].detach().to(device).clone() for name in ema_state}
+                if all(carried[name].shape == ema_state[name].shape for name in ema_state):
+                    ema_state = carried
+                    print("resumed the weight EMA from the previous pass", flush=True)
+            except (AttributeError, RuntimeError) as error:
+                print(f"could not resume the weight EMA ({error}); starting it fresh", flush=True)
+
+    def cpu_copy(value):
+        """Checkpoints stay portable CPU tensors even when the pass trained on a GPU."""
+        if isinstance(value, torch.Tensor):
+            return value.detach().cpu().clone()
+        if isinstance(value, dict):
+            return {key: cpu_copy(item) for key, item in value.items()}
+        if isinstance(value, (list, tuple)):
+            return type(value)(cpu_copy(item) for item in value)
+        return value
 
     def save_checkpoint(state, total_step: int, text_iou: float, image_iou: float, ema: bool,
                         focus_iou: float | None = None) -> None:
@@ -647,8 +871,17 @@ def main() -> int:
             "scenes": scenes,
             "ema": ema,
             "seed": args.seed,
+            "valSignature": val_signature,
+            "frame": frame,
+            # Candidate architecture: prompt-conditioned 4³ volume prior. Bumped from the
+            # shipped revision 2 so the app's loader can adopt the new weights explicitly.
+            "modelRevision": 3,
             "focusPrompt": focus_prompt,
             "focusIou": focus_iou,
+            # Optimiser moments and the weight average carry the pass's learning into the next
+            # one. They are part of the accepted checkpoint, so they travel with the weights.
+            "optimiser": cpu_copy(optimiser.state_dict()),
+            "ema": cpu_copy(ema_state) if ema_state is not None else None,
             # Checkpoints are portable CPU tensors even when the pass trained on a GPU.
             "model": {name: tensor.detach().cpu().clone() for name, tensor in state.items()},
         }
@@ -681,7 +914,10 @@ def main() -> int:
             tokens, truth, _colour_truth, image = unpack(batch)
             for use_image in (False, True):
                 with torch.autocast(device_type=autocast_device, dtype=amp_dtype, enabled=amp_enabled):
-                    logits, _ = model(tokens, image if use_image else torch.zeros_like(image))
+                    logits, _ = model(
+                        tokens, image if use_image else torch.zeros_like(image),
+                        apply_coarse=not use_image,
+                    )
                 predicted = torch.sigmoid(logits) > 0.5
                 intersection = (predicted & (truth > 0.5)).sum((1, 2, 3, 4)).float()
                 union = (predicted | (truth > 0.5)).sum((1, 2, 3, 4)).float()
@@ -706,7 +942,7 @@ def main() -> int:
         for batch in focus_loader:
             tokens, truth, _colour_truth, image = unpack(batch)
             with torch.autocast(device_type=autocast_device, dtype=amp_dtype, enabled=amp_enabled):
-                logits, _ = model(tokens, image)
+                logits, _ = model(tokens, image, apply_coarse=False)
             predicted = torch.sigmoid(logits) > 0.5
             intersection = (predicted & (truth > 0.5)).sum((1, 2, 3, 4)).float()
             union = (predicted | (truth > 0.5)).sum((1, 2, 3, 4)).float()
@@ -721,8 +957,12 @@ def main() -> int:
     last_loss: float | None = None
     stop_reason = ""
 
+    def selection_score(text_iou: float, image_iou: float) -> float:
+        """One number for checkpoint choice; the app's common path is text-only."""
+        return (1.0 - select_text_weight) * image_iou + select_text_weight * text_iou
+
     def consider(text_iou: float, image_iou: float, weights, ema: bool, focus_iou: float | None = None) -> bool:
-        nonlocal best_iou, best_focus, best_text, best_state, best_step, best_ema
+        nonlocal best_iou, best_focus, best_text, best_combined, best_state, best_step, best_ema
         if focus_prompt:
             # A focused pass is selected by the prompt score, but never at the price of damaging
             # general generation. The guard matches the model store's validation tolerance.
@@ -731,10 +971,20 @@ def main() -> int:
             if resumed_score is not None and image_iou < resumed_score - max(0.0, args.focus_guard):
                 return False
             best_focus = focus_iou
-        elif image_iou <= best_iou:
+        elif best_text > 0 and text_iou < best_text - max(0.0, args.text_guard):
+            # The modeler builds from the prompt alone far more often than from reference views.
+            # A checkpoint that wins on image+text by getting worse at the caption would ship a
+            # model that regressed in the common case, so text fidelity is a hard floor.
+            print(f"  skipped image+text {image_iou:.4f}: text IoU {text_iou:.4f} "
+                  f"below {best_text:.4f} - {args.text_guard:g}", flush=True)
             return False
+        else:
+            combined = (1.0 - select_text_weight) * image_iou + select_text_weight * text_iou
+            if combined <= best_combined:
+                return False
         best_iou = image_iou
         best_text = text_iou
+        best_combined = (1.0 - select_text_weight) * image_iou + select_text_weight * text_iou
         best_step = resumed_step + step
         # Snapshot EMA weights: the live EMA tensors keep changing after this best evaluation.
         best_state = {name: tensor.detach().cpu().clone() for name, tensor in weights.items()}
@@ -752,6 +1002,18 @@ def main() -> int:
             except Exception as error:
                 print(f"focus export failed: {error}", flush=True)
         return True
+
+    if resumed_score is not None and resumed_signature != val_signature:
+        # Weights scored on another held-out split are not comparable with this pass's rows.
+        # Rescore them once so the first improvement is judged against a real baseline instead of
+        # either rejecting every change or accepting the first one blindly.
+        text_iou, image_iou = evaluate_weights()
+        resumed_score, resumed_text = image_iou, text_iou
+        best_iou, best_text = image_iou, text_iou
+        best_combined = (1.0 - select_text_weight) * image_iou + select_text_weight * text_iou
+        best_state, best_step, best_ema = None, resumed_step, False
+        print(f"validation split changed; rescored the checkpoint · text IoU {text_iou:.4f} · "
+              f"image+text IoU {image_iou:.4f}", flush=True)
 
     model.train()
     for _epoch in range(1, 10_000):
@@ -787,11 +1049,30 @@ def main() -> int:
                 image_drop = torch.rand(tokens.shape[0], device=tokens.device) < args.image_dropout
                 image = image.clone()
                 image[image_drop] = 0
+            coarse_truth = F.max_pool3d(truth, kernel_size=GRID // 8)
             with torch.autocast(device_type=autocast_device, dtype=amp_dtype, enabled=amp_enabled):
-                logits, colour_logits = model(tokens, image)
+                logits, colour_logits, coarse_logits = model(
+                    tokens, image, return_coarse=True, apply_coarse=False
+                )
                 loss = occupancy_loss(logits, truth)
                 loss = loss + args.projection_weight * projection_loss(logits, image)
                 loss = loss + 2.0 * colour_loss(colour_logits, colour_truth)
+                # The coarse head is for the prompt-only path; supervise it through that path
+                # rather than adding an unused residual on every reference build.
+                if args.text_consistency > 0:
+                    # The text-only path is the one the app uses most, but image dropout alone
+                    # leaves most steps without a direct prompt-only gradient. Run the same prompt
+                    # through a zeroed image branch and train it to match both the scene and the
+                    # full-condition prediction. The teacher is detached: the image branch keeps
+                    # its own objective and the text branch learns from what the image already
+                    # knows instead of averaging the two paths toward a blur.
+                    text_logits, text_colour, text_coarse = model(
+                        tokens, torch.zeros_like(image), return_coarse=True, apply_coarse=True
+                    )
+                    text_loss = occupancy_loss(text_logits, truth) + 2.0 * colour_loss(text_colour, colour_truth)
+                    text_loss = text_loss + args.coarse_weight * coarse_occupancy_loss(text_coarse, coarse_truth)
+                    agreement = F.mse_loss(torch.sigmoid(text_logits), torch.sigmoid(logits).detach())
+                    loss = loss + args.text_consistency * (text_loss + 0.5 * agreement)
             last_loss = float(loss.detach())
             optimiser.zero_grad(set_to_none=True)
             if scaler is not None:
@@ -838,7 +1119,7 @@ def main() -> int:
             if step >= args.steps:
                 stop_reason = "step target"
                 break
-            if step % args.eval_every == 0:
+            if args.eval_every > 0 and step % args.eval_every == 0:
                 text_iou, image_iou = evaluate_weights()
                 ema_text, ema_iou = evaluate_weights(ema_state) if ema_state is not None else (text_iou, image_iou)
                 focus_iou = evaluate_focus()
@@ -847,10 +1128,15 @@ def main() -> int:
                 focus_suffix = f" · focus IoU {focus_iou:.4f}" if focus_iou is not None else ""
                 print(f"  validation text IoU {text_iou:.4f} · image+text IoU {image_iou:.4f}{suffix}{focus_suffix}", flush=True)
                 last_eval = step
-                if ema_iou >= image_iou:
+                # Compare both candidates on the same text-weighted score. Choosing the EMA just
+                # because its image+text IoU is higher discarded early raw checkpoints whose
+                # prompt-only score was better, which is the regression this pass exists to avoid.
+                raw_state = {name: tensor.detach().cpu().clone() for name, tensor in model.state_dict().items()}
+                use_ema = ema_state is not None and selection_score(ema_text, ema_iou) >= selection_score(text_iou, image_iou)
+                if use_ema:
                     consider(ema_text, ema_iou, ema_state, True, ema_focus)
                 else:
-                    consider(text_iou, image_iou, {name: tensor.detach().cpu().clone() for name, tensor in model.state_dict().items()}, False, focus_iou)
+                    consider(text_iou, image_iou, raw_state, False, focus_iou)
         if stop_reason:
             break
 
@@ -873,10 +1159,12 @@ def main() -> int:
             suffix = f" · EMA text {ema_text:.4f} / image+text {ema_iou:.4f}" if ema_state is not None else ""
             focus_suffix = f" · focus IoU {focus_iou:.4f}" if focus_iou is not None else ""
             print(f"  final validation text IoU {text_iou:.4f} · image+text IoU {image_iou:.4f}{suffix}{focus_suffix}", flush=True)
-            if ema_iou >= image_iou:
+            raw_state = {name: tensor.detach().cpu().clone() for name, tensor in model.state_dict().items()}
+            use_ema = ema_state is not None and selection_score(ema_text, ema_iou) >= selection_score(text_iou, image_iou)
+            if use_ema:
                 consider(ema_text, ema_iou, ema_state, True, ema_focus)
             else:
-                consider(text_iou, image_iou, {name: tensor.detach().cpu().clone() for name, tensor in model.state_dict().items()}, False, focus_iou)
+                consider(text_iou, image_iou, raw_state, False, focus_iou)
 
     write_status(resumed_step + step, last_loss, step / max(1e-6, time.time() - started),
                  stop_reason or "finished")

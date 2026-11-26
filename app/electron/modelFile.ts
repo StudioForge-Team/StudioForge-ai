@@ -185,7 +185,14 @@ export function shouldUpgrade(currentSteps: number, candidateSteps: number): boo
  * held-out score, a candidate has to match or beat the installed checkpoint; this is the guard
  * that keeps an overfit pass from silently replacing a better model.
  */
-export function validationAllows(current: { meta?: { valLoss?: number } } | null, candidate: { meta?: { valLoss?: number } }): boolean {
+export function validationAllows(current: { meta?: { valLoss?: number; modelRevision?: number } } | null, candidate: { meta?: { valLoss?: number; modelRevision?: number } }): boolean {
+  // Validation losses from different evaluation protocols are not comparable. A newer model
+  // revision means the held-out split or metric changed, so it is allowed to replace an older
+  // installed model even when its absolute loss is higher. This is what migrates a legacy
+  // installed checkpoint to the current bundled one after an app update.
+  const currentRevision = Number(current?.meta?.modelRevision ?? 0) || 0;
+  const candidateRevision = Number(candidate?.meta?.modelRevision ?? 0) || 0;
+  if (candidateRevision > currentRevision) return true;
   // null/undefined must mean "not measured", not zero. Number(null) is 0, which made a bundled
   // 9,750-step model look worse than an installed model that never recorded a validation loss.
   const currentValue = current?.meta?.valLoss;

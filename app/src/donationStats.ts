@@ -1,7 +1,10 @@
+import { monthKey, pendingMonthClose, type MonthClose } from "../electron/leaderboardPeriod";
 import type { LeaderboardCategory, ThemeId } from "./themes";
 
 const HISTORY_KEY = "sf.donation.history.v1";
 const AWARDS_KEY = "sf.leaderboard.awards.v1";
+const PERIOD_KEY = "sf.leaderboard.period.v1";
+export { monthKey };
 /** Fired after a donation/profile update so the shell can re-check the category presets. */
 export const LEADERBOARD_CHANGED = "studioforge:leaderboard-changed";
 
@@ -64,13 +67,6 @@ export function recordDonation(input: { codeId: string; total: number; previousT
   return next;
 }
 
-export function monthKey(value: Date | number = new Date()): string {
-  const date = value instanceof Date ? value : new Date(value);
-  const month = String(date.getMonth() + 1).padStart(2, "0");
-  return `${date.getFullYear()}-${month}`;
-}
-
-
 export function monthLabel(key: string): string {
   const [year, month] = key.split("-").map((part) => Number(part));
   if (!year || !month) return key;
@@ -103,6 +99,37 @@ export function awardForCategory(category: LeaderboardCategory): LeaderboardAwar
 export function saveLeaderboardAward(award: LeaderboardAward): void {
   const awards = loadLeaderboardAwards().filter((entry) => entry.category !== award.category);
   writeList(AWARDS_KEY, [...awards, award].slice(-4));
+}
+
+/**
+ * The month-close work this check should do, or null while the current month is still open.
+ *
+ * Category presets are monthly: being top three in the middle of a month earns nothing yet.
+ */
+export function pendingAwardMonth(now = new Date()): MonthClose | null {
+  let closedThrough: string | null = null;
+  try {
+    const parsed: unknown = JSON.parse(localStorage.getItem(PERIOD_KEY) || "null");
+    const saved = parsed && typeof parsed === "object"
+      ? (parsed as Record<string, unknown>).closedThrough
+      : null;
+    closedThrough = typeof saved === "string" ? saved : null;
+  } catch {
+    closedThrough = null;
+  }
+  return pendingMonthClose(closedThrough, now);
+}
+
+/**
+ * Remember that the standings were recorded. Call it only after the boards were read, so a check
+ * that could not reach them leaves the month open and retries instead of costing the award.
+ */
+export function recordAwardMonth(month: string): void {
+  try {
+    localStorage.setItem(PERIOD_KEY, JSON.stringify({ closedThrough: month }));
+  } catch {
+    // Awarding twice is filtered by awardForCategory, so a lost write costs only a retry.
+  }
 }
 
 export function requestLeaderboardCheck(): void {

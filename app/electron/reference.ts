@@ -467,10 +467,18 @@ function extraTitleWords(query: string, title: string): number {
 
 /**
  * A qualified object name often resolves to something named after it — “stone well” is a place in
- * South Australia, “thatched cottage” is Du Fu's. Two or more words the user never said means the
- * page is about a specific thing, not the kind of object asked for, so the head noun is tried.
+ * South Australia, “thatched cottage” is Du Fu's, and “grand piano” is a 2013 thriller film. A
+ * parenthetical the reader never asked for (“(film)”, “(album)”, “(novel)”) is the strongest sign
+ * that the article is about a work named after the object, not the object; two or more extra
+ * title words are the second. In either case the head noun is tried instead.
  */
 function tooSpecific(query: string, title: string): boolean {
+  const qualifier = /\(([^)]+)\)/.exec(title)?.[1];
+  if (qualifier) {
+    const asked = words(query);
+    const extra = words(qualifier).filter((word) => !asked.some((candidate) => withinOneEdit(word, candidate)));
+    if (extra.length) return true;
+  }
   return extraTitleWords(query, title) >= 2;
 }
 
@@ -529,11 +537,13 @@ export async function researchSubject(prompt: string, dependencies: ResearchDepe
   const head = query.split(/\s+/).filter(Boolean).pop() ?? query;
   if (head.length >= 3 && head !== query) {
     // Asking for “stone wishing well” can match nothing anywhere; the object itself is the head
-    // noun. This also runs when the qualified query found nothing at all, which is the common
-    // case for a material + object phrase.
+    // noun. This also runs when the qualified query found a work or place named after the object,
+    // which is the common case for a material + object phrase.
     if (!found || tooSpecific(query, found.title)) {
       const general = await search(head);
-      if (general && !tooSpecific(head, general.title)) found = general;
+      // Keep the head-noun answer even when its title carries a qualifier: “Piano” is the
+      // instrument, and rejecting it for a parenthetical would leave the film in place.
+      if (general) found = general;
     }
   }
   if (found) found = await enrichReference(found, query, fetchImpl, timeoutMs, dependencies.signal);

@@ -29,6 +29,9 @@ import { isPathWithin } from "./pathSafety";
 
 import { buildMeshImportCode, readGlbMesh } from "./meshImport";
 import { decodeImage, paintMeshFromViews, type RgbaImage, type Texture360Views } from "./meshTexture";
+import { unwrapGlbAtlas } from "./meshAtlas";
+import { verifyTextureGlb } from "./meshTextureQa";
+import { exportModel, type ExportFormat } from "./meshExport";
 import { conditioningFromUpload } from "./meshConditioning";
 import { meshFromField } from "./surfaceNets";
 
@@ -283,7 +286,21 @@ export function registerMeshIpc(settings: MeshSettings, studio: MeshStudioBridge
    */
   ipcMain.handle("mesh:build", async (event, rawInput: unknown) => {
     if (!rawInput || typeof rawInput !== "object") return { ok: false, message: "Those mesh settings were not understood." };
-    const input = rawInput as { prompt?: unknown; detail?: unknown; engine?: unknown; referenceImage?: unknown; referenceImages?: unknown; texture?: unknown; style?: unknown; skipReference?: unknown };
+    const input = rawInput as { prompt?: unknown; detail?: unknown; engine?: unknown; referenceImage?: unknown; referenceImages?: unknown; texture?: unknown; style?: unknown; skipReference?: unknown; textureSettings?: unknown };
+    const rawTextureSettings = input.textureSettings && typeof input.textureSettings === "object"
+      ? input.textureSettings as { resolution?: unknown; quality?: unknown; materialDetail?: unknown; roughness?: unknown; realism?: unknown; variation?: unknown; aiRefinement?: unknown }
+      : {};
+    const textureSettings = {
+      resolution: typeof rawTextureSettings.resolution === "number" && Number.isFinite(rawTextureSettings.resolution)
+        ? Math.max(256, Math.min(2048, Math.round(rawTextureSettings.resolution))) : undefined,
+      quality: rawTextureSettings.quality === "high" || rawTextureSettings.quality === "ultra" || rawTextureSettings.quality === "standard"
+        ? rawTextureSettings.quality : undefined,
+      materialDetail: typeof rawTextureSettings.materialDetail === "number" ? Math.max(0, Math.min(1, rawTextureSettings.materialDetail)) : undefined,
+      roughness: typeof rawTextureSettings.roughness === "number" ? Math.max(-0.45, Math.min(0.45, rawTextureSettings.roughness)) : undefined,
+      realism: typeof rawTextureSettings.realism === "number" ? Math.max(0, Math.min(1, rawTextureSettings.realism)) : undefined,
+      variation: typeof rawTextureSettings.variation === "number" ? Math.max(0, Math.min(1, rawTextureSettings.variation)) : undefined,
+      aiRefinement: rawTextureSettings.aiRefinement !== false,
+    };
     const prompt = typeof input.prompt === "string" ? input.prompt.trim() : "";
     const reference = input.referenceImage as { dataUrl?: unknown } | undefined;
     const referenceUrl = typeof reference?.dataUrl === "string" ? reference.dataUrl : "";
@@ -339,6 +356,18 @@ export function registerMeshIpc(settings: MeshSettings, studio: MeshStudioBridge
       }
     }
 
+    // A recognised architectural plan is already a better brief than a generated photo. Check
+    // that before spending time on a reference: otherwise the painter's silhouette can turn a
+    // door into a narrow slab and its pixels become the door's material, which is exactly how
+    // the torn, paint-chipped result was produced. Uploaded photos still use the image path.
+    const recognizedPlan = Boolean(
+      prompt && input.style !== "block" && planPromptField(prompt, detail as MakerDetail, 32, {
+        generic: true,
+        ...(studied ? { study: studied } : {}),
+        ...(studied ? { description: studied.study.extract } : {}),
+      })?.recognised,
+    );
+
     // One modeler: StudioForge own. Any engine a caller names is ignored, so there is a single
     // 3D path in the product - no third-party reconstruction model and no cloud sculptor.
     // A text-only build can still carry a real image texture. Paint one prompt-specific
@@ -347,8 +376,11 @@ export function registerMeshIpc(settings: MeshSettings, studio: MeshStudioBridge
     let generatedReference: { bytes: Buffer; mimeType: string } | null = null;
     let paintedReference = false;
     let referenceSource: "local" | "remote" | null = null;
-    if (!uploaded.image && prompt && !skipReference) {
-      report("image", 6, sdxsAvailable() ? "Painting a reference on this PC…" : "Asking the free painter for a reference…");
+    if (!uploaded.image && prompt && !skipReference && !recognizedPlan) {
+      // The on-PC painter is fast and works offline. Its silhouette is the shape evidence, so the
+      // prompt asks for a pure-white cutout; the remote painter stays as the fallback when the
+      // local model is unavailable. The trained shape model reads this reference either way.
+      report("image", 6, sdxsAvailable() ? "Painting a reference on this PC…" : "Painting a reference image from the prompt…");
       if (sdxsAvailable()) {
         try {
           const local = await generatePromptReference({
@@ -361,7 +393,7 @@ export function registerMeshIpc(settings: MeshSettings, studio: MeshStudioBridge
           referenceSource = "local";
           report("image", 9, `Local reference ready in ${(local.generatedInMs / 1000).toFixed(1)}s; reading its silhouette and colour…`);
         } catch (error) {
-          report("image", 8, `The on-PC reference model did not finish (${error instanceof Error ? error.message : String(error)}); trying the free painter…`);
+          report("image", 8, `The on-PC reference model did not finish (${error instanceof Error ? error.message : String(error)}); trying the painted reference service…`);
         }
       }
       if (!generatedReference) {
@@ -375,8 +407,7 @@ export function registerMeshIpc(settings: MeshSettings, studio: MeshStudioBridge
           referenceSource = "remote";
           report("image", 8, `Reference ready (${chosen.selected}); reading its silhouette and colour…`);
         } catch {
-          // The own model can still build from text if both painters are unavailable. A busy
-          // remote painter has already failed fast instead of holding the build in cooldown.
+          // The own model can still build from text if both painters are unavailable.
           report("image", 8, "Reference painting was unavailable; building from the prompt on this PC.");
         }
       }
@@ -386,7 +417,7 @@ export function registerMeshIpc(settings: MeshSettings, studio: MeshStudioBridge
     const imageSize = activeModel.image?.size ?? 32;
     const textureSize = activeModel.texture;
     const conditioning = referenceImage
-      ? await conditioningFromUpload(referenceImage.bytes, imageSize, textureSize?.width, textureSize?.height)
+      ? await conditioningFromUpload(referenceImage.bytes, imageSize, textureSize?.width, textureSize?.height, !uploaded.image)
       : null;
     if (!prompt && !conditioning) {
       return { ok: false, message: "That image could not be read well enough to shape a model. Try a clearer image or describe the model." };
@@ -571,9 +602,16 @@ export function registerMeshIpc(settings: MeshSettings, studio: MeshStudioBridge
     // The trained image branch is fed the model's own 32px mask, while the silhouette volume is
     // traced from the same matted photo at 80px. A 32-cell mask turns a face, ear or blade into a
     // staircase; the higher-resolution copy keeps those shapes readable in the finished mesh.
-    const shapeSample = conditioning?.image ? silhouetteFromImage(conditioning.image, 96) : null;
+    const shapeSample = conditioning?.shapeImage ? silhouetteFromImage(conditioning.shapeImage, 96) : null;
     const shapeSilhouette = shapeSample?.silhouette ?? conditioning?.silhouette;
     const shapeSilhouetteSize = shapeSample?.size ?? imageSize;
+    // A generated reference is a guess about the subject, and a bad matte can leave only a handle
+    // or a few highlights. Those fragments used to become the whole mesh. Trace a generated
+    // reference only when its cleaned subject covers a plausible share of the frame; otherwise
+    // keep the reference for texture and let the prompt plan own the shape. An uploaded image is
+    // the user's own evidence and is never downgraded here.
+    const shapeCoverage = shapeSample?.coverage ?? conditioning?.coverage ?? 0;
+    const referenceShapeUsable = !generatedReference || (shapeCoverage >= 0.05 && shapeCoverage <= 0.95);
     // A trained model decides every cell. There is deliberately no block-library fallback: silently
     // building a default shape is what made generation look like it ignored the prompt.
     try {
@@ -591,7 +629,11 @@ export function registerMeshIpc(settings: MeshSettings, studio: MeshStudioBridge
       // Pass 1: the user's requested build. A recognised prompt starts from its authored plan;
       // an unrecognised one starts from the trained field and its silhouette volume. This is a
       // draft, not the answer. Every build then gets a revision and a scored choice.
-      const planForBias = style === "smooth" && prompt ? planPromptField(prompt, detail as MakerDetail, 24) : null;
+      const planForBias = style === "smooth" && prompt
+        ? planPromptField(prompt, detail as MakerDetail, 24, {
+          ...(studied ? { study: studied, description: studied.study.extract } : {}),
+        })
+        : null;
       // Archetypes the tables can build exactly are not guesses: a Roblox noob is a blocky person,
       // a saxophone is a tube with a bell. Letting an invented part plan replace those is what put
       // floating feet on a noob. The designer still runs for everything else.
@@ -603,16 +645,22 @@ export function registerMeshIpc(settings: MeshSettings, studio: MeshStudioBridge
           prompt,
           detail,
           style,
-          silhouette: conditioning?.silhouette,
-          imageTint: conditioning?.tint,
+          silhouette: referenceShapeUsable ? conditioning?.silhouette : undefined,
+          // A generated reference's average tint is not better evidence than the public corpus
+          // prior; an uploaded image is the user's own subject and keeps priority.
+          imageTint: uploaded.image ? conditioning?.tint : undefined,
           textureInput: conditioning?.texture,
           hull: conditioning?.hull,
-          imageInput: conditioning?.imageInput,
+          imageInput: referenceShapeUsable ? conditioning?.imageInput : undefined,
           study: studied,
           variationSeed,
           referencePriority: Boolean(uploaded.image),
-          shapeSilhouette,
-          shapeSilhouetteSize,
+          shapeSilhouette: referenceShapeUsable ? shapeSilhouette : undefined,
+          shapeSilhouetteSize: referenceShapeUsable ? shapeSilhouetteSize : imageSize,
+          preferReferenceShape: referenceShapeUsable && Boolean(generatedReference),
+          // Generated references still get the measured prompt prior; the user's uploaded
+          // image is the authority and must keep the untouched reference path.
+          applyCoarse: !uploaded.image,
         });
         shapePasses = 1;
       } catch (error) {
@@ -649,7 +697,7 @@ export function registerMeshIpc(settings: MeshSettings, studio: MeshStudioBridge
             detail: "Detailed",
             style,
             silhouette: conditioning?.silhouette,
-            imageTint: conditioning?.tint,
+            imageTint: uploaded.image ? conditioning?.tint : undefined,
             textureInput: conditioning?.texture,
             hull: conditioning?.hull,
             imageInput: conditioning?.imageInput,
@@ -658,6 +706,7 @@ export function registerMeshIpc(settings: MeshSettings, studio: MeshStudioBridge
             referencePriority: Boolean(uploaded.image),
             shapeSilhouette,
             shapeSilhouetteSize,
+            preferReferenceShape: Boolean(generatedReference),
           });
           candidates.push({ made: refined, kind: "local" });
         } catch {
@@ -714,7 +763,11 @@ export function registerMeshIpc(settings: MeshSettings, studio: MeshStudioBridge
         }
       }
       report("blocks", 75, `Meshing ${made.parts.toLocaleString()} parts from a ${made.resolution}³ StudioForge field…`);
-      const plannedShape = made.notes.some((note) => /shape planned from the prompt/i.test(note));
+      // A build whose geometry came from the trained spatial model still has a prompt plan, but
+      // that plan now supplies only colours and materials. Keep the same paint path for both so
+      // the authored surface stays coherent instead of being repainted from painted reference
+      // views; an uploaded reference is still allowed to colour the plan.
+      const plannedShape = recognizedPlan || made.notes.some((note) => /(?:shape planned|shape predicted).*prompt plan/i.test(note));
       // Paint the surface from every painted reference instead of baking one image into an
       // atlas. Front-facing vertices read the front, rear-facing vertices read the rear, and the
       // profile vertices read their matching side. This keeps the texture painted on all sides
@@ -725,25 +778,41 @@ export function registerMeshIpc(settings: MeshSettings, studio: MeshStudioBridge
       let textured = false;
       let surfaceKind: string | undefined;
       let texturePasses = 0;
-      // A prompt-shaped body already has deliberate part materials and a generated surface. The
-      // locally painted orbit views are independent images, so using each one as a different
-      // face's vertex colour put a different palette on the front, side and top of one part.
-      // That is the mismatched-seam / cross-part-colour failure. Keep those views for silhouette
-      // scoring and fine map detail, but do not repaint the authored materials with them. An
-      // uploaded reference is still allowed to colour the plan because it is the user's own
-      // single, consistent image.
-      const paintReferenceColours = !plannedShape || Boolean(uploaded.image);
+      let heldViews = conditioning?.views360;
+      let atlasReady = !textureEnabled;
+      let atlasCharts = 0;
+      // The pre-atlas painted mesh is kept so a failed QA pass can try a different unwrap
+      // without rebuilding the shape or losing the AI-painted vertex colours.
+      let preAtlasGlb: Buffer | undefined;
+      let textureDiagnostic: string | undefined;
+      let textureQa: { ok: boolean; triangles: number; uvTriangles: number; charts: number; maxStretch: number; issues: string[] } | undefined;
+      // The local image model has already painted the front, rear and profile views for this
+      // prompt. Those views are the full 3D texture: the atlas wraps their pixels around the
+      // actual mesh, instead of tiling one flat swatch or falling back to a plan palette. An
+      // uploaded orbit still wins because it is the user's own evidence; generated views are the
+      // model's own full-surface paint job for a text-only build.
+      const generatedViews = Boolean(generatedReference && conditioning?.views360);
+      // Uploaded views keep the full unwrap atlas. Generated views are object photographs, so
+      // wrapping them as one cylinder repeats the subject; projecting each view onto its matching
+      // side paints the actual 3D surface instead.
+      const referenceMaps = Boolean(uploaded.image && conditioning?.views360 && conditioning?.image);
+      // A planned door already has deliberate wood parts, panels and hardware. Painting the
+      // automatically generated reference over that plan replaced its materials with a photo
+      // sliced across hundreds of atlas charts, which is what produced the blue paint chips and
+      // shredded grain. Keep the reference for shaping, but let the plan's own materials supply
+      // the surface. A user-uploaded photo still paints because it is the subject itself.
+      const paintReferenceColours = Boolean(uploaded.image || (generatedViews && !plannedShape));
       if (textureEnabled && conditioning?.image && paintReferenceColours) {
         report("texture", 88, "Painting the front, rear and side references onto the surface…");
         const paintedMesh = paintMeshFromViews(
           made.glb,
           conditioning.views360 ?? { front: conditioning.image },
           // An uploaded image is the user's subject, so let its colour carry the surface. A
-          // painted prompt reference stays a minority accent over the planned materials.
+          // painted prompt reference stays a minority accent over the trained material finishes.
           // A pure image build should look like the photo. When a prompt also shaped the body, the
           // photo still carries the subject's colours, so it stays the majority of the surface
           // instead of the near-white wash the old 0.16 weight produced.
-          { baseWeight: uploaded.image ? (prompt ? 0.55 : 0.86) : plannedShape ? 0.82 : 0.1, wrapMissingFromFront: plannedShape },
+          { baseWeight: uploaded.image ? (prompt ? 0.55 : 0.86) : generatedViews ? 0.9 : plannedShape ? 0.82 : 0.1, wrapMissingFromFront: plannedShape },
         );
         if (paintedMesh.changed) {
           output = paintedMesh.glb;
@@ -756,40 +825,183 @@ export function registerMeshIpc(settings: MeshSettings, studio: MeshStudioBridge
               : "Painted from the front reference; no flat texture was baked onto the surface.");
         }
       }
+      // A real atlas must exist before the bake. The old box projection was generated inside
+      // addTextureToGlb, so the UVs were only created after the material had already been
+      // sampled; this pass runs first and makes every export share the one packed layout.
+      if (textureEnabled) {
+        report("texture", 91, "Unwrapping every surface into one packed UV atlas with xatlas…");
+        try {
+          preAtlasGlb = output;
+          const unwrapped = await unwrapGlbAtlas(output, {
+            resolution: textureSettings.resolution ?? detectQuality().textureSize,
+            padding: textureSettings.resolution && textureSettings.resolution >= 1024 ? 6 : 4,
+            splitByMaterial: true,
+          });
+          output = unwrapped.glb;
+          baseGlb = output;
+          atlasReady = true;
+          atlasCharts = unwrapped.charts;
+          made.notes.unshift(`UV atlas: xatlas packed ${unwrapped.charts.toLocaleString()} chart${unwrapped.charts === 1 ? "" : "s"} for ${unwrapped.triangles.toLocaleString()} triangles at ${Math.round(unwrapped.utilization * 100)}% utilization, with ${unwrapped.padding} px padding.`);
+        } catch (error) {
+          made.notes.push(`UV unwrap was unavailable (${error instanceof Error ? error.message : String(error)}); texture maps were not written, so the GLB keeps its vertex colours.`);
+        }
+      }
       // Every build gets material maps, including reference-painted ones. The painted vertex
       // colours stay as the albedo; the grayscale detail, normal, ORM and emission maps are
       // layered over them so the viewport matches the exported GLB instead of plain clay.
-      if (textureEnabled) {
-        report("texture", 92, "Baking surface colour, normals, occlusion and roughness maps…");
+      if (textureEnabled && atlasReady) {
+        report("texture", 92, "Baking the model-painted surface into colour, normal, occlusion and roughness maps…");
         try {
-          const surfaceBase = output;
+          let surfaceBase = output;
+          // Uploaded views use the full-colour unwrap atlas. Model-painted views have already
+          // been projected onto the mesh as vertex colour, so this bake carries that paint into
+          // the base map and adds the trained relief/ORM maps without repeating the object.
           const textureOptions = {
             materialSeed: variationSeed,
-            ...(conditioning?.views360 ? { views360: conditioning.views360 } : {}),
-            ...(conditioning?.image ? { reference: conditioning.image } : {}),
-            // Planned subjects use the reference as fine detail over their authored materials.
-            // An uploaded image is the subject itself, so its full colour becomes the atlas.
-            atlasColor: (plannedShape && !uploaded.image ? "detail" : "full") as "detail" | "full",
+            ...(referenceMaps && conditioning?.views360 ? { views360: conditioning.views360 } : {}),
+            ...(referenceMaps && conditioning?.image ? { reference: conditioning.image } : {}),
+            // Painted views carry the model's own full-colour surface, whether they came from
+            // the prompt or an upload. Never reduce them to a luminance detail map.
+            atlasColor: (referenceMaps ? "full" : "detail") as "detail" | "full",
+            aiViews: generatedViews,
+            materialDetail: textureSettings.materialDetail,
+            surfaceRoughness: textureSettings.roughness,
+            realism: textureSettings.realism,
+            textureVariation: textureSettings.variation,
           };
           // One final-resolution bake instead of the old 512 draft plus a 1024 revision: the
           // quality tier supersamples this bake, so a second pass at the same size only repeated
-          // the work. The tier comes from the machine's cores and memory (quality.ts).
+          // the work. The tier comes from the machine's cores and memory (quality.ts), while the
+          // settings panel can request a larger map up to the export limit.
           const quality = detectQuality();
-          report("texture", 95, `Resolving the surface maps at ${quality.textureSize} px…`);
-          const surface = await generateMeshSurfaceInWorker(surfaceBase, prompt, {
+          const bakeSize = textureSettings.resolution ?? quality.textureSize;
+          const bakeSupersample = Math.min(
+            bakeSize >= 2048 ? 2 : 3,
+            textureSettings.quality === "standard" ? 1 : textureSettings.quality === "high" ? 2 : textureSettings.quality === "ultra" ? 3 : quality.supersample,
+          );
+          report("texture", 95, `Resolving surface pass 1/2 at ${bakeSize} px · ${bakeSupersample}× samples…`);
+          let surface = await generateMeshSurfaceInWorker(surfaceBase, prompt, {
             ...textureOptions,
-            size: quality.textureSize,
-            supersample: quality.supersample,
+            size: bakeSize,
+            supersample: bakeSupersample,
           });
           output = surface.glb;
           baseGlb = surfaceBase;
           textured = true;
           surfaceKind = surface.kind;
           texturePasses = 1;
-          made.notes.push(`Surface maps: ${surface.method} · ${surface.aiPainted ? (surface.method.includes("-detail") ? "AI-painted view detail over the authored materials" : surface.method.startsWith("ai-360") ? "AI-painted 360° albedo" : "AI-painted front albedo wrapped around the mesh") : "material albedo"} · ${surface.uv} UV · ${describeQuality(quality)}${surface.emissive ? " + emission" : ""}.`);
+          // The atlas is checked from the written GLB, not from the baker's in-memory buffers.
+          // A failed check gets a second unwrap with chart joining enabled, followed by a larger
+          // re-bake. Re-baking alone cannot repair collapsed UVs, so the retry starts at xatlas.
+          let qa = verifyTextureGlb(output, 512);
+          if (!qa.report.ok && preAtlasGlb) {
+            const retrySize = Math.min(2048, Math.max(bakeSize * 2, 1024));
+            report("texture", 96, `Texture QA found ${qa.report.issues.join(", ")}; re-unwrapping and retrying at ${retrySize} px…`);
+            try {
+              const retryUnwrap = await unwrapGlbAtlas(preAtlasGlb, {
+                resolution: retrySize,
+                padding: 6,
+                // Joining material boundaries into shared charts trades a little bleed risk for
+                // far fewer seam edges on a fragmented shape. The bake still records each
+                // triangle's own surface code, so the material itself does not change.
+                splitByMaterial: false,
+              });
+              surfaceBase = retryUnwrap.glb;
+              atlasCharts = retryUnwrap.charts;
+              const retried = await generateMeshSurfaceInWorker(surfaceBase, prompt, {
+                ...textureOptions,
+                size: retrySize,
+                supersample: Math.min(2, bakeSupersample),
+              });
+              output = retried.glb;
+              baseGlb = surfaceBase;
+              surface = retried;
+              surfaceKind = retried.kind;
+              texturePasses += 1;
+              qa = verifyTextureGlb(output, 512);
+              made.notes.push(`Texture QA retry: re-unwrapped to ${retryUnwrap.charts} charts and baked at ${retrySize} px (${qa.report.issues.length ? qa.report.issues.join(", ") : "clean"}).`);
+            } catch (retryError) {
+              made.notes.push(`Texture QA retry could not complete (${retryError instanceof Error ? retryError.message : String(retryError)}); keeping the first bake.`);
+            }
+          }
+          textureDiagnostic = qa.diagnostic ?? undefined;
+          textureQa = {
+            ok: qa.report.ok,
+            triangles: qa.report.triangles,
+            uvTriangles: qa.report.uvTriangles,
+            charts: atlasCharts || qa.report.charts,
+            maxStretch: Number(qa.report.maxStretch.toFixed(2)),
+            issues: qa.report.issues,
+          };
+          made.notes.push(qa.report.ok
+            ? `Texture QA: all ${qa.report.uvTriangles.toLocaleString()} triangles have UV coverage across ${qa.report.charts} chart${qa.report.charts === 1 ? "" : "s"}; worst density ${qa.report.maxStretch.toFixed(2)}× median.`
+            : `Texture QA: ${qa.report.issues.join(", ")} (${qa.report.uvTriangles.toLocaleString()} / ${qa.report.triangles.toLocaleString()} triangles covered).`);
+          made.notes.push(`Surface maps: ${surface.method} · ${surface.aiPainted ? (surface.method === "ai-views" ? "AI-painted front, rear and side views projected onto the full surface" : surface.method.includes("-detail") ? "AI-painted view detail over the authored materials" : surface.method.startsWith("ai-360") ? "AI-painted 360° albedo wrapped around the full mesh" : "AI-painted front reference wrapped around the mesh") : "material albedo"} · ${surface.uv} UV · ${describeQuality(quality)}${surface.emissive ? " + emission" : ""}.`);
+          // A text-only build gets a second AI paint pass: the first views establish the subject;
+          // a fresh set with different seeds catches folds, grain and small surface features that
+          // the one-step painter missed. The refined views are projected onto the original mesh
+          // and baked again, so the finished GLB is the second pass, not just a re-bake of pass 1.
+          if (generatedViews && painted && conditioning?.image && textureSettings.aiRefinement) {
+            try {
+              report("texture", 97, "Painting refined rear and side views for surface pass 2/2…");
+              const refined = await generateTextureViews({
+                front: conditioning.image,
+                prompt,
+                views: ["back", "right", "left"],
+                seeds: { back: 1009, right: 1013, left: 1019 },
+                onProgress: (message, percent) => report("texture", Math.min(98, 97 + Math.max(0, percent) / 100), message),
+              });
+              if (Object.keys(refined.images).length) {
+                const refinedViews = { front: conditioning.image, ...refined.images };
+                const refinedPaint = paintMeshFromViews(made.glb, refinedViews, {
+                  baseWeight: 0.9,
+                  wrapMissingFromFront: plannedShape,
+                });
+                if (refinedPaint.changed) {
+                  // Re-unwrap the refined paint rather than reusing pass 1's topology: painting
+                  // splits vertices at view boundaries, and the atlas must cover the vertices
+                  // that actually ship.
+                  const refinedUnwrap = await unwrapGlbAtlas(refinedPaint.glb, {
+                    resolution: textureSettings.resolution ?? quality.textureSize,
+                    padding: 6,
+                    splitByMaterial: true,
+                  });
+                  surface = await generateMeshSurfaceInWorker(refinedUnwrap.glb, prompt, {
+                    ...textureOptions,
+                    aiViews: true,
+                    size: bakeSize,
+                    supersample: bakeSupersample,
+                  });
+                  output = surface.glb;
+                  baseGlb = refinedUnwrap.glb;
+                  surfaceKind = surface.kind;
+                  heldViews = refinedViews;
+                  texturePasses = 2;
+                  const refinedQa = verifyTextureGlb(output, 512);
+                  textureQa = {
+                    ok: refinedQa.report.ok,
+                    triangles: refinedQa.report.triangles,
+                    uvTriangles: refinedQa.report.uvTriangles,
+                    charts: refinedUnwrap.charts,
+                    maxStretch: Number(refinedQa.report.maxStretch.toFixed(2)),
+                    issues: refinedQa.report.issues,
+                  };
+                  textureDiagnostic = refinedQa.diagnostic ?? textureDiagnostic;
+                  made.notes.push("Multi-step texture: pass 2/2 repainted the rear and profiles with fresh seeds, re-unwrapped the painted mesh, and baked the refined surface.");
+                }
+              }
+            } catch (error) {
+              made.notes.push(`Texture refinement pass was unavailable (${error instanceof Error ? error.message : String(error)}); keeping pass 1.`);
+            }
+          }
+          if (generatedViews && painted) {
+            made.notes.push("Surface texture: the model painted this subject's front, rear and side views, and those pixels were projected onto the full mesh surface — no stock or tiled texture was used.");
+          }
         } catch (error) {
           made.notes.push(`Surface maps were unavailable (${error instanceof Error ? error.message : String(error)}); keeping vertex colours.`);
         }
+      } else if (textureEnabled) {
+        made.notes.push("Texture was requested, but the UV unwrap did not complete. The GLB keeps its vertex colours rather than claiming a baked atlas it does not contain.");
       } else {
         made.notes.push("Texture is off for this build; the GLB keeps its vertex colours. Turn Texture back on in Mesh settings to bake the maps.");
       }
@@ -798,20 +1010,22 @@ export function registerMeshIpc(settings: MeshSettings, studio: MeshStudioBridge
         baseGlb,
         detail,
         style,
-        views360: conditioning?.views360,
+        views360: heldViews,
         referenceImage: conditioning?.image,
       });
       const warnings = [...made.notes];
       if (paintedReference) {
-        const whatHappened = plannedShape
-          ? painted
-            ? "the prompt-shaped body stayed connected, its planned materials stayed as the base, and its reference views were painted over them"
-            : "the prompt-shaped body stayed connected, its generated materials stayed as the surface, and its reference views supplied fine detail"
-          : "its silhouette constrained the StudioForge field, and its views were painted directly onto the surface";
+        const whatHappened = uploaded.image
+          ? (plannedShape
+            ? painted
+              ? "the prompt-shaped body stayed connected, its trained material finishes stayed as the base, and its reference views were painted over them"
+              : "the prompt-shaped body stayed connected, its generated materials stayed as the surface, and its reference views supplied fine detail"
+            : "its silhouette constrained the StudioForge field, and its painted front, rear and side views were projected directly onto the full surface")
+          : "its silhouette constrained the StudioForge field, and its painted views supplied the full surface";
         warnings.unshift(
           referenceSource === "local"
-            ? `A local SDXS reference and rear/side views were painted on this PC; ${whatHappened} from every side.`
-            : `A reference was painted for this prompt; ${whatHappened}.`,
+            ? `A local SDXS reference and rear/side views were generated on this PC; ${whatHappened}${uploaded.image ? " from every side" : ""}.`
+            : `A reference was generated for this prompt; ${whatHappened}.`,
         );
       }
       if ((uploaded.image || generatedReference) && !conditioning) {
@@ -831,6 +1045,8 @@ export function registerMeshIpc(settings: MeshSettings, studio: MeshStudioBridge
         painted,
         textured,
         palette: surfaceKind,
+        textureQa,
+        textureDiagnostic,
         subject: made.subject,
         category: made.family === "Multi-view" ? "Sculpt" : made.family === "humanoid" ? "Character" : undefined,
         insertAs: "model",
@@ -899,6 +1115,7 @@ export function registerMeshIpc(settings: MeshSettings, studio: MeshStudioBridge
     }
     // A humanoid rebuild replaces the held GLB, so its maps must be rebuilt too.
     let humanoidGlb = made.glb;
+    let humanoidBase: Buffer | undefined;
     let humanoidTextured = false;
     let humanoidTexturePasses = 0;
     if (textureEnabled) {
@@ -910,7 +1127,9 @@ export function registerMeshIpc(settings: MeshSettings, studio: MeshStudioBridge
         atlasColor: "detail" as const,
       };
       const quality = detectQuality();
-      humanoidGlb = (await generateMeshSurfaceInWorker(made.glb, prompt, {
+      const unwrapped = await unwrapGlbAtlas(made.glb, { resolution: quality.textureSize, padding: 6, splitByMaterial: true });
+      humanoidBase = unwrapped.glb;
+      humanoidGlb = (await generateMeshSurfaceInWorker(unwrapped.glb, prompt, {
         ...humanoidTextureOptions,
         size: quality.textureSize,
         supersample: quality.supersample,
@@ -926,7 +1145,7 @@ export function registerMeshIpc(settings: MeshSettings, studio: MeshStudioBridge
     // The old studio payload and base texture describe the previous silhouette; insert and
     // retexture must rebuild from the converted GLB instead of silently using those.
     held.glb = output;
-    held.baseGlb = humanoidTextured ? made.glb : undefined;
+    held.baseGlb = humanoidTextured ? humanoidBase : undefined;
     held.studio = undefined;
     held.script = undefined;
     held.brief = null;
@@ -1190,22 +1409,25 @@ export function registerMeshIpc(settings: MeshSettings, studio: MeshStudioBridge
 
   /** Writes a mesh that was already built and previewed to a location the user picks. */
   ipcMain.handle("mesh:save", async (_event, rawInput: unknown) => {
-    const id = rawInput && typeof rawInput === "object" ? String((rawInput as { id?: unknown }).id ?? "") : "";
+    const input = rawInput && typeof rawInput === "object" ? rawInput as { id?: unknown; format?: unknown } : {};
+    const id = String(input.id ?? "");
+    const format: ExportFormat = input.format === "obj" || input.format === "fbx" ? input.format : "glb";
     const held = builtMeshes.get(id);
     if (!held) return { ok: false, message: "That mesh is no longer in memory. Build it again to save it." };
+    const extension = format;
     const chosen = await dialog.showSaveDialog({
-      title: "Save the generated mesh",
-      defaultPath: path.join(app.getPath("downloads"), fileName(held.prompt)),
-      filters: [{ name: "glTF binary mesh", extensions: ["glb"] }],
+      title: `Save the generated mesh as ${extension.toUpperCase()}`,
+      defaultPath: path.join(app.getPath("downloads"), `${fileName(held.prompt).replace(/\.glb$/i, "")}.${extension}`),
+      filters: [{ name: `${extension.toUpperCase()} mesh`, extensions: [extension] }],
       properties: ["createDirectory", "showOverwriteConfirmation"],
     });
     if (chosen.canceled || !chosen.filePath) return { ok: false, canceled: true };
     try {
-      fs.writeFileSync(chosen.filePath, held.glb);
+      const exported = exportModel(held.glb, chosen.filePath, format);
+      return { ok: true, path: exported.path, bytes: exported.bytes, sidecars: exported.sidecars };
     } catch (error) {
       return { ok: false, message: `Could not write the mesh file: ${error instanceof Error ? error.message : String(error)}` };
     }
-    return { ok: true, path: chosen.filePath, bytes: held.glb.length };
   });
 
   ipcMain.handle("mesh:generate", async (event, rawInput: unknown) => {

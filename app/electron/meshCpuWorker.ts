@@ -68,6 +68,8 @@ function run(job: MeshCpuRequest): MeshCpuResponse {
         job.referencePriority,
         job.shapeSilhouette,
         job.shapeSilhouetteSize,
+        job.preferReferenceShape,
+        job.applyCoarse,
       )),
     };
   }

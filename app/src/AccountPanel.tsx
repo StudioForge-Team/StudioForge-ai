@@ -268,7 +268,7 @@ export function AccountPanel({
             <div className="account-benefit">
               <span className="account-benefit-icon"><Icon name="trophy" size={17} /></span>
               <strong>Category presets</strong>
-              <p>Finish in the top three on donations or training to earn that board's preset.</p>
+              <p>Finish a month in the top three on donations or training to earn that board's preset.</p>
             </div>
             <div className="account-benefit">
               <span className="account-benefit-icon"><Icon name="cloud" size={17} /></span>
@@ -282,9 +282,9 @@ export function AccountPanel({
             <div className="grow-min">
               <h2 className="tm-card-title">How leaderboard presets work</h2>
               <p className="tm-card-sub">
-                The top three on the donations board earn Patron, and the top three on the training
-                board earn Artisan. Both are permanent and awarded automatically — no code, claim
-                step or monthly reset.
+                The top three on the donations board when a month closes earn Patron, and the top
+                three on the training board earn Artisan the same way. Both are awarded
+                automatically at the close — no code or claim step — and stay owned.
               </p>
             </div>
             <button type="button" className="btn ghost" onClick={onOpenLeaderboards}>View board</button>

@@ -9,6 +9,7 @@
  */
 
 import type { PreviewMesh, PreviewPrimitive } from "./glb";
+import { deriveTriplanarTint } from "../electron/triplanarTint";
 
 export type ViewerStatus = { building: boolean; progress: number };
 
@@ -16,6 +17,8 @@ export type MeshViewer = {
   setMesh: (mesh: PreviewMesh) => void;
   /** Supplies decoded textures for the current mesh, in the mesh's image order. */
   setTextures: (images: Array<TexImageSource | null>, wraps?: Array<{ wrapS?: number; wrapT?: number }>) => void;
+  /** Switches between the baked UV atlas and the seamless procedural triplanar material preview. */
+  setPreviewMode: (mode: "uv" | "triplanar") => void;
   replay: () => void;
   resetView: () => void;
   orbit: (dx: number, dy: number) => void;
@@ -88,6 +91,9 @@ uniform float uNormalScale;
 uniform float uOcclusionStrength;
 uniform float uMetallic;
 uniform float uRoughness;
+uniform float uTriplanar;
+uniform vec3 uTriTint;
+uniform float uHasTriTint;
 uniform float uFront;
 uniform float uEdge;
 uniform float uHot;
@@ -125,7 +131,28 @@ void main() {
   vec3 tinted = uHasTex > 0.5 ? detail * uColor : (uHasCol > 0.5 ? srgbToLinear(vCol) : uColor);
   if (uHasTex > 0.5 && uHasCol > 0.5) tinted *= srgbToLinear(vCol);
 
-  if (uHasNormal > 0.5) {
+  // Triplanar preview: material detail is evaluated in object space from all three axes, so
+  // the diagnostic has no chart borders, no seam lines and no stretched pole texels. It is a
+  // separate preview mode; the exported GLB always carries the baked UV atlas below.
+  if (uTriplanar > 0.5) {
+    // The atlas's average surface colour is the most faithful tint available without UVs.
+    // Vertex colour is white on these generated meshes, so using it alone made the wood
+    // diagnostic read as a blue-grey clay model under the viewport's cool fill light.
+    vec3 baseTint = uHasTriTint > 0.5 ? min(vec3(1.0), uTriTint * 1.18) : (uHasCol > 0.5 ? srgbToLinear(vCol) : uColor);
+    // Grain is sampled along the model's height on every projection, not only on the top face;
+    // a door's vertical panel would otherwise show a flat fill in triplanar mode.
+    float grain = 0.80 + 0.20 * sin(vWorld.y * 24.0 + sin(vWorld.x * 7.0 + vWorld.z * 8.0) * 2.2);
+    float pores = 0.94 + 0.06 * sin(vWorld.x * 61.0 + vWorld.z * 43.0 + vWorld.y * 17.0);
+    vec3 xDetail = vec3(grain * pores);
+    vec3 yDetail = vec3(0.86 + 0.14 * sin(vWorld.x * 20.0 + vWorld.z * 18.0));
+    vec3 zDetail = vec3(grain * (0.97 + 0.03 * pores));
+    vec3 weights = pow(abs(normalize(n)), vec3(4.0));
+    weights /= max(0.0001, weights.x + weights.y + weights.z);
+    tinted = baseTint * (xDetail * weights.x + yDetail * weights.y + zDetail * weights.z);
+    n = normalize(vNor);
+  }
+
+  if (uTriplanar < 0.5 && uHasNormal > 0.5) {
     vec3 tangent = normalize(vTangent.xyz - n * dot(n, vTangent.xyz));
     vec3 bitangent = cross(n, tangent) * vTangent.w;
     vec3 nm = texture2D(uNormalTex, vUv).xyz * 2.0 - 1.0;
@@ -134,10 +161,10 @@ void main() {
   }
 
   float ao = 1.0;
-  if (uHasAo > 0.5) ao = mix(1.0, texture2D(uAoTex, vUv).r, uOcclusionStrength);
+  if (uTriplanar < 0.5 && uHasAo > 0.5) ao = mix(1.0, texture2D(uAoTex, vUv).r, uOcclusionStrength);
   float metal = uMetallic;
   float rough = uRoughness;
-  if (uHasMr > 0.5) {
+  if (uTriplanar < 0.5 && uHasMr > 0.5) {
     vec3 mr = texture2D(uMrTex, vUv).rgb;
     metal = clamp(uMetallic * mr.b, 0.0, 1.0);
     rough = clamp(uRoughness * mr.g, 0.06, 1.0);
@@ -152,7 +179,10 @@ void main() {
   float spec = pow(max(dot(n, halfDir), 0.0), specPower) * (0.2 + 0.8 * (1.0 - rough));
   vec3 f0 = mix(vec3(0.04), tinted, metal);
   vec3 diffuse = tinted * (1.0 - metal);
-  vec3 color = diffuse * (0.40 + 0.64 * diff * ao + sky * ao + 0.28 * fill * ao);
+  // The triplanar diagnostic has no baked AO or normal map to carry the read, so it gets a
+  // higher ambient term; otherwise the unlit side of a door turns into a black silhouette.
+  float ambient = mix(0.40, 0.72, uTriplanar);
+  vec3 color = diffuse * (ambient + 0.64 * diff * ao + sky * ao + 0.28 * fill * ao);
   color += f0 * spec * (0.7 + 0.3 * ao);
   // Metal without a baked environment map otherwise reads as black; a fake sky reflection
   // restores the polished bronze and steel highlights the PBR side viewer showed.
@@ -161,8 +191,11 @@ void main() {
   color += f0 * env * (0.32 + 0.68 * (1.0 - rough)) * (0.6 + 0.4 * ao);
   float rim = pow(1.0 - max(dot(n, viewDir), 0.0), 3.0);
   color += vec3(0.34, 0.62, 1.0) * rim * 0.16;
+  // The triplanar view is a material inspection mode. Keep a readable, mostly unlit colour so
+  // the far side of a model does not become a black silhouette while orbiting.
+  if (uTriplanar > 0.5) color = tinted * (0.82 + 0.24 * diff);
 
-  if (uHasEmissive > 0.5) {
+  if (uTriplanar < 0.5 && uHasEmissive > 0.5) {
     color += srgbToLinear(texture2D(uEmissiveTex, vUv).rgb) * uEmissive;
   } else {
     color += uEmissive;
@@ -368,6 +401,9 @@ export function createMeshViewer(canvas: HTMLCanvasElement, onStatus?: (status: 
     occlusionStrength: gl.getUniformLocation(program, "uOcclusionStrength"),
     metallic: gl.getUniformLocation(program, "uMetallic"),
     roughness: gl.getUniformLocation(program, "uRoughness"),
+    triplanar: gl.getUniformLocation(program, "uTriplanar"),
+    triTint: gl.getUniformLocation(program, "uTriTint"),
+    hasTriTint: gl.getUniformLocation(program, "uHasTriTint"),
     hasCol: gl.getUniformLocation(program, "uHasCol"),
   };
   const attributes = {
@@ -432,6 +468,30 @@ export function createMeshViewer(canvas: HTMLCanvasElement, onStatus?: (status: 
   let lastHeight = 0;
 
   let textures: Array<WebGLTexture | null> = [];
+  let previewMode: "uv" | "triplanar" = "uv";
+  /** Linear-space average of the baked albedo, used to tint the UV-free triplanar preview. */
+  let triTint: [number, number, number] = [1, 1, 1];
+  let triTintReady = false;
+
+  const sampleTriTint = (source: TexImageSource | null | undefined): void => {
+    triTintReady = false;
+    triTint = [1, 1, 1];
+    if (!source) return;
+    try {
+      const canvas = document.createElement("canvas");
+      canvas.width = 64;
+      canvas.height = 64;
+      const context = canvas.getContext("2d", { willReadFrequently: true });
+      if (!context) return;
+      context.drawImage(source as CanvasImageSource, 0, 0, 64, 64);
+      const derived = deriveTriplanarTint(context.getImageData(0, 0, 64, 64).data);
+      if (!derived) return;
+      triTint = derived;
+      triTintReady = true;
+    } catch {
+      // A texture source that cannot be sampled still previews correctly with the default tint.
+    }
+  };
 
   const freeParts = () => {
     for (const part of parts) {
@@ -587,6 +647,7 @@ export function createMeshViewer(canvas: HTMLCanvasElement, onStatus?: (status: 
   /** Uploads decoded images; the mesh's UVs and material indices were already read from the GLB. */
   const setTextures = (sources: Array<TexImageSource | null>, wraps: Array<{ wrapS?: number; wrapT?: number }> = []) => {
     freeTextures();
+    sampleTriTint(sources[0]);
     for (const [index, source] of sources.entries()) {
       const texture = source ? gl.createTexture() : null;
       if (!source || !texture) {
@@ -739,6 +800,9 @@ export function createMeshViewer(canvas: HTMLCanvasElement, onStatus?: (status: 
     gl.uniform1f(uniforms.front, front);
     gl.uniform1f(uniforms.edge, bandEdge);
     gl.uniform1f(uniforms.hot, building ? 1 : 0);
+    gl.uniform1f(uniforms.triplanar, previewMode === "triplanar" ? 1 : 0);
+    gl.uniform3f(uniforms.triTint, triTint[0], triTint[1], triTint[2]);
+    gl.uniform1f(uniforms.hasTriTint, triTintReady ? 1 : 0);
     gl.activeTexture(gl.TEXTURE0);
     gl.uniform1i(uniforms.tex, 0);
     gl.uniform1i(uniforms.normalTex, 1);
@@ -931,6 +995,7 @@ export function createMeshViewer(canvas: HTMLCanvasElement, onStatus?: (status: 
   return {
     setMesh,
     setTextures,
+    setPreviewMode: (mode) => { previewMode = mode; },
     replay,
     resetView: () => { yaw = homeYaw; pitch = homePitch; zoom = 1; },
     orbit: (dx: number, dy: number) => {

@@ -25,6 +25,10 @@ ORDER = [
     "embedding.weight",
     "attention.weight", "attention.bias",
     "text.0.weight", "text.0.bias", "text.2.weight", "text.2.bias",
+    "text_volume.0.weight", "text_volume.0.bias",
+    "text_volume.2.weight", "text_volume.2.bias",
+    "text_coarse.0.weight", "text_coarse.0.bias",
+    "text_coarse.2.weight", "text_coarse.2.bias",
     "image.0.weight", "image.0.bias",
     "image.1.weight", "image.1.bias",
     "image.3.weight", "image.3.bias",
@@ -102,16 +106,21 @@ def metadata_from_saved(saved: dict, image_iou: float | None = None,
     model = SpatialModel()
     model.load_state_dict(saved["model"])
     state = model.state_dict()
-    missing = [name for name in ORDER if name not in state]
+    has_text_volume = "text_volume.2.weight" in state and "text_volume.2.weight" in saved["model"]
+    has_text_coarse = "text_coarse.2.weight" in state and "text_coarse.2.weight" in saved["model"]
+    order = ORDER if has_text_volume else [name for name in ORDER if not name.startswith("text_volume.")]
+    if not has_text_coarse:
+        order = [name for name in order if not name.startswith("text_coarse.")]
+    missing = [name for name in order if name not in state]
     if missing:
         raise SystemExit(f"checkpoint is missing {missing}")
-    chunks = [state[name].detach().cpu().float().contiguous().numpy().tobytes() for name in ORDER]
+    chunks = [state[name].detach().cpu().float().contiguous().numpy().tobytes() for name in order]
     payload = b"".join(chunks)
     count = len(payload) // 4
     vocab = load_vocab(vocab_path)
     metadata = {
         "trained": True,
-        "version": 6,
+        "version": 7 if (has_text_volume or has_text_coarse) else 6,
         "arch": "spatial-unet",
         "grid": GRID,
         "colourGrid": COLOUR_GRID,
@@ -124,6 +133,11 @@ def metadata_from_saved(saved: dict, image_iou: float | None = None,
             {"style": "smooth", "grid": GRID, "colourGrid": COLOUR_GRID},
         ],
         "vocab": vocab,
+        # New exports opt into the public-corpus colour prior and the stronger trained-colour
+        # blend. Older checkpoints without this flag keep their exact previous texture path.
+        "texturePrior": True,
+        "textVolume": bool(has_text_volume),
+        "textCoarse": bool(has_text_coarse),
         "weights": base64.b64encode(payload).decode("ascii"),
         "meta": {
             "steps": int(saved.get("step", 0)),
@@ -136,9 +150,15 @@ def metadata_from_saved(saved: dict, image_iou: float | None = None,
             "unetImageIou": float(saved.get("imageIou", 0)),
             "ensemble": "text model 10% + spatial U-Net 90% probabilities",
             "bestStep": int(saved.get("step", 0)),
+            # Voxel frame the checkpoint learned. "legacy" is the library's own corner-anchored
+            # frame; "centred" means the model predicts centred/scaled volumes.
+            "frame": str(saved.get("frame", "legacy")),
             "ema": bool(saved.get("ema", False)),
             "focusPrompt": str(saved.get("focusPrompt", "") or ""),
             "focusIou": saved.get("focusIou"),
+            # Bump when the held-out split or metric changes. Loaders may compare absolute
+            # validation losses only within one model revision.
+            "modelRevision": int(saved.get("modelRevision", 3 if has_text_volume else 2)),
             "source": "local-spatial-unet",
         },
     }

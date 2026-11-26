@@ -93,7 +93,7 @@ export function ThemesCard({
               className={`theme-preset ${active ? "active" : ""} ${unlocked ? "owned" : canRedeem ? "locked redeemable" : needsSponsor ? "locked sponsor" : needsLeaderboard ? "locked leaderboard" : needsStreak ? "locked streak" : "locked"}`}
               aria-pressed={active}
               aria-disabled={!unlocked && !canRedeem}
-              aria-label={unlocked ? `Use ${theme.name}` : canRedeem ? `Redeem ${theme.name}` : needsSignIn ? `${theme.name}, sign in to redeem` : needsSponsor ? `${theme.name}, donate to unlock` : needsLeaderboard ? `${theme.name}, finish top three on the ${leaderboardCategory} leaderboard` : needsStreak ? `${theme.name}, reach a ${streakDays}-day streak` : `${theme.name}, locked`}
+              aria-label={unlocked ? `Use ${theme.name}` : canRedeem ? `Redeem ${theme.name}` : needsSignIn ? `${theme.name}, sign in to redeem` : needsSponsor ? `${theme.name}, donate to unlock` : needsLeaderboard ? `${theme.name}, finish a month top three on the ${leaderboardCategory} leaderboard` : needsStreak ? `${theme.name}, reach a ${streakDays}-day streak` : `${theme.name}, locked`}
               aria-describedby={tipId}
               onClick={() => {
                 if (unlocked) onThemeChange(theme.id);

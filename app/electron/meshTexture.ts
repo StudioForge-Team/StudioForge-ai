@@ -26,9 +26,9 @@ function rearGrain(x: number, y: number): number {
   return hash(x, y) * 0.035 + hash(Math.floor(x / 4), Math.floor(y / 4)) * 0.05;
 }
 
-type GlbChunks = { json: any; bin: Buffer };
+export type GlbChunks = { json: any; bin: Buffer };
 
-function parseGlb(glb: Buffer): GlbChunks {
+export function parseGlb(glb: Buffer): GlbChunks {
   if (glb.length < 20 || glb.readUInt32LE(0) !== 0x46546c67) throw new Error("That file is not a binary glTF mesh.");
   let offset = 12;
   let json: any = null;
@@ -46,7 +46,7 @@ function parseGlb(glb: Buffer): GlbChunks {
   return { json, bin };
 }
 
-function writeGlb(json: any, bin: Buffer): Buffer {
+export function writeGlb(json: any, bin: Buffer): Buffer {
   let text = JSON.stringify(json);
   while (text.length % 4 !== 0) text += " ";
   const padded = Buffer.concat([bin, Buffer.alloc((4 - (bin.length % 4)) % 4)]);
@@ -63,7 +63,7 @@ function writeGlb(json: any, bin: Buffer): Buffer {
   return Buffer.concat([header, jsonHeader, Buffer.from(text, "utf8"), binHeader, padded]);
 }
 
-type AccessorInfo = {
+export type AccessorInfo = {
   accessor: any;
   view: any;
   base: number;
@@ -73,7 +73,7 @@ type AccessorInfo = {
   componentType: number;
 };
 
-function accessorInfo(json: any, bin: Buffer, index: number): AccessorInfo | null {
+export function accessorInfo(json: any, bin: Buffer, index: number): AccessorInfo | null {
   const accessor = json.accessors?.[index];
   if (!accessor || accessor.bufferView === undefined) return null;
   const view = json.bufferViews?.[accessor.bufferView];
@@ -86,7 +86,7 @@ function accessorInfo(json: any, bin: Buffer, index: number): AccessorInfo | nul
   return { accessor, view, base, stride, components, size, componentType: accessor.componentType };
 }
 
-function readValue(bin: Buffer, info: AccessorInfo, vertex: number, channel: number): number {
+export function readValue(bin: Buffer, info: AccessorInfo, vertex: number, channel: number): number {
   const at = info.base + vertex * info.stride + channel * info.size;
   if (at + info.size > bin.length) return 0;
   if (info.componentType === 5126) return bin.readFloatLE(at);
@@ -100,7 +100,7 @@ function readValue(bin: Buffer, info: AccessorInfo, vertex: number, channel: num
  * their full range, which is right for colours and wrong for `_MATERIAL`: every surface code came
  * back as 0.004 and rounded to "plain", so all parts baked as one material.
  */
-function readInteger(bin: Buffer, info: AccessorInfo, element: number): number {
+export function readInteger(bin: Buffer, info: AccessorInfo, element: number): number {
   const at = info.base + element * info.stride;
   if (at + info.size > bin.length) return 0;
   if (info.componentType === 5126) return bin.readFloatLE(at);
@@ -109,7 +109,7 @@ function readInteger(bin: Buffer, info: AccessorInfo, element: number): number {
   return bin.readUInt8(at);
 }
 
-function readIndex(bin: Buffer, info: AccessorInfo, vertex: number): number {
+export function readIndex(bin: Buffer, info: AccessorInfo, vertex: number): number {
   const at = info.base + vertex * info.stride;
   if (at + info.size > bin.length) return 0;
   if (info.componentType === 5125) return bin.readUInt32LE(at);
@@ -711,38 +711,68 @@ function insetSquare(rect: UvRect): UvRect {
   return { u0: cu - side / 2, u1: cu + side / 2, v0: cv - side / 2, v1: cv + side / 2 };
 }
 
+type SlotEntry = {
+  box: { su0: number; su1: number; sv0: number; sv1: number };
+};
+
 /**
- * Splits one face tile into per-material slots.
+ * Packs one face tile's materials.
  *
  * Every surface of a model projects into one of six tiles, so a roof and the rim underneath it
  * land in the same tile and the nearer surface wins the texel. That is how wooden stain appeared
  * on a stone well's rim: the roof's texels were reused by the ring, and the ring's fragments then
  * sampled wood. One slot per material per face means two parts never share a texel, so neither a
  * ramp nor a colour can leak between them. A single-material model still gets the whole tile.
+ *
+ * The old layout cut each tile into a fixed grid and then forced a *square* inside every cell, so
+ * a face with two materials used a quarter of its tile and one with eight used a sixteenth; the
+ * parts also received texel densities that differed by up to 3×. These rectangles are packed
+ * instead: each slot keeps the aspect of its projected bounds and its area is proportional to
+ * them, so every surface gets the same texels per unit area and nearly the whole tile is used.
  */
-function faceSlots(face: number, count: number): UvRect[] {
+function faceSlots(face: number, entries: SlotEntry[]): UvRect[] {
   const tile = tileRect(face);
-  if (count <= 1) return [insetSquare(tile)];
-  // The atlas is 3 tiles wide and 2 tall, and the bake is 3:2, so every tile is a square in
-  // texel space. Sub-slots keep that aspect: 1x2 for two materials, 2x2 for up to four, and
-  // 4x2 for every surface code the planner can emit. Reusing a slot for a fifth material is
-  // what painted one part with another part's grain and colour.
-  const columns = count <= 2 ? 1 : count <= 4 ? 2 : 4;
-  const rows = count <= 2 ? 2 : count <= 4 ? 2 : 2;
-  const slotW = (tile.u1 - tile.u0) / columns;
-  const slotH = (tile.v1 - tile.v0) / rows;
-  const slots: UvRect[] = [];
-  for (let row = 0; row < rows; row += 1) {
-    for (let column = 0; column < columns; column += 1) {
-      slots.push(insetSquare({
-        u0: tile.u0 + column * slotW,
-        u1: tile.u0 + (column + 1) * slotW,
-        v0: tile.v0 + row * slotH,
-        v1: tile.v0 + (row + 1) * slotH,
-      }));
+  if (entries.length <= 1) return [insetSquare(tile)];
+  const gap = BOX_UV.gutter;
+  const uSpan = tile.u1 - tile.u0 - gap * 2;
+  const vSpan = tile.v1 - tile.v0 - gap * 2;
+  const sizes = entries.map(({ box }) => ({
+    w: Math.max(1e-3, box.su1 - box.su0),
+    h: Math.max(1e-3, box.sv1 - box.sv0),
+  }));
+  // Shelf packing inside the tile, in tile-normalised units. The tile is square in texel space,
+  // so equal normalised scales mean isotropic texel density; one scale for every part means the
+  // same density on all of them.
+  const place = (scale: number): Array<{ u: number; v: number; w: number; h: number }> | null => {
+    const order = sizes
+      .map((size, index) => ({ index, w: Math.min(1, size.w * scale), h: Math.min(1, size.h * scale) }))
+      .sort((left, right) => right.h - left.h || right.w - left.w);
+    const placed: Array<{ u: number; v: number; w: number; h: number }> = new Array(order.length);
+    let x = 0, y = 0, rowHeight = 0;
+    for (const item of order) {
+      if (x + item.w > 1 - gap && x > 0) { x = 0; y += rowHeight + gap; rowHeight = 0; }
+      if (y + item.h > 1 - gap) return null;
+      placed[item.index] = { u: x, v: y, w: item.w, h: item.h };
+      x += item.w + gap;
+      rowHeight = Math.max(rowHeight, item.h);
     }
+    return placed;
+  };
+  // Largest scale that still packs: binary search, so small parts fill the tile and large ones
+  // are not shrunk further than they must be.
+  let low = 0.01, high = 4, best: Array<{ u: number; v: number; w: number; h: number }> | null = place(low);
+  for (let attempt = 0; attempt < 24; attempt += 1) {
+    const middle = (low + high) / 2;
+    const trial = place(middle);
+    if (trial) { best = trial; low = middle; } else high = middle;
   }
-  return slots;
+  if (!best) return entries.map(() => insetSquare(tile));
+  return best.map((rect) => ({
+    u0: tile.u0 + gap + rect.u * uSpan,
+    u1: tile.u0 + gap + (rect.u + rect.w) * uSpan,
+    v0: tile.v0 + gap + rect.v * vSpan,
+    v1: tile.v0 + gap + (rect.v + rect.h) * vSpan,
+  }));
 }
 
 export type BoxAtlas = {
@@ -816,13 +846,15 @@ export function boxAtlas(
   }
   const slots = area.map((byCode, face) => {
     const ordered = [...byCode.entries()].sort((left, right) => right[1] - left[1]).map(([code]) => code);
-    const rects = faceSlots(face, ordered.length);
+    const entries = ordered.map((code) => {
+      const found = bounds[face].get(code);
+      const usable = found && Number.isFinite(found.su0) && found.su1 - found.su0 > 1e-6 && found.sv1 - found.sv0 > 1e-6;
+      return { box: usable ? found! : { su0: 0, su1: 1, sv0: 0, sv1: 1 } };
+    });
+    const rects = faceSlots(face, entries);
     const map = new Map<number, UvRect>();
     ordered.forEach((code, index) => {
-      const box = bounds[face].get(code);
-      map.set(code, box && Number.isFinite(box.su0) && box.su1 - box.su0 > 1e-6 && box.sv1 - box.sv0 > 1e-6
-        ? { ...rects[index], ...box }
-        : rects[index]);
+      map.set(code, { ...rects[index], ...entries[index].box });
     });
     return map;
   });
@@ -919,6 +951,8 @@ export type MeshBakeGeometry = {
   materials: Uint8Array | null;
   /** Authored CLOTH/part colours, so the bake can be a complete albedo map. */
   colors: Float32Array | null;
+  /** Authored UVs, when the mesh has a real unwrap (xatlas or the source asset). */
+  uvs: Float32Array | null;
 };
 
 export function meshBakeGeometry(glb: Buffer): MeshBakeGeometry | null {
@@ -990,7 +1024,18 @@ export function meshBakeGeometry(glb: Buffer): MeshBakeGeometry | null {
       }
     }
   }
-  return { positions: out, normals, indices, materials, colors };
+  const uvInfo = primitive.attributes.TEXCOORD_0 !== undefined
+    ? accessorInfo(json, bin, primitive.attributes.TEXCOORD_0)
+    : null;
+  let uvs: Float32Array | null = null;
+  if (uvInfo && uvInfo.accessor.count === count) {
+    uvs = new Float32Array(count * 2);
+    for (let vertex = 0; vertex < count; vertex += 1) {
+      uvs[vertex * 2] = readValue(bin, uvInfo, vertex, 0);
+      uvs[vertex * 2 + 1] = readValue(bin, uvInfo, vertex, 1);
+    }
+  }
+  return { positions: out, normals, indices, materials, colors, uvs };
 }
 
 export function wantsCleanBody(text: string): boolean {
@@ -1393,10 +1438,23 @@ export function encodePng(width: number, height: number, rgba: Buffer, level = 9
   header[11] = 0;
   header[12] = 0;
   const rows = Buffer.alloc(height * (1 + width * 4));
+  const stride = width * 4;
+  // Up rows (PNG filter 2). Every decoder in the project already reverses filters, and predicting
+  // each row from the one above turns a baked map's plateaus and vertical gradients into near-zero
+  // bytes, so the same pixels deflate markedly smaller. Lossless: only the codestream changes.
+  const source = new Uint8Array(rgba.buffer, rgba.byteOffset, rgba.byteLength);
+  const target = new Uint8Array(rows.buffer, rows.byteOffset, rows.byteLength);
   for (let y = 0; y < height; y += 1) {
-    const row = y * (1 + width * 4);
-    rows[row] = 0;
-    rgba.copy(rows, row + 1, y * width * 4, (y + 1) * width * 4);
+    const row = y * (1 + stride);
+    target[row] = 2;
+    const at = y * stride;
+    if (y === 0) {
+      target.set(source.subarray(0, stride), row + 1);
+      continue;
+    }
+    for (let x = 0; x < stride; x += 1) {
+      target[row + 1 + x] = source[at + x] - source[at - stride + x];
+    }
   }
   return Buffer.concat([
     Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
@@ -2792,6 +2850,19 @@ export function addTextureToGlb(
       : Uint32Array.from({ length: count }, (_, index) => index);
     // Surface codes survive the vertex split so the baker can still tell a stone ring from a
     // wooden roof after the mesh has been rebuilt for its new UVs.
+    // xatlas writes a tangent basis with its UVs. Keeping TANGENT through the map-embedding
+    // rebuild is what makes the exported normal map read in the same space as the bake, and it
+    // spares Roblox and every glTF viewer from guessing a basis at the seam-split vertices.
+    const tangentInfo = preserveUvs && primitive.attributes.TANGENT !== undefined
+      ? accessorInfo(json, bin, primitive.attributes.TANGENT)
+      : null;
+    let tangents: Float32Array | null = null;
+    if (tangentInfo && tangentInfo.accessor.count === count && tangentInfo.components === 4) {
+      tangents = new Float32Array(count * 4);
+      for (let vertex = 0; vertex < count; vertex += 1) {
+        for (let channel = 0; channel < 4; channel += 1) tangents[vertex * 4 + channel] = readValue(bin, tangentInfo, vertex, channel);
+      }
+    }
     const materialInfo = primitive.attributes._MATERIAL !== undefined
       ? accessorInfo(json, bin, primitive.attributes._MATERIAL)
       : null;
@@ -2817,6 +2888,7 @@ export function addTextureToGlb(
     const outUv: number[] = [];
     const outCol: number[] = [];
     const outMat: number[] = [];
+    const outTan: number[] = [];
     const outIndex: number[] = new Array(indices.length);
     if (preserveUvs && authoredUvs) {
       // Authored layouts are kept as they are; their texels are tiled, not projected.
@@ -2825,6 +2897,7 @@ export function addTextureToGlb(
         outNor.push(normals[vertex * 3], normals[vertex * 3 + 1], normals[vertex * 3 + 2]);
         outUv.push(readValue(bin, authoredUvs, vertex, 0), readValue(bin, authoredUvs, vertex, 1));
         outMat.push(materialPerVertex ? materialPerVertex[vertex] : 0);
+        if (tangents) outTan.push(tangents[vertex * 4], tangents[vertex * 4 + 1], tangents[vertex * 4 + 2], tangents[vertex * 4 + 3]);
         if (vertexColors) outCol.push(vertexColors[vertex * 3], vertexColors[vertex * 3 + 1], vertexColors[vertex * 3 + 2]);
       }
       for (let index = 0; index < indices.length; index += 1) outIndex[index] = indices[index];
@@ -2986,6 +3059,9 @@ export function addTextureToGlb(
       }),
       NORMAL: addAccessor(normalBuffer, 34962, { componentType: 5126, count: vertexCount, type: "VEC3" }),
       TEXCOORD_0: addAccessor(uvBuffer, 34962, { componentType: 5126, count: vertexCount, type: "VEC2" }),
+      ...(outTan.length
+        ? { TANGENT: addAccessor(Buffer.from(new Float32Array(outTan).buffer), 34962, { componentType: 5126, count: vertexCount, type: "VEC4" }) }
+        : {}),
       ...(vertexColors
         ? { COLOR_0: addAccessor(Buffer.from(new Float32Array(outCol).buffer), 34962, { componentType: 5126, count: vertexCount, type: "VEC3" }) }
         : {}),

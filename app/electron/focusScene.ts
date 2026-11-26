@@ -10,10 +10,12 @@
  * contribution output. The Python trainer only needs the prompt and this one scene; it still mixes
  * in general rehearsal so a focused pass cannot replace the model with a one-prompt special case.
  */
+import { app } from "electron";
 import fs from "node:fs";
 import path from "node:path";
 import { planPromptField } from "./meshMaker";
 import { contributeDir } from "./storagePaths";
+import { studySubject } from "./subjectStudy";
 
 const GRID = 32;
 const COLOUR_GRID = 16;
@@ -75,12 +77,19 @@ function downsampleColours(colours: Float32Array | undefined): Float32Array {
 }
 
 /** Generates and writes the prompt target. Throws with a user-readable reason on failure. */
-export function buildFocusScene(rawPrompt: string): FocusScene {
+export async function buildFocusScene(rawPrompt: string): Promise<FocusScene> {
   const prompt = normalizeFocusPrompt(rawPrompt);
   if (prompt.length < 3) throw new Error("Type a prompt with at least a subject.");
+  // Prompt training must learn the researched subject, not a family fallback. A missing lookup is
+  // still allowed: the planner then falls back to its authored knowledge exactly as a build does.
+  const studied = await studySubject(prompt, {
+    studyFile: path.join(app.getPath("userData"), "mesh-study.json"),
+    cacheFile: path.join(app.getPath("userData"), "mesh-knowledge.json"),
+  });
   const plan = planPromptField(prompt, "Balanced", GRID, {
     generic: true,
     variationSeed: promptSeed(prompt),
+    ...(studied ? { study: { study: studied.record.study, lesson: studied.record.lesson }, description: studied.record.study.extract } : {}),
   });
   if (!plan) throw new Error("StudioForge could not plan a target shape for that prompt.");
 

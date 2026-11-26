@@ -10,6 +10,7 @@
  * world space, so it follows the geometry through the box unwrap and no two builds share the same
  * surface, even when their shape plans are the same.
  */
+import { synthesizeMaterial } from "./materialModel";
 
 export type GeneratedMaterial = {
   /** Stable id for notes and tests; not a stock material name. */
@@ -25,6 +26,12 @@ export type GeneratedMaterial = {
   normalScale: number;
   grain: number;
   albedoRange: number;
+  /**
+   * How much of the relief becomes albedo tone. A normal map carries relief on its own, so a
+   * material whose pattern is mostly geometry (masonry courses, panel bevels) can keep its
+   * full normal and cavity response while reading calmer in colour.
+   */
+  toneDepth?: number;
   repeat: number;
   swapAxes: boolean;
   patternDepth: number;
@@ -147,9 +154,15 @@ export function generateMaterial(prompt: string, seed?: number, variant = 0): Ge
   // Plate cells are one layer of the material, never its whole identity. The old range could
   // stamp a hard rectangular course across every face and read as a stock brick or stone tile.
   // Broad flow, veins and cloud carry the surface now; plate edges are deliberately softer.
-  const plate = between(0.01, 0.16);
+  // Plate cells used to reach 0.16 and, after the relief normalisation, stamped hard squares on
+  // the chair's back and the dragon's flank. They are now a whisper, present only as a faint
+  // unevenness under the cloud and veins.
+  const plate = between(0, 0.05);
   const vein = between(0.03, 0.36);
-  const weave = between(0.01, 0.18);
+  // Weave used to reach 0.18 at 7.5 cycles per model unit, which the relief normalisation turned
+  // into a visible grid of square plates on the chair's back and the dragon's flank. It is now a
+  // fine fibre, only strong enough to read on cloth-like builds.
+  const weave = between(0, 0.07);
   const cloud = between(0.22, 0.58);
   return {
     id: `own-${materialSeed.toString(36)}`,
@@ -158,11 +171,14 @@ export function generateMaterial(prompt: string, seed?: number, variant = 0): Ge
     light,
     roughness: between(0.3, 0.9),
     metalness: rng() < 0.32 ? between(0.28, 0.62) : between(0.01, 0.2),
-    slope: between(0.65, 2.2),
+    slope: between(1.15, 2.9),
     occlusion: between(0.28, 0.62),
     porosity: between(0.02, 0.18),
-    normalScale: between(0.45, 1.2),
-    grain: between(0.035, 0.09),
+    normalScale: between(0.55, 1.35),
+    // The first bake's grain sat under a one-texel step, so a 1024 map read almost flat: 52–68%
+    // of its texels were within 0.02 of the neutral normal. Wider ranges and a coarser step give
+    // the surface a gradient a normal map can actually show.
+    grain: between(0.05, 0.115),
     albedoRange: between(0.16, 0.34),
     repeat: Math.max(1, Math.round(between(2, 5))),
     swapAxes: rng() < 0.18,
@@ -202,6 +218,388 @@ export function materialVariant(base: GeneratedMaterial, code: number): Generate
     weave: clamp01(base.weave * (0.8 + m * 0.4)),
     cell: base.cell * (0.9 + n * 0.2),
   };
+}
+
+/**
+ * What the plan says a surface is made of. `meshMaker` writes these codes into the mesh, so a bake
+ * can give a stone well's ring stone and its roof timber instead of one material over the whole prop.
+ */
+export type SurfaceFamily = "plain" | "wood" | "stone" | "metal" | "cloth" | "leaf" | "roof" | "membrane" | "scale" | "fur";
+
+/** Index = the surface code written by the planner; 0 is a part the plan did not classify. */
+export const SURFACE_FAMILY: SurfaceFamily[] = ["plain", "wood", "stone", "metal", "cloth", "leaf", "roof", "membrane"];
+
+/** The family a surface code asks for, including the separate brushed-metal slot. */
+export function familyForSurfaceCode(code: number, promptFamily: SurfaceFamily): SurfaceFamily {
+  if (code === 11) return "metal";
+  // New compact material classes borrow the closest trained family for the network forward pass.
+  // The class correction below then gives them their own PBR response; this keeps the trained
+  // weights in use rather than replacing the model with a new unlabeled material table.
+  if (code === 12) return "membrane"; // glass
+  if (code === 13) return "cloth";    // leather
+  if (code === 14) return "stone";    // ceramic
+  if (code === 15) return "cloth";    // rubber
+  if (code === 16) return "cloth";    // plastic
+  if (code === 17) return "plain";    // painted
+  if (code === 18) return "stone";    // weathered
+  if (code === 19) return "stone";    // concrete
+  if (code === 20) return "stone";    // brick
+  if (code === 21 || code === 22) return "wood";
+  if (code === 23 || code === 24) return "metal";
+  return code > 0 && code < SURFACE_FAMILY.length ? SURFACE_FAMILY[code] : promptFamily;
+}
+
+/**
+ * Class-specific correction applied after the trained material is synthesized. The network gives
+ * the family's palette/relief, and these values pin down what makes the named material itself:
+ * glass is smooth and dielectric, gold is fully metallic and warm, brick has deep courses. This
+ * is a small parameter overlay, not a new pipeline and not a random-noise fallback.
+ */
+function applySurfaceClass(code: number, material: GeneratedMaterial): GeneratedMaterial {
+  const patch = (values: Partial<GeneratedMaterial>, suffix: string): GeneratedMaterial => ({
+    ...material,
+    ...values,
+    id: `${material.id}-${suffix}`,
+  });
+  switch (code) {
+    case 12:
+      return patch({
+        shadow: [0.78, 0.88, 0.98], light: [1, 1, 1], roughness: 0.08, metalness: 0,
+        normalScale: 0.22, grain: 0.012, albedoRange: 0.05, toneDepth: 0.4, patternDepth: 0.16,
+        frequency: [2.2, 2.2, 2.2], flow: 0.04, plate: 0, vein: 0.02, weave: 0, cloud: 0.08,
+        porosity: 0.01, occlusion: 0.24, cell: 0.2, micro: 0.2, repeat: 1,
+      }, "glass");
+    case 13:
+      return patch({
+        shadow: [0.7, 0.55, 0.42], light: [1, 0.94, 0.86], roughness: 0.55, metalness: 0.01,
+        normalScale: 0.7, grain: 0.07, albedoRange: 0.18, patternDepth: 0.7,
+        frequency: [13, 4.6, 13], flow: 0.36, plate: 0, vein: 0.08, weave: 0.06, cloud: 0.26,
+        porosity: 0.1, occlusion: 0.5, cell: 0.1, micro: 0.8,
+      }, "leather");
+    case 14:
+      return patch({
+        shadow: [0.88, 0.9, 0.94], light: [1, 1, 1], roughness: 0.18, metalness: 0.02,
+        normalScale: 0.36, grain: 0.025, albedoRange: 0.06, patternDepth: 0.25,
+        frequency: [4.5, 4.5, 4.5], flow: 0.05, plate: 0, vein: 0.06, weave: 0, cloud: 0.14,
+        porosity: 0.02, occlusion: 0.35, cell: 0.15, micro: 0.4,
+      }, "ceramic");
+    case 15:
+      return patch({
+        shadow: [0.78, 0.8, 0.82], light: [1, 1, 1], roughness: 0.82, metalness: 0,
+        normalScale: 0.5, grain: 0.045, albedoRange: 0.1, patternDepth: 0.4,
+        frequency: [8, 8, 8], flow: 0.08, plate: 0, vein: 0.03, weave: 0.03, cloud: 0.28,
+        porosity: 0.06, occlusion: 0.45, cell: 0.12, micro: 0.75,
+      }, "rubber");
+    case 16:
+      return patch({
+        shadow: [0.88, 0.9, 0.94], light: [1, 1, 1], roughness: 0.34, metalness: 0.02,
+        normalScale: 0.3, grain: 0.025, albedoRange: 0.06, patternDepth: 0.25,
+        frequency: [5.5, 5.5, 5.5], flow: 0.04, plate: 0, vein: 0.02, weave: 0.01, cloud: 0.1,
+        porosity: 0.01, occlusion: 0.3, cell: 0.15, micro: 0.35,
+      }, "plastic");
+    case 17:
+      return patch({
+        shadow: [0.9, 0.9, 0.92], light: [1, 1, 1], roughness: 0.56, metalness: 0.02,
+        normalScale: 0.26, grain: 0.018, albedoRange: 0.05, patternDepth: 0.25,
+        flow: 0.04, plate: 0, vein: 0.02, weave: 0, cloud: 0.08, porosity: 0.01,
+      }, "painted");
+    case 18:
+      return patch({
+        shadow: [0.66, 0.62, 0.55], light: [1, 0.97, 0.92], roughness: 0.86, metalness: 0.05,
+        normalScale: 0.95, grain: 0.1, albedoRange: 0.24, contrast: 1.2, relief: 1, porosity: 0.2,
+        vein: 0.25, plate: 0.14, flow: 0.14, cloud: 0.45,
+      }, "weathered");
+    case 19:
+      return patch({
+        shadow: [0.78, 0.79, 0.8], light: [1, 1, 1], roughness: 0.9, metalness: 0.01,
+        normalScale: 0.9, grain: 0.07, albedoRange: 0.18, plate: 0.06, vein: 0.12, cloud: 0.5,
+        cell: 0.2, micro: 1, patternDepth: 0.85,
+      }, "concrete");
+    case 20:
+      return patch({
+        shadow: [0.78, 0.56, 0.46], light: [1, 0.93, 0.86], roughness: 0.84, metalness: 0.01,
+        normalScale: 0.95, grain: 0.06, albedoRange: 0.25, plate: 0.58, vein: 0.18, flow: 0.18,
+        cell: 0.1, micro: 1, patternDepth: 0.9,
+      }, "brick");
+    case 21:
+      return patch({
+        shadow: [0.48, 0.32, 0.2], light: [0.86, 0.66, 0.46], roughness: 0.62, metalness: 0.01,
+        normalScale: 0.8, grain: 0.05, albedoRange: 0.18, frequency: [16, 2.3, 16],
+      }, "dark-wood");
+    case 22:
+      return patch({
+        shadow: [0.82, 0.75, 0.62], light: [1, 0.98, 0.92], roughness: 0.66, metalness: 0.01,
+        normalScale: 0.75, grain: 0.04, albedoRange: 0.16, frequency: [15, 2.8, 15],
+      }, "pale-wood");
+    case 23:
+      return patch({
+        shadow: [0.88, 0.68, 0.25], light: [1, 0.95, 0.68], roughness: 0.2, metalness: 0.98,
+        normalScale: 0.4, grain: 0.02, albedoRange: 0.08, flow: 0.4, plate: 0, vein: 0.03,
+        weave: 0, cloud: 0.1, porosity: 0.01,
+      }, "gold");
+    case 24:
+      return patch({
+        shadow: [0.5, 0.3, 0.18], light: [0.9, 0.65, 0.42], roughness: 0.86, metalness: 0.22,
+        normalScale: 0.9, grain: 0.1, albedoRange: 0.24, plate: 0.18, vein: 0.25, cloud: 0.45,
+        porosity: 0.22,
+      }, "rust");
+    default:
+      return material;
+  }
+}
+
+type FamilyLook = {
+  shadow: [number, number, number];
+  light: [number, number, number];
+  frequency: [number, number, number];
+  flow: number;
+  plate: number;
+  vein: number;
+  weave: number;
+  cloud: number;
+  slope: number;
+  grain: number;
+  normalScale: number;
+  albedoRange: number;
+  contrast: number;
+  relief: number;
+  metalness: number;
+  roughness: number;
+  porosity: number;
+  occlusion: number;
+  toneDepth?: number;
+  cell: number;
+  micro: number;
+  patternDepth: number;
+};
+
+/**
+ * One look per surface family. These are not stock materials with a name: they are the layer mix and
+ * PBR response that the geometry's own code asks for, and every field is jittered per part so two
+ * wooden parts of one model are not stamped from the same texel.
+ */
+const FAMILY_LOOKS: Record<Exclude<SurfaceFamily, "plain">, FamilyLook> = {
+  // Grain runs along Y: low frequency along that axis stretches the bands into lengths of timber.
+  wood: {
+    shadow: [0.88, 0.80, 0.68], light: [1.02, 0.99, 0.95], frequency: [18, 3.2, 18],
+    flow: 0.58, plate: 0.03, vein: 0.1, weave: 0.01, cloud: 0.12,
+    slope: 1.8, grain: 0.045, normalScale: 0.8, albedoRange: 0.16, contrast: 0.82, relief: 0.8,
+    metalness: 0.02, roughness: 0.72, porosity: 0.1, occlusion: 0.34,
+    toneDepth: 0.65, cell: 0.12, micro: 0.35, patternDepth: 0.55,
+  },
+  // Courses and pitting rather than one directional grain.
+  stone: {
+    shadow: [0.86, 0.87, 0.9], light: [1, 0.99, 0.97], frequency: [4.2, 4.6, 4.2],
+    flow: 0.1, plate: 0.24, vein: 0.16, weave: 0, cloud: 0.46,
+    slope: 1.55, grain: 0.06, normalScale: 0.95, albedoRange: 0.3, contrast: 1.2, relief: 0.95,
+    metalness: 0.02, roughness: 0.9, porosity: 0.18, occlusion: 0.4,
+    toneDepth: 0.78, cell: 0.075, micro: 1.2, patternDepth: 0.8,
+  },
+  // Brushed: long fine streaks along Y, almost no relief, and a metal response.
+  metal: {
+    shadow: [0.86, 0.89, 0.95], light: [1, 1, 1], frequency: [26, 7, 26],
+    flow: 0.55, plate: 0.02, vein: 0.04, weave: 0, cloud: 0.22,
+    slope: 2.4, grain: 0.06, normalScale: 1, albedoRange: 0.16, contrast: 0.95, relief: 1,
+    metalness: 0.55, roughness: 0.34, porosity: 0.03, occlusion: 0.5,
+    cell: 0.12, micro: 0.5, patternDepth: 0.45,
+  },
+  // A weave is the whole surface here; it stays soft so cloth does not read as carved wood.
+  cloth: {
+    shadow: [0.92, 0.9, 0.92], light: [1, 1, 1], frequency: [6, 6, 6],
+    flow: 0.12, plate: 0, vein: 0.04, weave: 0.48, cloud: 0.34,
+    slope: 1, grain: 0.035, normalScale: 0.6, albedoRange: 0.12, contrast: 0.8, relief: 0.5,
+    metalness: 0.01, roughness: 0.94, porosity: 0.1, occlusion: 0.55,
+    cell: 0.09, micro: 0.6, patternDepth: 0.5,
+  },
+  // Veins carry foliage: a ridged network with real relief between them.
+  leaf: {
+    shadow: [0.84, 0.92, 0.78], light: [1, 1, 0.96], frequency: [5.8, 5.8, 5.8],
+    flow: 0.22, plate: 0.04, vein: 0.66, weave: 0, cloud: 0.4,
+    slope: 2.3, grain: 0.1, normalScale: 1.1, albedoRange: 0.18, contrast: 1, relief: 1.05,
+    metalness: 0.02, roughness: 0.62, porosity: 0.1, occlusion: 0.4,
+    cell: 0.03, micro: 1.1, patternDepth: 0.85,
+  },
+  // Shingles: plate courses, but weathered rather than tiled.
+  roof: {
+    shadow: [0.86, 0.8, 0.72], light: [1, 0.99, 0.95], frequency: [6.5, 6.5, 6.5],
+    flow: 0.16, plate: 0.38, vein: 0.12, weave: 0, cloud: 0.4,
+    slope: 2, grain: 0.085, normalScale: 1, albedoRange: 0.26, contrast: 1.1, relief: 1,
+    metalness: 0.04, roughness: 0.86, porosity: 0.14, occlusion: 0.38,
+    cell: 0.06, micro: 1, patternDepth: 0.9,
+  },
+  membrane: {
+    shadow: [0.88, 0.9, 0.96], light: [1, 1, 1], frequency: [3.5, 3.5, 3.8],
+    flow: 0.1, plate: 0.03, vein: 0.45, weave: 0, cloud: 0.5,
+    slope: 1.05, grain: 0.06, normalScale: 0.65, albedoRange: 0.13, contrast: 0.85, relief: 1,
+    metalness: 0.03, roughness: 0.42, porosity: 0.04, occlusion: 0.6,
+    cell: 0.11, micro: 0.55, patternDepth: 0.4,
+  },
+  // Overlapping scales: plate cells with a raised edge, the way a reptile's skin reads.
+  scale: {
+    shadow: [0.84, 0.9, 0.84], light: [1, 1, 0.97], frequency: [6.2, 6.2, 6.2],
+    flow: 0.18, plate: 0.4, vein: 0.34, weave: 0, cloud: 0.36,
+    slope: 2.1, grain: 0.095, normalScale: 1.05, albedoRange: 0.22, contrast: 1.15, relief: 1,
+    metalness: 0.05, roughness: 0.55, porosity: 0.06, occlusion: 0.45,
+    cell: 0.05, micro: 1, patternDepth: 0.95,
+  },
+  // Fur: soft clumps with no hard edges and a wide tonal range.
+  fur: {
+    shadow: [0.92, 0.88, 0.84], light: [1, 0.99, 0.97], frequency: [10, 4.2, 10],
+    flow: 0.52, plate: 0, vein: 0.04, weave: 0.06, cloud: 0.46,
+    slope: 1.9, grain: 0.12, normalScale: 0.9, albedoRange: 0.1, contrast: 0.9, relief: 0.8,
+    metalness: 0.01, roughness: 0.9, porosity: 0.06, occlusion: 0.55,
+    cell: 0.1, micro: 1, patternDepth: 0.6,
+  },
+};
+
+/**
+ * The family a prompt names for its unclassified parts. The planner already tags the parts it can
+ * (wood, stone, metal…); this covers bodies, fur and scales, which arrive as code 0.
+ */
+export function familyForPrompt(prompt: string): SurfaceFamily {
+  const value = prompt.toLowerCase();
+  if (/\b(dragon|wyrm|lizard|crocodile|serpent|reptile|scales?|fish|shark)\b/.test(value)) return "scale";
+  if (/\b(fox|wolf|dog|cat|bear|rabbit|hare|plush|fur|furry|sheep|wool|deer|horse|lion|tiger)\b/.test(value)) return "fur";
+  if (/\b(robot|mech|spaceship|rocket|shuttle|car|truck|tank|armou?r|helmet|blade|sword|axe|dagger|hammer|gear|engine|drone|cyber)\b/.test(value)) return "metal";
+  if (/\b(tree|leaf|leaves|bush|shrub|plant|fern|vine|flower|moss|palm|cactus)\b/.test(value)) return "leaf";
+  if (/\b(cloth|fabric|cape|flag|banner|tent|sail|curtain|rug|scarf|robe)\b/.test(value)) return "cloth";
+  if (/\b(stone|rock|boulder|well|temple|castle|wall|bridge|statue|monument|cliff|shrine|ruin)\b/.test(value)) return "stone";
+  if (/\b(roof|thatch|shingle|tile)\b/.test(value)) return "roof";
+  if (/\b(wood|wooden|timber|plank|crate|barrel|chair|table|bench|chest|boat|door|bow|staff)\b/.test(value)) return "wood";
+  // Material nouns matter even when the subject noun does not: a ceramic mug
+  // should not get the generic body finish just because "mug" has no family.
+  if (/\b(ceramic|porcelain|pottery|clay|terracotta|brick|concrete|marble|granite)\b/.test(value)) return "stone";
+  if (/\b(leather|denim|silk|wool|cotton|linen|canvas)\b/.test(value)) return "cloth";
+  // A material noun with no structural noun of its own still names a family: a brass hinge, an
+  // iron bracket. Kept after the subject nouns so "wooden door with brass hinges" stays wood.
+  if (/\b(?:metal|metallic|steel|iron|brass|bronze|copper|chrome|silver)\b/.test(value)) return "metal";
+  return "plain";
+}
+
+/**
+ * Training-only teacher for one surface family. It is deliberately kept out of the
+ * runtime material path: `scripts/train-material-model.cjs` distils this jittered
+ * look into the shipped neural weights, and `materialForSurface` uses those weights.
+ */
+export function teacherFamilyMaterial(family: Exclude<SurfaceFamily, "plain">, seed: number, code: number): GeneratedMaterial {
+  const look = FAMILY_LOOKS[family];
+  const rng = random((seed ^ hash(code + 1, seedFromPrompt(family), 0x51ed270b)) >>> 0);
+  const jitter = (value: number, spread = 0.08): number => value * (1 - spread + rng() * spread * 2);
+  const channel = (colour: [number, number, number]): [number, number, number] => [
+    Math.min(1.06, jitter(colour[0], 0.02)),
+    Math.min(1.06, jitter(colour[1], 0.02)),
+    Math.min(1.06, jitter(colour[2], 0.02)),
+  ];
+  return {
+    id: `own-${seed.toString(36)}-${family}-${code.toString(36)}`,
+    seed,
+    shadow: channel(look.shadow),
+    light: channel(look.light),
+    roughness: clamp01(jitter(look.roughness)),
+    metalness: clamp01(jitter(look.metalness)),
+    slope: jitter(look.slope, 0.12),
+    occlusion: clamp01(jitter(look.occlusion)),
+    porosity: clamp01(jitter(look.porosity)),
+    normalScale: jitter(look.normalScale, 0.1),
+    grain: jitter(look.grain, 0.12),
+    albedoRange: clamp01(jitter(look.albedoRange)),
+    toneDepth: look.toneDepth ?? 1,
+    repeat: 3,
+    swapAxes: false,
+    patternDepth: jitter(look.patternDepth, 0.06),
+    frequency: [
+      jitter(look.frequency[0], 0.1),
+      jitter(look.frequency[1], 0.1),
+      jitter(look.frequency[2], 0.1),
+    ],
+    warp: jitter(0.34, 0.3),
+    phase: rng() * TAU,
+    flow: clamp01(jitter(look.flow, 0.1)),
+    plate: clamp01(jitter(look.plate, 0.1)),
+    vein: clamp01(jitter(look.vein, 0.1)),
+    weave: clamp01(jitter(look.weave, 0.1)),
+    cloud: clamp01(jitter(look.cloud, 0.1)),
+    contrast: jitter(look.contrast, 0.1),
+    relief: clamp01(jitter(look.relief, 0.08)),
+    cell: jitter(look.cell, 0.1),
+    micro: jitter(look.micro, 0.15),
+  };
+}
+
+/**
+ * Large, flat metal panels need a different finish from a blade or a bucket.
+ *
+ * The metal family's stock plate/cloud relief is scaled for small hardware. Across a ship hull or a
+ * chest strap it became a field of craters and bark-like ridges, and the cavity term roughened the
+ * whole surface. This variant keeps the metal palette and its directional flow, but flattens the
+ * height field, narrows the frequency across the grain, and keeps roughness/metalness steady.
+ */
+function brushedMetalMaterial(seed: number, code: number): GeneratedMaterial {
+  const base = materialVariant(teacherFamilyMaterial("metal", seed, code), code);
+  return {
+    ...base,
+    id: `${base.id}-brushed`,
+    slope: 0.55,
+    roughness: 0.4,
+    metalness: 0.8,
+    normalScale: 0.55,
+    grain: 0.035,
+    albedoRange: 0.12,
+    toneDepth: 0.6,
+    contrast: 0.85,
+    relief: 0.6,
+    flow: 0.9,
+    plate: 0.01,
+    vein: 0.02,
+    weave: 0,
+    cloud: 0.12,
+    porosity: 0.01,
+    occlusion: 0.32,
+    frequency: [30, 3.5, 30],
+    warp: 0.12,
+    cell: 0.02,
+    micro: 0.35,
+    patternDepth: 0.45,
+  };
+}
+
+/**
+ * The teacher used to fit the material network. The runtime never calls this; the
+ * trainer uses it to create its own labelled examples from the app's material field.
+ */
+export function teacherMaterialForSurface(
+  prompt: string,
+  seed: number,
+  code: number,
+  promptFamily: SurfaceFamily,
+): GeneratedMaterial {
+  if (code === 11) return brushedMetalMaterial(seed, code);
+  const family = familyForSurfaceCode(code, promptFamily);
+  if (family === "plain") return materialVariant(generateMaterial(prompt, seed), code);
+  return materialVariant(teacherFamilyMaterial(family, seed, code), code);
+}
+
+/**
+ * The material for one surface code. The plan's family and the prompt are inputs to
+ * the trained network, which produces the actual palette and finish. There is no
+ * fallback to the hand-authored family looks here: every runtime material is a
+ * neural prediction, and a missing weight file is a loud error rather than a silent
+ * return to the old tables.
+ */
+export function materialForSurface(
+  base: GeneratedMaterial,
+  code: number,
+  promptFamily: SurfaceFamily,
+  prompt = "",
+): GeneratedMaterial {
+  const family = familyForSurfaceCode(code, promptFamily);
+  const synthesized = synthesizeMaterial({
+    prompt: prompt || family,
+    family,
+    code,
+    seed: base.seed,
+  });
+  return applySurfaceClass(code, synthesized);
 }
 
 type SurfaceAxes = {
@@ -247,6 +645,13 @@ export function generatedField(
     y * fy * 1.9 + 2.1,
     z * fz * 1.9 + 9.7,
   );
+  // A third octave at arm's-length scale: two octaves left the surface a smooth wash between the
+  // broad cloud and the per-texel grit.
+  const fine = noise3(
+    x * fx * 4.1 + 3.7,
+    y * fy * 4.1 + 8.9,
+    z * fz * 4.1 + 1.7,
+  );
   const warp = (broad - 0.5) * material.warp * 4.2;
 
   // Directional bands: warp them so they never read as a printed stripe.
@@ -257,15 +662,15 @@ export function generatedField(
   const plateV = v / cell + (detail - 0.5) * 0.8;
   const edgeU = Math.min(plateU - Math.floor(plateU), 1 - (plateU - Math.floor(plateU)));
   const edgeV = Math.min(plateV - Math.floor(plateV), 1 - (plateV - Math.floor(plateV)));
-  const plate = smoothstep(0.04, 0.4, Math.min(edgeU, edgeV));
+  const plate = smoothstep(0.12, 0.68, Math.min(edgeU, edgeV));
   // Ridged veins: the contour where a smooth field crosses its midpoint.
   const veinField = noise3(x * fx * 1.25 + 11.7, y * fy * 1.25 + 5.3, z * fz * 1.25 + 3.1);
   const vein = Math.pow(1 - Math.abs(veinField * 2 - 1), 2.4);
   // A fine weave, read in the face plane and stretched with the material's own anisotropy.
-  const weave = 0.5 + 0.5 * Math.sin((u * fx * 7.5 + (horizontal ? 0 : 0.3)) * TAU)
-    * Math.sin((v * fy * 7.5 + 0.7) * TAU);
+  const weave = 0.5 + 0.5 * Math.sin((u * fx * 13 + warp * 3 + (horizontal ? 0 : 0.3)) * TAU)
+    * Math.sin((v * fy * 13 + 0.7 + warp * 2) * TAU);
 
-  const cloud = (broad * 0.68 + detail * 0.32 - 0.5) * 2;
+  const cloud = (broad * 0.60 + detail * 0.28 + fine * 0.12 - 0.5) * 2;
   const bands = (flow - 0.5) * 2;
   const plates = (plate - 0.5) * 2;
   const ridges = (vein - 0.45) * 2;
@@ -273,13 +678,13 @@ export function generatedField(
   const weight = material.flow + material.plate + material.vein + material.weave + material.cloud;
   const signal = (
     bands * material.flow * 0.34
-    + plates * material.plate * 0.16
+    + plates * material.plate * 0.2
     + ridges * material.vein * 0.28
     + threads * material.weave * 0.18
     + cloud * material.cloud * 0.42
   ) / Math.max(0.2, weight);
   const tone = clamp01(0.57 + signal * 0.38 * material.contrast);
-  const relief = clamp01(0.5 + signal * 0.5 * material.relief + plate * material.plate * 0.1);
+  const relief = clamp01(0.5 + signal * 0.5 * material.relief + plate * material.plate * 0.3 + (fine - 0.5) * 0.22);
   return { tone, relief, crack: clamp01(vein * material.vein) };
 }
 

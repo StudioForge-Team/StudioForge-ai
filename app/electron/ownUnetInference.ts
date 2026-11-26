@@ -18,7 +18,7 @@ let decoded: { model: OwnModel; data: Float32Array; tensors: Tensors } | null = 
 
 type Tensors = ReturnType<typeof readTensors>;
 
-function readTensors(flat: Float32Array) {
+function readTensors(flat: Float32Array, hasTextVolume: boolean, hasTextCoarse: boolean) {
   let at = 0;
   const take = (count: number): Float32Array => {
     const value = flat.subarray(at, at + count);
@@ -33,6 +33,15 @@ function readTensors(flat: Float32Array) {
     text1B: take(256),
     text2W: take(256 * 256),
     text2B: take(256),
+    // v7 only: low-rank prompt -> 4³ spatial code. Old exports do not carry these values.
+    textVolume0W: hasTextVolume ? take(32 * 256) : new Float32Array(0),
+    textVolume0B: hasTextVolume ? take(32) : new Float32Array(0),
+    textVolume2W: hasTextVolume ? take(64 * 4 * 4 * 4 * 32) : new Float32Array(0),
+    textVolume2B: hasTextVolume ? take(64 * 4 * 4 * 4) : new Float32Array(0),
+    textCoarse0W: hasTextCoarse ? take(256 * 256) : new Float32Array(0),
+    textCoarse0B: hasTextCoarse ? take(256) : new Float32Array(0),
+    textCoarse2W: hasTextCoarse ? take(8 * 8 * 8 * 256) : new Float32Array(0),
+    textCoarse2B: hasTextCoarse ? take(8 * 8 * 8) : new Float32Array(0),
     image0W: take(32 * 3 * 9),
     image0B: take(32),
     image1W: take(32),
@@ -98,7 +107,7 @@ function tensorsFor(model: OwnModel): Tensors {
   const copy = new ArrayBuffer(binary.byteLength - (binary.byteLength % 4));
   new Uint8Array(copy).set(binary.subarray(0, copy.byteLength));
   const flat = new Float32Array(copy);
-  const tensors = readTensors(flat);
+  const tensors = readTensors(flat, model.textVolume === true, model.textCoarse === true);
   decoded = { model, data: flat, tensors };
   return tensors;
 }
@@ -352,7 +361,7 @@ function film(
 }
 
 /** Runs the spatial model and returns [occupancy logits 32³, colour logits 16³ RGB]. */
-export function spatialForward(model: OwnModel, tokens: ArrayLike<number>, imageInput?: ArrayLike<number>): Float32Array {
+export function spatialForward(model: OwnModel, tokens: ArrayLike<number>, imageInput?: ArrayLike<number>, applyCoarse?: boolean): Float32Array {
   const t = tensorsFor(model);
   const pooled = new Float32Array(64);
   let total = 0;
@@ -381,8 +390,22 @@ export function spatialForward(model: OwnModel, tokens: ArrayLike<number>, image
   let text = linear(pooled, t.text1W, t.text1B, 256);
   for (let i = 0; i < text.length; i += 1) text[i] = silu(text[i]);
   text = linear(text, t.text2W, t.text2B, 256);
+  let textVolume: Float32Array | null = null;
+  if (model.textVolume === true) {
+    const seed = linear(text, t.textVolume0W, t.textVolume0B, 32);
+    for (let i = 0; i < seed.length; i += 1) seed[i] = silu(seed[i]);
+    textVolume = linear(seed, t.textVolume2W, t.textVolume2B, BASE * 4 * 4 * 4);
+  }
+  let textCoarse: Float32Array | null = null;
+  if (model.textCoarse === true) {
+    const coarseSeed = linear(text, t.textCoarse0W, t.textCoarse0B, 256);
+    for (let i = 0; i < coarseSeed.length; i += 1) coarseSeed[i] = silu(coarseSeed[i]);
+    textCoarse = linear(coarseSeed, t.textCoarse2W, t.textCoarse2B, 8 * 8 * 8);
+  }
 
   const pixels = new Float32Array(3 * GRID * GRID);
+  const hasReference = !!imageInput && (imageInput.length >= pixels.length || imageInput.length === GRID * GRID);
+  const coarseAllowed = applyCoarse === undefined ? !hasReference : applyCoarse;
   if (imageInput && imageInput.length >= pixels.length) {
     for (let i = 0; i < pixels.length; i += 1) pixels[i] = Number(imageInput[i]);
   } else if (imageInput && imageInput.length === GRID * GRID) {
@@ -423,6 +446,7 @@ export function spatialForward(model: OwnModel, tokens: ArrayLike<number>, image
         let sum = t.imageSpatialB[channel];
         for (let input = 0; input < 128; input += 1) sum += h3.data[input * spatialPlane + cell] * t.imageSpatialW[channel * 128 + input];
         constant[channel * 64 + z * spatialPlane + cell] += sum;
+        if (textVolume) constant[channel * 64 + z * spatialPlane + cell] += textVolume[channel * 64 + z * spatialPlane + cell];
       }
     }
   }
@@ -442,6 +466,12 @@ export function spatialForward(model: OwnModel, tokens: ArrayLike<number>, image
   for (let i = 0; i < cells; i += 1) {
     let sum = t.occupancyB[0];
     for (let channel = 0; channel < 16; channel += 1) sum += x[channel * cells + i] * t.occupancyW[channel];
+    if (textCoarse && coarseAllowed) {
+      const cx = Math.floor((i % GRID) / 4);
+      const cy = Math.floor((Math.floor(i / GRID) % GRID) / 4);
+      const cz = Math.floor(Math.floor(i / (GRID * GRID)) / 4);
+      sum += 0.5 * textCoarse[cx + cy * 8 + cz * 64];
+    }
     occupancy[i] = sum;
   }
   const colour = new Float32Array(COLOUR_GRID ** 3 * 3);

@@ -312,7 +312,7 @@ const api = {
         /** Bounding size in studs, for models the local builder placed for us. */
         size?: { x: number; y: number; z: number };
       }>,
-    build: (input: { prompt: string; detail: "Balanced" | "Game-ready" | "Detailed"; engine?: "local" | "offline"; style?: "smooth" | "block"; referenceImage?: { name: string; dataUrl: string }; referenceImages?: Array<{ name: string; dataUrl: string; view?: "front" | "right" | "back" | "left" }>; texture?: boolean; skipReference?: boolean }) =>
+    build: (input: { prompt: string; detail: "Balanced" | "Game-ready" | "Detailed"; engine?: "local" | "offline"; style?: "smooth" | "block"; referenceImage?: { name: string; dataUrl: string }; referenceImages?: Array<{ name: string; dataUrl: string; view?: "front" | "right" | "back" | "left" }>; texture?: boolean; skipReference?: boolean; textureSettings?: { resolution?: number; quality?: "standard" | "high" | "ultra"; materialDetail?: number; roughness?: number; realism?: number; variation?: number; aiRefinement?: boolean } }) =>
       ipcRenderer.invoke("mesh:build", input) as Promise<{
         ok: boolean;
         canceled?: boolean;
@@ -329,6 +329,9 @@ const api = {
         parts?: number;
         painted?: boolean;
         textured?: boolean;
+        textureQa?: { ok: boolean; triangles: number; uvTriangles: number; charts: number; maxStretch: number; issues: string[] };
+        /** Base64 PNG UV coverage diagnostic for the result panel. */
+        textureDiagnostic?: string;
         triangles?: number;
         vertices?: number;
         faces?: number;
@@ -441,8 +444,8 @@ const api = {
         material?: string;
         needsMeshApi?: boolean;
       }>,
-    save: (id: string) =>
-      ipcRenderer.invoke("mesh:save", { id }) as Promise<{ ok: boolean; message?: string; canceled?: boolean; path?: string; bytes?: number }>,
+    save: (id: string, format?: "glb" | "obj" | "fbx") =>
+      ipcRenderer.invoke("mesh:save", { id, format }) as Promise<{ ok: boolean; message?: string; canceled?: boolean; path?: string; bytes?: number; sidecars?: string[] }>,
     teach: (input: { id: string; verdict: "approved" | "corrected"; notes?: string }) =>
       ipcRenderer.invoke("mesh:teach", input) as Promise<{ ok: boolean; message: string; count?: number }>,
     onProgress: (fn: (p: { stage: string; progress: number; message: string }) => void) => {
