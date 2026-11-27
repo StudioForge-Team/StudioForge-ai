@@ -79,6 +79,9 @@ jobs:
           gh release upload studioforge "${assets[@]}" --clobber
 
       - name: Keep the installers as workflow artifacts
+        # Release assets are the source of truth; an exhausted artifact quota must not mark a
+        # successfully published build as failed.
+        continue-on-error: true
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: studioforge-macos-${{ github.sha }}

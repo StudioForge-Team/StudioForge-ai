@@ -7,7 +7,7 @@
 [![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4?logo=windows&logoColor=white)](#windows)
 [![macOS](https://img.shields.io/badge/macOS-Apple%20Silicon%20%7C%20Intel-000000?logo=apple&logoColor=white)](#macos)
 [![Electron](https://img.shields.io/badge/Electron-45-47848F?logo=electron&logoColor=white)](#built-with)
-[![Version](https://img.shields.io/badge/version-0.1.23-6b8cff)](#release-details)
+[![Version](https://img.shields.io/badge/version-0.1.25-6b8cff)](#release-details)
 [![Status](https://img.shields.io/badge/status-active-2ea043)](#)
 
 **The AI game maker for Roblox Studio.**<br />
@@ -15,7 +15,7 @@ Describe the game, system, interface, or asset you want. StudioForge plans it, w
 
 [**Download for Windows**](https://github.com/StudioForge-Team/studioforge-ai/releases/latest/download/StudioForge.Installer.exe)
 &nbsp;·&nbsp;
-[**Download for macOS**](https://github.com/StudioForge-Team/studioforge-ai/releases/latest/download/StudioForge-0.1.23-arm64.dmg)
+[**Download for macOS**](https://github.com/StudioForge-Team/studioforge-ai/releases/latest/download/StudioForge-0.1.25-arm64.dmg)
 &nbsp;·&nbsp;
 [Release notes](https://github.com/StudioForge-Team/studioforge-ai/releases/latest)
 &nbsp;·&nbsp;
@@ -108,7 +108,7 @@ The installer is unsigned, so Windows may show a SmartScreen prompt on first run
 
 Pick the build for your Mac; both download directly.
 
-1. Download the build for your Mac: [**Apple Silicon**](https://github.com/StudioForge-Team/studioforge-ai/releases/latest/download/StudioForge-0.1.23-arm64.dmg) or [**Intel**](https://github.com/StudioForge-Team/studioforge-ai/releases/latest/download/StudioForge-0.1.23-x64.dmg).
+1. Download the build for your Mac: [**Apple Silicon**](https://github.com/StudioForge-Team/studioforge-ai/releases/latest/download/StudioForge-0.1.25-arm64.dmg) or [**Intel**](https://github.com/StudioForge-Team/studioforge-ai/releases/latest/download/StudioForge-0.1.25-x64.dmg).
 2. Open the `.dmg` and drag **StudioForge AI** into **Applications**.
 3. macOS blocks the first launch because the build is not signed or notarized. In Finder,
    right-click (or Control-click) **StudioForge AI**, choose **Open**, then confirm **Open**.
@@ -136,11 +136,11 @@ on macOS.
 
 ## Release details
 
-- **Version:** 0.1.23
-- **Windows installer:** `StudioForge.Installer.exe` (1,087,181,967 bytes)
-- **SHA-256 (Windows):** `48a19a4238529a99c428b4abc0c0cfa811da49ceecb65ee1da23f9b7cfdca188`
-- **macOS:** `StudioForge-0.1.23-arm64.dmg` (167,211,368 bytes) and `StudioForge-0.1.23-x64.dmg` (171,250,305 bytes), plus matching `.zip` files for the updater
-- **Checksums:** [SHA256SUMS.txt](SHA256SUMS.txt) covers the Windows installer; `latest.yml` and
+- **Version:** 0.1.25
+- **Windows installer:** `StudioForge.Installer.exe` (1,113,322,422 bytes)
+- **SHA-256 (Windows):** `fc2dc51e81f3ca40ed336ccff30f380883ab6e5ec71e88aa45fcda94af1e7c95`
+- **macOS:** `StudioForge-0.1.25-arm64.dmg` (168,616,224 bytes) and `StudioForge-0.1.25-x64.dmg` (172,685,087 bytes), plus matching `.zip` files (164,357,788 and 168,408,481 bytes) for the updater
+- **Checksums:** [SHA256SUMS.txt](SHA256SUMS.txt) covers the Windows installer and `latest.yml`; `latest.yml` and
   `latest-mac.yml` carry sha512 hashes for every file they list
 - **Both platforms:** the Windows installer and the macOS disk images are attached to the
   [latest release](https://github.com/StudioForge-Team/studioforge-ai/releases/tag/studioforge)
