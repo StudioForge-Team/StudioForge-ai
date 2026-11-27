@@ -31,9 +31,13 @@ jobs:
           cache: npm
           cache-dependency-path: app/package-lock.json
       - run: npm ci
-      # The voxel-frame test runs trainer/train_anywhere.py's canonical_volume reference.
-      - name: Install numpy for the trainer reference test
-        run: sudo apt-get update && sudo apt-get install -y python3-numpy
+      # The voxel-frame test runs trainer/train_anywhere.py's canonical_volume reference, and the
+      # trainer imports both numpy and torch at module scope.
+      - name: Install trainer reference dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-numpy
+          python3 -m pip install --break-system-packages torch --index-url https://download.pytorch.org/whl/cpu
       - run: npm run typecheck
       - run: npm test
 
