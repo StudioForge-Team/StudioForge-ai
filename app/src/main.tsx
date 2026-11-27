@@ -14,7 +14,6 @@ import "./theme-leaderboard.css";
 import "./theme-signature.css";
 import "./theme-streak.css";
 import "./streak.css";
-import "./modeler-modern.css";
 import { App } from "./App";
 
 createRoot(document.getElementById("root")!).render(

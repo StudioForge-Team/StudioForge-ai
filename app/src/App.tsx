@@ -2137,25 +2137,18 @@ export function App() {
         )}
 
         {view === "generator" && (
-          <section className="model-generator modeler-modern" aria-labelledby="generator-title">
+          <section className="model-generator" aria-labelledby="generator-title">
             <div className="generator-workspace">
               <header className="generator-header">
-                <div className="generator-intro">
-                  <div className="generator-eyebrow">STUDIOFORGE <span> / </span> 3D STUDIO</div>
-                  <h1 id="generator-title">Make a mesh worth keeping.</h1>
-                  <p className="muted">Describe the asset. StudioForge plans its parts, sculpts a closed surface and bakes PBR maps on this PC — no keys, downloads or uploads.</p>
-                  <div className="generator-proof" aria-label="Modeler capabilities">
-                    <span>Runs locally</span>
-                    <span>PBR baked</span>
-                    <span>Roblox-ready</span>
-                    <span>No upload</span>
-                  </div>
+                <div>
+                  <div className="generator-eyebrow">STUDIOFORGE LABS <span> / </span> ROBLOX MESH STUDIO</div>
+                  <h1 id="generator-title">Sculpt a Roblox mesh</h1>
+                  <p className="muted">One modeler, built in. The prompt is read into a deliberate part plan — proportions, layered materials, a closed surface — then meshed and texture-baked on this PC. No download and no API key: the local shape and trained material models do the work; a subject outside the built-in knowledge still gets a planned object rather than a blob. Ask for any subject “as a humanoid”, or press Make humanoid after a build.</p>
                 </div>
                 <div className="generator-engine generator-engine-single" role="status" aria-label="Mesh engine: StudioForge modeler">
-                  <span className="generator-engine-kicker"><i aria-hidden="true" /> Local inference</span>
-                  <span className="generator-engine-active">StudioForge 3D</span>
+                  <span className="generator-engine-active">StudioForge modeler</span>
                   <span className="generator-engine-runtime">
-                    {trainedInfo?.installed ? `${trainedInfo.steps.toLocaleString()} trained steps · ${trainedSource}` : "built in · trained local models"}
+                    {trainedInfo?.installed ? `${trainedInfo.steps.toLocaleString()} steps · ${trainedSource}` : "built in · trained models"}
                   </span>
                 </div>
               </header>
@@ -2169,8 +2162,8 @@ export function App() {
               ) : (
                 <div className="generator-preview-empty">
                   <span className="generator-preview-icon"><Icon name="cube" size={30} /></span>
-                  <strong>{meshIsStale ? "Preview hidden" : meshResult ? "Your mesh is ready to save" : "Your next asset starts here"}</strong>
-                  <span>{meshIsStale ? "The settings changed since this build. Rebuild the mesh to preview it." : meshResult ? "Too large to preview here. Use Save a copy, then open the .glb in Studio." : "Describe a model and it will appear in the viewport, ready to orbit."}</span>
+                  <strong>{meshIsStale ? "Preview hidden" : meshResult ? "Your mesh is ready to save" : "Your mesh will appear here"}</strong>
+                  <span>{meshIsStale ? "The settings changed since this build. Rebuild the mesh to preview it." : meshResult ? "Too large to preview here. Use Save a copy, then open the .glb in Studio." : "Describe a model to start."}</span>
                 </div>
               )}
 
@@ -2350,14 +2343,14 @@ export function App() {
                     </div>
                   </div>
                   <div className="generator-examples">
-                    <div className="generator-examples-head"><span>Start with a prompt</span><span>One tap to fill the studio</span></div>
+                    <div className="generator-examples-head"><span>Need inspiration?</span><span>Try a prompt</span></div>
                     <div className="generator-example-list">
                       {[
                         "a golden sword with a ruby gem",
                         "a red dragon with horns and folded wings",
                         "a cozy wooden cottage with a red roof and lanterns",
                         "a stone golem with mossy shoulders",
-                      ].map((example) => (
+                      ].map((example, index) => (
                         <button key={example} className="generator-example" disabled={generatingMesh} onClick={() => {
                           setModelDescription(example);
                           setGeneratorError("");
@@ -2365,8 +2358,7 @@ export function App() {
                           setMeshPreview(null);
                           setMeshResult(null);
                         }}>
-                          <Icon name="sparkles" size={13} />
-                          <span>{example}</span>
+                          <span className="generator-example-index">0{index + 1}</span><span>{example}</span><span aria-hidden="true">↗</span>
                         </button>
                       ))}
                     </div>
@@ -2495,7 +2487,7 @@ export function App() {
                     <button className="btn primary generator-submit" onClick={() => void buildMesh()} disabled={(!meshPrompt && !meshReference) || generatingMesh}>
                       <Icon name={generatingMesh ? "loader" : "cube"} size={16} />
                       {generatingMesh
-                        ? "Sculpting your mesh…"
+                        ? "Running the draft, revision and texture passes…"
                         : meshResult ? "Rebuild mesh" : meshReference ? "Build from image" : "Build mesh"}
                       <span aria-hidden="true">→</span>
                     </button>
@@ -2675,7 +2667,7 @@ export function App() {
               </div>
               <footer className="generator-footer">
                 <button className="generator-back" onClick={() => setView("chat")}><Icon name="arrow-left" size={13} />Back to chat</button>
-                <span>Runs locally · PBR maps baked on this PC · nothing uploaded</span>
+                <span>StudioForge 3D AI · this PC · local inference + painted reference · no upload</span>
               </footer>
             </div>
           </section>
