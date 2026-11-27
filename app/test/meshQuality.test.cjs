@@ -373,6 +373,22 @@ test("a generated model is closed and manifold", () => {
   assert.ok(signedVolume(shape.glb) > 0, "the generated model is inside out");
 });
 
+test("a text-only hard-surface prompt uses the planner's clean composition", () => {
+  const { generateOwnModel } = require("../dist-electron/ownVoxelModel");
+  const door = generateOwnModel("a wooden door", "Balanced", "smooth", undefined, undefined, undefined, undefined, undefined, null, 20260101, false);
+  assert.equal(door.planGuided, true, "the trained field was allowed to keep its ragged door slab");
+  assert.equal(door.family, "panel");
+  assert.equal(door.parts, 5);
+  assert.ok(door.size.y > door.size.x * 1.1 && door.size.y > door.size.z * 1.1, "the planned door is not upright");
+  const topology = meshTopology(door.glb);
+  assert.equal(topology.boundary, 0, "the planned door has holes");
+  assert.equal(topology.nonManifoldEdges, 0, "the planned door has non-manifold edges");
+
+  // Creatures keep the learned field; the hard-surface recipes must not swallow them.
+  const dragon = generateOwnModel("a red dragon", "Balanced", "smooth", undefined, undefined, undefined, undefined, undefined, null, 20260101, false);
+  assert.ok(!dragon.planGuided, "a creature was replaced by the hard-surface planner");
+});
+
 test("the prompt's subject decides its recipe", () => {
   const plan = (prompt) => planShapes(prompt, "Balanced", { generic: true, variationSeed: 20260101 });
 

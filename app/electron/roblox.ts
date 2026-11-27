@@ -1,9 +1,12 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { execFileSync, spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { promisify } from "node:util";
+
+const execFileAsync = promisify(execFile);
 
 /** Studio ships its MCP server inside the app bundle on macOS; there is no .bat wrapper. */
 const MAC_STUDIO_MCP = "/Applications/RobloxStudio.app/Contents/MacOS/StudioMCP";
@@ -166,11 +169,16 @@ export function openStudio(): { ok: boolean; message: string } {
   }
 }
 
-/** Is a Studio window open right now? Used to explain failures, never to block pairing. */
-export function studioRunning(): boolean {
+/**
+ * Is a Studio window open right now? Used to explain failures, never to block pairing.
+ *
+ * This used to run tasklist/pgrep synchronously with a four-second timeout, which froze every
+ * window message while Windows took its time answering. It is a diagnostic, so it is async now.
+ */
+export async function studioRunning(): Promise<boolean> {
   if (process.platform === "darwin") {
     try {
-      execFileSync("pgrep", ["-f", "RobloxStudio.app/Contents/MacOS/RobloxStudio"], { encoding: "utf8", timeout: 4000 });
+      await execFileAsync("pgrep", ["-f", "RobloxStudio.app/Contents/MacOS/RobloxStudio"], { encoding: "utf8", timeout: 4000 });
       return true;
     } catch {
       return false;
@@ -178,12 +186,12 @@ export function studioRunning(): boolean {
   }
   if (process.platform !== "win32") return false;
   try {
-    const out = execFileSync("tasklist", ["/FI", "IMAGENAME eq RobloxStudioBeta.exe", "/NH"], {
+    const { stdout } = await execFileAsync("tasklist", ["/FI", "IMAGENAME eq RobloxStudioBeta.exe", "/NH"], {
       encoding: "utf8",
       timeout: 4000,
       windowsHide: true,
     });
-    return /RobloxStudioBeta\.exe/i.test(out);
+    return /RobloxStudioBeta\.exe/i.test(String(stdout));
   } catch {
     return false;
   }
@@ -347,14 +355,14 @@ export class RobloxBridge {
       );
     }
 
-    const running = studioRunning();
+    const running = await studioRunning();
     this.set({ status: "connecting", step: "Starting the Studio MCP bridge", stage: "bridge" });
     const launch = this.launch ?? studioLaunch(process.platform, launcher);
     try {
       this.transport = new StdioClientTransport({ ...launch, stderr: "pipe" });
       this.client = new Client({ name: "studioforge-ai", version: "0.1.0" });
       this.connection++;
-      this.transport.onclose = () => this.onDisconnected();
+      this.transport.onclose = () => void this.onDisconnected();
       await this.client.connect(this.transport);
     } catch (err) {
       await this.disconnectTransport();
@@ -369,7 +377,7 @@ export class RobloxBridge {
       const instances = await this.listInstances();
       if (instances.length === 0) {
         await this.disconnectTransport();
-        const stillRunning = studioRunning();
+        const stillRunning = await studioRunning();
         return this.fail(
           stillRunning ? "mcp-disabled" : "studio-closed",
           "Studio",
@@ -437,7 +445,7 @@ export class RobloxBridge {
       return { ok: false, message: lastError ? errMsg(lastError) : "Studio did not answer the connection check." };
     }
     if (instances.length === 0) {
-      if (studioRunning()) {
+      if (await studioRunning()) {
         // Studio answered but reported no place, which happens mid-reload; do not drop the
         // session, because that is what aborted a turn in progress.
         return { ok: false, message: "Studio reported no open place." };
@@ -462,7 +470,7 @@ export class RobloxBridge {
     steps.push({ name: "Platform", ok: process.platform === "win32" || process.platform === "darwin", detail: `${process.platform} ${process.arch}` });
     const installed = studioInstalled();
     steps.push({ name: "Roblox Studio installed", ok: installed, detail: installed ? studioInstallDetail() : "Not found. Install Studio from create.roblox.com." });
-    const running = studioRunning();
+    const running = await studioRunning();
     steps.push({ name: "Studio open", ok: running, detail: running ? "Studio is running" : "Studio is not running" });
     const launcher = findLauncher();
     steps.push({
@@ -518,12 +526,12 @@ export class RobloxBridge {
     this.tools = null;
   }
 
-  private onDisconnected() {
+  private async onDisconnected(): Promise<void> {
     this.client = null;
     this.transport = null;
     if (!this.wantConnected) return;
     if (this.retries >= 5) {
-      const running = studioRunning();
+      const running = await studioRunning();
       this.set({
         status: "error",
         step: "Reconnect",

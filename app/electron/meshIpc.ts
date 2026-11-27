@@ -6,9 +6,9 @@ import { buildRobloxSculpt, type RobloxStudioMesh } from "./robloxSculptor";
 import { buildLocalMeshGlb } from "./meshGeneratorLocal";
 import { produceReferenceImage } from "./meshGeneratorImage";
 import { MESH_DETAILS, glbTriangles, type MeshDetail } from "./meshBuild";
-import { generateTextureModel, normalizeTextureStyleOverride, resolveTextureStyle } from "./textureModel";
+import { normalizeTextureStyleOverride, resolveTextureStyle } from "./textureModel";
 import { describeQuality, detectQuality } from "./quality";
-import { generatePromptReference, sdxsAvailable } from "./textureModelSDXS";
+import { sdxsAvailable, sdxsModelDir } from "./textureModelSDXS";
 import { silhouetteFromImage, textureFromViews, visualHullFromViews } from "./meshConditioning";
 import { buildStudioMeshCode } from "./meshStudio";
 import { meshSlug, writeMeshOutput, type MeshOutput } from "./meshOutput";
@@ -20,17 +20,23 @@ import { scoreMeshShape } from "./meshRevision";
 import { recordOutcome, studySubject, type StudyApplication } from "./subjectStudy";
 import { researchPending, warmCourse } from "./researchQueue";
 import { availableStyles, getActiveModel } from "./ownVoxelModel";
-import { generateMeshShapeInWorker, generateMeshSurfaceInWorker } from "./meshCpuClient";
+import {
+  generateMeshShapeInWorker,
+  generateMeshSurfaceInWorker,
+  generateMeshTextureModelInWorker,
+  verifyMeshTextureInWorker,
+} from "./meshCpuClient";
+import { generateReferenceInWorker } from "./sdxsClient";
 import { stepsOf } from "./modelFile";
 import { trainingRuns } from "./runStatus";
-import { contributeDir, ensureImportsFolder, importModelFile, importsDir, installedPath, modelStatus, removeInstalledModel, trainerPaths } from "./modelStore";
+import { contributeDir, ensureImportsFolder, importModelFileAsync, importsDir, installedPath, modelStatus, removeInstalledModel, trainerPaths } from "./modelStore";
 import { downloadsDir } from "./storagePaths";
 import { isPathWithin } from "./pathSafety";
 
 import { buildMeshImportCode, readGlbMesh } from "./meshImport";
 import { decodeImage, paintMeshFromViews, type RgbaImage, type Texture360Views } from "./meshTexture";
 import { unwrapGlbAtlas } from "./meshAtlas";
-import { createTexturePreview, verifyTextureGlb } from "./meshTextureQa";
+
 import { exportModel, type ExportFormat } from "./meshExport";
 import { conditioningFromUpload } from "./meshConditioning";
 import { explicitSurfaceFamily, familyForPrompt, promptSurfaceClass } from "./generatedMaterial";
@@ -62,6 +68,31 @@ function mirrorSilhouette(mask: number[], size: number): number[] {
   return out;
 }
 type UploadedReference = { bytes: Buffer; mimeType: string; name: string };
+type SurfaceSettings = {
+  resolution?: number;
+  quality?: "standard" | "high" | "ultra";
+  materialDetail?: number;
+  roughness?: number;
+  realism?: number;
+  variation?: number;
+};
+
+/** Validate the optional texture controls without trusting any field from the renderer. */
+function readSurfaceSettings(raw: unknown): SurfaceSettings {
+  const value = raw && typeof raw === "object"
+    ? raw as { resolution?: unknown; quality?: unknown; materialDetail?: unknown; roughness?: unknown; realism?: unknown; variation?: unknown }
+    : {};
+  return {
+    resolution: typeof value.resolution === "number" && Number.isFinite(value.resolution)
+      ? Math.max(256, Math.min(2048, Math.round(value.resolution))) : undefined,
+    quality: value.quality === "high" || value.quality === "ultra" || value.quality === "standard"
+      ? value.quality : undefined,
+    materialDetail: typeof value.materialDetail === "number" ? Math.max(0, Math.min(1, value.materialDetail)) : undefined,
+    roughness: typeof value.roughness === "number" ? Math.max(-0.45, Math.min(0.45, value.roughness)) : undefined,
+    realism: typeof value.realism === "number" ? Math.max(0, Math.min(1, value.realism)) : undefined,
+    variation: typeof value.variation === "number" ? Math.max(0, Math.min(1, value.variation)) : undefined,
+  };
+}
 
 /** Validate an uploaded data URL before it reaches either sculptor. */
 function uploadedReference(raw: unknown): { image?: UploadedReference; error?: string } {
@@ -192,11 +223,11 @@ function keepBuilt(id: string, glb: Buffer, prompt: string, options: Partial<Omi
 /** A preview payload is only worth sending when the file is small enough to decode quickly. */
 const PREVIEW_LIMIT = 12 * 1024 * 1024;
 
-function previewPayload(file: string): string | undefined {
+async function previewPayload(file: string): Promise<string | undefined> {
   try {
-    const stat = fs.statSync(file);
+    const stat = await fs.promises.stat(file);
     if (stat.size > PREVIEW_LIMIT) return undefined;
-    return fs.readFileSync(file).toString("base64");
+    return (await fs.promises.readFile(file)).toString("base64");
   } catch {
     return undefined;
   }
@@ -218,7 +249,7 @@ export function registerMeshIpc(settings: MeshSettings, studio: MeshStudioBridge
     const picked = window ? await dialog.showOpenDialog(window, options) : await dialog.showOpenDialog(options);
     if (picked.canceled || !picked.filePaths.length) return { ok: false as const, canceled: true, status: modelStatus() };
     try {
-      const status = importModelFile(picked.filePaths[0]);
+      const status = await importModelFileAsync(picked.filePaths[0]);
       return { ok: true as const, status };
     } catch (error) {
       return { ok: false as const, message: error instanceof Error ? error.message : String(error), status: modelStatus() };
@@ -226,14 +257,14 @@ export function registerMeshIpc(settings: MeshSettings, studio: MeshStudioBridge
   });
   ipcMain.handle("model:remove", () => ({ ok: true as const, status: removeInstalledModel() }));
   ipcMain.handle("model:styles", () => ({ styles: availableStyles() }));
-  ipcMain.handle("model:importPath", (_event, file: unknown) => {
+  ipcMain.handle("model:importPath", async (_event, file: unknown) => {
     if (typeof file !== "string" || !/\.json$/i.test(file)) return { ok: false as const, message: "Pick a model .json file." };
     try {
       const canonical = canonicalPath(file);
       if (!fs.existsSync(canonical) || !fs.statSync(canonical).isFile() || !isAllowedModelPath(canonical)) {
         return { ok: false as const, message: "Pick a model from the StudioForge imports, training, profile, or Downloads folder." };
       }
-      return { ok: true as const, status: importModelFile(canonical) };
+      return { ok: true as const, status: await importModelFileAsync(canonical) };
     } catch (error) {
       return { ok: false as const, message: error instanceof Error ? error.message : String(error) };
     }
@@ -287,19 +318,7 @@ export function registerMeshIpc(settings: MeshSettings, studio: MeshStudioBridge
   ipcMain.handle("mesh:build", async (event, rawInput: unknown) => {
     if (!rawInput || typeof rawInput !== "object") return { ok: false, message: "Those mesh settings were not understood." };
     const input = rawInput as { prompt?: unknown; detail?: unknown; engine?: unknown; referenceImage?: unknown; referenceImages?: unknown; texture?: unknown; style?: unknown; skipReference?: unknown; textureSettings?: unknown };
-    const rawTextureSettings = input.textureSettings && typeof input.textureSettings === "object"
-      ? input.textureSettings as { resolution?: unknown; quality?: unknown; materialDetail?: unknown; roughness?: unknown; realism?: unknown; variation?: unknown }
-      : {};
-    const textureSettings = {
-      resolution: typeof rawTextureSettings.resolution === "number" && Number.isFinite(rawTextureSettings.resolution)
-        ? Math.max(256, Math.min(2048, Math.round(rawTextureSettings.resolution))) : undefined,
-      quality: rawTextureSettings.quality === "high" || rawTextureSettings.quality === "ultra" || rawTextureSettings.quality === "standard"
-        ? rawTextureSettings.quality : undefined,
-      materialDetail: typeof rawTextureSettings.materialDetail === "number" ? Math.max(0, Math.min(1, rawTextureSettings.materialDetail)) : undefined,
-      roughness: typeof rawTextureSettings.roughness === "number" ? Math.max(-0.45, Math.min(0.45, rawTextureSettings.roughness)) : undefined,
-      realism: typeof rawTextureSettings.realism === "number" ? Math.max(0, Math.min(1, rawTextureSettings.realism)) : undefined,
-      variation: typeof rawTextureSettings.variation === "number" ? Math.max(0, Math.min(1, rawTextureSettings.variation)) : undefined,
-    };
+    const textureSettings = readSurfaceSettings(input.textureSettings);
     const prompt = typeof input.prompt === "string" ? input.prompt.trim() : "";
     const reference = input.referenceImage as { dataUrl?: unknown } | undefined;
     const referenceUrl = typeof reference?.dataUrl === "string" ? reference.dataUrl : "";
@@ -382,9 +401,10 @@ export function registerMeshIpc(settings: MeshSettings, studio: MeshStudioBridge
       report("image", 6, sdxsAvailable() ? "Painting a reference on this PC…" : "Painting a reference image from the prompt…");
       if (sdxsAvailable()) {
         try {
-          const local = await generatePromptReference({
+          const local = await generateReferenceInWorker({
             prompt,
             seed: randomInt(1, 0x7fffffff),
+            modelDir: sdxsModelDir(),
             onProgress: (message, percent) => report("image", percent, message),
           });
           generatedReference = { bytes: local.bytes, mimeType: local.mimeType };
@@ -768,7 +788,7 @@ export function registerMeshIpc(settings: MeshSettings, studio: MeshStudioBridge
           // The atlas is checked from the written GLB, not from the baker's in-memory buffers.
           // A failed check gets a second unwrap with chart joining enabled, followed by a larger
           // re-bake. Re-baking alone cannot repair collapsed UVs, so the retry starts at xatlas.
-          let qa = verifyTextureGlb(output, 512);
+          let qa = await verifyMeshTextureInWorker(output, 512);
           if ((!qa.report.ok || qa.maps.issues.length > 0) && preAtlasGlb) {
             const retrySize = Math.min(2048, Math.max(bakeSize * 2, 1024));
             report("texture", 96, `Texture QA found ${qa.report.issues.join(", ")}; re-unwrapping and retrying at ${retrySize} px…`);
@@ -793,14 +813,14 @@ export function registerMeshIpc(settings: MeshSettings, studio: MeshStudioBridge
               surface = retried;
               surfaceKind = retried.kind;
               texturePasses += 1;
-              qa = verifyTextureGlb(output, 512);
+              qa = await verifyMeshTextureInWorker(output, 512);
               made.notes.push(`Texture QA retry: re-unwrapped to ${retryUnwrap.charts} charts and baked at ${retrySize} px (${qa.report.issues.length ? qa.report.issues.join(", ") : "clean"}).`);
             } catch (retryError) {
               made.notes.push(`Texture QA retry could not complete (${retryError instanceof Error ? retryError.message : String(retryError)}); keeping the first bake.`);
             }
           }
           textureDiagnostic = qa.diagnostic ?? undefined;
-          texturePreview = createTexturePreview(output) ?? undefined;
+          texturePreview = qa.preview ?? undefined;
           textureQa = {
             ok: qa.report.ok,
             triangles: qa.report.triangles,
@@ -866,7 +886,7 @@ export function registerMeshIpc(settings: MeshSettings, studio: MeshStudioBridge
         ok: true,
         id,
         engine: "offline",
-        model: `StudioForge Model · Multi-step${imageDriven ? " Image" : style === "block" ? " Brick" : " Smooth"}${made.family === "humanoid" ? " · Humanoid" : ""} · ${made.subject} · ${shapePasses} shape/${textureEnabled ? texturePasses || 1 : 0} texture passes · ${stepsOf(getActiveModel()).toLocaleString()} steps`,
+        model: `StudioForge Model · Multi-step${imageDriven ? " Image" : style === "block" ? " Brick" : " Smooth"}${made.family === "humanoid" ? " · Rig-ready" : ""} · ${made.subject} · ${shapePasses} shape/${textureEnabled ? texturePasses || 1 : 0} texture passes · ${stepsOf(getActiveModel()).toLocaleString()} steps`,
         modelSteps: stepsOf(getActiveModel()),
         preview: output.toString("base64"),
         bytes: output.length,
@@ -875,6 +895,7 @@ export function registerMeshIpc(settings: MeshSettings, studio: MeshStudioBridge
         textured,
         palette: surfaceKind,
         textureQa,
+        visualQa: made.visualQa,
         textureDiagnostic,
         texturePreview,
         subject: made.subject,
@@ -892,44 +913,67 @@ export function registerMeshIpc(settings: MeshSettings, studio: MeshStudioBridge
   });
 
   /**
-   * Rebuilds the held model from its original description with humanoid anatomy. The held GLB
+   * Rebuilds the held model from its original description with rig-ready anatomy. The held GLB
    * is replaced in place, so the existing preview, insert and save actions all use the new mesh.
    */
   ipcMain.handle("mesh:humanoid", async (event, rawInput: unknown) => {
-    const humanoidInput = rawInput && typeof rawInput === "object" ? rawInput as { id?: unknown; texture?: unknown } : {};
+    const humanoidInput = rawInput && typeof rawInput === "object" ? rawInput as { id?: unknown; texture?: unknown; textureSettings?: unknown } : {};
     const id = String(humanoidInput.id ?? "");
     const textureEnabled = humanoidInput.texture !== false;
+    const humanoidTextureSettings = readSurfaceSettings(humanoidInput.textureSettings);
     const held = builtMeshes.get(id);
     if (!held) return { ok: false, message: "That mesh is no longer in memory. Build it again before converting it." };
     const prompt = withHumanoidIntent(held.prompt);
     const report = (stage: string, progress: number, message: string) => {
       if (!event.sender.isDestroyed()) event.sender.send("mesh:progress", { stage, progress, message });
     };
-    report("plan", 16, held.prompt ? `Turning ${held.prompt} into a humanoid…` : "Turning this model into a humanoid…");
+    report("plan", 16, held.prompt ? `Building a rig-ready body for ${held.prompt}…` : "Building a rig-ready body…");
+    const variationSeed = randomInt(1, 0x7fffffff);
+    // The trained field is a texture and material model first. The humanoid body is authored by
+    // the planner, so ask it to own composition and only fall back to the neural field if the
+    // planner cannot supply a recognised humanoid. Without preferPlan the conversion used the
+    // generic field, which is why humanoids came back as lumps with an occasional head.
+    let trainedReason = "";
+    const buildHumanoid = async (detail: MeshDetail): Promise<ReturnType<typeof makeVoxelModel>> => {
+      try {
+        const built = await generateMeshShapeInWorker({
+          model: getActiveModel(),
+          prompt,
+          detail,
+          style: held.style,
+          variationSeed,
+          preferPlan: true,
+        });
+        if (built.family === "humanoid" && built.planGuided) return built;
+        trainedReason = built.family === "humanoid"
+          ? "the trained surface did not use the humanoid body plan"
+          : `the trained surface came back as ${built.family}`;
+      } catch (error) {
+        trainedReason = error instanceof Error ? error.message : String(error);
+      }
+      // Every object can be converted, even when the installed checkpoint is missing, empty or
+      // disagrees with the body plan. The authored recipe is deterministic and needs no weights.
+      report("plan", 34, "The trained model missed the body plan; using the built-in body sculptor…");
+      try {
+        const fallback = makeVoxelModel(prompt, detail as MakerDetail);
+                  fallback.notes.unshift(`The trained model could not own this rig-ready body (${trainedReason}); the built-in anatomy recipe supplied the shape.`);
+        return fallback;
+      } catch (error) {
+        const fallbackReason = error instanceof Error ? error.message : String(error);
+        throw new Error(`${trainedReason || "the trained model failed"}; the built-in sculptor also failed: ${fallbackReason}`);
+      }
+    };
     let made: ReturnType<typeof makeVoxelModel>;
     let humanoidShapePasses = 1;
-    const variationSeed = randomInt(1, 0x7fffffff);
     try {
-      made = await generateMeshShapeInWorker({
-        model: getActiveModel(),
-        prompt,
-        detail: held.detail,
-        style: held.style,
-        variationSeed,
-      });
+      made = await buildHumanoid(held.detail);
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
-      return { ok: false, message: `The trained 3D model could not build the humanoid version: ${reason}` };
+      return { ok: false, message: `The rig-ready body could not be built: ${reason}` };
     }
     if (held.detail !== "Detailed") {
       try {
-        const revised = await generateMeshShapeInWorker({
-          model: getActiveModel(),
-          prompt,
-          detail: "Detailed",
-          style: held.style,
-          variationSeed,
-        });
+        const revised = await buildHumanoid("Detailed");
         const draftScore = scoreMeshShape(made.glb, null, { parts: made.parts, triangles: made.triangles, bias: 0.04 });
         const revisedScore = scoreMeshShape(revised.glb, null, { parts: revised.parts, triangles: revised.triangles, bias: 0.04 });
         if (revisedScore.score >= draftScore.score) made = revised;
@@ -945,19 +989,31 @@ export function registerMeshIpc(settings: MeshSettings, studio: MeshStudioBridge
     let humanoidTexturePasses = 0;
     if (textureEnabled) {
     try {
+      const quality = detectQuality();
+      const bakeSize = humanoidTextureSettings.resolution ?? quality.textureSize;
+      const bakeSupersample = humanoidTextureSettings.quality === "standard" ? 1
+        : humanoidTextureSettings.quality === "high" ? 2
+          : humanoidTextureSettings.quality === "ultra" ? 3
+            : quality.supersample;
+      const samples = Math.min(bakeSize >= 2048 ? 2 : 3, bakeSupersample);
       const humanoidTextureOptions = {
         materialSeed: variationSeed,
         ...(held.views360 ? { views360: held.views360 } : {}),
         ...(held.referenceImage ? { reference: held.referenceImage } : {}),
         atlasColor: "detail" as const,
+        promptFamily: explicitSurfaceFamily(prompt) ?? familyForPrompt(prompt),
+        promptSurfaceClass: promptSurfaceClass(prompt),
+        materialDetail: humanoidTextureSettings.materialDetail,
+        surfaceRoughness: humanoidTextureSettings.roughness,
+        realism: humanoidTextureSettings.realism,
+        textureVariation: humanoidTextureSettings.variation,
       };
-      const quality = detectQuality();
-      const unwrapped = await unwrapGlbAtlas(made.glb, { resolution: quality.textureSize, padding: 6, splitByMaterial: true });
+      const unwrapped = await unwrapGlbAtlas(made.glb, { resolution: bakeSize, padding: bakeSize >= 1024 ? 6 : 4, splitByMaterial: true });
       humanoidBase = unwrapped.glb;
       humanoidGlb = (await generateMeshSurfaceInWorker(unwrapped.glb, prompt, {
         ...humanoidTextureOptions,
-        size: quality.textureSize,
-        supersample: quality.supersample,
+        size: bakeSize,
+        supersample: samples,
       })).glb;
       humanoidTexturePasses = 1;
       humanoidTextured = true;
@@ -966,6 +1022,7 @@ export function registerMeshIpc(settings: MeshSettings, studio: MeshStudioBridge
     }
     }
     const texturePasses = textureEnabled ? humanoidTexturePasses || 1 : 0;
+    const humanoidFallback = made.notes.some((note) => note.includes("built-in anatomy recipe supplied the shape"));
     const output = humanoidGlb;
     // The old studio payload and base texture describe the previous silhouette; insert and
     // retexture must rebuild from the converted GLB instead of silently using those.
@@ -974,12 +1031,12 @@ export function registerMeshIpc(settings: MeshSettings, studio: MeshStudioBridge
     held.studio = undefined;
     held.script = undefined;
     held.brief = null;
-    report("blocks", 88, "Humanoid anatomy and materials are ready.");
+    report("blocks", 88, "Rig-ready anatomy and materials are ready.");
     return {
       ok: true,
       id,
       engine: "offline",
-      model: `StudioForge Model · Multi-step${held.style === "block" ? " Brick" : " Smooth"} · Humanoid · ${made.subject} · ${humanoidShapePasses} shape/${texturePasses} texture passes · ${stepsOf(getActiveModel()).toLocaleString()} steps`,
+      model: `StudioForge Model · Multi-step${held.style === "block" ? " Brick" : " Smooth"} · Rig-ready · ${made.subject} · ${humanoidShapePasses} shape/${texturePasses} texture passes · ${stepsOf(getActiveModel()).toLocaleString()} steps`,
       preview: output.toString("base64"),
       bytes: output.length,
       parts: made.parts,
@@ -993,7 +1050,7 @@ export function registerMeshIpc(settings: MeshSettings, studio: MeshStudioBridge
       insertAs: "model",
       size: made.size,
       notes: [
-        `Humanoid conversion of “${held.prompt || "this model"}”: head, torso, two arms and two legs, using the prompt's colours and material cues.`,
+        `Rig-ready body for “${held.prompt || "this model"}”: head, torso, two arms and two legs, using the prompt's colours and material cues.${humanoidFallback ? " The built-in anatomy recipe supplied the body after the trained model could not." : ""}`,
         `Multi-step conversion: ${humanoidShapePasses} shape pass${humanoidShapePasses === 1 ? "" : "es"}, ${texturePasses} texture pass${texturePasses === 1 ? "" : "es"}.`,
         ...(textureEnabled ? [] : ["Texture is off for this conversion; the GLB keeps its vertex colours."]),
         ...made.notes,
@@ -1063,7 +1120,7 @@ export function registerMeshIpc(settings: MeshSettings, studio: MeshStudioBridge
     };
     try {
       report("texture", 15, "Reading the texture prompt…");
-      const result = generateTextureModel(held.baseGlb ?? held.glb, prompt, { size, style });
+      const result = await generateMeshTextureModelInWorker(held.baseGlb ?? held.glb, prompt, { size, style });
       report("texture", 100, "Local texture maps baked onto the mesh.");
       held.glb = result.glb;
       held.baseGlb = result.baseGlb;
@@ -1086,7 +1143,7 @@ export function registerMeshIpc(settings: MeshSettings, studio: MeshStudioBridge
    * Generates a texture preview without touching the held mesh. The texture editor uses its
    * pixels as a prompt-driven material patch around a spot the user marked.
    */
-  ipcMain.handle("mesh:texturePreview", (_event, rawInput: unknown) => {
+  ipcMain.handle("mesh:texturePreview", async (_event, rawInput: unknown) => {
     if (!rawInput || typeof rawInput !== "object") return { ok: false, message: "Those patch settings were not understood." };
     const input = rawInput as { id?: unknown; prompt?: unknown; style?: unknown; size?: unknown };
     const id = typeof input.id === "string" ? input.id : "";
@@ -1099,7 +1156,7 @@ export function registerMeshIpc(settings: MeshSettings, studio: MeshStudioBridge
       ? Math.max(64, Math.min(2048, Math.round(input.size)))
       : undefined;
     try {
-      const result = generateTextureModel(held.baseGlb ?? held.glb, prompt, {
+      const result = await generateMeshTextureModelInWorker(held.baseGlb ?? held.glb, prompt, {
         size,
         style: normalizeTextureStyleOverride(input.style),
       });
@@ -1319,7 +1376,7 @@ export function registerMeshIpc(settings: MeshSettings, studio: MeshStudioBridge
       path: chosen.filePath,
       engine: "studioforge",
       bytes: glb.length,
-      preview: extra.preview ?? previewPayload(chosen.filePath),
+      preview: extra.preview ?? await previewPayload(chosen.filePath),
       ...extra,
     };
   });

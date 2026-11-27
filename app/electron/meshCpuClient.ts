@@ -10,7 +10,8 @@ import path from "node:path";
 import type { OwnModel } from "./ownVoxelModel";
 import type { MakerResult } from "./meshMaker";
 import type { SurfaceTextureOptions, SurfaceTextureResult } from "./surfaceTexture";
-import type { MeshCpuRequest, MeshCpuResponse, MeshShapeJob, MeshTextureJob, MeshCpuJob } from "./meshCpuTypes";
+import type { TextureModelOptions, TextureModelResult } from "./textureModel";
+import type { MeshCpuRequest, MeshCpuResponse, MeshShapeJob, MeshTextureJob, MeshCpuJob, TextureQaPayload } from "./meshCpuTypes";
 
 type Pending = {
   resolve: (response: MeshCpuResponse & { ok: true }) => void;
@@ -71,7 +72,7 @@ function spawn(): Promise<UtilityProcess> {
   // cannot receive messages until its "spawn" event fires.
   if (spawning) return spawning;
   if (child) return Promise.resolve(child);
-  spawning = new Promise<UtilityProcess>((resolve, reject) => {
+  const creation = new Promise<UtilityProcess>((resolve, reject) => {
     let settled = false;
     let timer: NodeJS.Timeout;
     let proc: UtilityProcess;
@@ -79,7 +80,6 @@ function spawn(): Promise<UtilityProcess> {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      spawning = null;
       if (error) reject(error);
     };
     try {
@@ -104,7 +104,6 @@ function spawn(): Promise<UtilityProcess> {
     proc.on("exit", (code) => {
       const wasCurrent = child === proc;
       if (wasCurrent) child = null;
-      spawning = null;
       clearIdle();
       if (wasCurrent) {
         const suffix = diagnostics.trim() ? ` ${diagnostics.trim().slice(-1_000)}` : "";
@@ -115,7 +114,6 @@ function spawn(): Promise<UtilityProcess> {
       if (child !== proc) return;
       const suffix = `${location ?? "worker"}: ${report ?? "unknown error"}`;
       child = null;
-      spawning = null;
       clearIdle();
       rejectAll(`The local mesh CPU process failed (${suffix}).`);
       try {
@@ -132,18 +130,22 @@ function spawn(): Promise<UtilityProcess> {
         // The process may not have started.
       }
       child = null;
-      spawning = null;
       finish(new Error("The local mesh CPU process did not start. Try again."));
     }, SPAWN_TIMEOUT_MS);
     proc.once("spawn", () => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      spawning = null;
       resolve(proc);
     });
   });
-  return spawning;
+  spawning = creation;
+  // A fork that throws settles inside the executor, before `spawning` was assigned. Clear the
+  // rejected promise so a later build retries instead of failing with the first error forever.
+  void creation.catch(() => {
+    if (spawning === creation) spawning = null;
+  });
+  return creation;
 }
 
 async function send(job: MeshCpuJob): Promise<MeshCpuResponse & { ok: true }> {
@@ -238,6 +240,32 @@ export async function generateMeshSurfaceInWorker(
   const response = await send(job);
   if (response.kind !== "texture") throw new Error("The local mesh worker returned the wrong texture result.");
   return { ...response.result, glb: Buffer.from(response.result.glb) };
+}
+
+/**
+ * The procedural texture map is a per-pixel pass over up to 2048² texels. It used to run in the
+ * main process, which froze the window for up to six seconds on a retexture; it now travels to
+ * the same worker as the bake.
+ */
+export async function generateMeshTextureModelInWorker(
+  glb: Buffer,
+  prompt: string,
+  options: TextureModelOptions,
+): Promise<TextureModelResult> {
+  const response = await send({ type: "textureModel", glb: new Uint8Array(glb), prompt, options });
+  if (response.kind !== "textureModel") throw new Error("The local mesh worker returned the wrong texture-model result.");
+  return {
+    ...response.result,
+    glb: Buffer.from(response.result.glb),
+    baseGlb: Buffer.from(response.result.baseGlb),
+  };
+}
+
+/** Reads the finished GLB and its maps in the worker so atlas QA never stalls the window. */
+export async function verifyMeshTextureInWorker(glb: Buffer, size = 512): Promise<TextureQaPayload> {
+  const response = await send({ type: "verifyTexture", glb: new Uint8Array(glb), size });
+  if (response.kind !== "verifyTexture") throw new Error("The local mesh worker returned the wrong texture QA result.");
+  return response.result;
 }
 
 /** Stops the background process. Pending builds reject rather than waiting forever. */

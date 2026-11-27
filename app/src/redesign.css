@@ -1274,6 +1274,10 @@ body { letter-spacing: 0.002em; }
 .generator-texture-range b { color: #b9c6db; font-weight: 500; }
 .generator-texture-range input[type="range"] { width: 100%; height: 3px; accent-color: #8da6df; cursor: pointer; }
 .generator-texture-range input[type="range"]:disabled { opacity: .45; cursor: default; }
+.generator-texture-auto { display: flex; flex-direction: column; gap: 2px; padding: 7px 8px; border: 1px solid #2b3850; border-radius: 6px; background: linear-gradient(100deg, #141d2c, #0e141e); }
+.generator-texture-auto strong { color: #bfd0ee; font-size: 9.5px; font-weight: 650; letter-spacing: .02em; }
+.generator-texture-auto span { color: #93a6c4; font-size: 9.5px; line-height: 1.4; }
+.generator-texture-auto small { color: #74849c; font-size: 9px; line-height: 1.4; }
 .generator-export-format { display: flex; align-items: center; gap: 6px; color: #8e9bad; font-size: 9.5px; }
 .generator-export-format select { padding: 6px 7px; color: #c4d0e3; border: 1px solid #334054; border-radius: 6px; background: #101620; font-size: 9.5px; }
 .generator-result-diagnostic { display: flex; flex-direction: column; gap: 4px; padding: 7px; border: 1px solid #29313e; border-radius: 7px; background: #0b1016; }

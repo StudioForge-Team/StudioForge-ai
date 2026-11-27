@@ -18,7 +18,7 @@ type Status = {
     bundled: boolean;
     file: string;
     version: number;
-    metrics: { trainMae: number; heldOutMae: number; baselineMae: number };
+    metrics: { trainMae: number; heldOutMae: number; baselineMae: number; unseenPromptMae?: number };
     samples: number;
     trainedAt: string;
   };
@@ -129,7 +129,9 @@ export function TrainingCard() {
               ? `Trained on this machine family: ${Math.round(status.weights.iou * 100)}% held-out IoU · ${status.weights.epochs} epochs.`
               : "No trained weights installed — builds fall back to the prompt plan."}
             {status?.texture
-              ? ` Texture AI: ${status.texture.trained ? `checkpoint v${status.texture.version}, held-out MAE ${status.texture.metrics.heldOutMae.toFixed(4)}` : "bundled model"}.`
+              ? ` Texture AI: ${status.texture.trained
+                ? `checkpoint v${status.texture.version}, held-out MAE ${status.texture.metrics.heldOutMae.toFixed(4)}${status.texture.metrics.unseenPromptMae ? `, unseen-prompt MAE ${status.texture.metrics.unseenPromptMae.toFixed(4)}` : ""}`
+                : "bundled model"}.`
               : ""}
           </p>
         </div>

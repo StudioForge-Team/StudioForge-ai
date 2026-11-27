@@ -67,7 +67,7 @@ function textureStatus(): {
   bundled: boolean;
   file: string;
   version: number;
-  metrics: { trainMae: number; heldOutMae: number; baselineMae: number };
+  metrics: { trainMae: number; heldOutMae: number; baselineMae: number; unseenPromptMae: number };
   samples: number;
   trainedAt: string;
 } {
@@ -85,20 +85,26 @@ function textureStatus(): {
     const parsed = JSON.parse(fs.readFileSync(file, "utf8")) as {
       trained?: unknown;
       version?: unknown;
-      metrics?: { trainMae?: unknown; heldOutMae?: unknown; baselineMae?: unknown };
+      architecture?: unknown;
+      metrics?: { trainMae?: unknown; heldOutMae?: unknown; baselineMae?: unknown; unseenPromptMae?: unknown };
       samples?: unknown;
       trainedAt?: unknown;
     };
     if (parsed.trained !== true || !parsed.metrics) return bundled;
+    // Only report a checkpoint the runtime can actually load. An older-architecture file left in
+    // the profile is ignored by materialModel, so the card must keep showing the bundled model.
+    if (parsed.architecture !== MATERIAL_MODEL_INFO.architecture) return bundled;
+    if (Number(parsed.version) !== MATERIAL_MODEL_INFO.version) return bundled;
     return {
       trained: true,
       bundled: false,
       file,
-      version: Number(parsed.version) || MATERIAL_MODEL_INFO.version,
+      version: MATERIAL_MODEL_INFO.version,
       metrics: {
         trainMae: Number(parsed.metrics.trainMae) || 0,
         heldOutMae: Number(parsed.metrics.heldOutMae) || 0,
         baselineMae: Number(parsed.metrics.baselineMae) || 0,
+        unseenPromptMae: Number(parsed.metrics.unseenPromptMae) || 0,
       },
       samples: Number(parsed.samples) || 0,
       trainedAt: typeof parsed.trainedAt === "string" ? parsed.trainedAt : "",

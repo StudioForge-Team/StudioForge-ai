@@ -12,16 +12,22 @@ const {
   teacherMaterialForSurface,
 } = require("../dist-electron/generatedMaterial");
 const { MATERIAL_MODEL_INFO, setMaterialModelCheckpoint, synthesizeMaterial } = require("../dist-electron/materialModel");
-const { MATERIAL_MODEL, MATERIAL_WEIGHTS_B64 } = require("../dist-electron/materialModelWeights");
+const { MATERIAL_FEATURE_COUNT, materialFeatures } = require("../dist-electron/materialFeatures");
+const { MATERIAL_MODEL, MATERIAL_VOCAB, MATERIAL_WEIGHTS_B64 } = require("../dist-electron/materialModelWeights");
 const { MATERIAL_PARAM_COUNT } = require("../dist-electron/materialSchema");
 
 test("the runtime material path is a trained model, not a family lookup", () => {
   assert.equal(MATERIAL_MODEL_INFO.trained, true, "no trained material weights are installed");
-  assert.equal(MATERIAL_MODEL_INFO.version, 3, "the upgraded texture model is not the installed checkpoint");
+  assert.equal(MATERIAL_MODEL_INFO.version, 4, "the upgraded texture model is not the installed checkpoint");
+  assert.equal(MATERIAL_MODEL_INFO.architecture, "residual-mlp-128-96-96-silu", "the installed checkpoint is not the residual model");
   assert.ok(MATERIAL_MODEL_INFO.samples > 1_000, "the material model was trained on too few materials");
   assert.ok(
     MATERIAL_MODEL_INFO.metrics.heldOutMae < MATERIAL_MODEL_INFO.metrics.baselineMae * 0.5,
     `the material model does not beat its held-out mean baseline: ${JSON.stringify(MATERIAL_MODEL_INFO.metrics)}`,
+  );
+  assert.ok(
+    MATERIAL_MODEL_INFO.metrics.unseenPromptMae < MATERIAL_MODEL_INFO.metrics.unseenBaselineMae * 0.5,
+    `the material model does not generalise to unseen prompts: ${JSON.stringify(MATERIAL_MODEL_INFO.metrics)}`,
   );
 
   const base = generateMaterial("a stone well", 7);
@@ -55,7 +61,10 @@ test("in-app texture training can replace the bundled checkpoint at runtime", ()
     JSON.stringify({
       trained: true,
       version: MATERIAL_MODEL.version,
+      architecture: MATERIAL_MODEL.architecture,
+      features: MATERIAL_MODEL.features,
       hidden: MATERIAL_MODEL.hidden,
+      vocab: MATERIAL_VOCAB,
       samples: MATERIAL_MODEL.samples,
       metrics: MATERIAL_MODEL.metrics,
       weights: MATERIAL_WEIGHTS_B64,
@@ -125,6 +134,22 @@ test("lava is a trained heat family and keeps its own surface on every plan code
   assert.ok(lava.vein > 0.45, `the trained lava has no fracture network: ${lava.vein.toFixed(3)}`);
   assert.ok(lava.roughness > 0.5, `lava should read as rough basalt, not polished glass: ${lava.roughness.toFixed(3)}`);
   assert.ok(lava.light[0] > lava.light[1] && lava.light[1] > lava.light[2], "the lava ramp lost its orange heat order");
+});
+
+test("the encoder learned a corpus vocabulary instead of colliding every word", () => {
+  assert.equal(MATERIAL_FEATURE_COUNT, 512, "the material encoder kept its old feature width");
+  assert.ok(MATERIAL_VOCAB.length >= 200, `the model ships too small a vocabulary: ${MATERIAL_VOCAB.length}`);
+
+  const oak = materialFeatures("a polished oak chair", "wood", 1, 3);
+  const stone = materialFeatures("a rough stone chair", "stone", 2, 3);
+  assert.equal(oak.length, MATERIAL_FEATURE_COUNT);
+  let distance = 0;
+  for (let index = 0; index < oak.length; index += 1) distance += Math.abs(oak[index] - stone[index]);
+  assert.ok(distance > 1.5, `two different prompts share one feature vector: ${distance}`);
+
+  const oakSlot = MATERIAL_VOCAB.indexOf("oak");
+  assert.ok(oakSlot >= 0 && oakSlot < 256, "the corpus vocabulary lost a common material word");
+  assert.equal(oak[oakSlot], 1, "a known word did not occupy its dedicated vocabulary slot");
 });
 
 test("marble is a distinct finished-stone family, not generic stone", () => {

@@ -42,6 +42,13 @@ export type MakerResult = {
   planGuided?: boolean;
   /** Why the plan took over: the painted reference or the produced field failed plan agreement. */
   planReason?: "reference" | "field" | "planner";
+  /** Rendered self-review: the visible defects it saw and the repairs it applied before meshing. */
+  visualQa?: {
+    score: number;
+    rounds: number;
+    issues: Array<{ kind: string; view: string; severity: string; detail: string }>;
+    fixed: string[];
+  };
   notes: string[];
 };
 
@@ -839,7 +846,10 @@ const FAMILY_WORDS: Array<{ family: Family; pattern: RegExp }> = [
 
 /** Features after "with", "holding" and friends are not the subject: a sword with a gem is a sword. */
 function headClause(text: string): string {
-  const cut = text.toLowerCase().split(/\b(?:with|holding|carrying|wearing|that|which|who|featuring|decorated|covered|filled|surrounded|standing|sitting|on\s+a|in\s+a|for\s+a|,)\b/)[0];
+  // The comma is its own alternative. Leaving it inside the word-boundary group never matched
+  // (there is no boundary after a comma followed by a space), so "a knight, built as a humanoid"
+  // kept the appended instruction and named the subject "Character" instead of "Knight".
+  const cut = text.toLowerCase().split(/,|\b(?:with|holding|carrying|wearing|that|which|who|featuring|decorated|covered|filled|surrounded|standing|sitting|on\s+a|in\s+a|for\s+a)\b/)[0];
   return cut.trim() || text.toLowerCase();
 }
 
@@ -858,12 +868,14 @@ export function asksForHumanoid(prompt: string): boolean {
 export function withHumanoidIntent(prompt: string): string {
   const text = prompt.trim();
   if (!text) return "a humanoid character";
-  return asksForHumanoid(text) ? text : `${text}, built as a humanoid character`;
+  if (asksForHumanoid(text)) return text.slice(0, 800);
+  // Keep the instruction inside the maker's 800-character description limit, even when the
+  // original prompt used every allowed character.
+  return `${text.slice(0, 800 - ", built as a humanoid character".length)}, built as a humanoid character`;
 }
 
-/** Names the subject a forced humanoid is based on when no family word matched. */
-function humanoidSubject(prompt: string, found?: string): string {
-  if (found) return found.charAt(0).toUpperCase() + found.slice(1);
+/** Names the subject a forced humanoid is based on, after removing the humanoid instruction. */
+function humanoidSubject(prompt: string): string {
   const head = headClause(prompt)
     .replace(/^(?:please\s+)?(?:make|turn|convert|build|create)\s+/i, "")
     .replace(/^(?:a|an|the)\s+/i, "")
@@ -873,6 +885,10 @@ function humanoidSubject(prompt: string, found?: string): string {
     .replace(/[^a-z0-9\s-]/gi, " ")
     .replace(/\s+/g, " ")
     .trim();
+  // Re-read the cleaned head. The old caller passed the last family word from the full prompt,
+  // which was the appended word "character"; a golden sword became a generic Character.
+  const found = lastFamilyMatch(head);
+  if (found) return found.word.charAt(0).toUpperCase() + found.word.slice(1);
   const words = head.split(" ").filter((word) => word && !/^(?:it|this|that)$/i.test(word)).slice(0, 3);
   if (!words.length) return "Character";
   const label = words.join(" ");
@@ -911,7 +927,7 @@ function readFamily(prompt: string, hint?: KnowledgeCategory | null, reference =
   }
   const found = lastFamilyMatch(head);
   if (asksForHumanoid(prompt)) {
-    return { family: "humanoid", subject: humanoidSubject(prompt, found?.word), recognised: true };
+    return { family: "humanoid", subject: humanoidSubject(prompt), recognised: true };
   }
   if (found) {
     // "Potion bottle" still names the potion as the subject; the bottle is its container.
@@ -1113,7 +1129,14 @@ const humanoid: Recipe = ({ look, subject, prompt, bust }) => {
   const artificial = /robot|android|skeleton|golem|dummy|mech/i.test(subject);
   const mech = /robot|android|mech/i.test(subject);
   const armoured = look.helmet && !artificial;
-  const skin: Rgb = artificial ? (look.hasAccent ? look.accent : look.metal) : [226, 186, 150];
+  const beast = /\b(wolf|fox|dog|cat|tiger|lion|bear|rabbit|deer|monkey|horse)\b/i.test(subject);
+  const reptile = /\b(dragon|wyvern|drake|dinosaur|rex|lizard|serpent|demon|devil)\b/i.test(subject);
+  const creatureTail = reptile || beast;
+  const skin: Rgb = artificial
+    ? (look.hasAccent ? look.accent : look.metal)
+    : reptile
+      ? (look.hasAccent ? mixRgb(look.accent, [108, 142, 98], 0.35) : [116, 148, 104])
+      : [226, 186, 150];
   const cloth = mixRgb(look.secondary, [44, 56, 78], 0.35);
   const pants = mixRgb(cloth, [28, 32, 44], 0.45);
   const metal = metalTone(look.metal);
@@ -1170,15 +1193,27 @@ const humanoid: Recipe = ({ look, subject, prompt, bust }) => {
     box("Belt", [0, 0.418, 0], [0.298, 0.05, 0.192], solid(DARK)),
     box("Buckle", [0, 0.418, 0.098], [0.058, 0.058, 0.022], metal),
     box("BeltPouch", [-0.15, 0.402, 0.06], [0.07, 0.08, 0.05], solid(leather), { round: 0.01 }),
+    // Tassets hang from the belt over the top of each thigh, so the hips have a costume break
+    // instead of a pair of tubes disappearing straight into the waist.
+    box("TassetL", [-0.105, 0.382, 0.082], [0.115, 0.125, 0.032], solid(pants), { rot: [0, 0, 0.055], round: 0.01 }),
+    box("TassetR", [0.105, 0.382, 0.082], [0.115, 0.125, 0.032], solid(pants), { rot: [0, 0, -0.055], round: 0.01 }),
     ball("ShoulderL", [-0.177, 0.662, 0], [0.082, 0.074, 0.082], armoured ? metal : solid(cloth)),
     ball("ShoulderR", [0.177, 0.662, 0], [0.082, 0.074, 0.082], armoured ? metal : solid(cloth)),
     box("PauldronL", [-0.215, 0.70, 0], [0.13, 0.06, 0.16], armoured ? metal : solid(cloth), { rot: [0, 0, 0.16], round: 0.022 }),
     box("PauldronR", [0.215, 0.70, 0], [0.13, 0.06, 0.16], armoured ? metal : solid(cloth), { rot: [0, 0, -0.16], round: 0.022 }),
-    // Legs in a staggered stance with knees and boots, so the pose is not a flat mannequin.
-    limb("LeftLeg", [-0.09, 0.395, step * 0.012], [-0.09, 0.10, 0.025], 0.055, solid(pants)),
-    limb("RightLeg", [0.09, 0.395, -step * 0.012], [0.09, 0.10, -0.02], 0.055, solid(pants)),
-    ball("KneeL", [-0.09, 0.235, 0.032], [0.062, 0.05, 0.062], armoured ? metal : solid(pants)),
-    ball("KneeR", [0.09, 0.235, -0.006], [0.062, 0.05, 0.062], armoured ? metal : solid(pants)),
+    // Legs in a staggered stance with knees and boots, so the pose is not a flat mannequin. The
+    // pelvis and the thigh/shin split are what make the leg read as anatomy: a single capsule
+    // per leg left every character with two straight pipes under a belt.
+    box("Pelvis", [0, 0.402, 0], [0.27, 0.10, 0.18], solid(pants), { round: 0.03 }),
+    limb("ThighL", [-0.09, 0.402, step * 0.012], [-0.098, 0.245, 0.038], 0.059, solid(pants)),
+    limb("ThighR", [0.09, 0.402, -step * 0.012], [0.098, 0.245, 0.012], 0.059, solid(pants)),
+    limb("ShinL", [-0.098, 0.25, 0.036], [-0.09, 0.105, 0.025], 0.046, solid(pants)),
+    limb("ShinR", [0.098, 0.25, 0.010], [0.09, 0.105, -0.02], 0.046, solid(pants)),
+    // A calf mass behind the shin gives the leg a profile instead of a straight stick.
+    ball("CalfL", [-0.094, 0.19, -0.012], [0.05, 0.065, 0.042], solid(pants)),
+    ball("CalfR", [0.094, 0.19, -0.032], [0.05, 0.065, 0.042], solid(pants)),
+    ball("KneeL", [-0.098, 0.242, 0.04], [0.064, 0.052, 0.064], armoured ? metal : solid(pants)),
+    ball("KneeR", [0.098, 0.242, 0.014], [0.064, 0.052, 0.064], armoured ? metal : solid(pants)),
     box("BootL", [-0.09, 0.055, 0.05], [0.135, 0.11, 0.235], solid(leather), { round: 0.02 }),
     box("BootR", [0.09, 0.055, -0.025], [0.135, 0.11, 0.235], solid(leather), { round: 0.02 }),
     box("BootSoleL", [-0.09, 0.015, 0.05], [0.15, 0.03, 0.25], solid(DARK), { round: 0.006 }),
@@ -1188,16 +1223,27 @@ const humanoid: Recipe = ({ look, subject, prompt, bust }) => {
     box("ToeCapL", [-0.09, 0.065, 0.16], [0.11, 0.07, 0.06], armoured ? metal : solid(leather), { round: 0.012 }),
     box("ToeCapR", [0.09, 0.065, 0.085], [0.11, 0.07, 0.06], armoured ? metal : solid(leather), { round: 0.012 }),
     // Left arm hangs at ease; the right is bent so the weapon is carried up, not dangling.
-    limb("ArmL", [-0.185, 0.655, 0], [-0.225, 0.478, 0.02], 0.044, solid(cloth)),
+    limb("ArmL", [-0.185, 0.655, 0], [-0.225, 0.478, 0.02], 0.045, solid(cloth)),
+    // The elbow is its own volume, so the hanging arm bends instead of reading as one pipe.
+    ball("ElbowL", [-0.225, 0.478, 0.02], [0.052, 0.048, 0.052], armoured ? metal : solid(cloth)),
     limb("ForearmL", [-0.225, 0.478, 0.02], [-0.238, 0.383, 0.032], 0.039, solid(cloth)),
+    box("BracerL", [-0.232, 0.425, 0.027], [0.083, 0.075, 0.087], solid(leather), { round: 0.012 }),
     ball("HandL", [-0.24, 0.36, 0.032], [0.047, 0.05, 0.047], glove),
+    // Four fingers are one rounded block at this scale; the knuckle ridge and thumb are what make
+    // the hand read as a hand instead of a ball stuck on the wrist.
+    box("FingersL", [-0.24, 0.318, 0.032], [0.08, 0.062, 0.083], glove, { round: 0.016 }),
+    box("FingerGrooveL", [-0.24, 0.30, 0.074], [0.066, 0.012, 0.01], solid(mixRgb(leather, DARK, 0.55))),
+    box("KnucklesL", [-0.24, 0.378, 0.069], [0.074, 0.026, 0.03], glove, { round: 0.008 }),
     box("HandCuffL", [-0.238, 0.407, 0.032], [0.076, 0.036, 0.086], solid(leather), { round: 0.01 }),
-    ball("ThumbL", [-0.208, 0.365, 0.072], [0.02, 0.02, 0.02], glove),
-    limb("ArmR", [0.185, 0.655, 0], [0.265, 0.545, 0.045], 0.044, solid(cloth)),
+    ball("ThumbL", [-0.206, 0.365, 0.072], [0.021, 0.027, 0.021], glove),
+    limb("ArmR", [0.185, 0.655, 0], [0.265, 0.545, 0.045], 0.045, solid(cloth)),
+    ball("ElbowR", [0.265, 0.545, 0.045], [0.052, 0.048, 0.052], armoured ? metal : solid(cloth)),
     limb("ForearmR", [0.265, 0.545, 0.045], [0.30, 0.628, 0.108], 0.039, solid(cloth)),
+    box("BracerR", [0.283, 0.587, 0.077], [0.083, 0.075, 0.087], solid(leather), { round: 0.012 }),
     ball("HandR", hand, [0.047, 0.05, 0.047], glove),
+    box("KnucklesR", [0.30, 0.655, 0.15], [0.074, 0.026, 0.03], glove, { round: 0.008 }),
     box("HandCuffR", [0.298, 0.688, 0.112], [0.076, 0.036, 0.086], solid(leather), { round: 0.01 }),
-    ball("ThumbR", [0.335, 0.642, 0.139], [0.02, 0.02, 0.02], glove),
+    ball("ThumbR", [0.335, 0.642, 0.139], [0.021, 0.027, 0.021], glove),
     // A bust needs a base. Without one the filtered body ended in a flat torso block and read
     // as a head balanced on a crate; the stepped plinth makes it a deliberate statue bust.
     ...(bust ? [
@@ -1230,6 +1276,12 @@ const humanoid: Recipe = ({ look, subject, prompt, bust }) => {
       parts.push(box("Fringe", [0, 0.866, 0.082], [0.195, 0.03, 0.05], solid(hair)));
       parts.push(ball("EarSkinL", [-0.112, 0.785, -0.005], [0.023, 0.042, 0.028], solid(skin)));
       parts.push(ball("EarSkinR", [0.112, 0.785, -0.005], [0.023, 0.042, 0.028], solid(skin)));
+      if (beast) {
+        // An anthropomorphic animal needs its species ears above the human hairline, otherwise
+        // "wolf humanoid" is just a person with a tail. They sit on the crown, not over the face.
+        parts.push(cone("BeastEarL", [-0.088, 0.945, -0.012], 0.046, 0.115, solid(hair), [0, 0, 0.22]));
+        parts.push(cone("BeastEarR", [0.088, 0.945, -0.012], 0.046, 0.115, solid(hair), [0, 0, -0.22]));
+      }
     }
   }
   if (look.crown) {
@@ -1243,6 +1295,28 @@ const humanoid: Recipe = ({ look, subject, prompt, bust }) => {
   if (look.horns) {
     parts.push(cone("HornL", [-0.09, 0.925, 0], 0.03, 0.12, solid(look.accent), [0, 0, 0.5]));
     parts.push(cone("HornR", [0.09, 0.925, 0], 0.03, 0.12, solid(look.accent), [0, 0, -0.5]));
+  }
+  if (look.wings) {
+    // Folded wings behind the shoulders. A humanoid dragon should still be recognisably a dragon
+    // after conversion, and the wings do that without widening the silhouette past the height.
+    const wing = mixRgb(look.secondary, DARK, 0.24);
+    const wingBone = mixRgb(wing, DARK, 0.38);
+    for (const side of [-1, 1]) {
+      const tag = side < 0 ? "L" : "R";
+      parts.push(limb(`WingRoot${tag}`, [side * 0.12, 0.66, -0.08], [side * 0.27, 0.80, -0.16], 0.026, solid(wingBone)));
+      parts.push(box(`WingInner${tag}`, [side * 0.235, 0.675, -0.17], [0.20, 0.22, 0.026], solid(wing), { rot: [0.1, side * 0.5, side * 0.28] }));
+      parts.push(box(`WingTip${tag}`, [side * 0.335, 0.745, -0.22], [0.13, 0.20, 0.02], solid(wing), { rot: [0.16, side * 0.75, side * 0.18] }));
+      parts.push(limb(`WingSpar${tag}`, [side * 0.27, 0.80, -0.15], [side * 0.39, 0.85, -0.23], 0.014, solid(wingBone)));
+    }
+  }
+  if (creatureTail) {
+    // A tail is a single readable species cue. It hangs behind the legs and never sets the
+    // character's height, so the body proportions stay humanoid.
+    parts.push(limb("Tail", [0, 0.43, -0.075], [0, 0.30, -0.34], 0.038, solid(skin)));
+    parts.push(limb("TailTip", [0, 0.30, -0.34], [0, 0.37, -0.46], 0.023, solid(skin)));
+    if (reptile) {
+      parts.push(cone("TailSpike", [0, 0.335, -0.43], 0.035, 0.09, solid(mixRgb(skin, look.secondary, 0.55)), [-1.0, 0, 0]));
+    }
   }
   if (mech) {
     // A robot reads as a robot from the head alone: side plates, a jaw seam and an aerial.
@@ -1262,9 +1336,11 @@ const humanoid: Recipe = ({ look, subject, prompt, bust }) => {
     ? parts.filter((part) => /^(?:Neck|Head|Eye|Brow|Nose|Mouth|Jaw|Chin|Cheek|Ear|Torso|Chest|Collar|Shoulder|Pauldron|Helmet|Visor|VisorSlit|NasalGuard|ChinGuard|MouthSlit|HelmBrow|Gorget|HelmCrest|CrestInlay|Hair|Fringe|CrownPoint|Cape|Horn|JawPlate|Antenna|BustBase|BustRim|Plinth)/.test(part.name))
     : parts;
   return surfacesFor(shown, [
-    [/Torso|Cape|Arm|Sleeve|Abdomen|Tabard|Collar|BustBase/, "cloth"],
+    [/Torso|Cape|Arm|Sleeve|Abdomen|Tabard|Collar|BustBase|Thigh|Shin|Calf|Pelvis|Tasset|Elbow/, "cloth"],
+    [/Boot|Belt|Pouch|Bracer|HandCuff|Strap/, "leather"],
     [/Shoulder|Chest|Knee|Pauldron|BustRim/, armoured ? "metal" : "cloth"],
-    [/Helmet|Visor|VisorSlit|Cheek|Buckle|HelmCrest|CrestInlay|NasalGuard|ChinGuard|MouthSlit|HelmBrow|Gorget/, "metal"],
+    [/Helmet|Visor|VisorSlit|Cheek|Buckle|ToeCap|HelmCrest|CrestInlay|NasalGuard|ChinGuard|MouthSlit|HelmBrow|Gorget/, "metal"],
+    [/Hand|Finger|Knuckle|Thumb/, armoured ? "metal" : "plain"],
     [/Plinth/, "stone"],
   ]);
 };
@@ -3182,7 +3258,12 @@ export function planShapes(
     // Without a lookup, a prompt whose own head noun or curated knowledge gives a structure is
     // still built from that structure. This is what keeps a door a panel and a house a building
     // offline, instead of dropping both into a family recipe's default chair.
-    if (!options.study) {
+    //
+    // An explicit humanoid request is different: the authored humanoid recipe is the whole point,
+    // and the research fallback would route it to the much simpler generic biped builder. Keeping
+    // it out of research is what makes a knight, a dragon, a pizza or a chair convert with the
+    // same full anatomy instead of losing the head, hands, hips and knees on the way.
+    if (!options.study && !asksForHumanoid(text)) {
       const fallback = planResearchShapes(text, {
         study: {
           query: text,

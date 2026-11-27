@@ -8,6 +8,7 @@ import { getTextModel } from "./ownTextModelRuntime";
 import { SPATIAL_UNET } from "./ownUnetWeights";
 import { spatialForward } from "./ownUnetInference";
 import { FRAME_CENTRED, canonicalViews, canonicalVolume, frameOf } from "./voxelFrame";
+import { reviewAndRepairField } from "./visualReview";
 
 /**
  * StudioForge's own model: text in, a density field out.
@@ -1262,12 +1263,24 @@ export function generateOwnModel(
   let planReason: "reference" | "field" | "planner" | undefined;
   // A recognised prompt with a generated reference is a known subject with a structural plan.
   // The plan owns composition for every such subject; the trained field only supplies the finish.
-  // The two agreement scores explain why the plan was needed, but do not decide whether it is used.
-  // Uploaded images stay the shape authority, and a text-only build keeps the trained field.
+  // Uploaded images stay the shape authority.
+  //
+  // Text-only builds normally keep the trained field, but its 32³ occupancy is the wrong tool for
+  // hard surfaces: panels round into slabs and thin frames pick up holes. Those families already
+  // have exact planner geometry, so the planner owns the shape and the trained model still owns
+  // the finish. Creatures and other organic prompts keep the learned field.
+  const planShapeFallback = Boolean(
+    plan?.recognised
+    && !imageFirst
+    // A failed prediction must still report itself; the plan may rescue an ugly hard-surface
+    // field, never disguise an empty one.
+    && fieldIsUsable(learnedShape)
+    && /^(vehicle|furniture|frame|crate|building|weapon|panel|slab|vessel|shaft|block|hull|boat|machine|tool)$/.test(plan.family),
+  );
   planGuided = Boolean(
     plan?.recognised
     && !imageFirst
-    && (preferPlan || preferReferenceShape),
+    && (preferPlan || preferReferenceShape || planShapeFallback),
   );
   if (planGuided) {
     planReason = reference && planReferenceFit < 0.5 ? "reference" : planShapeFit < 0.5 ? "field" : "planner";
@@ -1325,12 +1338,18 @@ export function generateOwnModel(
   // its exact composition above. A weak or empty prediction is a failed build, not a reason to
   // trace a generated reference or fall back to a category recipe; the caller reports it so the
   // user can retry instead of silently getting stock geometry.
-  const source = field;
+  let source = field;
   // A plan-guided field is a deliberate multi-part assembly; its parts may not all touch before
   // voxelisation. Only reject a directly trained field here.
   if (!imageFirst && !planGuided && !fieldIsUsable(source)) {
     throw new Error("The trained 3D model returned an empty shape for this prompt. Try a clearer reference or another description.");
   }
+  // Topology checks cannot see a pinhole, a floating speck or a silhouette that chews itself
+  // ragged. Render the field from the six axes, repair what a person would notice, and keep the
+  // repaired field only when the re-render scores at least as well. Brick builds keep their
+  // deliberate blocky edges, so only smooth surfaces are reviewed this way.
+  const visual = style === "smooth" ? reviewAndRepairField(source) : null;
+  if (visual) source = visual.field;
 
   let made: MakerResult;
   if (style === "block") {
@@ -1411,6 +1430,23 @@ export function generateOwnModel(
     made.notes.unshift(
       `Studied ${study.study.title} on ${study.study.source} first; the description named no part-level change for this build.`,
     );
+  }
+  if (visual) {
+    const score = (value: number): string => value.toFixed(2);
+    made.visualQa = {
+      score: Number(visual.after.score.toFixed(3)),
+      rounds: visual.rounds,
+      issues: visual.after.issues.map((issue) => ({
+        kind: issue.kind, view: issue.view, severity: issue.severity, detail: issue.detail,
+      })),
+      fixed: [...visual.actions],
+    };
+    const remaining = visual.after.issues.map((issue) => `${issue.kind} (${issue.view})`);
+    made.notes.unshift(visual.actions.length
+      ? `Visual review: rendered ${visual.before.views.length} orthographic views at ${visual.before.side}²; ${visual.actions.join("; ")}. Re-render score ${score(visual.before.score)} → ${score(visual.after.score)} after ${visual.rounds} repair ${visual.rounds === 1 ? "round" : "rounds"}${remaining.length ? `; remaining warnings: ${remaining.join(", ")}` : ""}.`
+      : remaining.length
+        ? `Visual review: rendered ${visual.before.views.length} orthographic views at ${visual.before.side}²; no repairable defects, ${remaining.length} warning${remaining.length === 1 ? "" : "s"} remain (${remaining.join(", ")}; score ${score(visual.before.score)}).`
+        : `Visual review: rendered ${visual.before.views.length} orthographic views at ${visual.before.side}²; silhouette is clean (score ${score(visual.before.score)}).`);
   }
   return made;
 }

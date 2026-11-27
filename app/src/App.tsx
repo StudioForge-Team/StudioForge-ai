@@ -46,6 +46,93 @@ type Attachment = { name: string; dataUrl: string };
 const MESH_VIEWS = ["front", "right", "back", "left"] as const;
 type MeshView = (typeof MESH_VIEWS)[number];
 type MeshReference = { id: string; name: string; dataUrl: string; view: MeshView };
+type TextureQuality = "standard" | "high" | "ultra";
+type TextureSettings = {
+  resolution: number;
+  quality: TextureQuality;
+  materialDetail: number;
+  roughness: number;
+  realism: number;
+  variation: number;
+};
+const DEFAULT_TEXTURE_SETTINGS: TextureSettings = {
+  resolution: 1024,
+  quality: "high",
+  materialDetail: 0.72,
+  roughness: 0,
+  realism: 0.7,
+  variation: 0.32,
+};
+const clamp01 = (value: number) => Math.max(0, Math.min(1, value));
+
+/**
+ * Picks the texture pass for the subject instead of asking the user to tune it. Topology detail
+ * decides map size and samples; the prompt's material words and the model style choose the
+ * finish. An uploaded reference keeps its own surface, so the procedural finish stays calmer.
+ */
+function pickAutoTextureSettings({
+  prompt,
+  detail,
+  style,
+  hasReference,
+}: {
+  prompt: string;
+  detail: ModelDetail;
+  style: "smooth" | "block";
+  hasReference: boolean;
+}): TextureSettings {
+  const words = prompt.toLowerCase();
+  const glassy = /\b(glass|crystal|gem|jewel|window|porcelain|ceramic)\b/.test(words);
+  const polished = /\b(metal|steel|iron|gold|silver|bronze|copper|chrome|titanium|aluminum|plastic|glossy|polished|neon|robot|mech|machine|armor|sword|blade|vehicle|car)\b/.test(words);
+  const rough = /\b(wood|wooden|timber|stone|rock|brick|concrete|rust|rusty|corroded|weathered|sand|dirt|leather|cloth|fabric|wool|rope|cardboard)\b/.test(words);
+  const organic = /\b(fur|furry|feather|feathered|scale|scaly|skin|dragon|wolf|fox|cat|dog|horse|bird|creature|monster|beast|reptile|leaf|leaves|tree|moss|grass)\b/.test(words);
+  const patterned = /\b(fur|scale|wood|grain|weave|fabric|cloth|leather|rust|stone|brick|bark|feather|knit)\b/.test(words);
+  const stylized = /\b(cartoon|cartoonish|stylized|toy|cute|chibi|low[- ]poly|blocky|pixel|retro)\b/.test(words);
+  const realistic = /\b(realistic|photoreal|photorealistic|detailed|gritty)\b/.test(words);
+  const lava = /\b(lava|magma|molten|fire|flame|ember)\b/.test(words);
+
+  let resolution = detail === "Game-ready" ? 512 : detail === "Detailed" ? 2048 : 1024;
+  // Brick geometry is already chunky; a 2048 map mostly buys bake time, not visible blocks.
+  if (style === "block") resolution = Math.min(resolution, 1024);
+  const quality: TextureQuality = detail === "Game-ready" ? "standard" : "high";
+
+  let materialDetail = detail === "Game-ready" ? 0.52 : detail === "Detailed" ? 0.88 : 0.72;
+  if (style === "block") materialDetail -= 0.22;
+  if (patterned) materialDetail += 0.07;
+  if (glassy || polished) materialDetail -= 0.04;
+  if (hasReference) materialDetail -= 0.04;
+
+  let roughness = 0;
+  if (glassy) roughness = -0.18;
+  // A named material outranks the object word: a wooden sword is timber, not polished steel.
+  else if (rough) roughness = 0.16;
+  else if (polished) roughness = -0.14;
+  if (lava) roughness = 0.2;
+  if (stylized) roughness -= 0.04;
+  if (hasReference) roughness *= 0.5;
+
+  let realism = detail === "Detailed" ? 0.8 : detail === "Game-ready" ? 0.66 : 0.73;
+  if (style === "block" || stylized) realism = 0.36;
+  if (realistic) realism = 0.88;
+  if (hasReference) realism = Math.max(realism, 0.76);
+  if (lava) realism = 0.7;
+
+  let variation = style === "block" ? 0.28 : 0.32;
+  if (organic) variation += 0.12;
+  if (rough) variation += 0.06;
+  if (glassy || polished) variation -= 0.06;
+  if (lava) variation += 0.16;
+  if (hasReference) variation -= 0.08;
+
+  return {
+    resolution,
+    quality,
+    materialDetail: Math.round(Math.max(0.15, Math.min(1, materialDetail)) * 100) / 100,
+    roughness: Math.round(Math.max(-0.3, Math.min(0.3, roughness)) * 100) / 100,
+    realism: Math.round(clamp01(realism) * 100) / 100,
+    variation: Math.round(Math.max(0.1, Math.min(0.7, variation)) * 100) / 100,
+  };
+}
 /** The reference panel accepts the same formats as the StudioForge image picker. */
 const MAX_MESH_REFERENCE_BYTES = 20 * 1024 * 1024;
 const MESH_REFERENCE_TYPES = /^image\/(?:png|jpe?g|webp|gif)$/i;
@@ -547,39 +634,30 @@ export function App() {
   };
   // Texture controls are stored per machine: resolution affects bake time enough that a user
   // who chose 1024 on a laptop should not silently be handed 2048 on the next launch.
-  const [textureSettings, setTextureSettings] = useState<{
-    resolution: number;
-    quality: "standard" | "high" | "ultra";
-    materialDetail: number;
-    roughness: number;
-    realism: number;
-    variation: number;
-  }>(() => {
+  const [textureSettings, setTextureSettings] = useState<TextureSettings>(() => {
     try {
       const saved = JSON.parse(localStorage.getItem("studioforge.mesh.textureSettings") ?? "null");
       return {
-        resolution: [512, 1024, 2048].includes(saved?.resolution) ? saved.resolution : 1024,
-        quality: saved?.quality === "standard" || saved?.quality === "high" || saved?.quality === "ultra" ? saved.quality : "high",
-        materialDetail: typeof saved?.materialDetail === "number" ? saved.materialDetail : 0.72,
-        roughness: typeof saved?.roughness === "number" ? saved.roughness : 0,
-        realism: typeof saved?.realism === "number" ? saved.realism : 0.7,
-        variation: typeof saved?.variation === "number" ? saved.variation : 0.32,
+        resolution: [512, 1024, 2048].includes(saved?.resolution) ? saved.resolution : DEFAULT_TEXTURE_SETTINGS.resolution,
+        quality: saved?.quality === "standard" || saved?.quality === "high" || saved?.quality === "ultra" ? saved.quality : DEFAULT_TEXTURE_SETTINGS.quality,
+        materialDetail: typeof saved?.materialDetail === "number" ? saved.materialDetail : DEFAULT_TEXTURE_SETTINGS.materialDetail,
+        roughness: typeof saved?.roughness === "number" ? saved.roughness : DEFAULT_TEXTURE_SETTINGS.roughness,
+        realism: typeof saved?.realism === "number" ? saved.realism : DEFAULT_TEXTURE_SETTINGS.realism,
+        variation: typeof saved?.variation === "number" ? saved.variation : DEFAULT_TEXTURE_SETTINGS.variation,
       };
     } catch {
-      return { resolution: 1024, quality: "high", materialDetail: 0.72, roughness: 0, realism: 0.7, variation: 0.32 };
+      return { ...DEFAULT_TEXTURE_SETTINGS };
     }
   });
-  const patchTextureSettings = (patch: Partial<typeof textureSettings>) => {
-    setTextureSettings((current) => {
-      const next = { ...current, ...patch };
-      try {
-        localStorage.setItem("studioforge.mesh.textureSettings", JSON.stringify(next));
-      } catch {
-        // The settings still apply for this session.
-      }
-      return next;
-    });
-  };
+  // Auto is the default: the prompt and the chosen build detail decide the texture pass. A manual
+  // choice is remembered separately, so returning to Auto never loses a custom setup.
+  const [textureAuto, setTextureAuto] = useState(() => {
+    try {
+      return localStorage.getItem("studioforge.mesh.textureAuto") !== "off";
+    } catch {
+      return true;
+    }
+  });
   const [pickingMeshReference, setPickingMeshReference] = useState(false);
   const visibleMeshViews: MeshView[] = meshMultiView ? [...MESH_VIEWS] : ["front"];
   // In single-view mode the extra images stay available when the switch is turned back on, but
@@ -1475,6 +1553,7 @@ export function App() {
     painted?: boolean;
     textured?: boolean;
     textureQa?: { ok: boolean; triangles: number; uvTriangles: number; charts: number; maxStretch: number; overlapRatio?: number; views?: Array<{ name: string; triangles: number; uvArea: number }>; issues: string[] };
+    visualQa?: { score: number; rounds: number; issues: Array<{ kind: string; view: string; severity: string; detail: string }>; fixed: string[] };
     textureDiagnostic?: string;
     texturePreview?: string;
     triangles: number;
@@ -1490,7 +1569,7 @@ export function App() {
     scriptPath?: string;
   };
   const [generatingMesh, setGeneratingMesh] = useState(false);
-  const [humanizingMesh, setHumanizingMesh] = useState(false);
+  const [riggingMesh, setRiggingMesh] = useState(false);
   const [meshStopping, setMeshStopping] = useState(false);
   const [meshCanceled, setMeshCanceled] = useState(false);
   const [insertingMesh, setInsertingMesh] = useState(false);
@@ -1501,6 +1580,47 @@ export function App() {
   const [meshBlockedBrief, setMeshBlockedBrief] = useState<MeshBriefData | null>(null);
   const [meshApiBlocked, setMeshApiBlocked] = useState(false);
   const meshPrompt = modelDescription.trim() || (meshReference ? meshReference.name.replace(/\.[^.]+$/, "").trim() || "uploaded reference" : "");
+  const autoTextureSettings = pickAutoTextureSettings({
+    prompt: meshPrompt,
+    detail: modelDetail,
+    style: meshStyle,
+    hasReference: activeMeshReferences.length > 0,
+  });
+  const effectiveTextureSettings = textureAuto ? autoTextureSettings : textureSettings;
+  const chooseTextureMode = (auto: boolean) => {
+    // Entering manual starts from the values Auto just chose, so the sliders do not jump back to
+    // a stale setup from an earlier session.
+    if (!auto && textureAuto) setTextureSettings(autoTextureSettings);
+    setTextureAuto(auto);
+    try {
+      localStorage.setItem("studioforge.mesh.textureAuto", auto ? "on" : "off");
+    } catch {
+      // The mode still applies for this session.
+    }
+  };
+  const patchTextureSettings = (patch: Partial<TextureSettings>) => {
+    setTextureAuto(false);
+    try {
+      localStorage.setItem("studioforge.mesh.textureAuto", "off");
+    } catch {
+      // The mode still applies for this session.
+    }
+    setTextureSettings((current) => {
+      const next = { ...(textureAuto ? autoTextureSettings : current), ...patch };
+      try {
+        localStorage.setItem("studioforge.mesh.textureSettings", JSON.stringify(next));
+      } catch {
+        // The settings still apply for this session.
+      }
+      return next;
+    });
+  };
+  const textureSamples = effectiveTextureSettings.quality === "standard" ? 1 : effectiveTextureSettings.quality === "high" ? 2 : 3;
+  const textureRoughness = effectiveTextureSettings.roughness > 0.05
+    ? `matte +${Math.round(effectiveTextureSettings.roughness * 100)}%`
+    : effectiveTextureSettings.roughness < -0.05
+      ? `polished ${Math.abs(Math.round(effectiveTextureSettings.roughness * 100))}%`
+      : "balanced finish";
   const meshProgressTimer = useRef<number | null>(null);
   const pendingMeshProgress = useRef<MeshProgress | null>(null);
   // Progress arrives from a worker that can emit several updates in one burst. Repainting the
@@ -1652,7 +1772,7 @@ export function App() {
           ? activeMeshReferences.map((ref) => ({ name: ref.name, dataUrl: ref.dataUrl, view: ref.view }))
           : undefined,
         texture: meshTexture,
-        textureSettings: meshTexture ? textureSettings : undefined,
+        textureSettings: meshTexture ? effectiveTextureSettings : undefined,
       });
       if (!built.ok) {
         if (built.canceled) {
@@ -1694,6 +1814,7 @@ export function App() {
         painted: built.painted,
         textured: built.textured,
         textureQa: built.textureQa,
+        visualQa: built.visualQa,
         textureDiagnostic: built.textureDiagnostic,
         texturePreview: built.texturePreview,
         triangles: built.triangles ?? 0,
@@ -1717,19 +1838,19 @@ export function App() {
   };
 
   /**
-   * Rebuilds the held model with the same subject and materials but a humanoid body plan. The
+   * Rebuilds the held model with the same subject and materials but a rig-ready body plan. The
    * main process replaces the held GLB, so preview, insert and save keep pointing at this model.
    */
-  const makeHumanoid = async () => {
-    if (!meshResult?.id || generatingMesh || humanizingMesh) return;
+  const makeRig = async () => {
+    if (!meshResult?.id || generatingMesh || riggingMesh) return;
     setGeneratorError("");
     setMeshApiBlocked(false);
-    setHumanizingMesh(true);
-    setMeshProgress({ progress: 14, message: `Turning ${meshResult.subject ?? "this model"} into a humanoid…` });
+    setRiggingMesh(true);
+    setMeshProgress({ progress: 14, message: `Building a rig-ready body for ${meshResult.subject ?? "this model"}…` });
     try {
-      const made = await sf.mesh.humanoid({ id: meshResult.id, texture: meshTexture });
-      if (!made.ok) throw new Error(made.message || "The humanoid version was not built.");
-      if (!made.preview) throw new Error("The humanoid version was built without a preview. Rebuild the mesh and try again.");
+      const made = await sf.mesh.humanoid({ id: meshResult.id, texture: meshTexture, textureSettings: meshTexture ? effectiveTextureSettings : undefined });
+      if (!made.ok) throw new Error(made.message || "The rig-ready body was not built.");
+      if (!made.preview) throw new Error("The rig-ready body was built without a preview. Rebuild the mesh and try again.");
       setMeshPreview({ glb: made.preview, buildKey: Date.now(), size: made.size });
       setMeshResult((current) => current && {
         ...current,
@@ -1759,7 +1880,7 @@ export function App() {
     } catch (error) {
       setGeneratorError(error instanceof Error ? error.message : String(error));
     } finally {
-      setHumanizingMesh(false);
+      setRiggingMesh(false);
       setMeshProgress(null);
     }
   };
@@ -2143,7 +2264,7 @@ export function App() {
                 <div>
                   <div className="generator-eyebrow">STUDIOFORGE LABS <span> / </span> ROBLOX MESH STUDIO</div>
                   <h1 id="generator-title">Sculpt a Roblox mesh</h1>
-                  <p className="muted">One modeler, built in. The prompt is read into a deliberate part plan — proportions, layered materials, a closed surface — then meshed and texture-baked on this PC. No download and no API key: the local shape and trained material models do the work; a subject outside the built-in knowledge still gets a planned object rather than a blob. Ask for any subject “as a humanoid”, or press Make humanoid after a build.</p>
+                  <p className="muted">One modeler, built in. The prompt is read into a deliberate part plan — proportions, layered materials, a closed surface — then meshed and texture-baked on this PC. No download and no API key: the local shape and trained material models do the work; a subject outside the built-in knowledge still gets a planned object rather than a blob. Ask for any subject as a character, or press Rig after a build.</p>
                 </div>
                 <div className="generator-engine generator-engine-single" role="status" aria-label="Mesh engine: StudioForge modeler">
                   <span className="generator-engine-active">StudioForge modeler</span>
@@ -2188,7 +2309,7 @@ export function App() {
                         setMeshPreview(null);
                         setMeshResult(null);
                       }}
-                      placeholder="Describe a Roblox asset: a golden sword, a red dragon, or a sword as a humanoid…"
+                      placeholder="Describe a Roblox asset: a golden sword, a red dragon, or a pizza as a character…"
                       maxLength={800}
                       rows={7}
                       disabled={generatingMesh}
@@ -2453,6 +2574,13 @@ export function App() {
                           {meshResult.textureQa.overlapRatio !== undefined ? ` Overlap ${meshResult.textureQa.overlapRatio.toFixed(2)}×.` : ""}
                         </div>
                       )}
+                      {meshResult.visualQa && (
+                        <div className="generator-result-warning">
+                          Visual review: {meshResult.visualQa.fixed.length
+                            ? `${meshResult.visualQa.fixed.join("; ")}. Score ${Math.round(meshResult.visualQa.score * 100)}%${meshResult.visualQa.issues.length ? ` · ${meshResult.visualQa.issues.length} visible issue${meshResult.visualQa.issues.length === 1 ? "" : "s"} remain` : ""}.`
+                            : `six rendered views clean${meshResult.visualQa.score >= 0.98 ? "" : ` (score ${Math.round(meshResult.visualQa.score * 100)}%)`}.`}
+                        </div>
+                      )}
                       {meshResult.textureDiagnostic && (
                         <div className="generator-result-diagnostic">
                           <span>UV diagnostic</span>
@@ -2497,15 +2625,15 @@ export function App() {
                         {insertingMesh ? `Creating ${robloxClass}…` : `Insert ${robloxClass} in Studio`}
                       </button>
                     )}
-                    {meshResult?.id && meshResult.family !== "humanoid" && (
+                    {meshResult?.id && (
                       <button
                         className="btn generator-submit generator-humanoid"
-                        onClick={() => void makeHumanoid()}
-                        disabled={generatingMesh || insertingMesh || humanizingMesh}
-                        title="Rebuild this subject with a head, torso, arms and legs"
+                        onClick={() => void makeRig()}
+                        disabled={generatingMesh || insertingMesh || riggingMesh}
+                        title={meshResult.family === "humanoid" ? "Rebuild this rig-ready body from the full anatomy recipe" : "Rebuild this subject as a rig-ready character"}
                       >
-                        <Icon name={humanizingMesh ? "loader" : "sparkles"} size={16} />
-                        {humanizingMesh ? "Sculpting humanoid…" : "Make humanoid"}
+                        <Icon name={riggingMesh ? "loader" : "sparkles"} size={16} />
+                        {riggingMesh ? "Building rig…" : meshResult.family === "humanoid" ? "Re-rig" : "Rig"}
                       </button>
                     )}
                     {meshResult?.id && (
@@ -2559,6 +2687,20 @@ export function App() {
                     </div>
                     <div className="generator-texture-controls" aria-label="Texture quality controls">
                       <div className="generator-texture-row">
+                        <span>Settings</span>
+                        <div className="generator-resolution" role="radiogroup" aria-label="Texture settings mode">
+                          <button type="button" role="radio" aria-checked={textureAuto} className={textureAuto ? "selected" : ""} disabled={generatingMesh || !meshTexture} onClick={() => chooseTextureMode(true)}>Auto</button>
+                          <button type="button" role="radio" aria-checked={!textureAuto} className={!textureAuto ? "selected" : ""} disabled={generatingMesh || !meshTexture} onClick={() => chooseTextureMode(false)}>Manual</button>
+                        </div>
+                      </div>
+                      {textureAuto && meshTexture && (
+                        <div className="generator-texture-auto" title="Chosen from the prompt, model style, reference and topology detail.">
+                          <strong>Auto-picked for this build</strong>
+                          <span>{effectiveTextureSettings.resolution} px · {textureSamples}× sample{textureSamples === 1 ? "" : "s"} · {Math.round(effectiveTextureSettings.materialDetail * 100)}% material detail</span>
+                          <small>{textureRoughness} · {Math.round(effectiveTextureSettings.realism * 100)}% realism · {Math.round(effectiveTextureSettings.variation * 100)}% variation</small>
+                        </div>
+                      )}
+                      <div className="generator-texture-row">
                         <span>Resolution</span>
                         <div className="generator-resolution" role="radiogroup" aria-label="Texture resolution">
                           {[512, 1024, 2048].map((size) => (
@@ -2566,9 +2708,9 @@ export function App() {
                               key={size}
                               type="button"
                               role="radio"
-                              aria-checked={textureSettings.resolution === size}
-                              className={textureSettings.resolution === size ? "selected" : ""}
-                              disabled={generatingMesh || !meshTexture}
+                              aria-checked={effectiveTextureSettings.resolution === size}
+                              className={effectiveTextureSettings.resolution === size ? "selected" : ""}
+                              disabled={generatingMesh || !meshTexture || textureAuto}
                               onClick={() => patchTextureSettings({ resolution: size })}
                             >{size}</button>
                           ))}
@@ -2582,9 +2724,9 @@ export function App() {
                               key={quality}
                               type="button"
                               role="radio"
-                              aria-checked={textureSettings.quality === quality}
-                              className={textureSettings.quality === quality ? "selected" : ""}
-                              disabled={generatingMesh || !meshTexture}
+                              aria-checked={effectiveTextureSettings.quality === quality}
+                              className={effectiveTextureSettings.quality === quality ? "selected" : ""}
+                              disabled={generatingMesh || !meshTexture || textureAuto}
                               onClick={() => patchTextureSettings({ quality })}
                             >{label}</button>
                           ))}
@@ -2597,15 +2739,15 @@ export function App() {
                         ["variation", "Texture variation", 0, 1, 0.05],
                       ] as const).map(([key, label, min, max, step]) => (
                         <label key={key} className="generator-texture-range">
-                          <span>{label}<b>{Math.round(((textureSettings[key] - min) / (max - min)) * 100)}%</b></span>
+                          <span>{label}<b>{key === "roughness" ? `${effectiveTextureSettings[key] > 0 ? "+" : ""}${Math.round(effectiveTextureSettings[key] * 100)}%` : `${Math.round(effectiveTextureSettings[key] * 100)}%`}</b></span>
                           <input
                             type="range"
                             min={min}
                             max={max}
                             step={step}
-                            value={textureSettings[key]}
-                            disabled={generatingMesh || !meshTexture}
-                            onChange={(event) => patchTextureSettings({ [key]: Number(event.target.value) } as Partial<typeof textureSettings>)}
+                            value={effectiveTextureSettings[key]}
+                            disabled={generatingMesh || !meshTexture || textureAuto}
+                            onChange={(event) => patchTextureSettings({ [key]: Number(event.target.value) } as Partial<TextureSettings>)}
                           />
                         </label>
                       ))}

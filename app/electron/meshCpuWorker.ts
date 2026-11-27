@@ -1,18 +1,21 @@
 /**
  * The background half of the local modeler.
  *
- * This process owns every long CPU stage: the 32³ neural field and the (up to) 4096 px surface
- * bake. Electron's main process only routes messages, so its window and progress stream remain
- * responsive even while a build takes tens of seconds.
+ * This process owns every long CPU stage: the neural field, the surface bake, the procedural
+ * texture map, and the atlas QA pass. Electron's main process only routes messages, so its window
+ * and progress stream remain responsive even while a build takes tens of seconds.
  */
 import { generateOwnModel, setActiveModel } from "./ownVoxelModel";
 import { generateSurfaceTexture } from "./surfaceTexture";
+import { generateTextureModel } from "./textureModel";
+import { createTexturePreview, verifyTextureGlb } from "./meshTextureQa";
 import type {
   MeshCpuRequest,
   MeshCpuResponse,
   MeshShapeJob,
   MeshTextureJob,
   ShapePayload,
+  TextureModelPayload,
   TexturePayload,
 } from "./meshCpuTypes";
 
@@ -47,6 +50,11 @@ function texturePayload(result: ReturnType<typeof generateSurfaceTexture>): Text
   return { ...rest, glb: new Uint8Array(glb) };
 }
 
+function textureModelPayload(result: ReturnType<typeof generateTextureModel>): TextureModelPayload {
+  const { glb, baseGlb, ...rest } = result;
+  return { ...rest, glb: new Uint8Array(glb), baseGlb: new Uint8Array(baseGlb) };
+}
+
 function run(job: MeshCpuRequest): MeshCpuResponse {
   if (job.type === "shape") {
     useModel(job);
@@ -74,16 +82,37 @@ function run(job: MeshCpuRequest): MeshCpuResponse {
       )),
     };
   }
-  const textureJob = job as MeshTextureJob & { id: number };
+  if (job.type === "texture") {
+    return {
+      id: job.id,
+      ok: true,
+      kind: "texture",
+      result: texturePayload(generateSurfaceTexture(
+        Buffer.from(job.glb),
+        job.prompt,
+        job.options,
+      )),
+    };
+  }
+  if (job.type === "textureModel") {
+    return {
+      id: job.id,
+      ok: true,
+      kind: "textureModel",
+      result: textureModelPayload(generateTextureModel(
+        Buffer.from(job.glb),
+        job.prompt,
+        job.options,
+      )),
+    };
+  }
+  const glb = Buffer.from(job.glb);
+  const qa = verifyTextureGlb(glb, job.size ?? 512);
   return {
-    id: textureJob.id,
+    id: job.id,
     ok: true,
-    kind: "texture",
-    result: texturePayload(generateSurfaceTexture(
-      Buffer.from(textureJob.glb),
-      textureJob.prompt,
-      textureJob.options,
-    )),
+    kind: "verifyTexture",
+    result: { ...qa, preview: createTexturePreview(glb) },
   };
 }
 
@@ -93,7 +122,9 @@ if (!port) {
 } else {
   port.on("message", (event) => {
     const job = event.data as Partial<MeshCpuRequest> | null;
-    if (!job || typeof job !== "object" || typeof job.id !== "number" || (job.type !== "shape" && job.type !== "texture")) {
+    const valid = job && typeof job === "object" && typeof job.id === "number"
+      && (job.type === "shape" || job.type === "texture" || job.type === "textureModel" || job.type === "verifyTexture");
+    if (!valid) {
       send({ id: typeof job?.id === "number" ? job.id : 0, ok: false, message: "The local mesh worker received an invalid job." });
       return;
     }
@@ -103,7 +134,7 @@ if (!port) {
       send(run(job as MeshCpuRequest));
     } catch (error) {
       send({
-        id: job.id,
+        id: typeof job.id === "number" ? job.id : 0,
         ok: false,
         message: error instanceof Error ? error.message : String(error),
       });

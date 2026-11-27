@@ -330,6 +330,7 @@ const api = {
         painted?: boolean;
         textured?: boolean;
         textureQa?: { ok: boolean; triangles: number; uvTriangles: number; charts: number; maxStretch: number; overlapRatio?: number; views?: Array<{ name: string; triangles: number; uvArea: number }>; issues: string[] };
+        visualQa?: { score: number; rounds: number; issues: Array<{ kind: string; view: string; severity: string; detail: string }>; fixed: string[] };
         /** Base64 PNG UV coverage diagnostic for the result panel. */
         textureDiagnostic?: string;
         /** Base64 PNG of the baked albedo embedded in the result GLB. */
@@ -349,8 +350,8 @@ const api = {
         size?: { x: number; y: number; z: number };
         warnings?: string[];
       }>,
-    /** Rebuilds the held model as a humanoid and replaces the previewed GLB in place. */
-    humanoid: (input: { id: string; texture?: boolean }) =>
+    /** Rebuilds the held model with rig-ready anatomy and replaces the previewed GLB in place. */
+    humanoid: (input: { id: string; texture?: boolean; textureSettings?: { resolution?: number; quality?: "standard" | "high" | "ultra"; materialDetail?: number; roughness?: number; realism?: number; variation?: number } }) =>
       ipcRenderer.invoke("mesh:humanoid", input) as Promise<{
         ok: boolean;
         message?: string;

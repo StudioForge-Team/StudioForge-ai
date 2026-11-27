@@ -531,6 +531,18 @@ export function importModelFile(file: string): ModelStatus {
   return importModelText(fs.readFileSync(file, "utf8"), path.basename(file));
 }
 
+/** The window stays answerable while a 55 MB checkpoint is read; parsing then installs it. */
+export async function importModelFileAsync(file: string): Promise<ModelStatus> {
+  let stat: fs.Stats;
+  try {
+    stat = await fs.promises.stat(file);
+  } catch {
+    throw new ModelFileError("That file is empty or missing.");
+  }
+  if (!stat || stat.size < 1024) throw new ModelFileError("That file is empty or missing.");
+  return importModelText(await fs.promises.readFile(file, "utf8"), path.basename(file));
+}
+
 export function removeInstalledModel(): ModelStatus {
   installedModelError = "";
   try {

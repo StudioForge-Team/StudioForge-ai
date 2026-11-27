@@ -83,11 +83,14 @@ export function sdxsAvailable(platform: NodeJS.Platform = process.platform): boo
  * Downloads only missing or incomplete files. `downloadFile` keeps a resumable `.part` and
  * checks the final size, so an interrupted first build does not discard 690 MB of progress.
  */
-async function ensureSdxsModel(onProgress?: (message: string, percent: number) => void): Promise<string> {
+async function ensureSdxsModel(
+  onProgress?: (message: string, percent: number) => void,
+  dirOverride?: string,
+): Promise<string> {
   if (!sdxsSupported()) {
     throw new Error("The local reference model is included in the Windows build only.");
   }
-  const dir = sdxsModelDir();
+  const dir = dirOverride ?? sdxsModelDir();
   fs.mkdirSync(dir, { recursive: true });
   let completed = MODEL_FILES.reduce((total, file) => total + (fileSize(path.join(dir, file.path)) === file.bytes ? file.bytes : 0), 0);
   for (const file of MODEL_FILES) {
@@ -578,6 +581,10 @@ export type PromptReferenceOptions = {
   prompt: string;
   seed?: number;
   onProgress?: (message: string, percent: number) => void;
+  /** Explicit model folder, so the background painter needs no Electron app handle. */
+  modelDir?: string;
+  /** "cpu" forces the CPU graphs; the default runs the UNet on WebGPU. */
+  provider?: "webgpu" | "cpu";
 };
 
 export type PromptReferenceResult = {
@@ -608,7 +615,8 @@ export async function generatePromptReference(options: PromptReferenceOptions): 
   const prompt = promptReferencePrompt(description);
   const seed = options.seed ?? 7;
   const started = Date.now();
-  const dir = await ensureSdxsModel(options.onProgress);
+  const dir = await ensureSdxsModel(options.onProgress, options.modelDir);
+  const provider = options.provider === "cpu" ? "cpu" : "webgpu";
   options.onProgress?.("Encoding the local reference prompt…", 6);
 
   const [hidden, negativeHidden] = await (async () => {
@@ -620,7 +628,7 @@ export async function generatePromptReference(options: PromptReferenceOptions): 
     }
   })();
 
-  const unet = await openSession(path.join(dir, "unet", "model.fp16.onnx"), "webgpu");
+  const unet = await openSession(path.join(dir, "unet", "model.fp16.onnx"), provider);
   const rawLatent = latentNoise(seed);
   const sample = new Float32Array(rawLatent.length);
   const divisor = Math.sqrt(SIGMA * SIGMA + 1);
@@ -671,6 +679,6 @@ export async function generatePromptReference(options: PromptReferenceOptions): 
     prompt,
     seed,
     generatedInMs: Date.now() - started,
-    gpu: true,
+    gpu: provider === "webgpu",
   };
 }
