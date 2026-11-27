@@ -8,6 +8,7 @@
  * larger resolution when the report is not clean.
  */
 import { accessorInfo, encodePng, parseGlb, readIndex, readValue, type RgbaImage } from "./meshTexture";
+import { decodePng } from "./meshExport";
 
 export type TextureQualityIssue =
   | "no-uvs"
@@ -31,8 +32,20 @@ export type TextureQualityReport = {
   /** Triangles with more than 3.2× the median texel density. */
   stretchedTriangles: number;
   materials: Array<{ code: number; triangles: number; uvArea: number }>;
+  /** Area-weighted overlap ratio in UV space (1 means the islands tile without sharing texels). */
+  overlapRatio: number;
+  /** Triangle and UV coverage on each of the six axis-facing views. */
+  views: Array<{ name: "front" | "back" | "left" | "right" | "top" | "bottom"; triangles: number; uvArea: number }>;
   issues: TextureQualityIssue[];
   detail: string[];
+};
+
+export type TextureMapInspection = {
+  albedo: { width: number; height: number; transparentFraction: number } | null;
+  normal: { width: number; height: number; tilt: number; flatFraction: number } | null;
+  orm: { width: number; height: number; roughnessSd: number; metalnessSd: number } | null;
+  emissive: { width: number; height: number; coverage: number } | null;
+  issues: string[];
 };
 
 type PrimitiveQa = {
@@ -143,7 +156,117 @@ export function createUvDiagnostic(glb: Buffer, size = 512): string | null {
   }
 }
 
-export function verifyTextureGlb(glb: Buffer, size = 512): { report: TextureQualityReport; diagnostic: string | null } {
+/**
+ * Returns the baked albedo that is actually embedded in the GLB. The result panel uses this as
+ * a texture-inspection preview; it is the same PNG the exported mesh carries, not a render or a
+ * regenerated swatch.
+ */
+export function createTexturePreview(glb: Buffer): string | null {
+  try {
+    const { json, bin } = parseGlb(glb);
+    const material = json.materials?.[0];
+    const textureIndex = material?.pbrMetallicRoughness?.baseColorTexture?.index;
+    const imageIndex = typeof textureIndex === "number" ? json.textures?.[textureIndex]?.source : undefined;
+    const image = typeof imageIndex === "number" ? json.images?.[imageIndex] : null;
+    if (!image || typeof image.bufferView !== "number") return null;
+    const view = json.bufferViews?.[image.bufferView];
+    if (!view) return null;
+    const start = view.byteOffset ?? 0;
+    return bin.subarray(start, start + view.byteLength).toString("base64");
+  } catch {
+    return null;
+  }
+}
+
+function inspectTextureMaps(glb: Buffer): TextureMapInspection {
+  const inspection: TextureMapInspection = { albedo: null, normal: null, orm: null, emissive: null, issues: [] };
+  try {
+    const { json, bin } = parseGlb(glb);
+    const material = json.materials?.[0] ?? {};
+    const sourceFor = (textureIndex: number | undefined): any | null => {
+      if (typeof textureIndex !== "number") return null;
+      const imageIndex = json.textures?.[textureIndex]?.source;
+      const image = typeof imageIndex === "number" ? json.images?.[imageIndex] : null;
+      if (!image || typeof image.bufferView !== "number") return null;
+      const view = json.bufferViews?.[image.bufferView];
+      if (!view) return null;
+      const start = view.byteOffset ?? 0;
+      return decodePng(bin.subarray(start, start + view.byteLength));
+    };
+    const base = sourceFor(material.pbrMetallicRoughness?.baseColorTexture?.index);
+    const normal = sourceFor(material.normalTexture?.index);
+    const orm = sourceFor(material.pbrMetallicRoughness?.metallicRoughnessTexture?.index);
+    const emissive = sourceFor(material.emissiveTexture?.index);
+    if (!base) {
+      inspection.issues.push("missing-albedo");
+    } else {
+      let transparent = 0;
+      let samples = 0;
+      for (let y = 0; y < base.height; y += 2) {
+        for (let x = 0; x < base.width; x += 2) {
+          const at = (y * base.width + x) * base.channels;
+          if (base.data[at + 3] < 250) transparent += 1;
+          samples += 1;
+        }
+      }
+      inspection.albedo = { width: base.width, height: base.height, transparentFraction: transparent / Math.max(1, samples) };
+    }
+    if (!normal) {
+      inspection.issues.push("missing-normal");
+    } else {
+      let tilt = 0;
+      let flat = 0;
+      let samples = 0;
+      for (let y = 0; y < normal.height; y += 2) {
+        for (let x = 0; x < normal.width; x += 2) {
+          const at = (y * normal.width + x) * normal.channels;
+          const nx = normal.data[at] / 127.5 - 1;
+          const ny = normal.data[at + 1] / 127.5 - 1;
+          const value = Math.hypot(nx, ny);
+          tilt += value;
+          if (value < 0.02) flat += 1;
+          samples += 1;
+        }
+      }
+      inspection.normal = { width: normal.width, height: normal.height, tilt: tilt / Math.max(1, samples), flatFraction: flat / Math.max(1, samples) };
+    }
+    if (!orm) {
+      inspection.issues.push("missing-orm");
+    } else {
+      const rough: number[] = [];
+      const metal: number[] = [];
+      for (let y = 0; y < orm.height; y += 2) {
+        for (let x = 0; x < orm.width; x += 2) {
+          const at = (y * orm.width + x) * orm.channels;
+          rough.push(orm.data[at + 1] / 255);
+          metal.push(orm.data[at + 2] / 255);
+        }
+      }
+      const deviation = (values: number[]): number => {
+        const mean = values.reduce((total, value) => total + value, 0) / Math.max(1, values.length);
+        return Math.sqrt(values.reduce((total, value) => total + (value - mean) ** 2, 0) / Math.max(1, values.length)) * 255;
+      };
+      inspection.orm = { width: orm.width, height: orm.height, roughnessSd: deviation(rough), metalnessSd: deviation(metal) };
+    }
+    if (emissive) {
+      let lit = 0;
+      let samples = 0;
+      for (let y = 0; y < emissive.height; y += 2) {
+        for (let x = 0; x < emissive.width; x += 2) {
+          const at = (y * emissive.width + x) * emissive.channels;
+          if (Math.max(emissive.data[at], emissive.data[at + 1], emissive.data[at + 2]) > 24) lit += 1;
+          samples += 1;
+        }
+      }
+      inspection.emissive = { width: emissive.width, height: emissive.height, coverage: lit / Math.max(1, samples) };
+    }
+  } catch {
+    inspection.issues.push("unreadable-map");
+  }
+  return inspection;
+}
+
+export function verifyTextureGlb(glb: Buffer, size = 512): { report: TextureQualityReport; diagnostic: string | null; maps: TextureMapInspection } {
   const report: TextureQualityReport = {
     ok: false,
     triangles: 0,
@@ -156,6 +279,8 @@ export function verifyTextureGlb(glb: Buffer, size = 512): { report: TextureQual
     stretchP95: 0,
     stretchedTriangles: 0,
     materials: [],
+    overlapRatio: 1,
+    views: [],
     issues: [],
     detail: [],
   };
@@ -165,10 +290,19 @@ export function verifyTextureGlb(glb: Buffer, size = 512): { report: TextureQual
   } catch (error) {
     report.issues.push("no-uvs");
     report.detail.push(error instanceof Error ? error.message : String(error));
-    return { report, diagnostic: null };
+    return { report, diagnostic: null, maps: inspectTextureMaps(glb) };
   }
   const stretches: number[] = [];
   const materialAreas = new Map<number, { triangles: number; area: number }>();
+  const viewNames = ["right", "left", "top", "bottom", "front", "back"] as const;
+  const viewAreas = viewNames.map(() => ({ triangles: 0, area: 0 }));
+  // A coarse occupancy grid is enough to catch charts that share texels. It deliberately
+  // does not try to measure sub-texel rasterisation: adjacent triangles in one chart must not
+  // be reported as an overlap, while two packed islands genuinely sharing a region will fill
+  // the same cells many times over.
+  const overlapGridSize = 256;
+  const overlapGrid = new Uint8Array(overlapGridSize * overlapGridSize);
+  let overlapCells = 0;
   let uvArea = 0;
   let covered = 0;
   let total = 0;
@@ -201,6 +335,31 @@ export function verifyTextureGlb(glb: Buffer, size = 512): { report: TextureQual
             source.positions[b * 3], source.positions[b * 3 + 1], source.positions[b * 3 + 2],
             source.positions[c * 3], source.positions[c * 3 + 1], source.positions[c * 3 + 2],
           );
+          if (area3 > 1e-9 && area2 > 1e-9) {
+            const ax = (pa[0] * overlapGridSize) | 0;
+            const ay = (pa[1] * overlapGridSize) | 0;
+            const bx = (pb[0] * overlapGridSize) | 0;
+            const by = (pb[1] * overlapGridSize) | 0;
+            const cx = (pc[0] * overlapGridSize) | 0;
+            const cy = (pc[1] * overlapGridSize) | 0;
+            const denominator = (by - cy) * (ax - cx) + (cx - bx) * (ay - cy);
+            if (Math.abs(denominator) > 1e-9) {
+              const minX = Math.max(0, Math.min(ax, bx, cx));
+              const maxX = Math.min(overlapGridSize - 1, Math.max(ax, bx, cx));
+              const minY = Math.max(0, Math.min(ay, by, cy));
+              const maxY = Math.min(overlapGridSize - 1, Math.max(ay, by, cy));
+              for (let yy = minY; yy <= maxY; yy += 1) {
+                for (let xx = minX; xx <= maxX; xx += 1) {
+                  const wa = ((by - cy) * (xx - cx) + (cx - bx) * (yy - cy)) / denominator;
+                  const wb = ((cy - ay) * (xx - cx) + (ax - cx) * (yy - cy)) / denominator;
+                  const wc = 1 - wa - wb;
+                  if (wa < -0.02 || wb < -0.02 || wc < -0.02) continue;
+                  const cell = yy * overlapGridSize + xx;
+                  if (!overlapGrid[cell]) { overlapGrid[cell] = 1; overlapCells += 1; }
+                }
+              }
+            }
+          }
           // A triangle with no 3D area has no surface to texture. It is a harmless residue of
           // clipping at a voxel corner, not a missing UV patch; failing the bake for it would
           // force a retry that cannot improve anything.
@@ -219,6 +378,19 @@ export function verifyTextureGlb(glb: Buffer, size = 512): { report: TextureQual
           record.triangles += 1;
           record.area += area2;
           materialAreas.set(code, record);
+          const nx = (source.positions[b * 3 + 1] - source.positions[a * 3 + 1]) * (source.positions[c * 3 + 2] - source.positions[a * 3 + 2])
+            - (source.positions[b * 3 + 2] - source.positions[a * 3 + 2]) * (source.positions[c * 3 + 1] - source.positions[a * 3 + 1]);
+          const ny = (source.positions[b * 3 + 2] - source.positions[a * 3 + 2]) * (source.positions[c * 3] - source.positions[a * 3])
+            - (source.positions[b * 3] - source.positions[a * 3]) * (source.positions[c * 3 + 2] - source.positions[a * 3 + 2]);
+          const nz = (source.positions[b * 3] - source.positions[a * 3]) * (source.positions[c * 3 + 1] - source.positions[a * 3 + 1])
+            - (source.positions[b * 3 + 1] - source.positions[a * 3 + 1]) * (source.positions[c * 3] - source.positions[a * 3]);
+          const viewIndex = Math.abs(nx) >= Math.abs(ny) && Math.abs(nx) >= Math.abs(nz)
+            ? (nx >= 0 ? 0 : 1)
+            : Math.abs(ny) >= Math.abs(nz)
+              ? (ny >= 0 ? 2 : 3)
+              : (nz >= 0 ? 4 : 5);
+          viewAreas[viewIndex].triangles += 1;
+          viewAreas[viewIndex].area += area2;
           if (area3 > 1e-10) {
             // sqrt(uv area / 3d area) is proportional to texel density. The ratio against the
             // model's median density is what actually matters: a single scale constant affects
@@ -241,6 +413,8 @@ export function verifyTextureGlb(glb: Buffer, size = 512): { report: TextureQual
   report.uvArea = uvArea;
   report.coverage = solidTriangles ? covered / solidTriangles : 0;
   report.materials = [...materialAreas.entries()].map(([code, record]) => ({ code, triangles: record.triangles, uvArea: record.area })).sort((a, b) => a.code - b.code);
+  report.overlapRatio = overlapCells ? (uvArea * overlapGridSize * overlapGridSize) / overlapCells : 1;
+  report.views = viewNames.map((name, index) => ({ name, triangles: viewAreas[index].triangles, uvArea: viewAreas[index].area }));
   report.charts = new Set([...uf.keys()].map(find)).size ? new Set([...uf.keys()].map(find)).size : 0;
   if (stretches.length) {
     stretches.sort((a, b) => a - b);
@@ -265,10 +439,13 @@ export function verifyTextureGlb(glb: Buffer, size = 512): { report: TextureQual
   // A chart count below one means every triangle shared a UV vertex key accidentally. xatlas
   // normally produces several charts, but a single chart is valid for a single flat surface.
   if (report.charts === 0) report.issues.push("overlapping-islands");
+  // A packed atlas should cover each UV cell at most once. Trilinear taps and shared chart
+  // edges can inflate a coarse count by a few percent; a real overlap quickly exceeds that.
+  if (report.overlapRatio > 1.15) report.issues.push("overlapping-islands");
   report.issues = [...new Set(report.issues)];
   report.ok = report.issues.length === 0 && report.coverage > 0.999;
   if (report.ok) report.detail.push(`All ${covered.toLocaleString()} solid triangles have non-zero UV area across ${report.charts} chart${report.charts === 1 ? "" : "s"}.`);
-  return { report, diagnostic: createUvDiagnostic(glb, size) };
+  return { report, diagnostic: createUvDiagnostic(glb, size), maps: inspectTextureMaps(glb) };
 }
 
 /** A small RGBA preview of the baked base map for result diagnostics. */

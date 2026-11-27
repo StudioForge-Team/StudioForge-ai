@@ -10,7 +10,7 @@ import type { SurfaceFamily } from "./generatedMaterial";
 export const MATERIAL_FEATURE_COUNT = 128;
 
 const FAMILIES: SurfaceFamily[] = [
-  "plain", "wood", "stone", "metal", "cloth", "leaf", "roof", "membrane", "scale", "fur",
+  "plain", "wood", "stone", "metal", "cloth", "leaf", "roof", "membrane", "scale", "fur", "lava", "marble",
 ];
 
 function hashText(value: string, seed = 0x811c9dc5): number {
@@ -68,7 +68,7 @@ export function materialFeatures(
   const codeSlot = codeAlias[requestedSlot] ?? (requestedSlot >= 0 && requestedSlot < 12 ? requestedSlot : 0);
   features[96 + codeSlot] = 1;
 
-  // 10 prompt-family slots. These are a hint, not a lookup: the weights learn
+  // Family slots occupy 108–119. These are a hint, not a lookup: the weights learn
   // how much each family's finish should influence the output.
   const familyIndex = FAMILIES.indexOf(family);
   features[108 + (familyIndex >= 0 ? familyIndex : 0)] = 1;

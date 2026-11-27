@@ -196,6 +196,7 @@ export async function generateMeshShapeInWorker(options: {
   shapeSilhouette?: ArrayLike<number>;
   shapeSilhouetteSize?: number;
   preferReferenceShape?: boolean;
+  preferPlan?: boolean;
   applyCoarse?: boolean;
 }): Promise<MakerResult> {
   const job: MeshShapeJob = {
@@ -215,6 +216,7 @@ export async function generateMeshShapeInWorker(options: {
     shapeSilhouette: options.shapeSilhouette,
     shapeSilhouetteSize: options.shapeSilhouetteSize,
     preferReferenceShape: options.preferReferenceShape,
+    preferPlan: options.preferPlan,
     applyCoarse: options.applyCoarse,
   };
   const response = await send(job);

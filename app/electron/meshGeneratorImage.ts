@@ -375,20 +375,3 @@ async function paintReference(
   }
   throw new Error(`The image service closed the connection before returning a reference image${lastFailure ? ` (${lastFailure.slice(0, 120)})` : ""}. Check your internet connection and try again.`);
 }
-
-/**
- * Paints one orthogonal side/back reference for the own model's multi-view hull. Several views
- * give the field depth evidence that a single front silhouette cannot. A failed side view is
- * optional: the caller keeps the front-conditioned build.
- */
-export async function produceReferenceView(
-  input: { prompt: string; view: "left" | "right" | "back"; seed?: number },
-  dependencies: ImageMeshDependencies = {},
-): Promise<{ bytes: Buffer; mimeType: string }> {
-  const subject = input.prompt.replace(/^(?:a|an|the)\s+/i, "").replace(/[.!?]+$/, "").trim();
-  const angle = input.view === "back"
-    ? "straight-on rear view, showing the back of the object"
-    : `orthographic ${input.view} profile view, showing the full side silhouette`;
-  const text = `A single complete ${subject}, ${angle}, exactly the same design, proportions and colours as the front reference, entire subject in frame, complete silhouette, no perspective, no extra objects, plain seamless light grey studio background, even soft lighting, no cast shadow, no text, no watermark, no logo.`;
-  return paintReference(input.prompt, null, dependencies, null, input.seed, text.replace(/\s+/g, " ").trim());
-}

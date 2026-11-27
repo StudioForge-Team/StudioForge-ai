@@ -31,6 +31,8 @@ export type MeshShapeJob = {
   shapeSilhouetteSize?: number;
   /** Trace a painted text reference instead of letting the plan own the shape. */
   preferReferenceShape?: boolean;
+  /** A generated text reference exists; a recognised plan owns composition. */
+  preferPlan?: boolean;
   /** Prompt shape prior for generated/text references; uploaded images keep their exact path. */
   applyCoarse?: boolean;
 };

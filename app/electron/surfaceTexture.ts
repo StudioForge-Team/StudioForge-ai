@@ -8,14 +8,13 @@
  * emissive crack map. Keeping the colour in the texture means importers that ignore COLOR_0
  * still receive a textured model.
  *
- * When the local image model has painted rear and side views, those views become a real
- * full-colour 360° atlas instead of being averaged down into vertex colours. That is the
- * AI's own composition and detail reaching the mesh at texture resolution; the procedural
- * path remains the offline fallback when no orbit views are available.
+ * When a build carries reference orbit views (an upload), they become a real full-colour
+ * 360° atlas instead of being averaged down into vertex colours. Without one, the trained
+ * material maps are the surface; no rear or side view is painted for a text build.
  */
-import { addTextureToGlb, boxAtlas, boxFaceOf, boxSlotUv, build360Atlas, buildWrapAtlas, encodePng, materialOfTriangle, meshBakeGeometry, meshSurfaceInfo, type MeshBakeGeometry, type RgbaImage, type Texture360Views } from "./meshTexture";
+import { addTextureToGlb, boxAtlas, boxFaceOf, boxSlotUv, build360Atlas, buildWrapAtlas, createOrbitSampler, encodePng, materialOfTriangle, meshBakeGeometry, meshSurfaceInfo, type MeshBakeGeometry, type RgbaImage, type Texture360Views } from "./meshTexture";
 import { meshTextureValue, type MeshTextureKind } from "./meshTextures";
-import { familyForPrompt, familyForSurfaceCode, generateMaterial, generatedField, generatedMicro, materialForSurface, type GeneratedMaterial, type SurfaceFamily } from "./generatedMaterial";
+import { familyForPrompt, familyForSurfaceCode, generateMaterial, generatedField, generatedMicro, materialForSurface, promptSurfaceClass, type GeneratedMaterial, type SurfaceFamily } from "./generatedMaterial";
 
 export type SurfaceTextureOptions = {
   /** Seed for the build's own generated material. Omit only for deterministic diagnostics. */
@@ -28,9 +27,9 @@ export type SurfaceTextureOptions = {
    */
   supersample?: number;
   uvRepeat?: number;
-  /** AI-painted front/rear/side views. An orbit is preferred; a front-only set falls back. */
+  /** Reference orbit views from an upload. An orbit is preferred; a front-only set falls back. */
   views360?: Texture360Views;
-  /** The AI-painted front reference, used when no orbit views are installed or available. */
+  /** An uploaded front reference, used when no orbit views are installed or available. */
   reference?: RgbaImage;
   /**
    * Full colour is right when the geometry followed the reference. Planned bodies keep their
@@ -48,6 +47,13 @@ export type SurfaceTextureOptions = {
   realism?: number;
   /** 0–1 variation: more per-texel breakup without changing the material family. */
   textureVariation?: number;
+  /**
+   * The family used for cells with no authored surface code. Omit to read the prompt; pass
+   * "plain" when the prompt named no material so a recipe's category look cannot leak in.
+   */
+  promptFamily?: SurfaceFamily;
+  /** Compact class for unclassified cells (glass 12, leather 13 …), selected from prompt words. */
+  promptSurfaceClass?: number | null;
 };
 
 export type SurfaceTextureResult = {
@@ -58,11 +64,49 @@ export type SurfaceTextureResult = {
   emissive: boolean;
   /** Whether the mesh's own authored UV layout survived, or a generated unwrap was added. */
   uv: "preserved" | "cylindrical" | "front" | "box" | "mixed";
-  /** True when the base colour came from the local AI's painted views. */
+  /** True when the base colour came from reference views or a reference image. */
   aiPainted: boolean;
 };
 
 const clamp01 = (value: number) => Math.min(1, Math.max(0, value));
+
+/**
+ * One median authored colour per surface code, ignoring unused atlas space. The trained colour
+ * field carries several near shades per part; baking each face's own shade produced the flat
+ * block mosaic, while one colour per part keeps the part identity and lets the material detail
+ * supply the variation.
+ */
+export function medianColourByCode(
+  colors: Float32Array,
+  codes: Uint8Array,
+  coverage: Uint8Array,
+  count: number,
+): Map<number, [number, number, number]> {
+  const buckets = new Map<number, number[][]>();
+  const stride = Math.max(1, Math.floor(count / 60_000));
+  for (let index = 0; index < count; index += stride) {
+    if (!coverage[index]) continue;
+    const code = codes[index];
+    let bucket = buckets.get(code);
+    if (!bucket) {
+      bucket = [[], [], []];
+      buckets.set(code, bucket);
+    }
+    bucket[0].push(colors[index * 3]);
+    bucket[1].push(colors[index * 3 + 1]);
+    bucket[2].push(colors[index * 3 + 2]);
+  }
+  const median = (values: number[]): number => {
+    values.sort((a, b) => a - b);
+    return values[Math.floor(values.length / 2)] ?? 0;
+  };
+  const result = new Map<number, [number, number, number]>();
+  for (const [code, channels] of buckets) {
+    result.set(code, [median(channels[0]), median(channels[1]), median(channels[2])]);
+  }
+  return result;
+}
+
 const smoothstep = (edge0: number, edge1: number, value: number): number => {
   const t = clamp01((value - edge0) / (edge1 - edge0));
   return t * t * (3 - 2 * t);
@@ -187,30 +231,55 @@ function structuredField(
       return { tone: clamp01(tone), relief: clamp01(relief) };
     }
     case "wood": {
-      // Boards with a dark seam, growth rings running along the grain, and the occasional knot.
-      const board = 0.155;
-      // Grain runs along the board, so the growth rings must vary *across* it. The old
-      // vertical-face axis was Y, which put the rings across the door as horizontal bands and
-      // left the visible surface dependent on how each UV chart happened to be rotated. Keep
-      // the wood axes fixed in model space: a door is vertical, and making every chart agree
-      // is more important than following a bumpy local normal.
-      const acrossAxis = x + z * 0.42;
-      const along = (x + z * 0.4) / 1.4;
-      const index = Math.floor(along / board);
-      const inBoard = fract(along / board);
+      // Broad timber first, boards second: a chair leg is not a stack of six short blocks. The
+      // old 15.5 cm board pitch put several differently toned seams across every small part and
+      // read as a pile of caramel chunks. A 32 cm pitch keeps seams on real panels while a leg
+      // stays one continuous piece of timber.
+      const board = 0.34;
+      // Grain follows the long axis of the part, not the UV chart. A chair leg is vertical,
+      // so its grain runs along Y; a tabletop is horizontal, so its grain runs along X. This
+      // matters most on a multi-part prop where a fixed world axis would turn every leg into
+      // a striped stump and every top into an untextured slab. The dominant normal selects the
+      // face's in-plane cross-grain direction; `along` is the grain direction itself.
+      const grainRunsUp = !horizontal;
+      const acrossAxis = grainRunsUp
+        ? (normal && Math.abs(normal[0]) > Math.abs(normal[2]) ? z : x)
+        : z;
+      const along = grainRunsUp ? y : x;
+      // A board seam runs *with* the grain, not across it. Index by the cross-grain axis so
+      // vertical parts get vertical seams and a tabletop gets seams between planks running
+      // along its length. A narrow, shallow seam reads as a glue line, not a black grid.
+      const index = Math.floor(acrossAxis / board);
+      const inBoard = fract(acrossAxis / board);
       const seam = Math.min(inBoard, 1 - inBoard) * board;
-      const seamTone = smoothstep(0.003, 0.019, seam);
-      const rings = Math.sin((acrossAxis * 52 + detail * 5.2 + hash2(index, 5) * 9) * 1.7);
-      // A low-frequency longitudinal fibre breaks up the sine wave without putting a
-      // one-pixel sawtooth into the normal map. At 18 cycles it is a grain, not grit.
-      const fibre = noise3(x * 18 + 4.1, y * 3.1, z * 18);
-      const grain = clamp01(0.78 + (rings * 0.5 + 0.5) * 0.22 + (fibre - 0.5) * 0.08);
+      const seamTone = smoothstep(0.0015, 0.006, seam);
+      // Real flat-sawn grain is a set of irregular latewood lines, not a smooth sine wave.
+      // Warp the ring phase at two scales and make the dark latewood narrow, so the surface
+      // reads as timber at arm's length instead of a caramel marble. The coarse phase is in
+      // cycles across the grain; 46 rad/unit gives roughly seven rings in a 10 cm leg, which
+      // is what survives a 512 px bake without aliasing into stripes.
+      const ringWarp = (detail - 0.5) * 1.7
+        + (noise3(acrossAxis * 2.3 + 5.1, along * 0.42 + 2.7, 0.9) - 0.5) * 2.4;
+      const ringPhase = acrossAxis * 46 + ringWarp + hash2(index, 5) * 6.2;
+      const ring = 0.5 + 0.5 * Math.sin(ringPhase);
+      const latewood = Math.pow(ring, 4);
+      // Long, low-frequency fibres follow the grain and break up the ring spacing without
+      // becoming one-pixel grit. A second, much weaker fibre adds the fine pore direction.
+      const fibre = grainRunsUp
+        ? noise3(x * 16 + 4.1, y * 2.6, z * 16)
+        : noise3(x * 2.6, y * 16 + 4.1, z * 16);
+      const pore = grainRunsUp
+        ? noise3(x * 56 + 8.3, y * 6.5, z * 56)
+        : noise3(x * 6.5, y * 56 + 8.3, z * 56);
+      const grain = clamp01(0.70 + (1 - latewood) * 0.28 + (fibre - 0.5) * 0.07 + (pore - 0.5) * 0.025);
       const knotX = fract(along * 3.7 + 0.31) - 0.5;
       const knotY = fract(acrossAxis * 3.1 + 0.17) - 0.5;
-      const knot = Math.max(0, 1 - Math.hypot(knotX, knotY) * 9) * (hash2(index, 11) > 0.82 ? 1 : 0);
-      const boardTone = 0.56 + hash2(index, 3) * 0.44;
-      const tone = boardTone * grain * (0.34 + 0.66 * seamTone) * (1 - knot * 0.4);
-      const relief = (0.24 + 0.76 * seamTone) * grain - knot * 0.26;
+      const knot = Math.max(0, 1 - Math.hypot(knotX, knotY) * 9) * (hash2(index, 11) > 0.86 ? 1 : 0);
+      // Neighbouring boards are the same species, not a patchwork of unrelated planks. Keep a
+      // little tonal variation for a real panel glue-up, but no board-to-board colour jumps.
+      const boardTone = 0.88 + hash2(index, 3) * 0.12;
+      const tone = boardTone * grain * (0.84 + 0.16 * seamTone) * (1 - knot * 0.28);
+      const relief = (0.54 + 0.46 * seamTone) * grain - knot * 0.18;
       return { tone: clamp01(tone), relief: clamp01(relief) };
     }
     case "fabric": {
@@ -323,6 +392,22 @@ function structuredKindForCode(code: number): MeshTextureKind | null {
 }
 
 /**
+ * The structural stencil for a texel. An unclassified body cell (code 0) has no planner code,
+ * but the prompt still names the object's material. Without this fallback a wooden chair was
+ * mostly code 0 and therefore had no wood stencil at all: its grain came from the generic
+ * warped field, which baked as brown fur. Family is the missing input, not a new material.
+ */
+function structuralStencil(code: number, family: SurfaceFamily): MeshTextureKind | null {
+  const mapped = structuredKindForCode(code);
+  if (mapped) return mapped;
+  if (code !== 0) return null;
+  if (family === "wood") return "wood";
+  if (family === "stone") return "rock";
+  if (family === "metal") return "metal";
+  return null;
+}
+
+/**
  * Structured relief beneath the pattern: brushed strokes, woven threads, fibres, strands and
  * pits. White noise alone reads as dirt; a stretched per-material lattice reads as the material.
  * `scale` is bake pixels per 512-texel so the feature keeps its size at any resolution.
@@ -373,6 +458,9 @@ export function fillAtlasGutter(
 ): void {
   const total = width * height;
   const queue = new Uint32Array(total);
+  // Keep the real islands separate from the filled gutter: the final pass averages only real
+  // paint, so a single noisy texel cannot set the colour of a whole gutter region.
+  const surface = coverage.slice();
   let head = 0;
   let tail = 0;
   for (let index = 0; index < total; index += 1) if (coverage[index]) queue[tail++] = index;
@@ -381,28 +469,50 @@ export function fillAtlasGutter(
     const index = queue[head++];
     const x = index % width;
     const y = (index - x) / width;
-    const from = index * 4;
     const visit = (nx: number, ny: number): void => {
       if (nx < 0 || ny < 0 || nx >= width || ny >= height) return;
       const neighbour = ny * width + nx;
       if (coverage[neighbour]) return;
+      // Average every already-covered neighbour instead of copying one. A single nearest
+      // texel leaves a one-sided step in the gutter: with authored colours it barely showed,
+      // but a surface whose unnamed parts come from the trained colour head has more local
+      // variation, and bilinear sampling pulled that step back onto the island edge.
+      let red = 0, green = 0, blue = 0, alpha = 0, count = 0;
+      let nx3 = 0, ny3 = 0, nz3 = 0, na = 0;
+      let or = 0, og = 0, ob = 0, oa = 0;
+      let er = 0, eg = 0, eb = 0, ea = 0;
+      for (let dy = -1; dy <= 1; dy += 1) {
+        for (let dx = -1; dx <= 1; dx += 1) {
+          const sx = nx + dx, sy = ny + dy;
+          if (sx < 0 || sy < 0 || sx >= width || sy >= height) continue;
+          const source = sy * width + sx;
+          if (!coverage[source] || source === neighbour) continue;
+          const at = source * 4;
+          red += base[at]; green += base[at + 1]; blue += base[at + 2]; alpha += base[at + 3];
+          nx3 += normal[at]; ny3 += normal[at + 1]; nz3 += normal[at + 2]; na += normal[at + 3];
+          or += orm[at]; og += orm[at + 1]; ob += orm[at + 2]; oa += orm[at + 3];
+          er += emissive[at]; eg += emissive[at + 1]; eb += emissive[at + 2]; ea += emissive[at + 3];
+          count += 1;
+        }
+      }
+      if (!count) return;
       const to = neighbour * 4;
-      base[to] = base[from];
-      base[to + 1] = base[from + 1];
-      base[to + 2] = base[from + 2];
-      base[to + 3] = base[from + 3];
-      normal[to] = normal[from];
-      normal[to + 1] = normal[from + 1];
-      normal[to + 2] = normal[from + 2];
-      normal[to + 3] = normal[from + 3];
-      orm[to] = orm[from];
-      orm[to + 1] = orm[from + 1];
-      orm[to + 2] = orm[from + 2];
-      orm[to + 3] = orm[from + 3];
-      emissive[to] = emissive[from];
-      emissive[to + 1] = emissive[from + 1];
-      emissive[to + 2] = emissive[from + 2];
-      emissive[to + 3] = emissive[from + 3];
+      base[to] = Math.round(red / count);
+      base[to + 1] = Math.round(green / count);
+      base[to + 2] = Math.round(blue / count);
+      base[to + 3] = Math.round(alpha / count);
+      normal[to] = Math.round(nx3 / count);
+      normal[to + 1] = Math.round(ny3 / count);
+      normal[to + 2] = Math.round(nz3 / count);
+      normal[to + 3] = Math.round(na / count);
+      orm[to] = Math.round(or / count);
+      orm[to + 1] = Math.round(og / count);
+      orm[to + 2] = Math.round(ob / count);
+      orm[to + 3] = Math.round(oa / count);
+      emissive[to] = Math.round(er / count);
+      emissive[to + 1] = Math.round(eg / count);
+      emissive[to + 2] = Math.round(eb / count);
+      emissive[to + 3] = Math.round(ea / count);
       coverage[neighbour] = 1;
       queue[tail++] = neighbour;
     };
@@ -410,6 +520,58 @@ export function fillAtlasGutter(
     visit(x + 1, y);
     visit(x, y - 1);
     visit(x, y + 1);
+  }
+  // The BFS gives every gutter texel a nearby colour, but a one-texel copy still produces a
+  // visible one-sided step when bilinear filtering reaches it. Average a small window of the
+  // real islands instead; cells farther than that keep the propagated colour.
+  const baseSource = Buffer.from(base);
+  const normalSource = Buffer.from(normal);
+  const ormSource = Buffer.from(orm);
+  const emissiveSource = Buffer.from(emissive);
+  for (let index = 0; index < total; index += 1) {
+    if (surface[index]) continue;
+    const x = index % width;
+    const y = (index - x) / width;
+    let red = 0, green = 0, blue = 0, alpha = 0, count = 0;
+    let nx3 = 0, ny3 = 0, nz3 = 0, na = 0;
+    let or = 0, og = 0, ob = 0, oa = 0;
+    let er = 0, eg = 0, eb = 0, ea = 0;
+    // A local window follows the island's own paint more closely than a wide 9×9 average.
+    // The wide average is smooth in the middle of a gutter but visibly shifted from a detailed
+    // grain at the edge; the narrower window is what keeps bilinear filtering from lifting a
+    // different tone onto the island.
+    for (let dy = -4; dy <= 4; dy += 1) {
+      for (let dx = -4; dx <= 4; dx += 1) {
+        const sx = x + dx, sy = y + dy;
+        if (sx < 0 || sy < 0 || sx >= width || sy >= height) continue;
+        const source = sy * width + sx;
+        if (!surface[source]) continue;
+        const at = source * 4;
+        red += baseSource[at]; green += baseSource[at + 1]; blue += baseSource[at + 2]; alpha += baseSource[at + 3];
+        nx3 += normalSource[at]; ny3 += normalSource[at + 1]; nz3 += normalSource[at + 2]; na += normalSource[at + 3];
+        or += ormSource[at]; og += ormSource[at + 1]; ob += ormSource[at + 2]; oa += ormSource[at + 3];
+        er += emissiveSource[at]; eg += emissiveSource[at + 1]; eb += emissiveSource[at + 2]; ea += emissiveSource[at + 3];
+        count += 1;
+      }
+    }
+    if (!count) continue;
+    const to = index * 4;
+    base[to] = Math.round(red / count);
+    base[to + 1] = Math.round(green / count);
+    base[to + 2] = Math.round(blue / count);
+    base[to + 3] = Math.round(alpha / count);
+    normal[to] = Math.round(nx3 / count);
+    normal[to + 1] = Math.round(ny3 / count);
+    normal[to + 2] = Math.round(nz3 / count);
+    normal[to + 3] = Math.round(na / count);
+    orm[to] = Math.round(or / count);
+    orm[to + 1] = Math.round(og / count);
+    orm[to + 2] = Math.round(ob / count);
+    orm[to + 3] = Math.round(oa / count);
+    emissive[to] = Math.round(er / count);
+    emissive[to + 1] = Math.round(eg / count);
+    emissive[to + 2] = Math.round(eb / count);
+    emissive[to + 3] = Math.round(ea / count);
   }
 }
 
@@ -421,7 +583,7 @@ function downsample(image: Buffer, width: number, height: number, factor: number
   const samples = factor * factor;
   for (let y = 0; y < outHeight; y += 1) {
     for (let x = 0; x < outWidth; x += 1) {
-      let red = 0, green = 0, blue = 0;
+      let red = 0, green = 0, blue = 0, alpha = 0;
       for (let dy = 0; dy < factor; dy += 1) {
         const row = (y * factor + dy) * width;
         for (let dx = 0; dx < factor; dx += 1) {
@@ -434,6 +596,7 @@ function downsample(image: Buffer, width: number, height: number, factor: number
             red += image[at];
             green += image[at + 1];
             blue += image[at + 2];
+            alpha += image[at + 3];
           }
         }
       }
@@ -448,7 +611,10 @@ function downsample(image: Buffer, width: number, height: number, factor: number
         out[to + 1] = Math.round(green / samples);
         out[to + 2] = Math.round(blue / samples);
       }
-      out[to + 3] = 255;
+      // A supersampled base map carries the glass alpha mask. Hard-coding 255 here made a
+      // material with alphaMode BLEND render fully opaque; average the coverage like the colour
+      // channels so the mask survives the resolve.
+      out[to + 3] = normalMap ? 255 : Math.round(alpha / samples);
     }
   }
   return out;
@@ -625,6 +791,8 @@ type BoxSamples = {
   normals: Float32Array;
   /** Interpolated authored colour of the surface behind each texel. */
   colors: Float32Array | null;
+  /** Signed curvature: positive on convex edges, negative in concave creases. */
+  curvature: Float32Array | null;
 };
 
 /** Unit outward axis of each box tile, in atlas order. */
@@ -659,7 +827,9 @@ function rasteriseBox(
   const materials = new Uint8Array(width * height);
   const normals = new Float32Array(width * height * 3);
   const colors = geometry.colors ? new Float32Array(width * height * 3) : null;
+  const curvature = geometry.curvature ? new Float32Array(width * height) : null;
   const vertexColors = geometry.colors;
+  const vertexCurvature = geometry.curvature;
   const indices = geometry.indices;
   for (let i = 0; i + 2 < indices.length; i += 3) {
     const a = indices[i], b = indices[i + 1], c = indices[i + 2];
@@ -723,10 +893,13 @@ function rasteriseBox(
               + w2 * vertexColors[c * 3 + channel];
           }
         }
+        if (curvature && vertexCurvature) {
+          curvature[index] = w0 * vertexCurvature[a] + w1 * vertexCurvature[b] + w2 * vertexCurvature[c];
+        }
       }
     }
   }
-  return { positions, coverage, materials, normals, colors };
+  return { positions, coverage, materials, normals, colors, curvature };
 }
 
 /**
@@ -745,8 +918,9 @@ function rasteriseUv(geometry: MeshBakeGeometry, width: number, height: number):
   const materials = new Uint8Array(width * height);
   const normals = new Float32Array(width * height * 3);
   const colors = geometry.colors ? new Float32Array(width * height * 3) : null;
+  const curvature = geometry.curvature ? new Float32Array(width * height) : null;
   const uvs = geometry.uvs;
-  if (!uvs) return { positions, coverage, materials, normals, colors };
+  if (!uvs) return { positions, coverage, materials, normals, colors, curvature };
   const indices = geometry.indices;
   const vertexNormals = geometry.normals;
   for (let i = 0; i + 2 < indices.length; i += 3) {
@@ -795,16 +969,19 @@ function rasteriseUv(geometry: MeshBakeGeometry, width: number, height: number):
               + w2 * geometry.colors[c * 3 + channel];
           }
         }
+        if (curvature && geometry.curvature) {
+          curvature[index] = w0 * geometry.curvature[a] + w1 * geometry.curvature[b] + w2 * geometry.curvature[c];
+        }
       }
     }
   }
-  return { positions, coverage, materials, normals, colors };
+  return { positions, coverage, materials, normals, colors, curvature };
 }
 
 /**
  * Bakes one set of maps for a generated mesh. Two paths share the same material finish:
  *
- * - With AI orbit views, the base colour is the full 360° painted atlas. It is mapped onto a
+ * - With reference orbit views, the base colour is the full 360° atlas. It is mapped onto a
  *   generated cylindrical unwrap once, so the AI's face, fabric and armour detail stay sharp.
  * - Without views, the base map combines the authored part colours with the generated surface
  *   detail. Unused atlas space is filled with each face's average colour so there are no white
@@ -843,9 +1020,9 @@ export function generateSurfaceTexture(
   const supersample = Math.max(1, Math.min(4, Math.round(options.supersample ?? 1)));
   const factor = willAtlas ? Math.min(2, supersample) : supersample;
   const bake = size * factor;
-  // A full orbit is the richest source. Without the optional local view model, the AI's front
-  // reference still becomes a real wrapped albedo instead of only vertex paint: the front keeps
-  // its painted detail and the unseen side uses the subject's dominant body material.
+  // A full orbit is the richest source. Without one, an uploaded front reference still becomes
+  // a real wrapped albedo instead of only vertex paint: the front keeps its detail and the
+  // unseen side uses the subject's dominant body material.
   const atlas = willAtlas
     ? hasOrbit && views
       ? build360Atlas(views, { columns: bake * 2, rows: bake })
@@ -868,6 +1045,9 @@ export function generateSurfaceTexture(
   const scale = Math.max(0.5, Math.min(4, width / 512));
   const field = new Float32Array(pixels);
   const relief = new Float32Array(pixels);
+  // Wood's albedo is rebuilt from its structural latewood tone, which is calculated in the
+  // field pass and no longer lives in scope by the time the colour map is written.
+  const woodTone = new Float32Array(pixels).fill(0.86);
   // Painted into the albedo and roughness only: a fracture should read as a dark seam, not turn
   // the whole surface into a field of ridges the way a height term would.
   const crack = new Float32Array(pixels);
@@ -876,8 +1056,14 @@ export function generateSurfaceTexture(
     ? surface.hasAuthoredUvs && geometry
       ? rasteriseUv(geometry, width, height)
       : worldSpace
-        ? rasteriseBox(geometry ?? { positions: new Float32Array(0), normals: null, indices: new Uint32Array(0), materials: null, colors: null, uvs: null }, surface.min, surface.max, width, height)
+        ? rasteriseBox(geometry ?? { positions: new Float32Array(0), normals: null, indices: new Uint32Array(0), materials: null, colors: null, uvs: null, curvature: null }, surface.min, surface.max, width, height)
         : null
+    : null;
+  // A xatlas unwrap is already the exported UV layout, so a separate 360° strip cannot be used
+  // without changing the islands. Sample the same reference views at each island texel's object
+  // position instead; this is the full-orbit wrap the exported map and the Roblox MeshPart read.
+  const orbitSampler = !atlas && surface && options.views360
+    ? createOrbitSampler(options.views360, surface.min, surface.max)
     : null;
   // The old procedural map was a grayscale multiplier over COLOR_0, which made most of the
   // atlas look blank and left viewers without vertex-colour support with an untextured model.
@@ -888,9 +1074,18 @@ export function generateSurfaceTexture(
   // gets a small variation of the same build-generated material, so a roof and the wall under it
   // read as one object made in one sitting rather than as wood from one library and stone from
   // another.
-  const promptFamily = familyForPrompt(prompt);
+  const promptFamily = options.promptFamily ?? familyForPrompt(prompt);
   // One material per surface code, built once: the bake asks for this per texel.
   const materialsByCode = new Map<number, GeneratedMaterial>();
+  const familiesByCode = new Map<number, SurfaceFamily>();
+  const familyForCode = (code: number): SurfaceFamily => {
+    let family = familiesByCode.get(code);
+    if (!family) {
+      family = familyForSurfaceCode(code, promptFamily);
+      familiesByCode.set(code, family);
+    }
+    return family;
+  };
   const materialForCode = (code: number): GeneratedMaterial => {
     // Cache by the full code: brushed metal (11) shares the metal family with code 3 but must
     // keep its own flatter finish and its own atlas slot.
@@ -899,13 +1094,26 @@ export function generateSurfaceTexture(
     if (!material) {
       // Each area is synthesized from the prompt words that belong to its own family, so the
       // brass in "wooden door with brass hinges" does not tint the door's wood material.
-      const family = familyForSurfaceCode(code, promptFamily);
+      const family = familyForCode(code);
       material = materialForSurface(baseMaterial, code, promptFamily, surfacePromptForFamily(prompt, family));
       materialsByCode.set(key, material);
     }
     return material;
   };
+  const promptClass = options.promptSurfaceClass ?? promptSurfaceClass(prompt) ?? 0;
+  const effectiveSurfaceCode = (code: number): number => {
+    // The trained generator often leaves its body cells unclassified even when the prompt names
+    // the material. Keep an authored metal/stone fitting, but let the prompt's explicit class own
+    // the body and the generic wood cell that recipes fall back to.
+    if (code === 0) return promptClass || 0;
+    if (code === 1 && (promptClass === 21 || promptClass === 22)) return promptClass;
+    return code;
+  };
   const kindIndex = new Uint8Array(pixels);
+  // Glass is the one class that changes the material's blend mode rather than only its PBR
+  // response. The mask is carried in the base map's alpha channel, so non-glass parts of a
+  // multi-material atlas stay fully opaque.
+  let hasGlass = false;
   // Reused per texel: generatedField reads it immediately and keeps nothing.
   const texelNormal: [number, number, number] = [0, 1, 0];
   for (let y = 0; y < height; y += 1) {
@@ -913,8 +1121,10 @@ export function generateSurfaceTexture(
     for (let x = 0; x < width; x += 1) {
         const u = (x + 0.5) / width;
         const index = y * width + x;
-        const code = samples ? samples.materials[index] : 0;
+        const code = samples ? effectiveSurfaceCode(samples.materials[index]) : 0;
+        const family = familyForCode(code);
         kindIndex[index] = code;
+        if (code === 12) hasGlass = true;
         const texMaterial = materialForCode(code);
         // Fur-like generated material can run along the body, so its pattern is sampled with
         // the axes swapped when the build's seed chose that orientation.
@@ -955,16 +1165,17 @@ export function generateSurfaceTexture(
         // stencil the planner's material code asks for. The mix is deliberately below half so
         // the learned finish remains authoritative; it is the visible grain/course/brush layer
         // that a tiling noise field cannot provide.
-        const structuralKind = structuredKindForCode(code);
+        const structuralKind = family === "lava" || family === "marble" ? null : structuralStencil(code, family);
         const structural = structuralKind
           ? structuredField(structuralKind, px, py, pz, 0.5 + (surfaceField.tone - 0.5) * 0.7, texelNormal)
           : null;
         const structuralMix = structural
-          ? (structuralKind === "wood" ? 0.56 : structuralKind === "rock" ? 0.3 : 0.26) * (0.55 + detailAmount * 0.65)
+          ? (structuralKind === "wood" ? 0.58 : structuralKind === "rock" ? 0.3 : 0.26) * (0.55 + detailAmount * 0.65)
           : 0;
         field[index] = structural
           ? clamp01(surfaceField.tone * (1 - structuralMix) + structural.tone * structuralMix)
           : surfaceField.tone;
+        if (structuralKind === "wood" && structural) woodTone[index] = structural.tone;
         // The detail control changes how much of the trained pattern survives, not which
         // material was chosen. It is applied after the field so every family stays distinct.
         relief[index] = clamp01(0.5
@@ -1018,17 +1229,41 @@ export function generateSurfaceTexture(
       // at every island edge, and at 1024 px its one-texel grit aliases into bright specks in
       // the normal map. A planned wood/metal/rock surface already has a world-space structure
       // below; keep only a trace of the old fibre so the trained finish does not vanish.
-      const structuralKind = structuredKindForCode(kindIndex[index]);
+      const family = familyForCode(kindIndex[index]);
+      const structuralKind = family === "lava" || family === "marble" ? null : structuralStencil(kindIndex[index], family);
       // The structured field already carries the grain/seam/brush at the scale the normal map
       // should show. Per-pixel noise here only ever reads as chipped paint at 1024 px, so a
       // planned surface keeps none of it.
       const microWeight = structuralKind ? 0 : 1;
       const gritWeight = structuralKind ? 0 : 1;
-      const micro = (generatedMicro(texMaterial, x, y, scale) - 0.5) * grain * 1.7 * (0.45 + detailAmount * 0.9) * (0.7 + variation * 0.8) * microWeight;
-      const grit = (texelNoise(x, y) - 0.5) * grain * 0.7 * (0.5 + variation) * gritWeight;
+      const micro = (generatedMicro(texMaterial, x, y, scale) - 0.5) * grain * 1.3 * (0.45 + detailAmount * 0.9) * (0.7 + variation * 0.8) * microWeight;
+      const grit = (texelNoise(x, y) - 0.5) * grain * 0.55 * (0.5 + variation) * gritWeight;
       relief[index] = clamp01(relief[index] + micro + grit);
     }
   }
+  // A second, much finer height field supplies modern micro-normal tooth. The macro relief above
+  // carries the shape of grain, plates and weave; this layer is the surface's own tooth, kept out
+  // of the albedo so it never reads as chipped paint. It is generated per material and per texel
+  // from the build seed, then combined with the macro normal in the same pass.
+  const microHeight = new Float32Array(pixels);
+  if (!atlas && samples) {
+    for (let y = 0; y < height; y += 1) {
+      for (let x = 0; x < width; x += 1) {
+        const index = y * width + x;
+        if (!samples.coverage[index]) continue;
+        const texMaterial = materialForCode(kindIndex[index]);
+        const family = familyForCode(kindIndex[index]);
+        // The two-scale normal is isotropic tooth. On timber it baked as dense fur and broke up
+        // the grain; on brushed metal it made the plate look sand-cast. Both already have a
+        // directional structural field, so they skip the isotropic layer. Stone keeps its pitting.
+        const stencil = structuralStencil(kindIndex[index], family);
+        if (stencil === "wood" || stencil === "metal") continue;
+        const microScale = Math.max(1, Math.round(scale * texMaterial.detailScale));
+        microHeight[index] = generatedMicro(texMaterial, x, y, microScale);
+      }
+    }
+  }
+  const softenedMicro = boxBlur(microHeight, width, height, Math.max(1, Math.round(0.7 * scale)));
   // The normal map reads a *lightly* blurred field. The old 0.7-pixel-per-1024 blur averaged the
   // one-texel grain away before the gradient was taken, which is why more than half the baked
   // normals came out flat; a third of that radius keeps the fine relief without aliasing into
@@ -1044,11 +1279,18 @@ export function generateSurfaceTexture(
     cavity[index] = clamp01(0.5 + (relief[index] - fineBlur[index]) * 2.4 + (relief[index] - midBlur[index]) * 1.8);
   }
 
+  // COLOR_0 is predicted per cell, so one material can arrive with a dozen near shades that
+  // bake into flat face-shaped blocks across the atlas. One median per surface code keeps each
+  // part's colour without the per-face mosaic.
+  const authoredByCode = samples?.colors && !atlas
+    ? medianColourByCode(samples.colors, kindIndex, samples.coverage, pixels)
+    : new Map<number, [number, number, number]>();
+
   const base = atlas && !detailAtlas ? Buffer.from(atlas.data) : Buffer.alloc(pixels * 4);
   const normal = Buffer.alloc(pixels * 4);
   const orm = Buffer.alloc(pixels * 4);
   const emissive = Buffer.alloc(pixels * 4);
-  const glow = wantsEmission(prompt) ? glowColor(prompt) : null;
+  const glow = (wantsEmission(prompt) || promptFamily === "lava") ? glowColor(prompt) : null;
   let emissivePixels = 0;
 
   const at = (x: number, y: number): number =>
@@ -1084,51 +1326,133 @@ export function generateSurfaceTexture(
       const value = field[pixel];
       // Each texel uses the generated variation of the part's surface code.
       const texMaterial = materialForCode(kindIndex[pixel]);
+      const family = familyForCode(kindIndex[pixel]);
       // 0 is a deep crevice, 1 an exposed edge. This is what gives the surface readable form
       // at miniature scale; an even coat of paint is what the old bake produced.
       const exposure = cavity[pixel];
+      // Geometry-aware masks. The texture-space exposure sees grain, but only the mesh normals
+      // know where a real corner or crease is. The trained material decides how much its finish
+      // wears at those places; the geometry decides where they are.
+      let edge = 0;
+      let grime = 0;
+      if (!atlas && samples) {
+        const signed = samples.curvature?.[pixel] ?? 0;
+        const shapeEdge = smoothstep(0.06, 0.5, Math.max(0, signed));
+        const shapeCrevice = smoothstep(0.06, 0.5, Math.max(0, -signed));
+        const upward = clamp01(samples.normals[pixel * 3 + 1]);
+        const dust = upward * (family === "stone" || family === "roof" || family === "wood" ? 0.06 : 0.02);
+        edge = clamp01(shapeEdge * texMaterial.edgeWear + Math.max(0, exposure - 0.5) * 0.18 * texMaterial.edgeWear);
+        grime = clamp01(shapeCrevice * texMaterial.cavityDirt + Math.max(0, 0.5 - exposure) * 0.2 * texMaterial.cavityDirt + dust);
+      }
       // Hue follows the surface detail, not only the occlusion, using the build's own shadow and
       // light colours rather than a stock material ramp.
       const tone = clamp01(0.5 + (relief[pixel] - 0.5) * 1.1 + (exposure - 0.5) * 0.5);
-      const tint = (channel: number): number =>
-        texMaterial.shadow[channel] + (texMaterial.light[channel] - texMaterial.shadow[channel]) * tone;
+      // Albedo is a surface colour, not a lighting pass. The old shadow→light ramp baked the
+      // material's preview lighting into the map, so every plank and panel carried a dark edge
+      // that read as a smear on the model. Keep only a trace of the ramp here; the normal and
+      // ORM maps carry the form.
+      const tint = (channel: number): number => {
+        const shadow = texMaterial.shadow[channel];
+        const light = texMaterial.light[channel];
+        return clamp01((shadow + light) * 0.5 + (light - shadow) * (tone - 0.5) * 0.24);
+      };
       let hot = 0;
       if (glow) {
         // The AI's own highlights become the glow source on a painted atlas; the generated field
         // supplies the hot network on a procedural bake.
+        // `crack` is deliberately attenuated by porosity for the roughness/occlusion masks;
+        // divide that attenuation back out so the heat ramp reads the fracture itself instead
+        // of a mostly dark, dust-covered copy of it.
+        const rawCrack = crack[pixel] / Math.max(0.05, texMaterial.porosity);
         hot = atlas
           ? smoothstep(0.72, 0.98, value) * 0.82
-          : smoothstep(0.84, 0.99, value) * 0.9;
+          : family === "lava"
+            ? clamp01(smoothstep(0.78, 0.98, value) * 0.45 + smoothstep(0.5, 0.82, rawCrack) * 0.9)
+            : smoothstep(0.84, 0.99, value) * 0.9;
       }
-      if (samples?.colors && !atlas) {
-        // Fallback for a machine where the local texture model could not paint a sheet: keep
-        // the planned colours and the trained procedural finish, but never call that AI-painted.
+      const orbitColour = orbitSampler && samples
+        ? orbitSampler(
+          [samples.positions[pixel * 3], samples.positions[pixel * 3 + 1], samples.positions[pixel * 3 + 2]],
+          [samples.normals[pixel * 3], samples.normals[pixel * 3 + 1], samples.normals[pixel * 3 + 2]],
+        )
+        : null;
+      if (orbitColour) {
+        // The AI views are the albedo. The generated height field only adds a restrained
+        // exposure lift, so it cannot turn a painted fabric weave into a second photograph.
+        const paintDetail = clamp01(0.9 + (relief[pixel] - 0.5) * 0.18 + (exposure - 0.5) * 0.12);
+        base[offset] = Math.round(clamp01(orbitColour[0] * paintDetail) * 255);
+        base[offset + 1] = Math.round(clamp01(orbitColour[1] * paintDetail) * 255);
+        base[offset + 2] = Math.round(clamp01(orbitColour[2] * paintDetail) * 255);
+        base[offset + 3] = 255;
+      } else if (samples?.colors && !atlas) {
+        // Fallback when no reference views reach the bake: keep the planned colours and the
+        // trained procedural finish, and report it as material albedo.
         const authored = samples.colors;
+        const flatColour = authoredByCode.get(kindIndex[pixel]);
+        const authoredColour: [number, number, number] = flatColour
+          ? [flatColour[0], flatColour[1], flatColour[2]]
+          : [authored[pixel * 3], authored[pixel * 3 + 1], authored[pixel * 3 + 2]];
         // Carry the structural layer into the albedo as well as the normal map. Albedo-only
         // noise was what made a plank, a leather hide and a steel plate differ in colour but
         // not in surface character; this makes the material pattern visible under flat light.
         const patternTone = field[pixel];
-        const structuralKind = structuredKindForCode(kindIndex[pixel]);
-        const detail = clamp01(0.77
-          + (relief[pixel] - 0.5) * 1.14 * (texMaterial.toneDepth ?? 1)
-          + (patternTone - 0.5) * (structuralKind === "wood" ? 0.44 : 0.24));
-        const carve = 1 - crack[pixel] * 0.38;
-        const occlusionShade = 0.78 + exposure * 0.24;
+        const structuralKind = family === "lava" || family === "marble" ? null : structuralStencil(kindIndex[pixel], family);
+        // The normal and ORM maps carry the height field. Baking that same field into the
+        // albedo at full strength made planks and brushed metal look like corrugated card and
+        // smeared every chart boundary into the colour. Colour keeps only a subtle tone shift;
+        // the surface form lives in the normal map, where the renderer expects it.
+        // Wood is the one family whose albedo must be grain-led. The generic relief term above
+        // carries the fine two-scale tooth, which on timber baked as brown fur; use the
+        // structural latewood tone instead, with only a trace of the trained low-frequency
+        // breakup. The normal/ORM maps carry the physical relief.
+        const detail = structuralKind === "wood"
+          ? clamp01(0.90 + (woodTone[pixel] - 0.86) * 1.05 + (patternTone - 0.5) * 0.06)
+          : clamp01(0.82
+            + (relief[pixel] - 0.5) * (0.16 + texMaterial.albedoRange * 0.18) * (texMaterial.toneDepth ?? 1)
+            + (patternTone - 0.5) * 0.05);
+        const carve = 1 - crack[pixel] * 0.2;
+        const occlusionShade = 0.88 + exposure * 0.12;
         const tintMean = (tint(0) + tint(1) + tint(2)) / 3 || 1;
+        const authoredChroma = Math.max(authoredColour[0], authoredColour[1], authoredColour[2])
+          - Math.min(authoredColour[0], authoredColour[1], authoredColour[2]);
+        // When the prompt names a material, neutral plan/neural colours are not evidence that
+        // the material is grey. Wood, marble, steel and cloth must keep their own family palette;
+        // a strongly chromatic authored colour (red paint, brass, blue cloth) is an explicit
+        // user choice and wins instead. Lava always owns its palette because its emission ramp
+        // cannot be layered over a grey rock body.
+        const familyPalette = family === "lava"
+          || (family !== "plain" && family === promptFamily && authoredChroma < 0.16);
         for (let channel = 0; channel < 3; channel += 1) {
-          const hue = 1 + (tint(channel) / tintMean - 1) * 0.85;
+          // The hue term is a saturation boost, not a neutral hue rotation: at 0.85 it turned
+          // the already-warm wood tint into orange plastic. Timber keeps its brown ratio, with
+          // only a light cast from the generated palette.
+          const hue = 1 + (tint(channel) / tintMean - 1) * (structuralKind === "wood" ? 0.12 : 0.85);
           // COLOR_0 is the plan's unlit authored colour. Dividing it by a made-up preview key
           // light baked that light into the texture and lifted dark wood, leather and red paint
           // toward cream; the viewport applies its own lighting, so the map must stay unlit.
-          const unlit = clamp01(authored[pixel * 3 + channel]);
-          base[offset + channel] = Math.round(clamp01(unlit * detail * hue * carve * occlusionShade) * 255);
+          const unlit = clamp01(authoredColour[channel]);
+          // A heat material owns its palette: the plan's grey rock colour must not turn molten
+          // lava back into a quarry block. The trained lava descriptor supplies the dark basalt
+          // and orange fracture ramp; the hot blend below adds the visible glow.
+          // The trained wood palette is a golden honey-oak; under a game key light it read as
+          // orange plastic. Grade it toward real timber, with the planner's dark/pale wood
+          // classes keeping their own value range. Strongly chromatic authored paint (a red
+          // wooden door) is a user choice and is not graded.
+          const woodGrade = family === "wood" && familyPalette
+            ? (kindIndex[pixel] === 22 ? 0.82 : kindIndex[pixel] === 21 ? 0.54 : 0.64)
+            : 1;
+          const coloured = familyPalette ? clamp01(tint(channel)) * woodGrade : unlit;
+          const heated = hot > 0.01 && glow
+            ? clamp01(coloured * (1 - hot * 0.35) + (glow[channel] / 255) * hot * 0.65)
+            : coloured;
+          base[offset + channel] = Math.round(clamp01(heated * detail * hue * carve * occlusionShade) * 255);
         }
         base[offset + 3] = 255;
       } else if (!atlas || detailAtlas) {
         // No painting was available: keep the trained procedural finish as a fallback. This
         // branch is never reached on a build that has a model-painted sheet.
-        const detail = clamp01(0.98 - texMaterial.albedoRange * (1 - relief[pixel]));
-        const carve = 1 - crack[pixel] * 0.32;
+        const detail = clamp01(0.82 - texMaterial.albedoRange * (1 - relief[pixel]) * 0.18);
+        const carve = 1 - crack[pixel] * 0.2;
         base[offset] = Math.round(clamp01(detail * tint(0) * carve) * 255);
         base[offset + 1] = Math.round(clamp01(detail * tint(1) * carve) * 255);
         base[offset + 2] = Math.round(clamp01(detail * tint(2) * carve) * 255);
@@ -1144,32 +1468,99 @@ export function generateSurfaceTexture(
         base[offset + 3] = 255;
       }
 
+      // Geometry-aware wear and grime are applied to the procedural albedo, not to a painted
+      // 360° atlas: an AI view already contains its own lighting and surface story. Worn convex
+      // edges catch the material's light tone; recessed creases and upward dust mix toward its
+      // shadow. The masks are also reused by roughness and AO below, so all three PBR maps agree.
+      if (!atlas && samples && !orbitColour) {
+        if (edge > 0.002) {
+          const wear = edge * 0.26;
+          for (let channel = 0; channel < 3; channel += 1) {
+            const current = base[offset + channel] / 255;
+            const worn = clamp01(texMaterial.light[channel]);
+            base[offset + channel] = Math.round(clamp01(current * (1 - wear) + worn * wear) * 255);
+          }
+        }
+        if (grime > 0.002) {
+          const dirt = grime * 0.18;
+          for (let channel = 0; channel < 3; channel += 1) {
+            const current = base[offset + channel] / 255;
+            const soil = clamp01(texMaterial.shadow[channel]);
+            base[offset + channel] = Math.round(clamp01(current * (1 - dirt) + soil * dirt) * 255);
+          }
+        }
+      }
+
+      // A glass class keeps the atlas's surface information but is composited with a partial
+      // alpha. This is deliberately a per-texel mask: a bottle's metal cap and a window frame
+      // remain opaque in the same packed material.
+      if (kindIndex[offset / 4] === 12) {
+        base[offset + 3] = 170;
+        hasGlass = true;
+      }
+
       // Normals come from the height field, never from the atlas's own lighting: a lit
       // photograph used as height turns the studio key light into a fake ridge across the model.
-      const structuralKind = structuredKindForCode(kindIndex[pixel]);
+        const structuralKind = family === "lava" || family === "marble" ? null : structuralStencil(kindIndex[pixel], family);
       // A chart can be packed at a different density from its neighbour. The same height
       // gradient then produced a stronger normal on one side of the seam. Toning down the
       // world-space grain keeps the board readable without turning each chart edge into a ridge.
-      const normalGain = (1.12 - realism * 0.38) * (0.7 + detailAmount * 0.55)
-        * (structuralKind === "wood" ? 0.74 : structuralKind === "metal" ? 0.72 : 1);
-      const dx = (softened[at(x - 1, y)] - softened[at(x + 1, y)]) * texMaterial.slope * scale * normalGain;
-      const dy = (softened[at(x, y - 1)] - softened[at(x, y + 1)]) * texMaterial.slope * scale * normalGain;
-      const length = Math.hypot(-dx, -dy, 1);
-      normal[offset] = Math.round((-dx / length) * 127.5 + 127.5);
-      normal[offset + 1] = Math.round((-dy / length) * 127.5 + 127.5);
+      const normalGain = (0.96 - realism * 0.32) * (0.7 + detailAmount * 0.55) * texMaterial.normalScale
+        * (structuralKind === "wood" ? 1.0 : structuralKind === "metal" ? 0.72 : 1)
+        // Worn edges are smoother than the surrounding finish, so their normal loses a little
+        // of its tooth instead of staying uniformly sharp.
+        * (1 - edge * 0.3);
+      const macroDx = (softened[at(x - 1, y)] - softened[at(x + 1, y)]) * texMaterial.slope * scale * normalGain;
+      const macroDy = (softened[at(x, y - 1)] - softened[at(x, y + 1)]) * texMaterial.slope * scale * normalGain;
+      // Two-scale normal: the macro relief above plus a fine tooth layer. In modern PBR the
+      // detail normal is what survives under a highlight when the large grain is only a few
+      // millimetres deep; it is kept out of albedo to avoid a chipped-paint look.
+      let detailDx = 0;
+      let detailDy = 0;
+      if (!atlas && samples) {
+        const microStrength = texMaterial.microNormal
+          * (0.35 + detailAmount * 0.55)
+          * (0.75 + variation * 0.5);
+        detailDx = (softenedMicro[at(x - 1, y)] - softenedMicro[at(x + 1, y)]) * microStrength * 1.6;
+        detailDy = (softenedMicro[at(x, y - 1)] - softenedMicro[at(x, y + 1)]) * microStrength * 1.6;
+      }
+      const dx = macroDx + detailDx;
+      const dy = macroDy + detailDy;
+      // A material's slope can be arbitrarily high in the generated field. Without a cap that
+      // bakes a 45°+ sawtooth normal and every flat box reads as corrugated card. Clamp the
+      // tangent-space tilt so grain stays a surface, not a landform, at any bake resolution.
+      const tilt = Math.hypot(dx, dy);
+      const cap = tilt > 0.72 ? 0.72 / tilt : 1;
+      const cappedX = dx * cap;
+      const cappedY = dy * cap;
+      const length = Math.hypot(-cappedX, -cappedY, 1);
+      normal[offset] = Math.round((-cappedX / length) * 127.5 + 127.5);
+      normal[offset + 1] = Math.round((-cappedY / length) * 127.5 + 127.5);
       normal[offset + 2] = Math.round((1 / length) * 127.5 + 127.5);
       normal[offset + 3] = 255;
 
       // glTF reads occlusion from red, roughness from green and metalness from blue. Occlusion is
       // multi-radius cavity occlusion, not a one-pixel difference: crevices hold shadow and
       // exposed edges stay clean, which is most of what makes a bake look expensive.
+      // Wood is matte and its roughness follows the grain only weakly. Giving it the generic
+      // relief-driven breakup produced large glossy/dull islands under a highlight, which is a
+      // big part of why a chair read as polished caramel rather than timber.
+      const reliefRoughness = structuralKind === "wood"
+        ? (relief[pixel] - 0.5) * 0.055
+        : (relief[pixel] - 0.5) * (0.12 + texMaterial.albedoRange * 0.35 + texMaterial.porosity * 0.35);
       const roughness = texMaterial.roughness + roughnessTrim
         + (0.5 - exposure) * (0.22 + texMaterial.porosity)
-        + (relief[pixel] - 0.5) * 0.12
-        + crack[pixel] * 0.14;
-      orm[offset] = Math.round(clamp01(texMaterial.occlusion + (1 - texMaterial.occlusion) * exposure - crack[pixel] * 0.3) * 255);
+        + reliefRoughness
+        + crack[pixel] * (0.14 + texMaterial.contrast * 0.06)
+        // Polished wear on convex edges, rougher dirt in creases, plus independent breakup so
+        // the roughness map is not a single scalar repeated across a whole material.
+        - edge * (0.08 + texMaterial.edgeWear * 0.12)
+        + grime * (0.08 + texMaterial.porosity * 0.45)
+        + (atlas ? 0 : (field[pixel] - 0.5) * texMaterial.roughnessVariation * (structuralKind === "wood" ? 0.05 : 0.2));
+      orm[offset] = Math.round(clamp01(texMaterial.occlusion + (1 - texMaterial.occlusion) * exposure
+        - crack[pixel] * 0.3 - grime * 0.18 + edge * 0.04) * 255);
       orm[offset + 1] = Math.round(clamp01(roughness) * 255);
-      orm[offset + 2] = Math.round(clamp01(texMaterial.metalness + (relief[pixel] - 0.5) * 0.16) * 255);
+      orm[offset + 2] = Math.round(clamp01(texMaterial.metalness + (relief[pixel] - 0.5) * (0.12 + texMaterial.contrast * 0.08)) * 255);
       orm[offset + 3] = 255;
 
       if (hot > 0.01) {
@@ -1343,11 +1734,11 @@ export function generateSurfaceTexture(
   // The normal and ORM maps are noise-dominated, so the slow deflate levels buy little on them and
   // the albedo keeps the effort instead; this is what holds the bake under its time budget.
   const normalPng = encodePng(outWidth, outHeight, resample(normal, true), 5);
-  // Occlusion, roughness and metalness vary over millimetres, not texels: their per-texel grain was
-  // most of the ORM map's 1.2 MB and mostly showed as sparkle. A sixteenth of the albedo's texels is
-  // plenty for a mask that is read through mips anyway, and it pays for the sharper albedo and
-  // normal maps so the file still ends up smaller than the pre-improvement bake.
-  const ormFactor = factor * 4;
+  // Occlusion, roughness and metalness vary over millimetres, not texels, but a sixteenth of the
+  // albedo's texels erased most of the per-family roughness breakup at 1024. Half the resolved
+  // resolution keeps that identity (512 px on a 1024 bake) and still costs far less than a full
+  // RGB map.
+  const ormFactor = factor * 2;
   const ormWidth = Math.max(64, Math.floor(width / ormFactor));
   const ormHeight = Math.max(64, Math.floor(height / ormFactor));
   const ormPng = encodePng(ormWidth, ormHeight, downsample(orm, width, height, ormFactor, false), 5);
@@ -1356,7 +1747,8 @@ export function generateSurfaceTexture(
     normalPng,
     ormPng,
     emissivePng,
-    normalScale: Math.min(1.4, baseMaterial.normalScale + 0.18),
+    normalScale: Math.min(1.05, baseMaterial.normalScale * 0.9 + 0.06),
+    transparent: hasGlass,
     // A painted 360 atlas is laid out for the cylindrical wrap it was built for. The procedural
     // bake uses the box unwrap, which is what keeps flat tops from collapsing to a texel row.
     projection: atlas ? "cylindrical" : "box",
@@ -1376,7 +1768,7 @@ export function generateSurfaceTexture(
   return {
     glb: textured.glb,
     kind: leadMaterial.id,
-    method: `${atlas ? `${hasOrbit ? "ai-360" : "ai-front"}${detailAtlas ? "-detail" : ""}` : (options.aiViews || options.views360 || options.reference) ? "ai-views" : `generated ${leadMaterial.id}`}${emissivePng ? "+emission" : ""}`,
+    method: `${atlas ? `${hasOrbit ? "ai-360" : "ai-front"}${detailAtlas ? "-detail" : ""}` : orbitSampler ? "ai-views-360" : (options.aiViews || options.views360 || options.reference) ? "ai-views" : `generated ${leadMaterial.id}`}${emissivePng ? "+emission" : ""}`,
     emissive: Boolean(emissivePng),
     uv: textured.uvs,
     aiPainted: Boolean(atlas || options.aiViews || options.views360 || options.reference),

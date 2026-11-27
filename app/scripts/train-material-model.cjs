@@ -20,16 +20,33 @@ const { materialFeatures, MATERIAL_FEATURE_COUNT } = require(path.join(root, "di
 const {
   SURFACE_FAMILY,
   familyForPrompt,
+  familyForSurfaceCode,
   teacherMaterialForSurface,
 } = require(path.join(root, "dist-electron", "generatedMaterial.js"));
 
 const HIDDEN = 96;
 const INPUT = MATERIAL_FEATURE_COUNT;
 const OUTPUT = MATERIAL_PARAM_COUNT;
+const MATERIAL_MODEL_VERSION = 3;
 const EPOCHS = 36;
 const BATCH = 64;
 const LEARNING_RATE = 0.0025;
 const SEED = 20261126;
+
+// The map baker reads every descriptor channel, but a normalized MAE over all 31 treats the
+// palette and the texture-defining channels as equally important. A model can post a tiny MAE
+// while under-predicting weave, vein, normalScale, grain or relief, which is exactly how flat
+// maps survive a green trainer report. Weight the channels that create visible surface detail.
+const LOSS_WEIGHTS = [
+  1, 1, 1, 1, 1, 1,             // shadow / light
+  1.5, 1.5, 1.5,                // frequency
+  2, 2, 2, 2, 2,                // flow / plate / vein / weave / cloud
+  1.75, 2, 2, 2, 2, 2,          // slope / grain / normal / albedo / contrast / relief
+  1.5, 1.5, 1.5, 1.5, 1.25, 1.5, 1.5, 1.5, // PBR + cell/micro/pattern
+  1.5, 1,                        // warp / repeat
+  0.5,                           // swap axes
+  2, 2, 2, 1.5, 1.5,             // micro normal / edge wear / cavity dirt / roughness variation / detail scale
+];
 
 // A prompt set, not a material table. The network has to learn the finish from its
 // features; the teacher supplies the labels only during this training run.
@@ -53,6 +70,14 @@ const PROMPTS = [
   "red painted metal", "blue glossy car paint", "woven linen cloth",
   "green leaf surface", "weathered roof shingles", "red dragon scales",
   "soft fox fur", "charcoal black plastic", "cream painted plaster",
+  "lava", "molten lava", "magma", "glowing embers", "a volcano", "volcanic rock",
+  "a fire elemental", "a lava flow", "obsidian", "a glowing crystal",
+  "white marble", "black marble", "veined marble", "a marble statue", "a marble column",
+  "polished marble", "rough marble stone",
+  "polished oak", "dark walnut wood", "pale ash timber", "cedar planks",
+  "chrome plate", "brass fitting", "rusted iron", "steel panel",
+  "linen fabric", "denim cloth", "silk fabric", "burlap sack",
+  "grey granite", "sandstone rock", "polished concrete", "rough fieldstone",
 ];
 
 const CODES = [0, 1, 2, 3, 4, 5, 6, 7, 11];
@@ -70,9 +95,7 @@ function mulberry32(seed) {
 }
 
 function familyFor(code, prompt) {
-  if (code === 11) return "metal";
-  if (code > 0 && code < SURFACE_FAMILY.length) return SURFACE_FAMILY[code];
-  return familyForPrompt(prompt);
+  return familyForSurfaceCode(code, familyForPrompt(prompt));
 }
 
 function buildDataset() {
@@ -163,7 +186,8 @@ function gradients(network, input, target) {
   const gW3 = new Float32Array(OUTPUT * HIDDEN);
   const gB3 = new Float32Array(OUTPUT);
   for (let row = 0; row < OUTPUT; row += 1) {
-    const error = (output[row] - target[row]) * output[row] * (1 - output[row]) * (2 / OUTPUT);
+    const error = (output[row] - target[row]) * output[row] * (1 - output[row])
+      * (2 / OUTPUT) * (LOSS_WEIGHTS[row] ?? 1);
     delta3[row] = error;
     gB3[row] = error;
     const offset = row * HIDDEN;
@@ -268,7 +292,7 @@ function update(network, state, grads, batchSize, step) {
   }
 }
 
-function train() {
+function train(onEpoch) {
   const { train: training, heldOut } = buildDataset();
   const network = makeNetwork();
   const adam = makeAdamState(network);
@@ -316,7 +340,9 @@ function train() {
       };
     }
     if (epoch === 1 || epoch % 4 === 0 || epoch === EPOCHS) {
-      console.log(`epoch ${String(epoch).padStart(2, " ")}  train MAE ${trainMae.toFixed(4)}  held-out MAE ${heldMae.toFixed(4)}`);
+      const line = `epoch ${String(epoch).padStart(2, " ")}  train MAE ${trainMae.toFixed(4)}  held-out MAE ${heldMae.toFixed(4)}`;
+      console.log(line);
+      onEpoch?.({ epoch, epochs: EPOCHS, trainMae, heldMae, line });
     }
   }
 
@@ -351,7 +377,7 @@ function writeWeights(network, metrics, samples, heldOut) {
   const base64 = Buffer.from(values.buffer).toString("base64");
   const model = {
     trained: true,
-    version: 1,
+    version: MATERIAL_MODEL_VERSION,
     samples,
     heldOut,
     hidden: HIDDEN,
@@ -372,11 +398,60 @@ export const MATERIAL_MODEL = ${JSON.stringify(model, null, 2)} as const;
   console.log(`wrote ${target} (${(base64.length / 1024).toFixed(1)} KiB of weights)`);
 }
 
-try {
-  const result = train();
-  writeWeights(result.network, result.metrics, result.samples, result.heldOut);
-  console.log(JSON.stringify(result.metrics, null, 2));
-} catch (error) {
-  console.error(error instanceof Error ? error.stack ?? error.message : error);
-  process.exitCode = 1;
+function packWeights(network) {
+  const order = ["w1", "b1", "w2", "b2", "w3", "b3"];
+  const total = order.reduce((sum, name) => sum + network[name].length, 0);
+  const values = new Float32Array(total);
+  let at = 0;
+  for (const name of order) {
+    values.set(network[name], at);
+    at += network[name].length;
+  }
+  return Buffer.from(values.buffer).toString("base64");
 }
+
+/**
+ * Train the app's texture model and write a checkpoint the runtime can load directly. This is
+ * the same teacher and network as the build script, but the JSON checkpoint lives in the user's
+ * profile so in-app training can improve the texture AI without touching the read-only install.
+ */
+function trainMaterialModel(file, onEpoch) {
+  const result = train(onEpoch);
+  const checkpoint = {
+    trained: true,
+    version: MATERIAL_MODEL_VERSION,
+    hidden: HIDDEN,
+    samples: result.samples,
+    heldOut: result.heldOut,
+    metrics: result.metrics,
+    trainedAt: new Date().toISOString(),
+    weights: packWeights(result.network),
+  };
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify(checkpoint), "utf8");
+  return {
+    version: checkpoint.version,
+    hidden: checkpoint.hidden,
+    samples: checkpoint.samples,
+    metrics: checkpoint.metrics,
+    trainedAt: checkpoint.trainedAt,
+    file,
+  };
+}
+
+if (require.main === module) {
+  try {
+    const result = train();
+    writeWeights(result.network, result.metrics, result.samples, result.heldOut);
+    console.log(JSON.stringify(result.metrics, null, 2));
+  } catch (error) {
+    console.error(error instanceof Error ? error.stack ?? error.message : error);
+    process.exitCode = 1;
+  }
+}
+
+module.exports = {
+  MATERIAL_MODEL_VERSION,
+  HIDDEN,
+  trainMaterialModel,
+};

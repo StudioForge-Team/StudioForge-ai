@@ -1274,14 +1274,6 @@ body { letter-spacing: 0.002em; }
 .generator-texture-range b { color: #b9c6db; font-weight: 500; }
 .generator-texture-range input[type="range"] { width: 100%; height: 3px; accent-color: #8da6df; cursor: pointer; }
 .generator-texture-range input[type="range"]:disabled { opacity: .45; cursor: default; }
-.generator-texture-refine { display: flex; align-items: center; gap: 6px; width: 100%; padding: 5px 0 0; color: #aeb7c6; text-align: left; border: 0; background: none; cursor: pointer; }
-.generator-texture-refine > span { width: 22px; height: 12px; border-radius: 7px; border: 1px solid #374354; background: #141b25; position: relative; flex: 0 0 auto; }
-.generator-texture-refine > span::after { content: ""; position: absolute; top: 2px; left: 2px; width: 6px; height: 6px; border-radius: 50%; background: #7c8ba0; transition: transform .15s ease; }
-.generator-texture-refine.is-on > span { border-color: #657fb4; background: #1e2b44; }
-.generator-texture-refine.is-on > span::after { transform: translateX(9px); background: #b8cdf8; }
-.generator-texture-refine strong { font-size: 9.8px; font-weight: 550; }
-.generator-texture-refine small { margin-left: auto; color: #818da1; font-size: 9px; }
-.generator-texture-refine:disabled { opacity: .45; cursor: default; }
 .generator-export-format { display: flex; align-items: center; gap: 6px; color: #8e9bad; font-size: 9.5px; }
 .generator-export-format select { padding: 6px 7px; color: #c4d0e3; border: 1px solid #334054; border-radius: 6px; background: #101620; font-size: 9.5px; }
 .generator-result-diagnostic { display: flex; flex-direction: column; gap: 4px; padding: 7px; border: 1px solid #29313e; border-radius: 7px; background: #0b1016; }

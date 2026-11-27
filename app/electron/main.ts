@@ -7,6 +7,7 @@ import { RobloxBridge, openStudio, type PairingState } from "./roblox";
 import { registerMeshIpc } from "./meshIpc";
 import { registerTrainIpc } from "./trainIpc";
 import { setOwnFieldDirectory } from "./ownTrainer";
+import { setMaterialModelCheckpoint } from "./materialModel";
 import { loadInstalledModel, startModelImportWatcher } from "./modelStore";
 import { startTrainedDataSync } from "./trainedData";
 import { contributionStatus, finishContribution, nudgeContribution, registerContribution, saveContribution, startFocusTraining, stopContribution, type ContributionSettings } from "./contribute";
@@ -1233,6 +1234,11 @@ ipcMain.handle("monitor:reveal", async (_event, which: unknown) => {
 });
 
 setOwnFieldDirectory(app.getPath("userData"));
+// Texture training writes a checkpoint into the profile. Point both this process and the mesh
+// utility worker at it; the bundled checkpoint remains the fallback until one exists.
+const materialCheckpoint = path.join(app.getPath("userData"), "material-model.json");
+setMaterialModelCheckpoint(materialCheckpoint);
+process.env.SF_MATERIAL_MODEL = materialCheckpoint;
 registerTrainIpc({ getWindow: () => BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0] ?? null });
 
 /* ---- Save your progress: an encrypted blob in the user's own Supabase account. ---- */

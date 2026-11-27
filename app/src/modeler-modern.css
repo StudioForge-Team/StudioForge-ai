@@ -1,0 +1,747 @@
+/* ---- 2026 modeler refresh: a calmer studio shell, larger type and a viewport-first hierarchy.
+   Scoped to `.modeler-modern` so the rest of StudioForge keeps its existing design language. ---- */
+.modeler-modern {
+  --modeler-bg: #08090c;
+  --modeler-panel: #111217;
+  --modeler-panel-raised: #15171d;
+  --modeler-stage: #0c0e13;
+  --modeler-inset: #0a0b0f;
+  --modeler-line: rgba(255, 255, 255, .075);
+  --modeler-line-strong: rgba(255, 255, 255, .14);
+  --modeler-text: #f2f3f6;
+  --modeler-muted: #9298a6;
+  --modeler-soft: #69707f;
+  --modeler-shadow: 0 28px 70px -52px rgba(0, 0, 0, .95);
+  background:
+    radial-gradient(120% 80% at 50% -20%, color-mix(in srgb, var(--accent) 11%, transparent), transparent 62%),
+    var(--modeler-bg);
+  color: var(--modeler-text);
+  padding: 0 clamp(20px, 3vw, 48px);
+  container-type: inline-size;
+}
+
+:root[data-theme="light"] .modeler-modern {
+  --modeler-bg: #f4f6fa;
+  --modeler-panel: #ffffff;
+  --modeler-panel-raised: #ffffff;
+  --modeler-stage: #edf1f8;
+  --modeler-inset: #f8f9fc;
+  --modeler-line: #e3e7ef;
+  --modeler-line-strong: #d2dae7;
+  --modeler-text: #161a23;
+  --modeler-muted: #667187;
+  --modeler-soft: #8a93a3;
+  --modeler-shadow: 0 28px 70px -56px rgba(32, 47, 78, .28);
+  background:
+    radial-gradient(120% 80% at 50% -20%, color-mix(in srgb, var(--accent) 7%, transparent), transparent 62%),
+    var(--modeler-bg);
+}
+
+:root .modeler-modern .generator-workspace { width: min(1240px, 100%); }
+
+/* Header */
+:root .modeler-modern .generator-header {
+  align-items: flex-end;
+  gap: 24px;
+  padding: 34px 0 21px;
+  border-bottom: 1px solid var(--modeler-line);
+}
+:root .modeler-modern .generator-intro { min-width: 0; }
+:root .modeler-modern .generator-eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 6px 10px;
+  border: 1px solid var(--modeler-line);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--modeler-panel) 72%, transparent);
+  color: var(--modeler-muted);
+  font-size: 9.5px;
+  letter-spacing: .14em;
+}
+:root .modeler-modern .generator-eyebrow span { color: var(--modeler-soft); padding: 0 2px; }
+:root .modeler-modern .generator-header h1 {
+  margin: 12px 0 8px;
+  max-width: 760px;
+  font-size: clamp(32px, 3.3vw, 42px);
+  font-weight: 650;
+  line-height: 1.03;
+  letter-spacing: -.045em;
+}
+:root .modeler-modern .generator-header p {
+  max-width: 650px;
+  margin: 0;
+  color: var(--modeler-muted);
+  font-size: 13.5px;
+  line-height: 1.65;
+}
+:root .modeler-modern .generator-proof {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  margin-top: 15px;
+}
+:root .modeler-modern .generator-proof span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border: 1px solid var(--modeler-line);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--modeler-panel) 62%, transparent);
+  color: var(--modeler-muted);
+  font-size: 10.5px;
+  letter-spacing: .01em;
+}
+:root .modeler-modern .generator-proof span::before {
+  content: "";
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--ok);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 13%, transparent);
+}
+
+:root .modeler-modern .generator-engine {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  align-self: flex-end;
+  flex-wrap: nowrap;
+  gap: 4px;
+  min-width: 218px;
+  padding: 15px 17px;
+  border: 1px solid var(--modeler-line-strong);
+  border-radius: 17px;
+  background: color-mix(in srgb, var(--modeler-panel) 86%, transparent);
+  box-shadow: var(--modeler-shadow);
+  backdrop-filter: blur(16px);
+}
+:root .modeler-modern .generator-engine-kicker {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--modeler-muted);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: .14em;
+  text-transform: uppercase;
+}
+:root .modeler-modern .generator-engine-kicker i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--ok);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 14%, transparent);
+}
+:root .modeler-modern .generator-engine .generator-engine-active {
+  padding: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  color: var(--modeler-text);
+  font-size: 17px;
+  font-weight: 620;
+  letter-spacing: -.025em;
+}
+:root .modeler-modern .generator-engine .generator-engine-runtime {
+  padding: 0;
+  color: var(--modeler-muted);
+  font-size: 10.5px;
+  font-weight: 400;
+  letter-spacing: .01em;
+  text-transform: none;
+  white-space: normal;
+}
+
+/* Viewport */
+:root .modeler-modern .mesh-viewport,
+:root .modeler-modern .generator-preview-empty {
+  margin-top: 24px;
+  border: 1px solid var(--modeler-line-strong);
+  border-radius: 20px;
+  background:
+    radial-gradient(110% 90% at 50% 0%, color-mix(in srgb, var(--accent) 8%, var(--modeler-panel-raised)), var(--modeler-stage));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .045), var(--modeler-shadow);
+}
+:root .modeler-modern .mesh-viewport { overflow: hidden; }
+:root .modeler-modern .mesh-canvas { height: clamp(300px, 38vh, 440px); }
+:root .modeler-modern .generator-preview-empty {
+  min-height: 280px;
+  gap: 10px;
+  padding: 30px;
+  border-style: dashed;
+  color: var(--modeler-muted);
+  font-size: 12.5px;
+}
+:root .modeler-modern .generator-preview-empty strong {
+  color: var(--modeler-text);
+  font-size: 17px;
+  font-weight: 610;
+  letter-spacing: -.02em;
+}
+:root .modeler-modern .generator-preview-empty > span:last-child {
+  max-width: 390px;
+  line-height: 1.6;
+}
+:root .modeler-modern .generator-preview-icon {
+  width: 64px;
+  height: 64px;
+  margin-bottom: 3px;
+  border: 1px solid color-mix(in srgb, var(--accent) 32%, var(--modeler-line));
+  border-radius: 19px;
+  background:
+    radial-gradient(120% 120% at 30% 20%, color-mix(in srgb, var(--accent) 24%, transparent), transparent 70%),
+    var(--modeler-panel);
+  color: var(--accent);
+  box-shadow: 0 18px 40px -24px color-mix(in srgb, var(--accent) 55%, transparent);
+}
+:root .modeler-modern .mesh-viewport-top { top: 14px; left: 14px; gap: 7px; }
+:root .modeler-modern .mesh-chip {
+  padding: 5px 9px;
+  border-color: var(--modeler-line-strong);
+  background: color-mix(in srgb, var(--modeler-panel) 82%, transparent);
+  color: var(--modeler-text);
+  font-size: 10px;
+  backdrop-filter: blur(12px);
+}
+:root .modeler-modern .mesh-chip.quiet { color: var(--modeler-muted); }
+:root .modeler-modern .mesh-viewport-actions {
+  top: 13px;
+  right: 13px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  max-width: 72%;
+  gap: 6px;
+}
+:root .modeler-modern .mesh-viewport-actions button {
+  padding: 7px 10px;
+  border-color: var(--modeler-line-strong);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--modeler-panel) 80%, transparent);
+  color: var(--modeler-text);
+  font-size: 10.5px;
+  backdrop-filter: blur(12px);
+  transition: border-color .15s, transform .15s;
+}
+:root .modeler-modern .mesh-viewport-actions button:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--accent) 46%, var(--modeler-line));
+  background: color-mix(in srgb, var(--accent) 12%, var(--modeler-panel));
+  transform: translateY(-1px);
+}
+:root .modeler-modern .mesh-viewport-actions button.on {
+  border-color: color-mix(in srgb, #ff8aa5 55%, var(--modeler-line));
+  background: color-mix(in srgb, #ff8aa5 14%, var(--modeler-panel));
+  color: #ffd1dc;
+}
+:root[data-theme="light"] .modeler-modern .mesh-viewport-actions button.on { color: #8a3d59; }
+:root .modeler-modern .mesh-viewport-foot { inset: auto 14px 11px 14px; }
+:root .modeler-modern .mesh-viewport-foot .small { color: var(--modeler-muted); font-size: 10.5px; }
+:root .modeler-modern .mesh-size {
+  padding: 4px 8px;
+  border-color: var(--modeler-line-strong);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--modeler-panel) 78%, transparent);
+  color: var(--modeler-text);
+  font-size: 10px;
+  backdrop-filter: blur(12px);
+}
+:root .modeler-modern .generator-await-copy { left: 18px; right: 18px; bottom: 42px; }
+:root .modeler-modern .generator-await-eyebrow { font-size: 9px; letter-spacing: .13em; }
+:root .modeler-modern .generator-await-message { font-size: 15px; letter-spacing: -.01em; }
+:root .modeler-modern .generator-await-foot { inset: auto 18px 16px 18px; }
+
+/* Workspace cards */
+:root .modeler-modern .generator-layout {
+  grid-template-columns: minmax(0, 1fr) minmax(300px, 368px);
+  gap: 18px;
+  padding: 22px 0 30px;
+}
+:root .modeler-modern .generator-create-panel {
+  gap: 20px;
+  padding: 24px;
+  border: 1px solid var(--modeler-line);
+  border-radius: 18px;
+  background: color-mix(in srgb, var(--modeler-panel) 94%, transparent);
+  box-shadow: var(--modeler-shadow), inset 0 1px 0 rgba(255, 255, 255, .035);
+}
+:root .modeler-modern .generator-panel-head h2 {
+  color: var(--modeler-text);
+  font-size: 17px;
+  font-weight: 620;
+  letter-spacing: -.025em;
+}
+:root .modeler-modern .generator-panel-head > div { gap: 10px; }
+:root .modeler-modern .generator-step {
+  width: 28px;
+  height: 26px;
+  border-color: color-mix(in srgb, var(--accent) 26%, var(--modeler-line));
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--accent) 11%, var(--modeler-panel));
+  color: var(--accent);
+  font-size: 10px;
+  font-weight: 600;
+}
+:root .modeler-modern .generator-text-mode {
+  padding: 6px 9px;
+  border-color: var(--modeler-line);
+  border-radius: 999px;
+  background: var(--modeler-inset);
+  color: var(--modeler-muted);
+  font-size: 10.5px;
+}
+
+/* Prompt composer */
+:root .modeler-modern .generator-field { gap: 9px; font-weight: 500; }
+/* The prompt is both .textarea and .generator-input; the classic theme gives that compound
+   selector its own dark field, so match it explicitly to keep light mode readable. */
+:root .modeler-modern .generator-input,
+:root .modeler-modern .generator-input.textarea {
+  min-height: 168px;
+  padding: 16px 17px;
+  border: 1px solid var(--modeler-line-strong);
+  border-radius: 14px;
+  background: var(--modeler-inset);
+  color: var(--modeler-text);
+  box-shadow: none;
+  font-size: 14px;
+  line-height: 1.65;
+  font-weight: 400;
+}
+:root .modeler-modern .generator-input:hover:not(:disabled),
+:root .modeler-modern .generator-input.textarea:hover:not(:disabled) { border-color: color-mix(in srgb, var(--text) 24%, var(--modeler-line)); }
+:root .modeler-modern .generator-input:focus,
+:root .modeler-modern .generator-input.textarea:focus {
+  border-color: color-mix(in srgb, var(--accent) 66%, var(--modeler-line));
+  background: color-mix(in srgb, var(--accent) 3%, var(--modeler-inset));
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 13%, transparent);
+}
+:root .modeler-modern .generator-input::placeholder { color: var(--modeler-soft); }
+:root .modeler-modern .generator-prompt-meta {
+  color: var(--modeler-muted);
+  font-size: 10.5px;
+  font-weight: 400;
+}
+:root .modeler-modern .generator-prompt-meta span:last-child {
+  padding: 2px 6px;
+  border: 1px solid var(--modeler-line);
+  border-radius: 999px;
+  background: var(--modeler-inset);
+}
+
+/* Reference images */
+:root .modeler-modern .generator-reference-head { color: var(--modeler-muted); font-size: 11px; }
+:root .modeler-modern .generator-reference-head small,
+:root .modeler-modern .generator-reference-head > span:last-child { color: var(--modeler-soft); font-size: 10px; }
+:root .modeler-modern .generator-dropzone {
+  min-height: 126px;
+  gap: 5px;
+  padding: 18px;
+  border: 1px dashed var(--modeler-line-strong);
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--modeler-panel) 52%, var(--modeler-inset));
+}
+:root .modeler-modern .generator-dropzone:hover:not(:disabled),
+:root .modeler-modern .generator-dropzone.is-dragging {
+  border-color: color-mix(in srgb, var(--accent) 52%, var(--modeler-line));
+  background: color-mix(in srgb, var(--accent) 6%, var(--modeler-inset));
+}
+:root .modeler-modern .generator-dropzone-icon { width: 42px; height: 42px; color: var(--accent); }
+:root .modeler-modern .generator-dropzone strong { color: var(--modeler-text); font-size: 12.5px; }
+:root .modeler-modern .generator-dropzone > span:not(.generator-dropzone-icon) { color: var(--modeler-muted); font-size: 10px; }
+:root .modeler-modern .generator-dropzone > span:last-child { color: var(--modeler-soft); }
+:root .modeler-modern .generator-reference-single,
+:root .modeler-modern .generator-reference-slot { border-color: var(--modeler-line); border-radius: 11px; background: var(--modeler-inset); }
+:root .modeler-modern .generator-reference-single-copy strong { color: var(--modeler-text); font-size: 12px; }
+:root .modeler-modern .generator-reference-single-copy small,
+:root .modeler-modern .generator-reference-slot-label,
+:root .modeler-modern .generator-reference-slot-empty small { color: var(--modeler-muted); font-size: 9.5px; }
+:root .modeler-modern .generator-reference-foot {
+  padding: 10px 11px;
+  border-color: var(--modeler-line);
+  border-radius: 12px;
+  background: var(--modeler-inset);
+}
+:root .modeler-modern .generator-multiview-copy strong { color: var(--modeler-text); font-size: 11px; }
+:root .modeler-modern .generator-multiview-copy small { color: var(--modeler-muted); font-size: 9.5px; }
+:root .modeler-modern .generator-multiview-switch { border-color: var(--modeler-line-strong); background: color-mix(in srgb, var(--text) 9%, var(--modeler-panel)); }
+
+/* Prompt starters */
+:root .modeler-modern .generator-examples { gap: 10px; }
+:root .modeler-modern .generator-examples-head {
+  color: var(--modeler-text);
+  font-size: 11px;
+  font-weight: 600;
+}
+:root .modeler-modern .generator-examples-head span:last-child { color: var(--modeler-muted); font-weight: 400; }
+:root .modeler-modern .generator-example-list {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+:root .modeler-modern .generator-example {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  width: 100%;
+  padding: 11px 12px;
+  border: 1px solid var(--modeler-line);
+  border-radius: 11px;
+  background: var(--modeler-inset);
+  color: var(--modeler-muted);
+  font-size: 11.5px;
+  line-height: 1.5;
+  text-align: left;
+  transition: border-color .15s, color .15s, transform .15s;
+}
+:root .modeler-modern .generator-example .icon { flex: none; margin-top: 1px; color: var(--accent); }
+:root .modeler-modern .generator-example:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--accent) 38%, var(--modeler-line));
+  background: color-mix(in srgb, var(--accent) 6%, var(--modeler-inset));
+  color: var(--modeler-text);
+  transform: translateY(-1px);
+}
+
+/* Result, progress and local-model notes */
+:root .modeler-modern .generator-ai-note {
+  min-height: 44px;
+  padding: 9px 12px;
+  border: 1px solid var(--modeler-line);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--accent) 4%, var(--modeler-panel));
+  color: var(--modeler-muted);
+}
+:root .modeler-modern .generator-ai-note .muted { color: var(--modeler-muted); font-size: 10.5px; }
+:root .modeler-modern .generator-badge {
+  padding: 3px 7px;
+  border-color: color-mix(in srgb, var(--accent) 32%, var(--modeler-line));
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 9%, var(--modeler-panel));
+  color: var(--accent);
+  font-size: 8.5px;
+  letter-spacing: .08em;
+}
+:root .modeler-modern .generator-progress {
+  padding: 10px 12px;
+  border-color: var(--modeler-line);
+  border-radius: 11px;
+  background: var(--modeler-inset);
+}
+:root .modeler-modern .generator-progress-head { color: var(--modeler-muted); font-size: 11px; }
+:root .modeler-modern .generator-progress-track { height: 4px; background: color-mix(in srgb, var(--text) 10%, transparent); }
+:root .modeler-modern .generator-progress-track span { background: linear-gradient(90deg, var(--accent), #9db4ef); }
+:root .modeler-modern .generator-result {
+  gap: 8px;
+  padding: 14px;
+  border: 1px solid color-mix(in srgb, var(--ok) 32%, var(--modeler-line));
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--ok) 5%, var(--modeler-panel));
+}
+:root .modeler-modern .generator-result-head { font-size: 12.5px; }
+:root .modeler-modern .generator-result-path { color: var(--modeler-muted); font-size: 10.5px; }
+:root .modeler-modern .generator-result-meta { color: var(--modeler-soft); font-size: 10px; }
+:root .modeler-modern .generator-result-warning { font-size: 11px; }
+:root .modeler-modern .generator-result-note { color: var(--modeler-muted); font-size: 10.8px; }
+
+/* Actions */
+:root .modeler-modern .generator-actions { gap: 8px; }
+:root .modeler-modern .generator-submit {
+  min-height: 46px;
+  padding: 11px 16px;
+  border-radius: 12px;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+:root .modeler-modern .generator-actions .primary.generator-submit {
+  border-color: transparent;
+  background: linear-gradient(135deg, var(--accent), color-mix(in srgb, var(--accent) 58%, #a171ff));
+  box-shadow: 0 14px 30px -18px color-mix(in srgb, var(--accent) 75%, transparent), inset 0 1px 0 rgba(255, 255, 255, .18);
+}
+:root .modeler-modern .generator-actions .primary.generator-submit:hover:not(:disabled) {
+  background: linear-gradient(135deg, color-mix(in srgb, var(--accent) 88%, #fff), color-mix(in srgb, var(--accent) 52%, #a171ff));
+  transform: translateY(-1px);
+}
+:root .modeler-modern .generator-save {
+  border-radius: 12px !important;
+  background: var(--modeler-inset) !important;
+  color: var(--modeler-text) !important;
+  border-color: var(--modeler-line-strong) !important;
+}
+:root .modeler-modern .generator-humanoid { border-radius: 12px !important; }
+:root .modeler-modern .generator-export-format { color: var(--modeler-muted); font-size: 10px; }
+:root .modeler-modern .generator-export-format select {
+  padding: 9px 10px;
+  border-color: var(--modeler-line-strong);
+  border-radius: 9px;
+  background: var(--modeler-inset);
+  color: var(--modeler-text);
+  font-size: 10px;
+}
+
+/* Settings rail as independent control cards */
+:root .modeler-modern .generator-settings {
+  gap: 12px;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+:root .modeler-modern .generator-settings > .generator-panel-head { padding: 2px 4px 3px; }
+:root .modeler-modern .generator-setting-group {
+  padding: 15px;
+  border: 1px solid var(--modeler-line);
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--modeler-panel) 94%, transparent);
+  box-shadow: var(--modeler-shadow);
+}
+:root .modeler-modern .generator-setting-group legend {
+  padding: 0 0 4px;
+  color: var(--modeler-text);
+  font-size: 12.5px;
+  font-weight: 620;
+  letter-spacing: -.01em;
+}
+:root .modeler-modern .generator-setting-hint {
+  margin-bottom: 10px;
+  color: var(--modeler-muted);
+  font-size: 10.5px;
+  line-height: 1.55;
+}
+:root .modeler-modern .generator-option-list { gap: 6px; }
+:root .modeler-modern .generator-option {
+  min-height: 48px;
+  padding: 8px 10px;
+  border: 1px solid var(--modeler-line);
+  border-radius: 11px;
+  background: var(--modeler-inset);
+}
+:root .modeler-modern .generator-option:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--accent) 28%, var(--modeler-line));
+  background: color-mix(in srgb, var(--accent) 4%, var(--modeler-inset));
+}
+:root .modeler-modern .generator-option.selected {
+  border-color: color-mix(in srgb, var(--accent) 46%, var(--modeler-line));
+  background: color-mix(in srgb, var(--accent) 9%, var(--modeler-panel));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 18%, transparent);
+}
+:root .modeler-modern .generator-radio { width: 14px; height: 14px; border-color: var(--modeler-line-strong); }
+:root .modeler-modern .generator-option.selected .generator-radio {
+  border: 4px solid var(--accent);
+  background: var(--modeler-panel);
+}
+:root .modeler-modern .generator-option-copy strong { color: var(--modeler-text); font-size: 11.5px; font-weight: 570; }
+:root .modeler-modern .generator-option-copy small { color: var(--modeler-muted); font-size: 10px; line-height: 1.45; }
+:root .modeler-modern .generator-recommended {
+  padding: 3px 6px;
+  border-color: color-mix(in srgb, var(--accent) 26%, var(--modeler-line));
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 8%, var(--modeler-panel));
+  color: var(--accent);
+  font-size: 8px;
+  letter-spacing: .07em;
+}
+
+/* Texture controls */
+:root .modeler-modern .generator-texture-controls {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 9px 12px;
+  margin-top: 11px;
+  padding: 12px;
+  border: 1px solid var(--modeler-line);
+  border-radius: 12px;
+  background: var(--modeler-inset);
+}
+:root .modeler-modern .generator-texture-row { grid-column: 1 / -1; color: var(--modeler-muted); font-size: 10.5px; }
+:root .modeler-modern .generator-resolution {
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--modeler-line);
+  border-radius: 9px;
+  background: var(--modeler-panel);
+}
+:root .modeler-modern .generator-resolution button {
+  min-width: 41px;
+  padding: 5px 7px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--modeler-muted);
+  font-size: 9.5px;
+}
+:root .modeler-modern .generator-resolution button:hover:not(:disabled) { color: var(--modeler-text); background: color-mix(in srgb, var(--text) 6%, transparent); }
+:root .modeler-modern .generator-resolution button.selected {
+  background: color-mix(in srgb, var(--accent) 16%, var(--modeler-panel));
+  color: var(--modeler-text);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 24%, transparent);
+}
+:root .modeler-modern .generator-texture-range { gap: 5px; color: var(--modeler-muted); font-size: 10px; }
+:root .modeler-modern .generator-texture-range b { color: var(--modeler-text); font-size: 10px; font-weight: 550; }
+:root .modeler-modern .generator-texture-range input[type="range"] {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 4px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--text) 13%, transparent);
+  outline: none;
+}
+:root .modeler-modern .generator-texture-range input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 14px;
+  height: 14px;
+  border: 3px solid var(--accent);
+  border-radius: 50%;
+  background: var(--modeler-panel);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 13%, transparent);
+  cursor: pointer;
+}
+:root .modeler-modern .generator-texture-range input[type="range"]:disabled::-webkit-slider-thumb { opacity: .45; }
+
+/* Topology + output summary */
+:root .modeler-modern .generator-destination {
+  gap: 10px;
+  padding: 11px 12px;
+  border: 1px solid var(--modeler-line);
+  border-radius: 13px;
+  background: color-mix(in srgb, var(--modeler-panel) 94%, transparent);
+  box-shadow: var(--modeler-shadow);
+}
+:root .modeler-modern .generator-destination-icon {
+  width: 34px;
+  height: 34px;
+  border-color: color-mix(in srgb, var(--accent) 23%, var(--modeler-line));
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--accent) 8%, var(--modeler-panel));
+  color: var(--accent);
+}
+:root .modeler-modern .generator-destination strong { color: var(--modeler-text); font-size: 11px; font-weight: 570; }
+:root .modeler-modern .generator-destination span { color: var(--modeler-muted); font-size: 10.5px; }
+:root .modeler-modern .generator-settings-foot {
+  padding: 13px 4px 0;
+  border-top-color: var(--modeler-line);
+  color: var(--modeler-muted);
+  font-size: 10.5px;
+}
+:root .modeler-modern .generator-info-mark { border-color: var(--modeler-line-strong); color: var(--modeler-muted); }
+
+/* Footer */
+:root .modeler-modern .generator-footer {
+  padding: 17px 0 19px;
+  border-top-color: var(--modeler-line);
+  color: var(--modeler-soft);
+  font-size: 10.5px;
+}
+:root .modeler-modern .generator-back { color: var(--modeler-muted); font-size: 11px; }
+:root .modeler-modern .generator-back:hover { color: var(--modeler-text); }
+
+/* Responsive */
+/* The app's fixed left and Studio rails leave a narrow centre column on ordinary windows.
+   Use the modeler's own width, not the window width, so the prompt keeps the space. */
+@container (max-width: 1040px) {
+  :root .modeler-modern .generator-header {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 14px;
+    padding-top: 28px;
+  }
+  :root .modeler-modern .generator-engine {
+    align-self: stretch;
+    width: 100%;
+    min-width: 0;
+    flex-direction: row;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 5px 10px;
+    padding: 12px 14px;
+  }
+  :root .modeler-modern .generator-engine-kicker { margin-right: auto; }
+  :root .modeler-modern .generator-engine .generator-engine-runtime { width: 100%; }
+  :root .modeler-modern .generator-layout { grid-template-columns: minmax(0, 1fr); }
+  :root .modeler-modern .generator-settings {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: start;
+    gap: 12px;
+  }
+  :root .modeler-modern .generator-settings > .generator-panel-head {
+    grid-column: 1 / -1;
+    grid-row: 1;
+  }
+  :root .modeler-modern .generator-settings > .generator-setting-group:nth-of-type(1) {
+    grid-column: 1;
+    grid-row: 2;
+  }
+  :root .modeler-modern .generator-settings > .generator-setting-group:nth-of-type(2) {
+    grid-column: 1 / -1;
+    grid-row: 3;
+  }
+  :root .modeler-modern .generator-settings > .generator-setting-group:nth-of-type(3) {
+    grid-column: 2;
+    grid-row: 2;
+  }
+  :root .modeler-modern .generator-settings > .generator-settings-foot {
+    grid-column: 1 / -1;
+    margin-top: 0;
+  }
+}
+
+@container (max-width: 680px) {
+  :root .modeler-modern .generator-settings { grid-template-columns: minmax(0, 1fr); }
+  :root .modeler-modern .generator-settings > .generator-setting-group:nth-of-type(1),
+  :root .modeler-modern .generator-settings > .generator-setting-group:nth-of-type(2),
+  :root .modeler-modern .generator-settings > .generator-setting-group:nth-of-type(3) {
+    grid-column: 1 / -1;
+    grid-row: auto;
+  }
+  :root .modeler-modern .generator-example-list { grid-template-columns: minmax(0, 1fr); }
+}
+
+@media (max-width: 1040px) {
+  :root .modeler-modern .generator-layout { grid-template-columns: minmax(0, 1fr) minmax(285px, 330px); gap: 14px; }
+  :root .modeler-modern .generator-create-panel { padding: 20px; }
+  :root .modeler-modern .generator-setting-group { padding: 13px; }
+}
+
+@media (max-width: 840px) {
+  .modeler-modern { padding: 0 18px; }
+  :root .modeler-modern .generator-header {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 20px;
+    padding: 30px 0 21px;
+  }
+  :root .modeler-modern .generator-engine {
+    align-self: stretch;
+    width: 100%;
+    min-width: 0;
+    flex-direction: row;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 5px 10px;
+    padding: 12px 14px;
+  }
+  :root .modeler-modern .generator-engine-kicker { margin-right: auto; }
+  :root .modeler-modern .generator-engine .generator-engine-runtime { width: 100%; }
+  :root .modeler-modern .generator-layout { grid-template-columns: 1fr; padding: 16px 0 24px; }
+  :root .modeler-modern .generator-settings { order: 0; }
+  :root .modeler-modern .mesh-viewport,
+  :root .modeler-modern .generator-preview-empty { margin-top: 18px; border-radius: 17px; }
+  :root .modeler-modern .mesh-canvas { height: 320px; }
+  :root .modeler-modern .generator-preview-empty { min-height: 260px; }
+  :root .modeler-modern .generator-footer { align-items: flex-start; flex-direction: column; gap: 8px; }
+}
+
+@media (max-width: 560px) {
+  .modeler-modern { padding: 0 13px; }
+  :root .modeler-modern .generator-header h1 { font-size: 31px; }
+  :root .modeler-modern .generator-header p { font-size: 12.5px; }
+  :root .modeler-modern .generator-proof { margin-top: 15px; }
+  :root .modeler-modern .generator-create-panel { padding: 16px; gap: 17px; }
+  :root .modeler-modern .generator-example-list { grid-template-columns: 1fr; }
+  :root .modeler-modern .generator-panel-head { align-items: flex-start; }
+  :root .modeler-modern .generator-text-mode { display: none; }
+  :root .modeler-modern .mesh-viewport-actions { max-width: 80%; }
+  :root .modeler-modern .generator-actions .generator-submit { flex: 1 1 100%; }
+  :root .modeler-modern .generator-export-format { flex: 1 1 100%; justify-content: space-between; }
+}

@@ -33,6 +33,7 @@ type ResearchLayout =
   | "vessel"
   | "tool"
   | "machine"
+  | "umbrella"
   | "object";
 
 type Read = {
@@ -231,6 +232,12 @@ const NUMBER_WORDS: Record<string, number> = {
 function layoutOf(text: string, prompt: string): ResearchLayout {
   if (/\b(?:humanoid|anthropomorphic|personified|as\s+a\s+(?:human|person))\b/i.test(prompt)) return "biped";
   const head = prompt.toLowerCase().split(/\b(?:with|wearing|holding|carrying|featuring|that|which|who|in|on|for|as)\b/)[0] ?? prompt;
+  // An umbrella is a canopy on a pole, not a generic body with a handle. The layout is read from
+  // the prompt itself so it works offline, and from the description when a synonym names it.
+  if (/\b(?:umbrella|parasol|brolly)\b/i.test(head) && !/\b(?:tree|plant|stand)\b/i.test(head)) return "umbrella";
+  if (/\b(?:umbrella|parasol)\b/i.test(text)
+    && /\b(?:canopy|ribs?|pole|shaft|ferrule)\b/i.test(text)
+    && !/\b(?:tree|plant)\b/i.test(head)) return "umbrella";
   // Only a door-like subject becomes the panel layout. "A house with a red door" has a door in
   // the prompt, but the head noun is the house; reading the accessory built a door instead.
   if (/\b(?:door|gate|hatch|shutter|shield|barrier)\b/i.test(head)) return "panel";
@@ -298,6 +305,7 @@ function palette(read: Read, application: StudyApplication): { base: Rgb; second
     vessel: [170, 126, 92],
     tool: METAL,
     machine: METAL,
+    umbrella: [160, 78, 58],
     object: [150, 150, 154],
   };
   const base = promptColour ?? studyColour ?? fallback[read.layout];
@@ -356,6 +364,7 @@ const builders: Record<ResearchLayout, Builder> = {
   vessel: buildVessel,
   tool: buildTool,
   machine: buildMachine,
+  umbrella: buildUmbrella,
   object: buildObject,
 };
 
@@ -1024,49 +1033,120 @@ function buildMachine(read: Read, c: Colours): Shape[] {
   return parts;
 }
 
+/**
+ * An open umbrella: a shallow canopy, its ribs, the pole through it and the curved handle.
+ *
+ * The old object recipe answered this prompt with a pedestal and a body, because "umbrella"
+ * reached the generic object branch. The researched description names every part here, so the
+ * silhouette is the object rather than a lump wearing its accessories.
+ */
+function buildUmbrella(read: Read, c: Colours): Shape[] {
+  const parts: Shape[] = [];
+  const radius = 0.72;
+  const base = 1.12;
+  const height = 0.34;
+  const apex = base + height;
+  parts.push(surface(cone("Canopy", [0, base + height / 2, 0], radius, height, solid(c.accent)), "cloth"));
+  parts.push(surface(ball("CanopyRim", [0, base, 0], [radius, 0.035, radius], solid(c.secondary)), "cloth"));
+  const ribs = Math.max(6, Math.min(12, read.count("rib", 8)));
+  for (let i = 0; i < ribs; i += 1) {
+    const angle = (i / ribs) * Math.PI * 2;
+    const x = Math.cos(angle) * radius * 0.96;
+    const z = Math.sin(angle) * radius * 0.96;
+    parts.push(surface(limb(`Rib${i}`, [0, apex - 0.01, 0], [x, base + 0.01, z], 0.014, solid(c.base)), "metal"));
+    parts.push(surface(ball(`RibTip${i}`, [x, base, z], [0.03, 0.025, 0.03], solid(c.base)), "metal"));
+  }
+  parts.push(surface(limb("Pole", [0, 0.22, 0], [0, apex + 0.13, 0], 0.032, solid(METAL)), "metal"));
+  parts.push(surface(cone("Ferrule", [0, apex + 0.15, 0], 0.045, 0.14, solid(METAL)), "metal"));
+  parts.push(surface(limb("HandleStem", [0, 0.30, 0], [0, 0.14, 0], 0.042, solid(WOOD)), "wood"));
+  parts.push(surface(limb("HandleBend", [0, 0.14, 0], [0.10, 0.06, 0], 0.042, solid(WOOD)), "wood"));
+  parts.push(surface(limb("HandleGrip", [0.10, 0.06, 0], [0.28, 0.075, 0], 0.042, solid(WOOD)), "wood"));
+  parts.push(surface(limb("HandleEnd", [0.28, 0.075, 0], [0.34, 0.16, 0], 0.042, solid(WOOD)), "wood"));
+  return parts;
+}
+
+/**
+ * A researched object built only from the parts its description names.
+ *
+ * There is deliberately no default base or body. The previous version always added both, which
+ * made every unrecognised noun the same pedestal-and-lump model; a description that names no
+ * structure now produces no plan, so the caller cannot mistake a guess for knowledge.
+ */
 function buildObject(read: Read, c: Colours): Shape[] {
   const parts: Shape[] = [];
-  const tall = read.has(/\b(?:tall|column|post|obelisk|totem|statue|monument)\b/i);
-  const bodyH = tall ? 1.5 : 0.95;
-  parts.push(surface(box("Base", [0, 0.08, 0], [0.8, 0.16, 0.7], solid(shade(c.base, 0.78)), { round: 0.03 }), "stone"));
-  parts.push(surface(box("Body", [0, 0.16 + bodyH / 2, 0], [0.62, bodyH, 0.52], solid(c.base), { round: 0.06 }), "plain"));
-  if (read.has(/\b(?:roof|lid|cap|top|dome)\b/i)) {
-    parts.push(surface(roof("Cap", [0, 0.18 + bodyH, 0], 0.78, 0.3, 0.68, solid(c.accent)), "roof"));
-  }
-  if (read.has(/\b(?:head|face|bust)\b/i)) {
-    parts.push(ball("Head", [0, 0.25 + bodyH + 0.12, 0], [0.2, 0.22, 0.2], solid(c.skin)));
-    for (const side of [-1, 1]) {
-      parts.push(ball(`Eye${side < 0 ? "L" : "R"}`, [side * 0.07, 0.3 + bodyH + 0.14, 0.18], [0.025, 0.03, 0.02], solid(DARK)));
+  const tube = read.has(/\b(?:tube|cylinder|cylindrical|pipe|barrel|drum)\b/i);
+  const boxy = read.has(/\b(?:box|case|housing|chassis|shell|cabinet)\b/i);
+  const body = read.has(/\b(?:body|hull)\b/i);
+  const tripod = read.has(/\b(?:tripod|three[- ]legged|three legs)\b/i);
+  const stand = read.has(/\b(?:stand|pedestal|plinth|base)\b/i);
+  const handle = read.has(/\b(?:handle|grip|strap)\b/i);
+  const lens = read.has(/\b(?:lens|lenses|mirror|mirrors|bulb)\b/i);
+  const head = read.has(/\b(?:head|knob|dial)\b/i);
+  const screen = read.has(/\b(?:screen|display|monitor)\b/i);
+  const wheel = read.has(/\b(?:wheels?|casters?)\b/i);
+  const wing = read.has(/\b(?:wings?|winged)\b/i);
+  const legs = read.has(/\b(?:legs?|feet|paws?)\b/i);
+  const spout = read.has(/\b(?:spout|nozzle|faucet|tap)\b/i);
+  const lid = read.has(/\b(?:lid|cap|cover|top|dome)\b/i);
+  let top = 0;
+  if (tube) {
+    const length = 1.15;
+    parts.push(surface(limb("Tube", [0, 0.66, -length / 2], [0, 0.66, length / 2], 0.17, solid(c.base)), "metal"));
+    top = 0.83;
+    if (lens) {
+      parts.push(surface(ball("Lens", [0, 0.66, length / 2 + 0.02], [0.15, 0.15, 0.035], solid(c.accent)), "membrane"));
     }
+  } else if (boxy || body) {
+    const height = 0.9;
+    parts.push(surface(box("Body", [0, 0.18 + height / 2, 0], [0.62, height, 0.52], solid(c.base), { round: 0.05 }), "plain"));
+    top = 0.18 + height;
   }
-  if (read.has(/\b(?:handle|grip)\b/i)) {
-    parts.push(surface(limb("Handle", [0.34, 0.55, 0], [0.55, 0.55, 0], 0.045, solid(WOOD)), "wood"));
-    parts.push(surface(limb("HandleGrip", [0.55, 0.55, 0], [0.34, 0.35, 0], 0.045, solid(WOOD)), "wood"));
+  if (screen) {
+    parts.push(surface(box("Screen", [0, (top || 0.7) - 0.15, 0.28], [0.36, 0.26, 0.03], solid([82, 164, 186])), "membrane"));
   }
-  if (read.has(/\b(?:spout|nozzle)\b/i)) {
-    parts.push(surface(limb("Spout", [0.2, 0.75, 0.18], [0.55, 0.9, 0.42], 0.05, solid(c.accent)), "metal"));
-  }
-  if (read.has(/\b(?:wheel|wheels)\b/i)) {
-    for (const side of [-1, 1]) {
-      parts.push(surface(ball(`Wheel${side < 0 ? "L" : "R"}`, [side * 0.37, 0.2, 0], [0.08, 0.2, 0.2], solid(DARK)), "metal"));
+  if (tripod) {
+    for (let i = 0; i < 3; i += 1) {
+      const angle = (i / 3) * Math.PI * 2;
+      parts.push(surface(limb(`TripodLeg${i}`, [0, tube ? 0.52 : 0.28, 0], [Math.cos(angle) * 0.38, 0.03, Math.sin(angle) * 0.38], 0.022, solid(c.secondary)), "metal"));
     }
+  } else if (stand) {
+    parts.push(surface(box("Base", [0, 0.04, 0], [0.6, 0.08, 0.5], solid(c.secondary), { round: 0.02 }), "stone"));
+    parts.push(surface(limb("Stem", [0, 0.06, 0], [0, tube ? 0.52 : 0.3, 0], 0.035, solid(c.secondary)), "metal"));
   }
-  if (read.has(/\b(?:wings?|winged)\b/i)) {
-    for (const side of [-1, 1]) {
-      parts.push(surface(box(`Wing${side < 0 ? "L" : "R"}`, [side * 0.45, 0.9, -0.02], [0.45, 0.05, 0.3], solid(c.accent), { rot: [0, 0, side * -0.2], round: 0.01 }), "membrane"));
-    }
-  }
-  if (read.has(/\b(?:legs?|feet|paws?)\b/i)) {
-    const legs = Math.max(2, Math.min(8, read.count("leg", 4)));
-    for (let i = 0; i < legs; i += 1) {
+  if (legs && !tripod) {
+    const count = Math.max(2, Math.min(6, read.count("leg", 4)));
+    for (let i = 0; i < count; i += 1) {
       const side = i % 2 === 0 ? -1 : 1;
       const row = Math.floor(i / 2);
-      const z = legs <= 2 ? 0 : -0.22 + row * 0.22;
-      parts.push(limb(`Leg${i}`, [side * 0.2, 0.45, z], [side * 0.2, 0.04, z], 0.055, solid(c.secondary)));
+      const z = count <= 2 ? 0 : -0.18 + row * 0.36;
+      parts.push(surface(limb(`Leg${i}`, [side * 0.2, top || 0.45, z], [side * 0.2, 0.03, z], 0.04, solid(c.secondary)), "metal"));
     }
   }
-  if (read.has(/\b(?:screen|window|display)\b/i)) {
-    parts.push(surface(box("Screen", [0, 0.7, 0.28], [0.34, 0.26, 0.03], solid([82, 164, 186])), "membrane"));
+  if (handle) {
+    const y = tube ? 0.55 : Math.max(0.35, (top || 0.75) * 0.62);
+    parts.push(surface(limb("Handle", [0.28, y, 0], [0.48, y, 0], 0.04, solid(WOOD)), "wood"));
+  }
+  if (lens && !tube) {
+    parts.push(surface(ball("Lens", [0, (top || 0.7) - 0.05, 0.27], [0.14, 0.14, 0.035], solid(c.accent)), "membrane"));
+  }
+  if (head) {
+    parts.push(surface(ball("Head", [0, (top || 0.8) + 0.04, 0], [0.16, 0.13, 0.16], solid(c.secondary)), "metal"));
+  }
+  if (spout) {
+    parts.push(surface(limb("Spout", [0.16, (top || 0.8) * 0.6, 0.08], [0.44, (top || 0.8) * 0.82, 0.28], 0.04, solid(c.accent)), "metal"));
+  }
+  if (wheel) {
+    for (const side of [-1, 1]) {
+      parts.push(surface(ball(`Wheel${side < 0 ? "L" : "R"}`, [side * 0.3, 0.16, 0], [0.08, 0.18, 0.18], solid(DARK)), "metal"));
+    }
+  }
+  if (wing) {
+    for (const side of [-1, 1]) {
+      parts.push(surface(box(`Wing${side < 0 ? "L" : "R"}`, [side * 0.42, (top || 0.8) * 0.65, -0.02], [0.4, 0.05, 0.28], solid(c.accent), { rot: [0, 0, side * -0.2], round: 0.01 }), "membrane"));
+    }
+  }
+  if (lid) {
+    parts.push(surface(ball("Cap", [0, (top || 0.8) + 0.03, 0], [0.22, 0.06, 0.2], solid(c.accent)), "plain"));
   }
   return parts;
 }

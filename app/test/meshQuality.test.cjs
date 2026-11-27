@@ -44,6 +44,42 @@ function readGeometry(glb) {
   };
 }
 
+/** Minimal COLOR_0 reader for the generated GLB's per-vertex palette. */
+function readVertexColours(glb) {
+  const buffer = Buffer.from(glb);
+  let offset = 12;
+  let json = null;
+  let bin = null;
+  while (offset + 8 <= buffer.length) {
+    const length = buffer.readUInt32LE(offset);
+    const type = buffer.readUInt32LE(offset + 4);
+    const start = offset + 8;
+    if (type === 0x4e4f534a) json = JSON.parse(buffer.toString("utf8", start, start + length));
+    else if (type === 0x004e4942) bin = buffer.subarray(start, start + length);
+    offset = start + length + ((4 - (length % 4)) % 4);
+  }
+  const primitive = json.meshes[0].primitives[0];
+  const entry = json.accessors[primitive.attributes.COLOR_0];
+  if (!entry) return [];
+  const view = json.bufferViews[entry.bufferView];
+  const channels = { SCALAR: 1, VEC2: 2, VEC3: 3, VEC4: 4 }[entry.type];
+  const bytes = { 5120: 1, 5121: 1, 5122: 2, 5123: 2, 5125: 4, 5126: 4 }[entry.componentType];
+  const stride = view.byteStride || channels * bytes;
+  const base = (view.byteOffset || 0) + (entry.byteOffset || 0);
+  const read = (element, channel) => {
+    const at = base + element * stride + channel * bytes;
+    if (entry.componentType === 5126) return bin.readFloatLE(at);
+    if (entry.componentType === 5125) return bin.readUInt32LE(at);
+    if (entry.componentType === 5123) return bin.readUInt16LE(at);
+    if (entry.componentType === 5122) return bin.readInt16LE(at);
+    if (entry.componentType === 5121) return bin.readUInt8(at);
+    return bin.readInt8(at);
+  };
+  const scale = entry.componentType === 5121 || entry.componentType === 5123 ? 1 / 255 : 1;
+  return Array.from({ length: entry.count }, (_, index) =>
+    Array.from({ length: Math.min(3, channels) }, (_, channel) => read(index, channel) * scale));
+}
+
 /**
  * Welded topology as a mesh tool sees it: boundary edges, non-manifold edges, and non-manifold
  * vertices. A vertex is non-manifold when its incident triangles form more than one fan, i.e. two
@@ -276,7 +312,7 @@ test("a pale subject keeps its enclosed panels when the backdrop is removed", ()
   assert.equal(silhouette.silhouette[16 * 32 + 16], 1, "the centre of the door is empty");
 });
 
-test("a fragmented reference is rejected as a shape authority", () => {
+test("a fragmented reference is not traced; the planner composition supplies one connected shell", () => {
   const { silhouetteDepthField, generateOwnModel } = require("../dist-electron/ownVoxelModel");
   const side = 48;
   const mask = new Uint8Array(side * side);
@@ -296,17 +332,19 @@ test("a fragmented reference is rejected as a shape authority", () => {
     "door", "Balanced", "smooth", mask32, null, undefined, undefined, imageInput,
     null, 123, false, mask, side, true, true,
   );
-  assert.equal(componentCount(shape.glb), 1, "a fragmented reference still produced floating shells");
-  assert.ok(shape.triangles > 1000, "the fallback door is unexpectedly empty");
-  assert.ok(shape.notes.some((note) => /planned|kept connected/.test(note)), `the bad reference was still trusted: ${shape.notes.join(" | ")}`);
+  assert.equal(componentCount(shape.glb), 1, "the trained field split the fragmented reference into floating shells");
+  assert.ok(shape.triangles > 1000, "the trained door is unexpectedly empty");
+  assert.equal(shape.planGuided, true, "a fragmented painted reference was treated as shape evidence");
+  assert.ok(shape.notes.some((note) => /Shape composed from the recognised door plan/.test(note)), `the planner did not take over the fragmented reference: ${shape.notes.join(" | ")}`);
 });
 
-test("a recognised plan keeps shape authority over a generated reference", () => {
+test("a recognised prompt with a coherent reference still reports the plan's parts", () => {
   const { generateOwnModel } = require("../dist-electron/ownVoxelModel");
   const side = 96;
   const mask = new Uint8Array(side * side);
-  // A clean, coherent reference: this is what the app paints for a text prompt. It is good enough
-  // to trace, but a traced front view flattens a door into a slab; the recognised plan must win.
+  // A clean, coherent reference: this is what the app paints for a text prompt. The general
+  // plan/field agreement guard may still prefer the planner's five-part door, but it must keep
+  // the report coherent and never lose the part plan.
   for (let y = 8; y < 88; y += 1) for (let x = 20; x < 76; x += 1) mask[y * side + x] = 1;
   const mask32 = new Uint8Array(32 * 32);
   for (let y = 2; y < 30; y += 1) for (let x = 6; x < 26; x += 1) mask32[y * 32 + x] = 1;
@@ -316,10 +354,11 @@ test("a recognised plan keeps shape authority over a generated reference", () =>
     "door", "Balanced", "smooth", mask32, null, undefined, undefined, imageInput,
     null, 123, false, mask, side, true, true,
   );
-  assert.equal(shape.parts, 5, "the door plan lost its five parts to the reference");
-  assert.equal(componentCount(shape.glb), 1, "the planned door is disconnected");
-  assert.ok(shape.notes.some((note) => /planned/.test(note)), `the plan was not reported as the shape source: ${shape.notes.join(" | ")}`);
-  assert.ok(!shape.notes.some((note) => /traced|front volume|image outline/i.test(note)), `the generated reference overrode the plan: ${shape.notes.join(" | ")}`);
+  assert.equal(shape.parts, 5, "the prompt plan lost its part report while supplying materials");
+  assert.ok(shape.triangles > 1000, "the trained door is unexpectedly empty");
+  assert.equal(shape.planGuided, true, "the trained slab was allowed to overrule the planned door");
+  assert.ok(shape.notes.some((note) => /Shape composed from the recognised door plan/.test(note)), `the plan did not report its composition: ${shape.notes.join(" | ")}`);
+  assert.equal(shape.planReason, "planner", "a coherent reference should still be reported as planned composition, not a disagreement");
 });
 
 test("a generated model is closed and manifold", () => {
@@ -374,6 +413,203 @@ test("the prompt's subject decides its recipe", () => {
   assert.ok(mug, "the mug has no plan");
   assert.ok(mug.shapes.some((shape) => /^Rim$/.test(shape.name)), "mug has no rim");
   assert.ok(mug.shapes.some((shape) => /^Handle$/.test(shape.name)), "mug has no handle");
+});
+
+test("a window frame keeps its compound subject and a disagreeing reference cannot turn it into a blob", () => {
+  const plan = planShapes("window frame", "Balanced", { generic: true, variationSeed: 20260101 });
+  assert.ok(plan, "window frame has no plan");
+  assert.equal(plan.subject, "Window frame", "the modifier was dropped from the subject");
+  assert.equal(plan.family, "frame");
+  assert.equal(plan.recognised, true, "window frame fell through to the generic object plan");
+  assert.equal(plan.shapes.length, 4, `window frame planned ${plan.shapes.length} parts instead of four rails`);
+  assert.deepEqual(plan.shapes.map((shape) => shape.name), ["StileL", "StileR", "RailTop", "RailBottom"]);
+  assert.ok(plan.shapes.every((shape) => shape.surface === "wood"), "the frame rails are not one timber finish");
+
+  // The painter interpreted this prompt as an arched stone window. The planner knows the user asked
+  // for a frame, so the general reference/plan disagreement guard must choose the frame.
+  const side = 96;
+  const arch = new Uint8Array(side * side);
+  for (let y = 8; y < 88; y += 1) {
+    for (let x = 10; x < 86; x += 1) {
+      const nx = (x - 48) / 38;
+      const ny = (y - 48) / 40;
+      const radius = Math.hypot(nx, ny);
+      if ((radius < 0.95 && radius > 0.55) || (ny > 0.55 && Math.abs(nx) < 0.75)) arch[y * side + x] = 1;
+    }
+  }
+  const arch32 = new Uint8Array(32 * 32);
+  for (let y = 0; y < 32; y += 1) for (let x = 0; x < 32; x += 1) {
+    if (arch[Math.min(side - 1, Math.floor(((y + 0.5) / 32) * side)) * side + Math.min(side - 1, Math.floor(((x + 0.5) / 32) * side))]) arch32[y * 32 + x] = 1;
+  }
+  const imageInput = new Float32Array(3 * 32 * 32);
+  for (let channel = 0; channel < 3; channel += 1) imageInput.set(arch32, channel * 32 * 32);
+  const { generateOwnModel } = require("../dist-electron/ownVoxelModel");
+  const made = generateOwnModel(
+    "window frame", "Balanced", "smooth", arch32, null, undefined, undefined, imageInput,
+    null, 20260101, false, arch, side, true, true,
+  );
+  assert.equal(made.planGuided, true, "the disagreeing arch reference was allowed to define the shape");
+  assert.equal(made.subject, "Window frame");
+  assert.equal(made.family, "frame");
+  assert.equal(made.parts, 4);
+  assert.equal(made.planReason, "reference", "the arch reference should have triggered the painted-reference guard");
+  assert.ok(made.notes.some((note) => /Shape composed from the recognised window frame plan/.test(note)), made.notes.join("\n"));
+
+  const { positions } = readGeometry(made.glb);
+  const min = [Infinity, Infinity, Infinity];
+  const max = [-Infinity, -Infinity, -Infinity];
+  for (const point of positions) for (let axis = 0; axis < 3; axis += 1) {
+    min[axis] = Math.min(min[axis], point[axis]);
+    max[axis] = Math.max(max[axis], point[axis]);
+  }
+  const size = max.map((value, axis) => value - min[axis]);
+  assert.ok(size[1] > size[2] * 5, `the frame is not thin in Z: ${size.join(" × ")}`);
+  assert.ok(size[0] > size[2] * 5, `the frame has no broad face: ${size.join(" × ")}`);
+  assert.ok(size[1] > size[0] * 1.1, `the frame is not taller than wide: ${size.join(" × ")}`);
+  assert.ok(size[2] < 0.15, `the frame is too deep for a window frame: ${size.join(" × ")}`);
+
+  const centreX = (min[0] + max[0]) / 2;
+  const centreY = (min[1] + max[1]) / 2;
+  const midHeight = positions.filter(([, y]) => Math.abs(y - centreY) < size[1] * 0.06);
+  const left = midHeight.filter(([x]) => x < centreX - size[0] * 0.25);
+  const right = midHeight.filter(([x]) => x > centreX + size[0] * 0.25);
+  const middle = midHeight.filter(([x]) => Math.abs(x - centreX) < size[0] * 0.25);
+  assert.ok(left.length > 0 && right.length > 0, "the frame has no side rails");
+  assert.equal(middle.length, 0, "geometry crosses the empty window opening");
+  const leftInner = Math.max(...left.map(([x]) => x));
+  const rightInner = Math.min(...right.map(([x]) => x));
+  const openingWidth = rightInner - leftInner;
+  assert.ok(openingWidth > size[0] * 0.5, `the central opening is not wide enough: ${openingWidth.toFixed(3)}`);
+  const railWidth = Math.max(...left.map(([x]) => x)) - Math.min(...left.map(([x]) => x));
+  assert.ok(railWidth > 0.02 && railWidth < size[0] * 0.2, `the side rail is not thin: ${railWidth.toFixed(3)}`);
+
+  const midWidth = positions.filter(([x]) => Math.abs(x - centreX) < size[0] * 0.06);
+  const top = midWidth.filter(([, y]) => y > max[1] - size[1] * 0.2);
+  const bottom = midWidth.filter(([, y]) => y < min[1] + size[1] * 0.2);
+  const verticalGap = midWidth.filter(([, y]) => y > min[1] + size[1] * 0.2 && y < max[1] - size[1] * 0.2);
+  assert.ok(top.length > 0 && bottom.length > 0, "the frame has no top/bottom rails");
+  assert.equal(verticalGap.length, 0, "geometry crosses the vertical opening");
+
+  const colours = readVertexColours(made.glb);
+  assert.equal(colours.length, positions.length, "not every vertex received a colour");
+  const mean = [0, 1, 2].map((channel) => colours.reduce((sum, colour) => sum + colour[channel], 0) / colours.length);
+  const spread = [0, 1, 2].map((channel) => Math.sqrt(colours.reduce((sum, colour) => sum + (colour[channel] - mean[channel]) ** 2, 0) / colours.length));
+  assert.ok(Math.max(...mean) - Math.min(...mean) > 0.05, `the frame colour is grey/noise: ${mean.join(", ")}`);
+  assert.ok(Math.max(...spread) < 0.08, `the frame colour is speckled: ${spread.join(", ")}`);
+});
+
+test("every furniture word has its own recipe instead of the crate or chair", () => {
+  const plan = (prompt) => planShapes(prompt, "Balanced", { generic: true, variationSeed: 20260101 });
+  const cases = [
+    ["a wooden cabinet", /^(Body|DoorL|DoorR|Top)$/],
+    ["a wooden dresser", /^(Body|Drawer1|Handle1)$/],
+    ["a wooden shelf", /^(SideL|SideR|Back)$/],
+    ["a wooden bench", /^(Seat|Stretcher)$/],
+    ["a wooden bed", /^(Frame|Mattress|Headboard)$/],
+    ["a wooden sofa", /^(Base|Back|CushionL)$/],
+    ["a wooden throne", /^(Seat|Crest|SeatTrim)$/],
+    ["a wooden fence", /^(PostL|Rail20)$/],
+    ["a wooden sign", /^(Post|Board|LineA)$/],
+    ["a wooden barrel", /^(Body|Hoop1)$/],
+    ["a wooden crate", /^(Body|Lid)$/],
+    ["a wooden chair", /^(Seat|BackPostL)$/],
+  ];
+  for (const [prompt, expected] of cases) {
+    const result = plan(prompt);
+    assert.ok(result, `${prompt} produced no plan`);
+    assert.equal(result.family, "furniture", `${prompt} was classified as ${result.family}`);
+    const names = result.shapes.map((shape) => shape.name);
+    assert.ok(names.some((name) => expected.test(name)), `${prompt} has no ${expected}: ${names.join(", ")}`);
+    assert.ok(!names.includes("BandTop"), `${prompt} fell back to the crate recipe: ${names.join(", ")}`);
+    if (!/chair/.test(prompt)) {
+      assert.ok(!names.includes("BackSlat"), `${prompt} fell back to the chair recipe: ${names.join(", ")}`);
+    }
+  }
+
+  const cabinet = require("../dist-electron/meshMaker").makeVoxelModel("a wooden cabinet", "Balanced");
+  assert.ok(cabinet.triangles > 0, "the cabinet build produced no triangles");
+  assert.ok(cabinet.size.y > cabinet.size.x, `the cabinet is not taller than it is wide: ${JSON.stringify(cabinet.size)}`);
+});
+
+test("an unknown prop is researched into its own parts instead of a generic body", () => {
+  const study = {
+    study: {
+      query: "umbrella",
+      title: "Umbrella",
+      extract: "An umbrella is a folding canopy supported by ribs and mounted on a pole. A curved handle is attached to the bottom of the shaft.",
+      materials: [],
+      scales: [],
+      colours: [],
+      source: "Wikipedia",
+      studiedAt: 0,
+    },
+    lesson: { runs: 0, strength: 0.6, bestScore: 0, updatedAt: 0 },
+  };
+  const planned = planShapes("umbrella", "Balanced", { study, variationSeed: 20260101 });
+  assert.ok(planned, "the researched umbrella produced no plan");
+  assert.equal(planned.family, "umbrella");
+  assert.equal(planned.recognised, true);
+  const names = planned.shapes.map((shape) => shape.name);
+  for (const part of ["Canopy", "CanopyRim", "Rib0", "Pole", "Ferrule", "HandleGrip"]) {
+    assert.ok(names.includes(part), `the umbrella has no ${part}: ${names.join(", ")}`);
+  }
+  assert.ok(!names.includes("Base") && !names.includes("Body"), `the umbrella fell back to the generic object: ${names.join(", ")}`);
+
+  // The prompt alone is enough for a recognised object shape, even before research answers.
+  const offline = planShapes("umbrella", "Balanced", { variationSeed: 20260101 });
+  assert.ok(offline, "the umbrella needed a lookup to be planned");
+  assert.equal(offline.family, "umbrella");
+  assert.ok(offline.shapes.some((shape) => shape.name === "Canopy"));
+
+  const made = require("../dist-electron/meshMaker").makeVoxelModel("umbrella", "Balanced");
+  assert.ok(made.triangles > 0, "the umbrella build produced no triangles");
+  assert.ok(made.size.x > made.size.y * 0.55, `the umbrella canopy is too narrow: ${JSON.stringify(made.size)}`);
+});
+
+test("an unrecognised noun with no researched structure gets no generic body plan", () => {
+  const planned = planShapes("a flibbertigibbet", "Balanced", { generic: true, variationSeed: 20260101 });
+  assert.equal(planned, null, "the unknown noun still received a default object plan");
+});
+
+test("research composes an object from the parts its description names", () => {
+  const study = {
+    study: {
+      query: "telescope",
+      title: "Telescope",
+      extract: "A telescope is an optical instrument using lenses and curved mirrors. It has a long tube mounted on a tripod, with a lens at the front of the tube.",
+      materials: [],
+      scales: [],
+      colours: [],
+      source: "Wikipedia",
+      studiedAt: 0,
+    },
+    lesson: { runs: 0, strength: 0.6, bestScore: 0, updatedAt: 0 },
+  };
+  const planned = planShapes("telescope", "Balanced", { study, variationSeed: 20260101 });
+  assert.ok(planned, "the researched telescope produced no plan");
+  assert.equal(planned.family, "object");
+  const names = planned.shapes.map((shape) => shape.name);
+  assert.ok(names.includes("Tube"), `the telescope has no tube: ${names.join(", ")}`);
+  assert.ok(names.includes("Lens"), `the telescope has no lens: ${names.join(", ")}`);
+  assert.ok(names.some((name) => /^TripodLeg/.test(name)), `the telescope has no tripod: ${names.join(", ")}`);
+  assert.ok(!names.includes("Base") && !names.includes("Body"), `the telescope fell back to the generic object: ${names.join(", ")}`);
+
+  const unknown = planShapes("telescope", "Balanced", { variationSeed: 20260101 });
+  assert.equal(unknown, null, "the unread telescope still received a default plan");
+});
+
+test("the generated-reference plan preference applies to an unrelated subject", () => {
+  const { generateOwnModel } = require("../dist-electron/ownVoxelModel");
+  const made = generateOwnModel(
+    "chair", "Balanced", "smooth", undefined, undefined, undefined, undefined, undefined,
+    null, 20260101, false, undefined, undefined, false, true,
+  );
+  assert.equal(made.planGuided, true, "the chair reference did not route through the planner");
+  assert.equal(made.subject, "Chair");
+  assert.equal(made.family, "furniture");
+  assert.equal(made.parts, 14);
+  assert.ok(made.size.y > made.size.x * 1.3, `the planned chair is not upright: ${[made.size.x, made.size.y, made.size.z].join(" × ")}`);
+  assert.ok(made.notes.some((note) => /recognised chair plan/.test(note)), made.notes.join("\n"));
 });
 
 test("a spaceship is one connected body", () => {

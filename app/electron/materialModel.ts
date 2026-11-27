@@ -10,14 +10,15 @@
  * and map baker. That keeps a trained material path without putting a neural
  * network in the multi-megapixel inner loop.
  */
+import fs from "node:fs";
 import type { GeneratedMaterial, SurfaceFamily } from "./generatedMaterial";
 import { materialFeatures } from "./materialFeatures";
-import { decodeMaterial } from "./materialSchema";
+import { decodeMaterial, MATERIAL_PARAM_COUNT } from "./materialSchema";
 import { MATERIAL_MODEL, MATERIAL_WEIGHTS_B64 } from "./materialModelWeights";
 
 const HIDDEN = 96;
 const INPUT = 128;
-const OUTPUT = 31;
+const OUTPUT = MATERIAL_PARAM_COUNT;
 
 type Network = {
   w1: Float32Array;
@@ -29,12 +30,27 @@ type Network = {
 };
 
 let cached: Network | null = null;
+let cachedFile = "";
+// A utility process inherits the main process's environment, so this is also how the texture
+// bake worker discovers a checkpoint written by in-app training.
+let runtimeFile = process.env.SF_MATERIAL_MODEL || "";
 
-function decodeWeights(): Network {
-  if (!MATERIAL_WEIGHTS_B64) {
+/**
+ * Point the runtime at a checkpoint written by in-app training. The bundled checkpoint remains
+ * the fallback when the file is absent, unreadable, or for a different network shape.
+ */
+export function setMaterialModelCheckpoint(file: string | null): void {
+  // Always invalidate: in-app training rewrites the same path, and the next bake must see it.
+  runtimeFile = file || "";
+  cached = null;
+  cachedFile = "";
+}
+
+function decodeBase64Weights(base64: string): Network {
+  if (!base64) {
     throw new Error("The trained material weights are missing. Run npm run train:material.");
   }
-  const bytes = Buffer.from(MATERIAL_WEIGHTS_B64, "base64");
+  const bytes = Buffer.from(base64, "base64");
   if (bytes.byteLength % 4 !== 0) throw new Error("The trained material weights are not float32 data.");
   const values = new Float32Array(bytes.buffer, bytes.byteOffset, bytes.byteLength / 4);
   let at = 0;
@@ -54,6 +70,30 @@ function decodeWeights(): Network {
   };
   if (at !== values.length) throw new Error("The trained material weights have trailing data.");
   return network;
+}
+
+function readRuntimeWeights(file: string): Network | null {
+  try {
+    if (!file || !fs.existsSync(file)) return null;
+    const checkpoint = JSON.parse(fs.readFileSync(file, "utf8")) as {
+      trained?: unknown;
+      hidden?: unknown;
+      weights?: unknown;
+    };
+    if (checkpoint.trained !== true || checkpoint.hidden !== HIDDEN || typeof checkpoint.weights !== "string") return null;
+    return decodeBase64Weights(checkpoint.weights);
+  } catch {
+    // A corrupt or partial checkpoint must leave the shipped model usable.
+    return null;
+  }
+}
+
+function decodeWeights(): Network {
+  const key = runtimeFile || "bundled";
+  if (cached && cachedFile === key) return cached;
+  cached = readRuntimeWeights(runtimeFile) ?? decodeBase64Weights(MATERIAL_WEIGHTS_B64);
+  cachedFile = key;
+  return cached;
 }
 
 function sigmoid(value: number): number {
@@ -96,15 +136,14 @@ export type MaterialSynthesisInput = {
 
 /** Generate one material descriptor with the trained network. */
 export function synthesizeMaterial(input: MaterialSynthesisInput): GeneratedMaterial {
-  cached ??= decodeWeights();
+  const network = decodeWeights();
   const features = materialFeatures(input.prompt, input.family, input.code, input.seed);
-  return decodeMaterial(forward(features, cached), input.seed, input.family, input.code);
+  return decodeMaterial(forward(features, network), input.seed, input.family, input.code);
 }
 
 /** Training/evaluation entry point; the runtime uses `synthesizeMaterial`. */
 export function predictMaterialVector(input: MaterialSynthesisInput): Float32Array {
-  cached ??= decodeWeights();
-  return forward(materialFeatures(input.prompt, input.family, input.code, input.seed), cached);
+  return forward(materialFeatures(input.prompt, input.family, input.code, input.seed), decodeWeights());
 }
 
 export const MATERIAL_MODEL_INFO = {

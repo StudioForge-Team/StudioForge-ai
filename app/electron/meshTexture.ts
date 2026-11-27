@@ -893,6 +893,34 @@ export function boxUv(
   return boxSlotUv(x, y, z, face, insetSquare(tileRect(face)), centre, extent);
 }
 
+/**
+ * Whether a primitive carries the same usable authored UV layout the bake expects. Every
+ * primitive in the mesh must pass: preserving UVs on some primitives while box-projecting the
+ * rest would sample a texture laid out for a different primitive.
+ */
+export function primitiveHasUsableUvs(json: any, bin: Buffer, primitive: any): boolean {
+  if (typeof primitive?.attributes?.POSITION !== "number") return false;
+  const positions = accessorInfo(json, bin, primitive.attributes.POSITION);
+  if (!positions) return false;
+  const authored = primitive.attributes.TEXCOORD_0 !== undefined
+    ? accessorInfo(json, bin, primitive.attributes.TEXCOORD_0)
+    : null;
+  if (!authored || authored.accessor.count !== positions.accessor.count) return false;
+  let minU = Infinity, maxU = -Infinity, minV = Infinity, maxV = -Infinity;
+  for (let vertex = 0; vertex < authored.accessor.count; vertex += 1) {
+    const u = readValue(bin, authored, vertex, 0);
+    const v = readValue(bin, authored, vertex, 1);
+    minU = Math.min(minU, u);
+    maxU = Math.max(maxU, u);
+    minV = Math.min(minV, v);
+    maxV = Math.max(maxV, v);
+  }
+  return [minU, maxU, minV, maxV].every(Number.isFinite)
+    && Math.abs(minU) <= 16 && Math.abs(maxU) <= 16
+    && Math.abs(minV) <= 16 && Math.abs(maxV) <= 16
+    && maxU - minU > 1e-5 && maxV - minV > 1e-5;
+}
+
 export function meshSurfaceInfo(
   glb: Buffer,
 ): { min: [number, number, number]; max: [number, number, number]; hasAuthoredUvs: boolean } | null {
@@ -903,36 +931,32 @@ export function meshSurfaceInfo(
     return null;
   }
   const { json, bin } = parsed;
-  const primitive = json.meshes?.[0]?.primitives?.[0];
-  if (!primitive || typeof primitive.attributes?.POSITION !== "number") return null;
-  const positions = accessorInfo(json, bin, primitive.attributes.POSITION);
-  if (!positions) return null;
+  const primitives: any[] = [];
+  for (const mesh of json.meshes ?? []) {
+    for (const primitive of mesh.primitives ?? []) {
+      if (typeof primitive?.attributes?.POSITION === "number") primitives.push(primitive);
+    }
+  }
+  if (!primitives.length) return null;
   const min: [number, number, number] = [Infinity, Infinity, Infinity];
   const max: [number, number, number] = [-Infinity, -Infinity, -Infinity];
-  for (let vertex = 0; vertex < positions.accessor.count; vertex += 1) {
-    for (let axis = 0; axis < 3; axis += 1) {
-      const value = readValue(bin, positions, vertex, axis);
-      if (value < min[axis]) min[axis] = value;
-      if (value > max[axis]) max[axis] = value;
+  let hasAuthoredUvs = true;
+  for (const primitive of primitives) {
+    const positions = accessorInfo(json, bin, primitive.attributes.POSITION);
+    if (!positions) {
+      hasAuthoredUvs = false;
+      continue;
     }
+    for (let vertex = 0; vertex < positions.accessor.count; vertex += 1) {
+      for (let axis = 0; axis < 3; axis += 1) {
+        const value = readValue(bin, positions, vertex, axis);
+        if (value < min[axis]) min[axis] = value;
+        if (value > max[axis]) max[axis] = value;
+      }
+    }
+    if (!primitiveHasUsableUvs(json, bin, primitive)) hasAuthoredUvs = false;
   }
   if (!Number.isFinite(min[0])) return null;
-  let hasAuthoredUvs = false;
-  const authored = primitive.attributes.TEXCOORD_0 !== undefined
-    ? accessorInfo(json, bin, primitive.attributes.TEXCOORD_0)
-    : null;
-  if (authored && authored.accessor.count === positions.accessor.count) {
-    let minU = Infinity, maxU = -Infinity, minV = Infinity, maxV = -Infinity;
-    for (let vertex = 0; vertex < authored.accessor.count; vertex += 1) {
-      const u = readValue(bin, authored, vertex, 0);
-      const v = readValue(bin, authored, vertex, 1);
-      minU = Math.min(minU, u);
-      maxU = Math.max(maxU, u);
-      minV = Math.min(minV, v);
-      maxV = Math.max(maxV, v);
-    }
-    hasAuthoredUvs = maxU - minU > 1e-4 || maxV - minV > 1e-4;
-  }
   return { min, max, hasAuthoredUvs };
 }
 
@@ -953,7 +977,90 @@ export type MeshBakeGeometry = {
   colors: Float32Array | null;
   /** Authored UVs, when the mesh has a real unwrap (xatlas or the source asset). */
   uvs: Float32Array | null;
+  /**
+   * Signed local curvature per vertex: positive on convex edges, negative in concave creases.
+   * The bake uses this for geometry-aware edge wear and crevice grime, which a height field
+   * sampled in texture space cannot see.
+   */
+  curvature: Float32Array | null;
 };
+
+/**
+ * Estimates a signed edge/crease mask from the mesh itself.
+ *
+ * Vertices that share a position are merged first, because generated parts and xatlas seams
+ * duplicate vertices with different UVs. For every edge, the direction to its neighbour is
+ * compared with the vertex normal: a convex edge points below the tangent plane (the neighbour
+ * is behind it), a concave crease points above. Taking the sharpest incident edge keeps the mask
+ * local to the corner instead of blurring it across the whole part.
+ */
+function vertexCurvature(positions: Float32Array, normals: Float32Array, indices: Uint32Array): Float32Array | null {
+  const count = positions.length / 3;
+  if (!count || !indices.length) return null;
+  const canonical = new Int32Array(count);
+  const byPosition = new Map<string, number>();
+  const points: number[] = [];
+  const sums: number[] = [];
+  for (let vertex = 0; vertex < count; vertex += 1) {
+    const x = positions[vertex * 3];
+    const y = positions[vertex * 3 + 1];
+    const z = positions[vertex * 3 + 2];
+    const key = `${Math.round(x * 100000)},${Math.round(y * 100000)},${Math.round(z * 100000)}`;
+    let merged = byPosition.get(key);
+    if (merged === undefined) {
+      merged = points.length / 3;
+      byPosition.set(key, merged);
+      points.push(x, y, z);
+      sums.push(0, 0, 0);
+    }
+    canonical[vertex] = merged;
+    sums[merged * 3] += normals[vertex * 3];
+    sums[merged * 3 + 1] += normals[vertex * 3 + 1];
+    sums[merged * 3 + 2] += normals[vertex * 3 + 2];
+  }
+  const mergedCount = points.length / 3;
+  const mergedNormals = new Float32Array(mergedCount * 3);
+  for (let vertex = 0; vertex < mergedCount; vertex += 1) {
+    const length = Math.hypot(sums[vertex * 3], sums[vertex * 3 + 1], sums[vertex * 3 + 2]);
+    if (length < 1e-8) continue;
+    mergedNormals[vertex * 3] = sums[vertex * 3] / length;
+    mergedNormals[vertex * 3 + 1] = sums[vertex * 3 + 1] / length;
+    mergedNormals[vertex * 3 + 2] = sums[vertex * 3 + 2] / length;
+  }
+  const convex = new Float32Array(mergedCount);
+  const concave = new Float32Array(mergedCount);
+  const edge = (a: number, b: number): void => {
+    if (a === b) return;
+    const dx = points[b * 3] - points[a * 3];
+    const dy = points[b * 3 + 1] - points[a * 3 + 1];
+    const dz = points[b * 3 + 2] - points[a * 3 + 2];
+    const length = Math.hypot(dx, dy, dz);
+    if (length < 1e-8) return;
+    const ux = dx / length, uy = dy / length, uz = dz / length;
+    const forward = mergedNormals[a * 3] * ux + mergedNormals[a * 3 + 1] * uy + mergedNormals[a * 3 + 2] * uz;
+    if (forward < 0) convex[a] = Math.max(convex[a], -forward);
+    else concave[a] = Math.max(concave[a], forward);
+    const backward = -(mergedNormals[b * 3] * ux + mergedNormals[b * 3 + 1] * uy + mergedNormals[b * 3 + 2] * uz);
+    if (backward < 0) convex[b] = Math.max(convex[b], -backward);
+    else concave[b] = Math.max(concave[b], backward);
+  };
+  for (let index = 0; index + 2 < indices.length; index += 3) {
+    const ia = indices[index], ib = indices[index + 1], ic = indices[index + 2];
+    if (ia >= count || ib >= count || ic >= count) continue;
+    const a = canonical[ia];
+    const b = canonical[ib];
+    const c = canonical[ic];
+    edge(a, b);
+    edge(b, c);
+    edge(c, a);
+  }
+  const result = new Float32Array(count);
+  for (let vertex = 0; vertex < count; vertex += 1) {
+    const merged = canonical[vertex];
+    result[vertex] = convex[merged] - concave[merged];
+  }
+  return result;
+}
 
 export function meshBakeGeometry(glb: Buffer): MeshBakeGeometry | null {
   let parsed: GlbChunks;
@@ -963,79 +1070,122 @@ export function meshBakeGeometry(glb: Buffer): MeshBakeGeometry | null {
     return null;
   }
   const { json, bin } = parsed;
-  const primitive = json.meshes?.[0]?.primitives?.[0];
-  if (!primitive || typeof primitive.attributes?.POSITION !== "number") return null;
-  const positions = accessorInfo(json, bin, primitive.attributes.POSITION);
-  if (!positions) return null;
-  const count = positions.accessor.count;
-  const out = new Float32Array(count * 3);
-  for (let vertex = 0; vertex < count; vertex += 1) {
-    for (let axis = 0; axis < 3; axis += 1) out[vertex * 3 + axis] = readValue(bin, positions, vertex, axis);
-  }
-  const normalInfo = primitive.attributes.NORMAL !== undefined
-    ? accessorInfo(json, bin, primitive.attributes.NORMAL)
-    : null;
-  let normals: Float32Array | null = null;
-  if (normalInfo && normalInfo.accessor.count === count) {
-    normals = new Float32Array(count * 3);
-    for (let vertex = 0; vertex < count; vertex += 1) {
-      for (let axis = 0; axis < 3; axis += 1) normals[vertex * 3 + axis] = readValue(bin, normalInfo, vertex, axis);
+  type BakePart = {
+    positions: AccessorInfo;
+    normals: AccessorInfo | null;
+    indices: Uint32Array;
+    uvs: AccessorInfo | null;
+    colors: AccessorInfo | null;
+    baseColour: [number, number, number];
+    materials: AccessorInfo | null;
+  };
+  const parts: BakePart[] = [];
+  for (const mesh of json.meshes ?? []) {
+    for (const primitive of mesh.primitives ?? []) {
+      if (typeof primitive?.attributes?.POSITION !== "number") continue;
+      const positions = accessorInfo(json, bin, primitive.attributes.POSITION);
+      if (!positions) continue;
+      const count = positions.accessor.count;
+      const indexInfo = primitive.indices !== undefined ? accessorInfo(json, bin, primitive.indices) : null;
+      const indices = indexInfo
+        ? Uint32Array.from({ length: indexInfo.accessor.count }, (_, index) => readIndex(bin, indexInfo, index))
+        : Uint32Array.from({ length: count }, (_, index) => index);
+      const material = Array.isArray(json.materials) && typeof primitive.material === "number"
+        ? json.materials[primitive.material]
+        : null;
+      const factor = material?.pbrMetallicRoughness?.baseColorFactor;
+      const baseColour: [number, number, number] = Array.isArray(factor) && factor.length >= 3
+        ? [Number(factor[0]), Number(factor[1]), Number(factor[2])]
+        : [1, 1, 1];
+      parts.push({
+        positions,
+        normals: primitive.attributes.NORMAL !== undefined ? accessorInfo(json, bin, primitive.attributes.NORMAL) : null,
+        indices,
+        uvs: primitive.attributes.TEXCOORD_0 !== undefined ? accessorInfo(json, bin, primitive.attributes.TEXCOORD_0) : null,
+        colors: primitive.attributes.COLOR_0 !== undefined ? accessorInfo(json, bin, primitive.attributes.COLOR_0) : null,
+        baseColour,
+        materials: primitive.attributes._MATERIAL !== undefined ? accessorInfo(json, bin, primitive.attributes._MATERIAL) : null,
+      });
     }
   }
-  const indexInfo = primitive.indices !== undefined ? accessorInfo(json, bin, primitive.indices) : null;
-  const indices = indexInfo
-    ? Uint32Array.from({ length: indexInfo.accessor.count }, (_, index) => readIndex(bin, indexInfo, index))
-    : Uint32Array.from({ length: count }, (_, index) => index);
-  const materialInfo = primitive.attributes._MATERIAL !== undefined
-    ? accessorInfo(json, bin, primitive.attributes._MATERIAL)
-    : null;
-  let materials: Uint8Array | null = null;
-  if (materialInfo && materialInfo.accessor.count === count) {
-    materials = new Uint8Array(count);
+  if (!parts.length) return null;
+  const vertexCount = parts.reduce((total, part) => total + part.positions.accessor.count, 0);
+  const indexCount = parts.reduce((total, part) => total + part.indices.length, 0);
+  const out = new Float32Array(vertexCount * 3);
+  const outNormals = new Float32Array(vertexCount * 3);
+  const outUvs = new Float32Array(vertexCount * 2);
+  const outColors = new Float32Array(vertexCount * 3);
+  const outMaterials = new Uint8Array(vertexCount);
+  const outIndices = new Uint32Array(indexCount);
+  let vertexOffset = 0;
+  let indexOffset = 0;
+  let hasColours = false;
+  let hasMaterials = false;
+  let hasUvs = true;
+  for (const part of parts) {
+    const count = part.positions.accessor.count;
     for (let vertex = 0; vertex < count; vertex += 1) {
-      materials[vertex] = Math.max(0, Math.min(255, readInteger(bin, materialInfo, vertex)));
-    }
-  }
-  // The texture used to be a grayscale multiplier over COLOR_0. That left the atlas almost
-  // white and made models look untextured anywhere vertex colours were ignored. Read the
-  // authored colours so the baker can put them into the texture itself.
-  const colorInfo = primitive.attributes.COLOR_0 !== undefined
-    ? accessorInfo(json, bin, primitive.attributes.COLOR_0)
-    : null;
-  let colors: Float32Array | null = null;
-  if (colorInfo && colorInfo.accessor.count === count) {
-    colors = new Float32Array(count * 3);
-    for (let vertex = 0; vertex < count; vertex += 1) {
-      for (let channel = 0; channel < 3; channel += 1) {
-        colors[vertex * 3 + channel] = readValue(bin, colorInfo, vertex, channel);
+      for (let axis = 0; axis < 3; axis += 1) {
+        out[(vertexOffset + vertex) * 3 + axis] = readValue(bin, part.positions, vertex, axis);
       }
     }
-  } else {
-    const material = Array.isArray(json.materials) && typeof primitive.material === "number"
-      ? json.materials[primitive.material]
-      : null;
-    const factor = material?.pbrMetallicRoughness?.baseColorFactor;
-    if (Array.isArray(factor) && factor.length >= 3) {
-      colors = new Float32Array(count * 3);
+    let normals: Float32Array;
+    if (part.normals && part.normals.accessor.count === count) {
+      normals = new Float32Array(count * 3);
       for (let vertex = 0; vertex < count; vertex += 1) {
-        colors[vertex * 3] = Number(factor[0]);
-        colors[vertex * 3 + 1] = Number(factor[1]);
-        colors[vertex * 3 + 2] = Number(factor[2]);
+        for (let axis = 0; axis < 3; axis += 1) normals[vertex * 3 + axis] = readValue(bin, part.normals, vertex, axis);
+      }
+    } else {
+      // The generated bake needs a normal even when the primitive omitted one; compute the
+      // same flat normal the viewer would use instead of leaving the part untextured.
+      normals = vertexNormals(json, bin, part.positions, undefined, part.indices);
+    }
+    outNormals.set(normals, vertexOffset * 3);
+    let colours: Float32Array;
+    if (part.colors && part.colors.accessor.count === count) {
+      colours = new Float32Array(count * 3);
+      for (let vertex = 0; vertex < count; vertex += 1) {
+        for (let channel = 0; channel < 3; channel += 1) colours[vertex * 3 + channel] = readValue(bin, part.colors, vertex, channel);
+      }
+      hasColours = true;
+    } else {
+      colours = new Float32Array(count * 3);
+      for (let vertex = 0; vertex < count; vertex += 1) {
+        colours[vertex * 3] = part.baseColour[0];
+        colours[vertex * 3 + 1] = part.baseColour[1];
+        colours[vertex * 3 + 2] = part.baseColour[2];
       }
     }
-  }
-  const uvInfo = primitive.attributes.TEXCOORD_0 !== undefined
-    ? accessorInfo(json, bin, primitive.attributes.TEXCOORD_0)
-    : null;
-  let uvs: Float32Array | null = null;
-  if (uvInfo && uvInfo.accessor.count === count) {
-    uvs = new Float32Array(count * 2);
-    for (let vertex = 0; vertex < count; vertex += 1) {
-      uvs[vertex * 2] = readValue(bin, uvInfo, vertex, 0);
-      uvs[vertex * 2 + 1] = readValue(bin, uvInfo, vertex, 1);
+    outColors.set(colours, vertexOffset * 3);
+    if (part.materials && part.materials.accessor.count === count) {
+      for (let vertex = 0; vertex < count; vertex += 1) {
+        outMaterials[vertexOffset + vertex] = Math.max(0, Math.min(255, readInteger(bin, part.materials, vertex)));
+      }
+      hasMaterials = true;
     }
+    if (part.uvs && part.uvs.accessor.count === count) {
+      for (let vertex = 0; vertex < count; vertex += 1) {
+        outUvs[(vertexOffset + vertex) * 2] = readValue(bin, part.uvs, vertex, 0);
+        outUvs[(vertexOffset + vertex) * 2 + 1] = readValue(bin, part.uvs, vertex, 1);
+      }
+    } else {
+      hasUvs = false;
+    }
+    for (let index = 0; index < part.indices.length; index += 1) {
+      outIndices[indexOffset + index] = vertexOffset + part.indices[index];
+    }
+    vertexOffset += count;
+    indexOffset += part.indices.length;
   }
-  return { positions: out, normals, indices, materials, colors, uvs };
+  return {
+    positions: out,
+    normals: outNormals,
+    indices: outIndices,
+    materials: hasMaterials ? outMaterials : null,
+    colors: hasColours ? outColors : null,
+    uvs: hasUvs ? outUvs : null,
+    curvature: vertexCurvature(out, outNormals, outIndices),
+  };
 }
 
 export function wantsCleanBody(text: string): boolean {
@@ -1858,6 +2008,81 @@ export type Texture360Views = {
   right?: RgbaImage;
 };
 
+/**
+ * Projects an object-space point onto the available front/rear/profile references and blends the
+ * views by the surface normal. Unlike a cylindrical strip, this sampler can paint top faces and
+ * the inner side of a leg from the view that actually saw them, and it works directly on an
+ * xatlas island instead of inventing a second UV layout.
+ */
+export function createOrbitSampler(
+  views: Texture360Views,
+  min: [number, number, number],
+  max: [number, number, number],
+): (point: [number, number, number], normal: [number, number, number] | null) => [number, number, number] | null {
+  const span = [
+    Math.max(1e-6, max[0] - min[0]),
+    Math.max(1e-6, max[1] - min[1]),
+    Math.max(1e-6, max[2] - min[2]),
+  ];
+  const bounds = {
+    front: imageBounds(views.front),
+    back: views.back ? imageBounds(views.back) : null,
+    left: views.left ? imageBounds(views.left) : null,
+    right: views.right ? imageBounds(views.right) : null,
+  };
+  const frontBody = bounds.front.average;
+  const source = [
+    ["front", views.front, bounds.front] as const,
+    ["back", views.back, bounds.back] as const,
+    ["left", views.left, bounds.left] as const,
+    ["right", views.right, bounds.right] as const,
+  ];
+  const meanLuminance = (rgb: [number, number, number]): number => Math.max(0.05, rgb[0] * 0.2126 + rgb[1] * 0.7152 + rgb[2] * 0.0722);
+  const means = new Map(source.map(([name, image, box]) => [name, image && box ? meanLuminance(box.average) : 1]));
+  return (point, normal) => {
+    const x = Math.max(0, Math.min(1, (point[0] - min[0]) / span[0]));
+    const y = Math.max(0, Math.min(1, (point[1] - min[1]) / span[1]));
+    const z = Math.max(0, Math.min(1, (point[2] - min[2]) / span[2]));
+    const nx = normal?.[0] ?? 0;
+    const nz = normal?.[2] ?? 0;
+    const weights: Record<string, number> = {
+      front: Math.max(0, nz),
+      back: Math.max(0, -nz),
+      right: Math.max(0, nx),
+      left: Math.max(0, -nx),
+    };
+    if (weights.front + weights.back + weights.right + weights.left < 0.05) {
+      weights.front = 0.5;
+      weights.back = 0.5;
+    }
+    let red = 0;
+    let green = 0;
+    let blue = 0;
+    let total = 0;
+    for (const [name, image, box] of source) {
+      const weight = weights[name] ?? 0;
+      if (!image || !box || weight <= 0) continue;
+      const u = name === "front" ? x : name === "back" ? 1 - x : name === "right" ? 1 - z : z;
+      const colour = sample(image, box, Math.max(0, Math.min(1, u)), y);
+      // Generated rear/profile images can be lit differently from the front. Keep their folds and
+      // pattern but bring their body luminance close to the front so the wrap does not turn the
+      // back of a chair into a separate, darker object.
+      const sourceLum = Math.max(0.01, colour[0] * 0.2126 + colour[1] * 0.7152 + colour[2] * 0.0722);
+      const shade = name === "front" ? 1 : Math.max(0.7, Math.min(1.3, meanLuminance(frontBody) / Math.max(0.01, means.get(name) ?? sourceLum)));
+      const adjusted = name === "front" ? colour : [
+        Math.min(1, frontBody[0] * shade * 0.2 + colour[0] * 0.8),
+        Math.min(1, frontBody[1] * shade * 0.2 + colour[1] * 0.8),
+        Math.min(1, frontBody[2] * shade * 0.2 + colour[2] * 0.8),
+      ];
+      red += adjusted[0] * weight;
+      green += adjusted[1] * weight;
+      blue += adjusted[2] * weight;
+      total += weight;
+    }
+    return total > 0 ? [red / total, green / total, blue / total] : null;
+  };
+}
+
 type Texture360Source = {
   angle: number;
   sample: (u: number, v: number) => [number, number, number] | null;
@@ -2640,6 +2865,8 @@ export function addTextureToGlb(
     ormPng?: Buffer;
     emissivePng?: Buffer;
     normalScale?: number;
+    /** Set when the atlas includes a transparent material such as glass. */
+    transparent?: boolean;
     projection?: "front" | "cylindrical" | "box";
     /** Keep COLOR_0 so a grayscale detail atlas multiplies the authored material colours. */
     preserveVertexColors?: boolean;
@@ -2761,36 +2988,21 @@ export function addTextureToGlb(
   let changed = 0;
   let preservedPrimitives = 0;
   let generatedPrimitives = 0;
+  // The bake writes one atlas for the whole mesh. Preserve authored UVs only when every
+  // primitive has a usable layout; a mixed mesh would otherwise sample the atlas with box
+  // coordinates on some parts and xatlas coordinates on others.
+  const preserveAuthoredUvs = uvMode === "auto"
+    && targets.length > 0
+    && targets.every((primitive) => primitiveHasUsableUvs(json, bin, primitive));
   for (const primitive of targets) {
     const key = primitive.attributes.POSITION as number;
     const positions = infos.get(key) ?? accessorInfo(json, bin, key);
     if (!positions) continue;
     const count = positions.accessor.count;
-    // A full authored UV layout is an asset, not disposable metadata. Detail maps that tile
-    // cleanly can use it directly; only a mesh with missing, all-zero or degenerate UVs needs
-    // the cylindrical fallback.
     const authoredUvs = primitive.attributes.TEXCOORD_0 !== undefined
       ? accessorInfo(json, bin, primitive.attributes.TEXCOORD_0)
       : null;
-    let preserveUvs = false;
-    if (uvMode === "auto" && authoredUvs && authoredUvs.accessor.count === count) {
-      let minU = Infinity;
-      let maxU = -Infinity;
-      let minV = Infinity;
-      let maxV = -Infinity;
-      for (let vertex = 0; vertex < count; vertex += 1) {
-        const u = readValue(bin, authoredUvs, vertex, 0);
-        const v = readValue(bin, authoredUvs, vertex, 1);
-        minU = Math.min(minU, u);
-        maxU = Math.max(maxU, u);
-        minV = Math.min(minV, v);
-        maxV = Math.max(maxV, v);
-      }
-      preserveUvs = [minU, maxU, minV, maxV].every(Number.isFinite)
-        && Math.abs(minU) <= 16 && Math.abs(maxU) <= 16
-        && Math.abs(minV) <= 16 && Math.abs(maxV) <= 16
-        && maxU - minU > 1e-5 && maxV - minV > 1e-5;
-    }
+    const preserveUvs = preserveAuthoredUvs;
     if (preserveUvs) preservedPrimitives += 1;
     else generatedPrimitives += 1;
     const pos = new Float32Array(count * 3);
@@ -3122,10 +3334,21 @@ export function addTextureToGlb(
       material.emissiveTexture = { index: emissiveTextureIndex };
       material.emissiveFactor = [1, 1, 1];
     }
-    material.alphaMode = "OPAQUE";
+    material.alphaMode = options.transparent ? "BLEND" : "OPAQUE";
     // Keep the textured rear visible in glTF viewers that use the default back-face culling.
     material.doubleSided = true;
-    material.extras = { ...(material.extras ?? {}), sfWrap: { frontAngle: Number(frontAngle.toFixed(6)), uvMode: preservedPrimitives > 0 ? "authored" : projection } };
+    material.extras = {
+      ...(material.extras ?? {}),
+      sfWrap: {
+        frontAngle: Number(frontAngle.toFixed(6)),
+        uvMode: preservedPrimitives > 0 ? "authored" : projection,
+        // The baker writes OpenGL-style tangent-space normals (+Y up), which is what glTF and
+        // Roblox SurfaceAppearance expect. Exporters can inspect this instead of guessing from
+        // the image and accidentally flipping green on a DCC round-trip.
+        normalSpace: "opengl",
+        pbrLayout: "orm",
+      },
+    };
   }
   for (const mesh of json.meshes ?? []) {
     for (const primitive of mesh.primitives ?? []) {

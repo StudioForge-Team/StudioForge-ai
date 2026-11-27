@@ -1,8 +1,7 @@
 import { meshFromBlocks } from "./blockMesh";
 import { CORPUS_COLOURS } from "./corpusColours";
 import { headsOf, outputSize } from "./modelFile";
-import { ownTrainedField } from "./ownTrainer";
-import { planPromptField, type MakerDetail, type MakerResult, type PromptPlan } from "./meshMaker";
+import { hasPromptSurfaceHints, planPromptField, type MakerDetail, type MakerResult, type PromptPlan } from "./meshMaker";
 import type { StudyApplication } from "./subjectStudy";
 import { meshFromField, upsample, type ColourSampler, type Field } from "./surfaceNets";
 import { getTextModel } from "./ownTextModelRuntime";
@@ -694,28 +693,6 @@ function colourSampler(
  * The trained field alone averages over the corpus and turns every prompt into a ball; a subject
  * the family table recognises gets its real proportions instead.
  */
-export function guidedField(neural: Field, plan: PromptPlan, creativity = 0.12): Field {
-  if (plan.size !== neural.size) return neural;
-  const values = new Float32Array(neural.values.length);
-  const imagined = Math.max(0, Math.min(0.35, creativity));
-  for (let i = 0; i < values.length; i += 1) {
-    const planned = Math.min(1, Math.max(0, plan.values[i]));
-    const density = Math.min(1, Math.max(0, neural.values[i]));
-    // The plan supplies the readable anatomy, but the trained field still gets a real say in
-    // the contour. The old ±0.045 nudge was too small to see; a direct 12% mix lets the model
-    // invent an asymmetric shoulder, a fuller cheek or a drooping wing while the plan keeps the
-    // subject recognisable. Detailed builds give the model a little more freedom.
-    //
-    // The mix may move the contour, but it must never change the plan's inside/outside decision:
-    // an 88/12 mix of a boundary cell (0.50) with empty neural space (0.0) lands at 0.44, which
-    // erased hairline joins. That is what floated an avatar's head off its neck and lost a
-    // chair's legs.
-    const blended = planned * (1 - imagined) + density * imagined;
-    values[i] = planned >= 0.5 ? Math.max(0.55, Math.min(1, blended)) : Math.min(0.45, Math.max(0, blended));
-  }
-  return { size: neural.size, values };
-}
-
 /**
  * A multi-step fallback for subjects the prompt planner does not recognise.
  *
@@ -900,6 +877,37 @@ export function planMaterialSampler(plan: PromptPlan): ((x: number, y: number, z
   };
 }
 
+/**
+ * Whether the plan cell under a point belongs to a part whose surface the prompt explicitly
+ * named. Surface vertices can sit just outside the plan, so this uses the same two-cell reach as
+ * the material sampler. Returns null for plans that do not carry an authored mask.
+ */
+export function planAuthoredSampler(plan: PromptPlan): ((x: number, y: number, z: number) => boolean) | null {
+  const authored = plan.authored;
+  const size = plan.size;
+  if (!authored || authored.length !== size ** 3) return null;
+  const at = (x: number, y: number, z: number): number => x + y * size + z * size * size;
+  return (x: number, y: number, z: number): boolean => {
+    const gx = Math.max(0, Math.min(size - 1, Math.round(x * size - 0.5)));
+    const gy = Math.max(0, Math.min(size - 1, Math.round(y * size - 0.5)));
+    const gz = Math.max(0, Math.min(size - 1, Math.round(z * size - 0.5)));
+    for (let radius = 0; radius <= 2; radius += 1) {
+      for (let dz = -radius; dz <= radius; dz += 1) {
+        for (let dy = -radius; dy <= radius; dy += 1) {
+          for (let dx = -radius; dx <= radius; dx += 1) {
+            if (Math.max(Math.abs(dx), Math.abs(dy), Math.abs(dz)) !== radius) continue;
+            const nx = gx + dx, ny = gy + dy, nz = gz + dz;
+            if (nx < 0 || ny < 0 || nz < 0 || nx >= size || ny >= size || nz >= size) continue;
+            const index = at(nx, ny, nz);
+            if (plan.values[index] > 0.5 && authored[index]) return true;
+          }
+        }
+      }
+    }
+    return false;
+  };
+}
+
 export function planColourSampler(plan: PromptPlan): ColourSampler | null {
   const colours = plan.colours;
   const size = plan.size;
@@ -1005,6 +1013,76 @@ function fieldIsUsable(field: Field): boolean {
     && stats.largest >= stats.solid * 0.55;
 }
 
+/** The front projection of a field; optionally flipped to image coordinates. */
+function frontMask(values: ArrayLike<number>, size: number, flip: boolean): Uint8Array {
+  const mask = new Uint8Array(size * size);
+  for (let y = 0; y < size; y += 1) {
+    for (let x = 0; x < size; x += 1) {
+      let solid = 0;
+      for (let z = 0; z < size; z += 1) {
+        if (values[x + y * size + z * size * size] > 0.5) { solid = 1; break; }
+      }
+      if (solid) mask[(flip ? size - 1 - y : y) * size + x] = 1;
+    }
+  }
+  return mask;
+}
+
+function planFrontMask(plan: PromptPlan): Uint8Array {
+  return frontMask(plan.values, plan.size, true);
+}
+
+/** Crop a 0/1 mask to its occupied box and resample it to a common square. */
+function normalisedMask(mask: ArrayLike<number>, side: number, out = 32): Uint8Array {
+  let minX = side, minY = side, maxX = -1, maxY = -1;
+  for (let y = 0; y < side; y += 1) {
+    for (let x = 0; x < side; x += 1) {
+      if (!mask[y * side + x]) continue;
+      minX = Math.min(minX, x); maxX = Math.max(maxX, x);
+      minY = Math.min(minY, y); maxY = Math.max(maxY, y);
+    }
+  }
+  const result = new Uint8Array(out * out);
+  if (maxX < minX) return result;
+  const width = maxX - minX + 1;
+  const height = maxY - minY + 1;
+  for (let y = 0; y < out; y += 1) {
+    for (let x = 0; x < out; x += 1) {
+      const sx = minX + Math.min(width - 1, Math.floor(((x + 0.5) / out) * width));
+      const sy = minY + Math.min(height - 1, Math.floor(((y + 0.5) / out) * height));
+      result[y * out + x] = mask[sy * side + sx] ? 1 : 0;
+    }
+  }
+  return result;
+}
+
+function maskAgreement(left: Uint8Array, right: Uint8Array): number {
+  let intersection = 0;
+  let union = 0;
+  for (let i = 0; i < left.length; i += 1) {
+    if (left[i] && right[i]) intersection += 1;
+    if (left[i] || right[i]) union += 1;
+  }
+  return union ? intersection / union : 0;
+}
+
+/** How much a painted front silhouette agrees with the planner's front silhouette. */
+function planReferenceAgreement(plan: PromptPlan, reference: ArrayLike<number>, side: number): number {
+  const planMask = normalisedMask(planFrontMask(plan), plan.size);
+  const referenceMask = normalisedMask(reference, side);
+  return maskAgreement(planMask, referenceMask);
+}
+
+/** How much the produced trained field agrees with the planner's front composition. */
+function planShapeAgreement(learned: Field, plan: PromptPlan): number {
+  if (learned.size !== plan.size) return 0;
+  return maskAgreement(
+    normalisedMask(frontMask(plan.values, plan.size, false), plan.size),
+    normalisedMask(frontMask(learned.values, learned.size, false), learned.size),
+  );
+}
+
+
 export function generateOwnModel(
   prompt: string,
   detail: string = "Balanced",
@@ -1024,18 +1102,22 @@ export function generateOwnModel(
   shapeSilhouetteSize?: number,
   /** A painted text reference is the shape authority; legacy sketch/hull callers keep their path. */
   preferReferenceShape = false,
+  /** A generated text reference asks the recognizer's plan to own composition. */
+  preferPlan = false,
   /** Generated references may combine the prompt prior with their silhouette; uploaded refs do not. */
   applyCoarse = false,
 ): MakerResult {
   const buildSeed = variationSeed && Number.isFinite(variationSeed)
     ? Math.abs(Math.trunc(variationSeed)) >>> 0
     : 0;
-  // The modeler works with or without a trained checkpoint. The shape is planned from the prompt's
-  // own subject knowledge either way; the learned head, when one is installed, only adds its read
-  // on the contour. With no head the plan is the whole shape, which is why no training step is
-  // required to use this.
+  // The installed checkpoint is the only shape authority. The prompt plan is still built, but
+  // only as a colour, material, name and part-count guide: no category recipe may replace the
+  // learned field. A block build without its own trained head reuses the smooth head's field and
+  // voxelises that, rather than falling back to a hand-authored shape.
   const trained = isOwnModelTrained();
-  const head = trained ? headFor(style) : null;
+  if (!trained) throw new ModelNotTrainedError();
+  const head = headFor(style) ?? (style === "block" ? headFor("smooth") : null);
+  if (!head) throw new Error(`The installed 3D model has no ${style} shape head. Install a checkpoint that includes one.`);
   // The app side of the one frame rule (trainer/train_anywhere.py::canonical_volume, bound in
   // voxelFrame). A checkpoint that records the centred frame was trained on canonical volumes, so
   // every spatial input is mapped into that frame before the network sees it: a sketch drawn
@@ -1063,7 +1145,11 @@ export function generateOwnModel(
     if (imageInput && imageSide) imageInput = canonicalViews(imageInput, imageSide, active.image?.channels ?? 1);
     if (hull) hull = canonicalVolume(hull);
   }
-  const out = head ? forward(prompt, head, imageInput ?? silhouette, textureInput, applyCoarse) : null;
+  // A text-only build has no silhouette for the spatial branch. Let the trained text-coarse
+  // branch join in rather than letting the missing reference suppress it and return an empty
+  // field. Builds with a reference keep the caller's choice (uploads stay image-led).
+  const hasShapeInput = Boolean(imageInput || silhouette);
+  const out = forward(prompt, head, imageInput ?? silhouette, textureInput, applyCoarse || !hasShapeInput);
   // A colour named in the prompt is a deliberate instruction; the reference's average colour is
   // only the fallback for a prompt that does not name one. Otherwise a grey reference would turn
   // "a golden sword" white.
@@ -1098,12 +1184,14 @@ export function generateOwnModel(
   const planGrid = style === "smooth"
     ? (detail === "Detailed" ? Math.min(112, neuralGrid + 80) : Math.min(80, neuralGrid + 32))
     : neuralGrid;
-  // Every build gets a plan, not only the subjects the word lists name. A noun outside the tables
-  // is classified from the reference description, and anything still unknown gets the deliberate
-  // generic object. Asking for no plan on an unrecognised subject is what let the trained field
-  // return an unsupported lump with a painted face.
+  // A plan is used only when the subject is understood: an authored family word, or a researched
+  // description that names its parts. An unread noun gets no generic base-and-body; research
+  // supplies the structure, and without it the trained field stands on its own instead of a
+  // silent default shape.
   const plan = planPromptField(prompt, detail as MakerDetail, planGrid, {
-    generic: true,
+    // A recognisable plan supplies composition. An unread noun gets an empty plan at the same
+    // grid so the trained field is sampled exactly as before, without a generic body.
+    gridOnly: true,
     variationSeed: buildSeed,
     ...(study ? { study, description: study.study.extract } : {}),
   });
@@ -1111,8 +1199,26 @@ export function generateOwnModel(
   // deliberate minority accent instead of being silenced. That is the difference between a
   // recoloured plan and a model with its own read on the subject; Detailed builds get a little
   // more latitude for markings, cloth variation and accidental-but-useful hues.
-  const planSampler = plan ? planColourSampler(plan) : null;
-  const materialAt = plan ? planMaterialSampler(plan) ?? undefined : undefined;
+  // The authored plan may supply a palette only when the prompt actually names a colour or a
+  // material. A prompt like "door" or "chair" names neither, so its recipe's brown wood / grey
+  // metal is a category default and must not reach the surface. In that case the trained colour
+  // head supplies the palette and the trained material model supplies the finish.
+  const authoredSurface = Boolean(plan && hasPromptSurfaceHints(prompt));
+  // A plan-guided build needs its coherent palette even when the prompt named no colour. Keep
+  // the samplers available for every recognised plan; the final selection below decides whether
+  // they are used.
+  let planGuided = false;
+  const planSurface = authoredSurface || Boolean(plan?.recognised);
+  const planSampler = planSurface && plan ? planColourSampler(plan) : null;
+  const authoredAt = authoredSurface && plan ? planAuthoredSampler(plan) : null;
+  const planMaterial = planSurface && plan ? planMaterialSampler(plan) : null;
+  // Only explicitly named regions keep the authored surface. A sampler that returns code 0 for
+  // every other cell lets the trained material model finish those parts instead of the recipe.
+  const materialAt = planMaterial
+    ? (x: number, y: number, z: number): number => planGuided
+      ? planMaterial(x, y, z)
+      : authoredAt && authoredAt(x, y, z) ? planMaterial(x, y, z) : 0
+    : undefined;
   const meshOptions = materialAt ? { materialAt } : {};
   // The colour head is trained on the same public corpus as the shape head. New exports give it a
   // real minority share instead of the old 14% accent so the surface is not only the prompt plan's
@@ -1120,21 +1226,7 @@ export function generateOwnModel(
   const colourCreativity = active.texturePrior === true
     ? (detail === "Detailed" ? 0.32 : 0.22)
     : (detail === "Detailed" ? 0.2 : 0.14);
-  const sampler: ColourSampler = planSampler && neuralSampler
-    ? (x, y, z) => {
-      const authored = planSampler(x, y, z);
-      const imagined = neuralSampler(x, y, z);
-      // Transfer the model's hue without letting its auto-exposed palette lift the planned
-      // dark leather or navy tabard into a flat mid-tone. Matching luminance keeps the knight
-      // readable while the AI still contributes its own colour choices.
-      const authoredLum = authored[0] * 0.2126 + authored[1] * 0.7152 + authored[2] * 0.0722;
-      const imaginedLum = imagined[0] * 0.2126 + imagined[1] * 0.7152 + imagined[2] * 0.0722;
-      const scale = imaginedLum > 0.5 ? authoredLum / imaginedLum : 1;
-      return [0, 1, 2].map((channel) => Math.min(255, Math.max(0,
-        authored[channel] * (1 - colourCreativity) + imagined[channel] * scale * colourCreativity,
-      ))) as [number, number, number];
-    }
-    : planSampler ?? neuralSampler ?? ((_x, _y, _z): [number, number, number] => [188, 190, 188]);
+  let sampler: ColourSampler;
   const imageChannels = active.image?.channels ?? 1;
   const imageCells = active.image ? active.image.size ** 2 * imageChannels : 0;
   const branchInput = imageInput ?? silhouette;
@@ -1156,149 +1248,50 @@ export function generateOwnModel(
   // An uploaded image is evidence of the actual subject; a prompt archetype is a guess. When the
   // caller marks it as the priority, trace the image instead of letting the plan overrule it.
   const imageFirst = Boolean(referencePriority && usesImage && reference);
-  // The installed model decides the shape whenever it has a reference to read. The app paints a
-  // prompt-specific reference before every text build, so the spatial U-Net sees a real front /
-  // side / rear silhouette and predicts occupancy from the corpus it was trained on. The plan is
-  // still built, but only as a material and naming guide: its subject branches no longer replace
-  // the learned silhouette with a hand-authored arrangement of primitives.
-  const learnedShape = out && plan && (imageInput || silhouette)
-    ? upsample(neural, plan.size)
-    : null;
-  // A bad reference (a flat logo, a nearly empty crop) can make the network answer with no solid
-  // at all. That is a failed prediction, not a subject the app cannot build, so the plan remains
-  // the fallback instead of returning an empty mesh.
-  const learnedStats = learnedShape ? fieldSolidStats(learnedShape) : null;
-  let learnedUsable = Boolean(learnedShape && learnedStats
-    && learnedStats.solid >= Math.max(128, learnedShape.values.length * 0.005)
-    && learnedStats.largest >= learnedStats.solid * 0.55);
-  // The network can still answer with nothing when a reference is hard (a very thin subject, a
-  // matte that removed too much). Turn the reference's own silhouette into a rounded volume
-  // before falling back to the prompt plan, so the picture the user was shown still decides the
-  // shape instead of a keyword recipe taking over.
-  let referenceShape = plan && preferReferenceShape && (shapeSilhouette ?? silhouette)
-    ? silhouetteDepthField(
-      shapeSilhouette ?? silhouette!,
-      shapeSilhouetteSize && Number.isFinite(shapeSilhouetteSize)
-        ? shapeSilhouetteSize
-        : Math.round(Math.sqrt((shapeSilhouette ?? silhouette!).length)),
-      plan.size,
-    )
-    : null;
-  // A recognised subject already has an authored, articulated plan. A generated reference is a
-  // single painted view: tracing it flattens a chair into a ladder and a door into a warped slab
-  // (measured on the eight-prompt batch). Keep that reference for colour and surface detail, but
-  // let the plan own the geometry. An uploaded image is still the user's own evidence and keeps
-  // the reference-authority path below.
-  if (plan?.recognised && !imageFirst) {
-    referenceShape = null;
-    learnedUsable = false;
-  }
-  const neuralAtPlan = plan && plan.size !== neural.size ? upsample(neural, plan.size) : neural;
-  // Fallbacks only: an untrained model, a build with no reference at all, or a checkpoint whose
-  // head is missing. The plan keeps those paths usable without a network.
-  const creativeShape = plan && !plan.recognised
-    ? 0.04
-    : detail === "Detailed" ? 0.18 : 0.12;
-  let field = (referenceShape ?? (learnedUsable ? learnedShape : null))
-    ?? (plan
-      ? (out ? guidedField(neuralAtPlan, plan, creativeShape) : { size: plan.size, values: plan.values })
-      : ensureSurface(neural));
-  if (usesImage && !plan) {
-    // Use the connected neural surface as the image geometry. The prompt plan is made of
-    // separately placed parts; masking those parts to a silhouette produced a pile of floating
-    // slabs. The reference outline is the authority here, while the trained field supplies the
-    // depth and surface inside it.
-    const base = ensureSurface(neural);
-    const side = shapeSide;
-    const size = base.size;
-    let minX = size, maxX = -1, minY = size, maxY = -1;
-    for (let z = 0; z < size; z += 1) {
-      for (let y = 0; y < size; y += 1) {
-        for (let x = 0; x < size; x += 1) {
-          if (base.values[x + y * size + z * size * size] <= 0.5) continue;
-          if (x < minX) minX = x;
-          if (x > maxX) maxX = x;
-          if (y < minY) minY = y;
-          if (y > maxY) maxY = y;
-        }
-      }
-    }
-    if (maxX >= minX && maxY >= minY && reference) {
-      const spanX = Math.max(1, maxX - minX);
-      const spanY = Math.max(1, maxY - minY);
-      // The encoder centres the whole subject in a square frame with empty margins. Map the plan's
-      // own bounds onto the silhouette's foreground bounds, not the padded frame, or a wide
-      // crossguard maps outside the narrow subject and is trimmed away.
-      let refMinRow = side, refMaxRow = -1, refMinColumn = side, refMaxColumn = -1;
-      for (let row = 0; row < side; row += 1) {
-        for (let column = 0; column < side; column += 1) {
-          if (reference[row * side + column] < 0.5) continue;
-          if (row < refMinRow) refMinRow = row;
-          if (row > refMaxRow) refMaxRow = row;
-          if (column < refMinColumn) refMinColumn = column;
-          if (column > refMaxColumn) refMaxColumn = column;
-        }
-      }
-      if (refMaxRow < refMinRow || refMaxColumn < refMinColumn) {
-        refMinRow = 0;
-        refMaxRow = side - 1;
-        refMinColumn = 0;
-        refMaxColumn = side - 1;
-      }
-      const refSpanRow = Math.max(1, refMaxRow - refMinRow);
-      const refSpanColumn = Math.max(1, refMaxColumn - refMinColumn);
-      const masked = new Float32Array(base.values.length);
-      // A 32-cell silhouette is coarse: a crossguard can occupy three rows, and the plan's own
-      // proportions can put it a few rows away from the reference's. Allow a small tolerance so
-      // thin features in the plan survive while the outline still follows the reference.
-      const tolerance = Math.max(1, Math.round(side / 8));
-      const covered = (row: number, column: number): boolean => {
-        if (!reference) return false;
-        for (let dy = -tolerance; dy <= tolerance; dy += 1) {
-          for (let dx = -tolerance; dx <= tolerance; dx += 1) {
-            const r = row + dy;
-            const c = column + dx;
-            if (r >= 0 && r < side && c >= 0 && c < side && reference[r * side + c] >= 0.5) return true;
-          }
-        }
-        return false;
-      };
-      let filled = 0;
-      for (let z = 0; z < size; z += 1) {
-        for (let y = 0; y < size; y += 1) {
-          const row = Math.max(0, Math.min(side - 1, Math.round(refMaxRow - ((y - minY) / spanY) * refSpanRow)));
-          for (let x = 0; x < size; x += 1) {
-            const column = Math.max(0, Math.min(side - 1, Math.round(refMinColumn + ((x - minX) / spanX) * refSpanColumn)));
-            if (!covered(row, column)) continue;
-            const at = x + y * size + z * size * size;
-            masked[at] = base.values[at];
-            if (masked[at] > 0.5) filled += 1;
-          }
-        }
-      }
-      // A very tight outline can erase a thin plan. Keep the planned shape in that case.
-      if (filled >= 64) field = { size, values: masked };
-    }
-    // A silhouette from a nearly flat surface can leave the field empty. Fall back to the text
-    // plan rather than showing nothing.
-    let filled = 0;
-    for (const value of field.values) if (value > 0.5) filled += 1;
-    if (filled < 64 && plan) field = guidedField(neuralAtPlan, plan, creativeShape);
-  }
-  // Unrecognised prompts used to stop at the silhouette mask above: a flat relief with the
-  // trained field's depth, which is why only planned subjects looked sculpted. Build a rounded
-  // volume from the same front reference instead. This is the multi-step path: read the outline,
-  // measure thickness inward from its edge, round each row, relax the voxel surface, then mesh.
+  // The plan is the composition authority for a recognised prompt; the produced trained field is
+  // compared with it so the result can explain why the plan was needed. The trained material
+  // model still supplies the finish.
+  const learnedShape = plan ? upsample(neural, plan.size) : ensureSurface(neural);
+  // A generated reference is not allowed to replace the learned field with a traced outline.
+  // Uploaded images still trace their own silhouette below; that is user evidence, not a
+  // category guess.
+  let field = ensureSurface(learnedShape);
   let usedFrontVolume = false;
-  if (usesImage && !plan && reference) {
-    const frontVolume = silhouetteDepthField(reference, shapeSide, planGrid);
-    if (frontVolume) {
-      field = frontVolume;
-      usedFrontVolume = true;
-    }
+  const planReferenceFit = plan && reference ? planReferenceAgreement(plan, reference, shapeSide) : 1;
+  const planShapeFit = plan ? planShapeAgreement(learnedShape, plan) : 1;
+  let planReason: "reference" | "field" | "planner" | undefined;
+  // A recognised prompt with a generated reference is a known subject with a structural plan.
+  // The plan owns composition for every such subject; the trained field only supplies the finish.
+  // The two agreement scores explain why the plan was needed, but do not decide whether it is used.
+  // Uploaded images stay the shape authority, and a text-only build keeps the trained field.
+  planGuided = Boolean(
+    plan?.recognised
+    && !imageFirst
+    && (preferPlan || preferReferenceShape),
+  );
+  if (planGuided) {
+    planReason = reference && planReferenceFit < 0.5 ? "reference" : planShapeFit < 0.5 ? "field" : "planner";
   }
-  // Image-first builds trace the uploaded outline into a rounded volume. The plan still supplies
-  // materials, named details and the parts report, but it no longer overrides the user's subject.
+  sampler = planGuided && planSampler
+    ? planSampler
+    : planSampler && neuralSampler && authoredSurface
+      ? (x, y, z) => {
+        // Unnamed parts are not the recipe's to colour. They read the trained colour head; only
+        // the parts the prompt named keep the authored paint.
+        if (authoredAt && !authoredAt(x, y, z)) return neuralSampler(x, y, z);
+        const authored = planSampler(x, y, z);
+        const imagined = neuralSampler(x, y, z);
+        const authoredLum = authored[0] * 0.2126 + authored[1] * 0.7152 + authored[2] * 0.0722;
+        const imaginedLum = imagined[0] * 0.2126 + imagined[1] * 0.7152 + imagined[2] * 0.0722;
+        const scale = imaginedLum > 0.5 ? authoredLum / imaginedLum : 1;
+        return [0, 1, 2].map((channel) => Math.min(255, Math.max(0,
+          authored[channel] * (1 - colourCreativity) + imagined[channel] * scale * colourCreativity,
+        ))) as [number, number, number];
+      }
+      : neuralSampler ?? ((_x: number, _y: number, _z: number): [number, number, number] => [188, 190, 188]);
+  // An uploaded image traces its own outline into a rounded volume. The plan still supplies
+  // materials, named details and the parts report, but the trained field owns text builds and
+  // the uploaded outline owns image builds.
   let usedImageVolume = false;
   if (imageFirst && reference) {
     const frontVolume = silhouetteDepthField(reference, shapeSide, planGrid);
@@ -1308,14 +1301,19 @@ export function generateOwnModel(
       usedImageVolume = true;
     }
   }
+  // A recognised subject with a generated reference is built from the plan's parts. A user's
+  // uploaded image never takes this path; it remains the shape authority.
+  if (planGuided && plan) {
+    field = { size: plan.size, values: new Float32Array(plan.values) };
+  }
   // The front mask only constrains X/Y. When independently painted rear and side views agree
   // on a depth, promote the intersection to a solid hull while keeping the trained field's
   // surface variation inside it. This is the difference between a relief and a volume.
   let usedHull = false;
-  // A planned subject already has deliberate depth. A noisy local hull would slice that solid
-  // back into layers, so it only constrains prompts that have no planned shape.
+  // Only an uploaded image build carves its depth hull. A text build's trained silhouette
+  // already supplies the volume, and slicing it with a noisy local hull would break it apart.
   const resizedHull = hull ? resampleMask(hull, field.size) : null;
-  if (resizedHull && (!plan || usedImageVolume)) {
+  if (resizedHull && usedImageVolume) {
     const carved = carveWithHull(field, resizedHull);
     if (carved) {
       field = carved;
@@ -1323,51 +1321,15 @@ export function generateOwnModel(
     }
   }
 
-  // The trained field is the default shape source when the shipped weights and a reference
-  // silhouette are both present. The authored plan still owns colour and materials, so a build
-  // keeps its palette while the network owns the silhouette. Missing or unreadable weights fall
-  // back to the plan with no error, which is why this is a value and not a try/catch.
-  // Which subjects may use the trained field is a measured decision, not a preference. At 16³ the
-  // network reconstructs a sword's thin guard as an 0.84-deep slab and split a planned body into
-  // four shells, because depth from one silhouette is ambiguous. Authored archetypes therefore
-  // keep their exact geometry; the trained field owns the subjects the tables do not know, which
-  // is precisely where the app used to fall back to a stock prop.
-  // The spatial U-Net above is the trained path. This older silhouette -> occupancy model is
-  // only a fallback for checkpoints that have no spatial head; running it when the U-Net already
-  // answered would swap a corpus-trained shape back to a small MLP prediction.
-  const trainedRaw = style === "smooth" && !imageFirst && !learnedUsable && !referenceShape && !out
-    ? ownTrainedField(silhouette ?? [], plan ? plan.size : 40)
-    : null;
-  // The network predicts at 16³ and is interpolated up, so a part that touches by one cell can
-  // come apart at the iso-surface. The plan already encodes which parts join, so the trained
-  // silhouette is unioned with it: the network owns the outline, the plan guarantees that thin
-  // limbs and lanterns stay attached. A closing pass was tried first and split more parts than
-  // it joined (a knight went from 1 component to 3).
-  const trainedField = trainedRaw
-    ? {
-      ...trainedRaw,
-      values: plan && plan.size === trainedRaw.size
-        ? trainedRaw.values.map((value, i) => Math.max(value, plan.values[i]))
-        : trainedRaw.values,
-    }
-    : null;
-  let source = referenceShape ?? (learnedUsable && learnedShape ? learnedShape : trainedField ?? field);
-  // A generated reference can be a crop, a logo, or a mostly erased cut-out. If the resulting
-  // surface is disconnected specks, the prompt plan is the better shape: it is the subject the
-  // user named, while the bad reference is only one image. Uploaded images keep their authority.
-  if (!imageFirst && !fieldIsUsable(source)) {
-    const fallback = plan
-      ? guidedField(neuralAtPlan, plan, creativeShape)
-      : ensureSurface(neural);
-    if (fieldIsUsable(fallback)) {
-      source = fallback;
-      field = fallback;
-      referenceShape = null;
-      learnedUsable = false;
-      usedFrontVolume = false;
-      usedImageVolume = false;
-      usedHull = false;
-    }
+  // The learned field is the shape source except for a plan-guided build, which already supplied
+  // its exact composition above. A weak or empty prediction is a failed build, not a reason to
+  // trace a generated reference or fall back to a category recipe; the caller reports it so the
+  // user can retry instead of silently getting stock geometry.
+  const source = field;
+  // A plan-guided field is a deliberate multi-part assembly; its parts may not all touch before
+  // voxelisation. Only reject a directly trained field here.
+  if (!imageFirst && !planGuided && !fieldIsUsable(source)) {
+    throw new Error("The trained 3D model returned an empty shape for this prompt. Try a clearer reference or another description.");
   }
 
   let made: MakerResult;
@@ -1395,21 +1357,35 @@ export function generateOwnModel(
       }
     }
     made = surface ?? meshFromField(upsample(source, 24), sampler, prompt, meshOptions);
-    if (trainedField) {
-      made.notes.unshift(`Shape reconstructed by the trained StudioForge field (own-field.bin, ${Math.round(trainedField.iou * 100)}% held-out IoU); the plan supplied its colours and surface codes, and the trained material model supplies the finishes.`);
-    }
   }
-  if (usesImage && plan) {
+  if (planGuided) {
+    // meshFromField's stock note says "Neural field"; this build's occupancy is the plan.
+    // Do not claim the network generated a composition it did not.
+    made.notes = made.notes.filter((note) => !note.startsWith("Neural field meshed"));
+    made.notes.push(`Plan composition sampled at ${made.resolution}³: ${plan?.parts ?? made.parts} parts from the recognised plan; the trained material model supplies the finish.`);
+  }
+  if (planGuided && plan) {
+    made.subject = plan.subject;
+    made.family = plan.family;
+    made.parts = plan.parts;
+    made.planGuided = true;
+    made.planReason = planReason;
+    made.notes.unshift(
+      planReason === "reference"
+        ? `Shape composed from the recognised ${plan.subject.toLowerCase()} plan after the painted reference did not agree with its structure; the trained material model supplies the finish.`
+        : planReason === "field"
+          ? `Shape composed from the recognised ${plan.subject.toLowerCase()} plan after the produced shape did not agree with its structure; the trained material model supplies the finish.`
+          : `Shape composed from the recognised ${plan.subject.toLowerCase()} plan; the planner supplied the structure and the trained material model supplies the finish.`,
+    );
+  } else if (usesImage && plan) {
     made.subject = plan.subject;
     made.family = plan.family;
     made.parts = plan.parts;
     made.notes.unshift(usedImageVolume
       ? "Shape traced from your uploaded image; the prompt plan supplied surface codes and named details, and the material model supplies the finish. Add right/back views to carve the depth more tightly."
-      : referenceShape
-        ? "Shape traced from the reference silhouette; the prompt plan supplied its colours and surface codes, and the trained material model supplies the finishes."
-        : learnedUsable
-          ? "Shape predicted by the trained StudioForge model from the reference silhouette; the prompt plan supplied its colours and surface codes, and the trained material model supplies the finishes."
-          : "Shape planned from the prompt and kept connected; the reference image supplies surface shading and paint, and the trained material model supplies the finish.");
+      : authoredSurface
+        ? "Shape predicted by the trained StudioForge model from the reference silhouette; the prompt plan supplied the colours and surface codes the prompt explicitly named, and the trained material model supplies the finishes."
+        : "Shape predicted by the trained StudioForge model from the reference silhouette; the trained colour head supplied the palette and the trained material model supplies the finish, with no authored category palette.");
   } else if (usesImage) {
     made.notes.unshift(usedFrontVolume
       ? "Multi-step silhouette sculpt: AI front outline → inward thickness map → rounded volume → surface relaxation. The reference's full-colour atlas covers the result."
@@ -1418,14 +1394,9 @@ export function generateOwnModel(
     made.subject = plan.subject;
     made.family = plan.family;
     made.parts = plan.parts;
-    const referenceNote = silhouette && !usesImage
-      ? " The reference image silhouette was read, but the planned body stayed authoritative so it could not split the model into parts."
-      : "";
-    made.notes.unshift(referenceShape
-      ? `Shape traced from the reference silhouette (${plan.subject.toLowerCase()}); the prompt plan supplied its colours and surface codes, and the trained material model supplies the finishes.${referenceNote}`
-      : learnedUsable
-        ? `Shape predicted by the trained StudioForge model from the reference silhouette (${plan.subject.toLowerCase()}); the prompt plan supplied its colours and surface codes, and the trained material model supplies the finishes.${referenceNote}`
-        : `Shape planned from the prompt (${plan.subject.toLowerCase()}, ${plan.parts} parts); the trained model supplies the smooth surface, the plan supplies the surface codes, and the trained material model supplies the finishes.${referenceNote}`);
+    made.notes.unshift(authoredSurface
+      ? `Shape predicted by the trained StudioForge model (${plan.subject.toLowerCase()}); the prompt plan supplied the colours and surface codes the prompt explicitly named, and the trained material model supplies the finishes.`
+      : `Shape predicted by the trained StudioForge model (${plan.subject.toLowerCase()}); the trained colour head supplied the palette and the trained material model supplies the finish, with no authored category palette.`);
   }
   if (usedHull) {
     made.notes.unshift(usedImageVolume

@@ -15,6 +15,7 @@ type ModelStatus = {
   trainerLoss: number;
   blockLoss: number;
   styles: string[];
+  loadError: string;
 };
 
 const sf = window.sf;
@@ -96,6 +97,11 @@ export function ModelImportCard({ onChange, onChanged }: { onChange?: () => void
         </div>
       </div>
 
+      {status?.loadError && (
+        <p className="localai-sub" role="alert" style={{ color: "#f0b34a" }}>
+          {status.loadError}
+        </p>
+      )}
       <div className="localai-meta muted small">
         Trainer: {status?.trainerRunning ? "running now" : "not running"}
         {status?.trainerSteps ? ` · ${status.trainerSteps.toLocaleString()} steps · loss ${status.trainerLoss.toFixed(3)} · brick ${status.blockLoss ? status.blockLoss.toFixed(3) : "—"}` : ""}

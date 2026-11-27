@@ -8,7 +8,7 @@
  */
 import type { GeneratedMaterial, SurfaceFamily } from "./generatedMaterial";
 
-export const MATERIAL_PARAM_COUNT = 31;
+export const MATERIAL_PARAM_COUNT = 36;
 
 /** One output per field below, in this exact order. */
 export const MATERIAL_SPECS: ReadonlyArray<{ min: number; max: number }> = [
@@ -43,6 +43,11 @@ export const MATERIAL_SPECS: ReadonlyArray<{ min: number; max: number }> = [
   { min: 0, max: 1.2 }, // warp
   { min: 1, max: 5 }, // repeat
   { min: 0, max: 1 }, // swap axes
+  { min: 0, max: 1 }, // micro normal
+  { min: 0, max: 1 }, // edge wear
+  { min: 0, max: 1 }, // cavity dirt
+  { min: 0, max: 1 }, // roughness variation
+  { min: 0.5, max: 3.5 }, // detail scale
 ];
 
 const TAU = Math.PI * 2;
@@ -86,6 +91,11 @@ export function encodeMaterial(material: GeneratedMaterial): Float32Array {
     material.warp,
     material.repeat,
     material.swapAxes ? 1 : 0,
+    material.microNormal,
+    material.edgeWear,
+    material.cavityDirt,
+    material.roughnessVariation,
+    material.detailScale,
   ];
   const encoded = new Float32Array(MATERIAL_PARAM_COUNT);
   for (let index = 0; index < MATERIAL_PARAM_COUNT; index += 1) {
@@ -136,6 +146,11 @@ export function decodeMaterial(
     warp: read(28),
     repeat: Math.max(1, Math.min(5, repeat)),
     swapAxes: read(30) >= 0.5,
+    microNormal: read(31),
+    edgeWear: read(32),
+    cavityDirt: read(33),
+    roughnessVariation: read(34),
+    detailScale: read(35),
     // The phase is a deterministic property of the build seed, not a material
     // statistic the network has to memorise. It keeps two seeds from sharing
     // the exact same domain warp even when their predicted descriptors are close.

@@ -55,6 +55,9 @@ export function ensureImportsFolder(): string {
 
 type FoundModel = { file: string; model: OwnModel; local: boolean };
 
+/** A corrupt installed checkpoint is surfaced instead of silently pretending it loaded. */
+let installedModelError = "";
+
 /**
  * A model is ~55 MB, so parsing one is expensive. The import watcher sees every training status
  * write and polls every 20 seconds; without this signature check it re-reads every model in the
@@ -218,6 +221,8 @@ export type ModelStatus = {
   blockLoss: number;
   texturePrior: boolean;
   modelRevision: number;
+  /** Set when an installed checkpoint existed but could not be parsed or validated. */
+  loadError: string;
 };
 
 type TrainerState = { steps?: number; loss?: number; blockLoss?: number; scenes?: number; updated?: string };
@@ -257,6 +262,7 @@ export function modelStatus(): ModelStatus {
     styles: hasWeights ? headsOf(model).map((head) => head.style) : [],
     texturePrior: model.texturePrior === true,
     modelRevision: Number(model.meta?.modelRevision ?? 0) || 0,
+    loadError: installedModelError,
   };
 }
 
@@ -277,12 +283,15 @@ const safeStat = (file: string): fs.Stats | null => {
  */
 export function loadInstalledModel(): void {
   const file = installedPath();
+  installedModelError = "";
   let installed: OwnModel | null = null;
   if (fs.existsSync(file)) {
     try {
       installed = validateModel(parseModelFile(fs.readFileSync(file, "utf8")));
     } catch (error) {
-      console.error("Stored 3D model could not be loaded:", error instanceof Error ? error.message : error);
+      const reason = error instanceof Error ? error.message : String(error);
+      installedModelError = `The installed 3D model could not be loaded (${reason}). The bundled trained checkpoint is active instead; import a valid model to replace it.`;
+      console.error("Stored 3D model could not be loaded:", reason);
     }
   }
 
@@ -489,6 +498,7 @@ export function startModelImportWatcher(onInstalled: (status: ModelStatus) => vo
 }
 
 function installModelObject(model: OwnModel, source: string): ModelStatus {
+  installedModelError = "";
   const file = installedPath();
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const payload: OwnModel = { ...model, meta: { ...model.meta, source, trainedAt: new Date().toISOString() } };
@@ -522,6 +532,7 @@ export function importModelFile(file: string): ModelStatus {
 }
 
 export function removeInstalledModel(): ModelStatus {
+  installedModelError = "";
   try {
     fs.rmSync(installedPath(), { force: true });
   } catch {

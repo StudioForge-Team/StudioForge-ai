@@ -38,6 +38,10 @@ export type MakerResult = {
   palette: string[];
   resolution: number;
   parts: number;
+  /** The recognised plan supplied the occupancy; the trained model supplied the finish. */
+  planGuided?: boolean;
+  /** Why the plan took over: the painted reference or the produced field failed plan agreement. */
+  planReason?: "reference" | "field" | "planner";
   notes: string[];
 };
 
@@ -94,6 +98,8 @@ export type Shape = {
   min: V3;
   max: V3;
   surface: Surface;
+  /** The prompt explicitly named this part's colour or material, so its palette is authored. */
+  explicitSurface?: boolean;
 };
 
 const withSurface = (shape: Shape, surface: Surface): Shape => ({ ...shape, surface });
@@ -294,20 +300,32 @@ function refinePromptSurfaces(parts: Shape[], prompt: string): Shape[] {
   const hardware: Surface | null = /\b(?:gold|golden|brass|bronze)\b/.test(text)
     ? "goldMetal"
     : /\b(?:rust|rusted|rusty|corroded|oxidized)\b/.test(text) ? "rustMetal" : null;
+  const explicitFinish: Surface | null = /\b(?:brushed|satin)\b/.test(text)
+    ? "brushedMetal"
+    : /\b(?:polished|mirror\s+finish)\b/.test(text) ? "metal" : null;
   const refined = parts.map((shape) => {
     const name = shape.name.toLowerCase();
     let surface = shape.surface;
-    if (/\b(?:glass|window|windowpane|pane|lens|mirror)\b/.test(text) && (surface === "plain" || /pane|glass|window|lens|mirror/.test(name))) surface = "glass";
+    if (/\b(?:glass|window|windowpane|pane|lens|mirror)\b/.test(text) && (surface === "plain" || surface === "membrane" || /pane|glass|window|lens|mirror/.test(name))) surface = "glass";
     if (/\b(?:leather|suede|hide|upholstery)\b/.test(text) && (surface === "cloth" || surface === "plain" || /seat|cushion|back|arm|pad|upholst/.test(name))) surface = "leather";
-    if (/\b(?:ceramic|porcelain|pottery|clay|terracotta)\b/.test(text) && (surface === "plain" || surface === "stone")) surface = "ceramic";
-    if (/\b(?:rubber|tyre|tire)\b/.test(text) && (surface === "plain" || surface === "cloth")) surface = "rubber";
-    if (/\b(?:plastic|acrylic|resin)\b/.test(text) && (surface === "plain" || surface === "cloth")) surface = "plastic";
-    if (/\b(?:painted|enamel|lacquer|glossy)\b/.test(text) && (surface === "plain" || surface === "wood")) surface = "painted";
+    if (/\b(?:ceramic|porcelain|pottery|clay|terracotta)\b/.test(text) && (surface === "plain" || surface === "stone" || surface === "wood")) surface = "ceramic";
+    if (/\b(?:rubber|tyre|tire)\b/.test(text) && (surface === "plain" || surface === "cloth" || /wheel|tyre|tire/.test(name))) surface = "rubber";
+    // A plastic object is plastic all through its shell. Metal fittings and glass panes keep
+    // their own finishes, which is why those surfaces are excluded rather than repainted.
+    if (/\b(?:plastic|acrylic|resin)\b/.test(text) && (surface === "plain" || surface === "cloth" || surface === "wood" || surface === "stone")) surface = "plastic";
+    if (/\b(?:painted|enamel|lacquer|glossy)\b/.test(text) && (surface === "plain" || surface === "wood" || surface === "metal")) surface = "painted";
     if (/\b(?:weathered|aged|distressed|worn|barn\s+wood)\b/.test(text) && (surface === "wood" || surface === "plain" || surface === "metal")) surface = "weathered";
     if (/\b(?:concrete|cement)\b/.test(text) && (surface === "stone" || surface === "plain" || surface === "wood")) surface = "concrete";
     if (/\b(?:brick|masonry|brickwork)\b/.test(text) && (surface === "stone" || surface === "plain" || surface === "wood")) surface = "brick";
-    if (species && (surface === "wood" || surface === "roof")) surface = species;
+    if (species && (surface === "wood" || surface === "roof" || surface === "plain")) surface = species;
     if (hardware && surface === "metal") surface = hardware;
+    // A finish word plus a metal noun names the whole object (a brushed-metal chair), not only
+    // hardware that the recipe happened to tag as metal. Keep the override narrow so "brushed
+    // wool" does not turn a textile into sheet metal.
+    const metalObject = /\b(?:metal|steel|iron|chrome|silver|aluminium|aluminum)\b/.test(text);
+    if (explicitFinish && (surface === "metal" || (metalObject && (surface === "plain" || surface === "wood" || surface === "stone")))) {
+      surface = explicitFinish;
+    }
     return surface === shape.surface ? shape : withSurface(shape, surface);
   });
   return applyPromptRegions(refined, prompt);
@@ -328,6 +346,7 @@ const REGION_TARGETS: Array<{ noun: RegExp; parts: RegExp }> = [
   { noun: /\bknobs?\b/, parts: /knob/i },
   { noun: /\bhandles?\b/, parts: /handle|grip/i },
   { noun: /\b(?:locks?|keyholes?|latches?|bolts?|hasps?)\b/, parts: /lock|keyhole|latch|bolt|hasp/i },
+  { noun: /\b(?:screws?|rivets?|nails?|fasteners?)\b/, parts: /screw|rivet|nail|fastener/i },
   { noun: /\b(?:frames?|trim|edging|borders?)\b/, parts: /frame|post|stile|rail|lintel|sill|trim|border|edging/i },
   { noun: /\bpanels?\b/, parts: /panel/i },
   { noun: /\b(?:planks?|boards?|slabs?)\b/, parts: /plank|board|panel|slab/i },
@@ -350,11 +369,12 @@ const REGION_TARGETS: Array<{ noun: RegExp; parts: RegExp }> = [
 /** Material words a prompt can aim at one area, with the finish each one asks for. */
 const REGION_MATERIALS: Array<{ word: RegExp; surface: Surface; colour?: Rgb }> = [
   { word: /\b(?:brass|gold|golden|gilded)\b/, surface: "goldMetal", colour: [246, 190, 58] },
+  { word: /\b(?:brushed|satin)\b/, surface: "brushedMetal" },
   { word: /\b(?:rust|rusted|rusty|corroded|oxidized|oxidised)\b/, surface: "rustMetal", colour: [150, 82, 48] },
   { word: /\b(?:iron|steel|gunmetal|forged)\b/, surface: "metal", colour: [96, 102, 112] },
   { word: /\b(?:metal|metallic|chrome|silver)\b/, surface: "metal" },
   { word: /\b(?:walnut|mahogany|ebony|teak|rosewood|dark\s+wood)\b/, surface: "darkWood" },
-  { word: /\b(?:oak|cedar|warm\s+wood)\b/, surface: "wood", colour: [152, 104, 58] },
+  { word: /\b(?:oak|cedar|warm\s+wood)\b/, surface: "darkWood", colour: [152, 104, 58] },
   { word: /\b(?:pine|birch|maple|ash|bamboo|pale\s+wood|light\s+wood)\b/, surface: "paleWood" },
   { word: /\b(?:wood|wooden|timber|plank)\b/, surface: "wood" },
   { word: /\b(?:stone|rock|granite|marble|slate)\b/, surface: "stone" },
@@ -414,6 +434,17 @@ function regionClauses(prompt: string): string[] {
 }
 
 /**
+ * Whether the prompt itself names a colour or a material. Recipe palettes are category defaults
+ * (a door is brown wood, a sword is grey steel) and must only be used when the user asked for a
+ * surface, not when the prompt merely names the object.
+ */
+export function hasPromptSurfaceHints(prompt: string): boolean {
+  const text = prompt.toLowerCase();
+  return COLOR_WORDS.some(([pattern]) => pattern.test(text))
+    || REGION_MATERIALS.some((rule) => rule.word.test(text));
+}
+
+/**
  * Applies prompt colours and material words per area.
  *
  * The old reading took only the first colour for the entire build, so "a red wooden door with
@@ -439,6 +470,12 @@ export function applyPromptRegions(parts: Shape[], prompt: string): Shape[] {
       if (hint.target && !named) continue;
       // No named area: a material word colours its own family, and a bare colour paints the body.
       if (!hint.target && hint.material && surfaceFamilyOf(next.surface) !== surfaceFamilyOf(hint.material.surface)) continue;
+      // A species/finish is more specific than the generic word that names its family. Do not let
+      // the broad "wood" rule in REGION_MATERIALS repaint dark walnut (or generic "metal" repaint
+      // brushed steel) just because both sit in the same family.
+      if (!hint.target && hint.material && !hint.colour
+        && next.surface !== hint.material.surface
+        && surfaceFamilyOf(next.surface) === surfaceFamilyOf(hint.material.surface)) continue;
       if (!hint.target && !hint.material && REGION_DETAIL.test(next.name)) continue;
       let paint = next.paint;
       let surface = next.surface;
@@ -447,7 +484,7 @@ export function applyPromptRegions(parts: Shape[], prompt: string): Shape[] {
         if (!hint.colour && hint.material.colour) paint = tintPaint(paint, hint.material.colour, 0.5);
       }
       if (hint.colour) paint = tintPaint(paint, hint.colour, named || hint.material ? 0.82 : 0.72);
-      next = { ...next, paint, surface };
+      next = { ...next, paint, surface, explicitSurface: true };
     }
     return next;
   });
@@ -764,6 +801,7 @@ type Family =
   | "rock"
   | "mushroom"
   | "furniture"
+  | "frame"
   | "crate";
 
 // A character that happens to hold a sword is still the character, so weapons are matched last.
@@ -784,14 +822,19 @@ const FAMILY_WORDS: Array<{ family: Family; pattern: RegExp }> = [
   { family: "tree", pattern: /\b(tree|pine|oak|palm|forest|bush|cactus|flower|plant|vine|sapling|log)\b/ },
   { family: "mushroom", pattern: /\b(mushroom|toadstool|fungus|shroom)\b/ },
   { family: "rock", pattern: /\b(rock|stone|boulder|crystal|gem|asteroid|meteor|island|cliff|pebble)\b/ },
-  { family: "furniture", pattern: /\b(chair|table|desk|bed|sofa|couch|lamp|shelf|chest|throne|bench|door|fence|sign|barrel|crate|box)\b/ },
+  { family: "furniture", pattern: /\b(chair|table|desk|bed|sofa|couch|lamp|shelf|bookcase|bookshelf|chest|throne|bench|stool|door|fence|sign|barrel|crate|box|cabinet|dresser|wardrobe|drawer|cupboard|sideboard)\b/ },
+  // A frame is a container-like structure, not a chair. The compound check in readFamily
+  // keeps its modifier, so "window frame" does not become a picture frame or a furniture slab.
+  { family: "frame", pattern: /\b(frames?)\b/ },
   { family: "weapon", pattern: /\b(sword|blade|katana|axe|cleaver|hammer|mace|spear|lance|dagger|knife|staff|wand|bow|pickaxe|shovel|scythe|club|shield)\b/ },
   { family: "vessel", pattern: /\b(mug|cup|teacup|tankard|goblet|chalice|vase|urn|jar|bottle|flask|decanter|carafe|amphora|pitcher|jug|teapot|kettle|cauldron|bowl|can|canteen|thermos)\b/ },
   { family: "instrument", pattern: /\b(guitar|bass|violin|cello|viola|harp|piano|drum|bongo|conga|timpani|trumpet|trombone|saxophone|flute|clarinet|oboe|bassoon|tuba|horn|banjo|ukulele|mandolin|accordion|harmonica|xylophone|maracas|tambourine|sitar|lute|bagpipes)\b/ },
   { family: "machine", pattern: /\b(machine|device|appliance|fridge|refrigerator|microwave|oven|stove|toaster|blender|dishwasher|vacuum|heater|printer|scanner|projector|generator|engine|motor|espresso|coffee|jukebox|vending|atm|arcade|computer|console|radio|speaker|television|tv|monitor|camera)\b/ },
   { family: "food", pattern: /\b(cake|burger|pizza|donut|doughnut|bread|baguette|croissant|bagel|sandwich|cookie|biscuit|cupcake|muffin|pretzel|waffle|pancake|pie|taco|sushi|ramen|cheese|apple|banana|fruit|loaf|pastry|dessert)\b/ },
   { family: "wearable", pattern: /\b(hat|cap|beret|sombrero|fedora|helmet|crown|tiara|scarf|glove|mittens|boot|shoe|sneaker|sandal|belt|backpack|scarf|mask|visor|goggles)\b/ },
-  { family: "crate", pattern: /\b(torch|lantern|candle|pot|vase|bottle|potion|flask|jug|urn|barrel|chest|box|crate|table|chair|shelf|bench|stool|bed|sofa|cabinet|dresser)\b/ },
+  // Containers and tabletop props only. Furniture words used to sit here too, so "cabinet" and
+  // "dresser" fell through to the crate recipe and every one of them built as a shipping box.
+  { family: "crate", pattern: /\b(torch|lantern|candle|pot|vase|bottle|potion|flask|jug|urn)\b/ },
 ];
 
 /** Features after "with", "holding" and friends are not the subject: a sword with a gem is a sword. */
@@ -854,6 +897,18 @@ function readFamily(prompt: string, hint?: KnowledgeCategory | null, reference =
   // "a copper teapot with a dragon spout" became a dragon. An unrecognised head noun is better
   // handled by the research planner than by a keyword found later in the sentence.
   const head = headClause(prompt);
+  // Keep the modifier on a compound subject. "Window frame" used to fall through every family
+  // word and become the last noun, "Frame", which the object recipe then treated as a generic
+  // lump. These are the frame compounds whose head and modifier are both structural.
+  const compoundFrame = head.match(/\b(window|door|picture|photo|mirror|screen)\s+frames?\b/i);
+  if (compoundFrame) {
+    const modifier = compoundFrame[1].toLowerCase();
+    return {
+      family: "frame",
+      subject: `${modifier.charAt(0).toUpperCase()}${modifier.slice(1)} frame`,
+      recognised: true,
+    };
+  }
   const found = lastFamilyMatch(head);
   if (asksForHumanoid(prompt)) {
     return { family: "humanoid", subject: humanoidSubject(prompt, found?.word), recognised: true };
@@ -900,7 +955,13 @@ function readFamily(prompt: string, hint?: KnowledgeCategory | null, reference =
   const machineWords = /machine|engine|robot|device|drone|computer|phone|camera|toaster|oven|generator|turbine|reactor|console|terminal|speaker|radio|clock|screen|monitor|vendor|kiosk|vending/i;
   const category = dictionaryCategory(head);
   if (category) {
-    const family: Family = category === "Prop" && !machineWords.test(head) ? "object" : families[category];
+    const family: Family = families[category];
+    // "Prop" is the dictionary's catch-all, not a construction plan. A word filed there is a
+    // subject the app has not actually read yet, so research decides its parts instead of the
+    // generic object recipe (which is what built an umbrella as a pedestal with a body).
+    if (category === "Prop" && !machineWords.test(head)) {
+      return { family: "object", subject: nounOf(), recognised: false };
+    }
     return { family, subject: nounOf(), recognised: true };
   }
   // What the reference lookup says the thing is beats what its name looks like. A quokka's page
@@ -911,7 +972,12 @@ function readFamily(prompt: string, hint?: KnowledgeCategory | null, reference =
     // an appliance should get the appliance recipe; otherwise the prompt-derived object recipe
     // builds the massing from the words.
     const machineCue = /appliance|kitchen|heat food|cook|toast|oven|kettle|fridge|microwave|blender|washing machine|dryer/i.test(reference);
-    const family: Family = hint === "Prop" && !machineCue ? "object" : families[hint];
+    const family: Family = families[hint];
+    // The description's catch-all category is not proof of structure either; only use it when
+    // it actually reads as an appliance. Every other Prop goes to research.
+    if (hint === "Prop" && !machineCue) {
+      return { family: "object", subject: nounOf(), recognised: false };
+    }
     return { family, subject: nounOf(), recognised: true };
   }
   // Truly unknown: a deliberate object, not the raw density field. The old fallback asked for no
@@ -2169,7 +2235,175 @@ const furniture: Recipe = ({ look, subject }) => {
     }
     return parts;
   }
-  if (/chest|crate|box|barrel|shelf/.test(lower)) {
+  // A cabinet is a case with doors, not a shipping crate. The family table used to send it to
+  // the crate recipe, which is why asking for a cabinet produced the default box.
+  if (/cabinet|dresser|wardrobe|cupboard|sideboard|drawer/.test(lower)) {
+    const wardrobe = /wardrobe/.test(lower);
+    const sideboard = /sideboard/.test(lower);
+    const width = sideboard ? 1.08 : 0.92;
+    const height = wardrobe ? 1.34 : sideboard ? 0.82 : 1.02;
+    const depth = sideboard ? 0.44 : 0.50;
+    const caseTone = solid(scaleRgb(look.wood, 0.93));
+    const doorTone = solid(scaleRgb(look.wood, 0.86));
+    const insetTone = solid(scaleRgb(look.wood, 0.78));
+    const metal = metalTone(look.metal);
+    const front = depth / 2 + 0.018;
+    const parts: Shape[] = [
+      box("Body", [0, height / 2 + 0.08, 0], [width, height, depth], caseTone, { round: 0.012 }),
+      box("Top", [0, height + 0.115, 0], [width + 0.08, 0.045, depth + 0.06], caseTone, { round: 0.008 }),
+      box("Plinth", [0, 0.055, 0], [width + 0.04, 0.09, depth + 0.03], caseTone, { round: 0.008 }),
+    ];
+    if (/dresser|drawer/.test(lower)) {
+      for (let row = 0; row < 3; row += 1) {
+        const y = 0.20 + row * (height * 0.24);
+        parts.push(box(`Drawer${row + 1}`, [0, y, front], [width * 0.84, height * 0.20, 0.035], doorTone, { round: 0.006 }));
+        parts.push(box(`DrawerInset${row + 1}`, [0, y, front + 0.022], [width * 0.70, height * 0.14, 0.012], insetTone, { round: 0.004 }));
+        parts.push(box(`Handle${row + 1}`, [0, y, front + 0.055], [0.18, 0.026, 0.022], metal, { round: 0.008 }));
+      }
+    } else {
+      for (const side of [-1, 1]) {
+        const x = side * width * 0.225;
+        parts.push(box(`Door${side < 0 ? "L" : "R"}`, [x, height * 0.52, front], [width * 0.415, height * 0.82, 0.035], doorTone, { round: 0.006 }));
+        parts.push(box(`DoorPanel${side < 0 ? "L" : "R"}`, [x, height * 0.52, front + 0.022], [width * 0.30, height * 0.62, 0.012], insetTone, { round: 0.004 }));
+        parts.push(box(`Knob${side < 0 ? "L" : "R"}`, [side * width * 0.035, height * 0.53, front + 0.055], [0.028, 0.10, 0.024], metal, { round: 0.008 }));
+      }
+    }
+    for (const x of [-width * 0.40, width * 0.40]) {
+      for (const z of [-depth * 0.34, depth * 0.34]) {
+        parts.push(box(`Foot${x < 0 ? "L" : "R"}${z < 0 ? "B" : "F"}`, [x, 0.035, z], [0.055, 0.07, 0.055], caseTone, { round: 0.006 }));
+      }
+    }
+    return surfacesFor(parts, [[/Knob|Handle/, "metal"], [/./, "wood"]]);
+  }
+  // A shelf is open boards, not a chest. It was caught by the container branch below and built
+  // as a lidded box.
+  if (/shelf|bookcase|bookshelf/.test(lower)) {
+    const width = 0.94;
+    const height = 1.12;
+    const depth = 0.34;
+    const parts: Shape[] = [
+      box("SideL", [-width / 2, height / 2, 0], [0.055, height, depth], woodTone, { round: 0.006 }),
+      box("SideR", [width / 2, height / 2, 0], [0.055, height, depth], woodTone, { round: 0.006 }),
+      box("Back", [0, height / 2, -depth / 2 + 0.018], [width, height, 0.03], solid(scaleRgb(look.wood, 0.78)), { round: 0.004 }),
+    ];
+    for (const y of [0.06, 0.32, 0.58, 0.84, 1.08]) {
+      parts.push(box(`Shelf${parts.length}`, [0, y, 0], [width - 0.10, 0.04, depth - 0.03], woodTone, { round: 0.004 }));
+    }
+    return parts;
+  }
+  // A bench is a seat without a ladder back; the chair recipe below put one on it.
+  if (/bench|stool/.test(lower)) {
+    const stool = /stool/.test(lower);
+    const width = stool ? 0.52 : 1.0;
+    const depth = stool ? 0.46 : 0.36;
+    const seatY = stool ? 0.44 : 0.42;
+    const parts: Shape[] = [box("Seat", [0, seatY, 0], [width, 0.06, depth], woodTone, { round: 0.012 })];
+    for (const x of [-width * 0.38, width * 0.38]) {
+      for (const z of [-depth * 0.34, depth * 0.34]) {
+        parts.push(box(`Leg${x < 0 ? "L" : "R"}${z < 0 ? "B" : "F"}`, [x, seatY / 2, z], [0.05, seatY, 0.05], woodTone, { round: 0.004 }));
+      }
+    }
+    if (!stool) parts.push(box("Stretcher", [0, seatY * 0.42, 0], [width * 0.72, 0.04, 0.04], woodTone));
+    return parts;
+  }
+  if (/bed/.test(lower)) {
+    const width = 1.0;
+    const length = 1.3;
+    const frameY = 0.18;
+    const parts: Shape[] = [
+      box("Frame", [0, frameY, 0], [width, 0.10, length], woodTone, { round: 0.01 }),
+      box("Mattress", [0, frameY + 0.10, 0.03], [width * 0.94, 0.14, length * 0.88], solid([232, 226, 214]), { round: 0.03 }),
+      box("Headboard", [0, 0.56, -length / 2 + 0.04], [width, 0.72, 0.07], woodTone, { round: 0.02 }),
+      box("Footboard", [0, 0.36, length / 2 - 0.04], [width, 0.36, 0.06], woodTone, { round: 0.015 }),
+      box("Blanket", [0, frameY + 0.20, 0.20], [width * 0.92, 0.05, length * 0.40], solid([126, 62, 58]), { round: 0.02 }),
+    ];
+    for (const side of [-1, 1]) {
+      parts.push(box(`Pillow${side < 0 ? "L" : "R"}`, [side * width * 0.24, frameY + 0.22, -length * 0.30], [width * 0.34, 0.10, length * 0.17], solid([242, 238, 228]), { round: 0.05 }));
+    }
+    for (const x of [-width * 0.44, width * 0.44]) {
+      for (const z of [-length * 0.44, length * 0.44]) {
+        parts.push(box(`Leg${x < 0 ? "L" : "R"}${z < 0 ? "B" : "F"}`, [x, 0.06, z], [0.06, 0.12, 0.06], woodTone));
+      }
+    }
+    return parts;
+  }
+  if (/sofa|couch/.test(lower)) {
+    const width = 1.12;
+    const depth = 0.48;
+    const parts: Shape[] = [
+      box("Base", [0, 0.24, 0], [width, 0.20, depth], woodTone, { round: 0.02 }),
+      box("Back", [0, 0.48, -depth / 2 + 0.07], [width, 0.50, 0.14], woodTone, { round: 0.02 }),
+      box("Seat", [0, 0.36, 0.03], [width * 0.82, 0.12, depth * 0.68], solid(scaleRgb(look.wood, 1.08)), { round: 0.03 }),
+    ];
+    for (const side of [-1, 1]) {
+      parts.push(box(`Arm${side < 0 ? "L" : "R"}`, [side * width * 0.46, 0.38, 0], [0.12, 0.34, depth], woodTone, { round: 0.02 }));
+      parts.push(box(`Cushion${side < 0 ? "L" : "R"}`, [side * width * 0.22, 0.43, 0.02], [width * 0.36, 0.09, depth * 0.62], solid(scaleRgb(look.wood, 1.12)), { round: 0.035 }));
+      parts.push(box(`Foot${side < 0 ? "L" : "R"}`, [side * width * 0.40, 0.06, 0], [0.06, 0.12, 0.06], metalTone(look.metal)));
+    }
+    return parts;
+  }
+  if (/throne/.test(lower)) {
+    const width = 0.62;
+    const depth = 0.52;
+    const gold = metalTone(look.metal);
+    const parts: Shape[] = [
+      box("Seat", [0, 0.42, 0], [width, 0.08, depth], woodTone, { round: 0.015 }),
+      box("Back", [0, 0.78, -depth / 2 + 0.06], [width, 0.76, 0.09], woodTone, { round: 0.02 }),
+      box("Crest", [0, 1.18, -depth / 2 + 0.06], [width * 1.06, 0.08, 0.11], gold, { round: 0.02 }),
+      box("SeatTrim", [0, 0.365, 0], [width * 1.03, 0.035, depth * 1.03], gold, { round: 0.01 }),
+    ];
+    for (const side of [-1, 1]) {
+      parts.push(box(`Arm${side < 0 ? "L" : "R"}`, [side * width * 0.48, 0.55, 0], [0.07, 0.20, depth], woodTone, { round: 0.015 }));
+      parts.push(box(`Leg${side < 0 ? "L" : "R"}`, [side * width * 0.40, 0.18, 0], [0.07, 0.36, 0.07], woodTone));
+    }
+    return surfacesFor(parts, [[/Crest|Trim/, "metal"], [/./, "wood"]]);
+  }
+  if (/fence|railing/.test(lower)) {
+    const width = 1.1;
+    const parts: Shape[] = [];
+    for (const side of [-1, 1]) parts.push(box(`Post${side < 0 ? "L" : "R"}`, [side * width * 0.5, 0.44, 0], [0.07, 0.88, 0.07], woodTone));
+    for (const y of [0.20, 0.50, 0.78]) parts.push(box(`Rail${Math.round(y * 100)}`, [0, y, 0], [width, 0.06, 0.045], woodTone));
+    for (let i = -4; i <= 4; i += 1) {
+      parts.push(box(`Picket${i + 5}`, [i * width * 0.10, 0.36, 0.035], [0.045, 0.60, 0.03], woodTone, { round: 0.004 }));
+    }
+    return parts;
+  }
+  if (/sign|signpost|billboard/.test(lower)) {
+    const parts: Shape[] = [
+      box("Post", [0, 0.36, 0], [0.06, 0.72, 0.06], woodTone),
+      box("Board", [0, 0.68, 0], [0.72, 0.38, 0.055], solid(scaleRgb(look.wood, 1.12)), { round: 0.015 }),
+      box("LineA", [0, 0.74, 0.035], [0.48, 0.035, 0.012], solid([56, 48, 40]), { round: 0.004 }),
+      box("LineB", [0, 0.64, 0.035], [0.36, 0.035, 0.012], solid([56, 48, 40]), { round: 0.004 }),
+    ];
+    return parts;
+  }
+  if (/barrel|keg/.test(lower)) {
+    const radius = 0.32;
+    const height = 0.84;
+    const stave = solid(scaleRgb(look.wood, 0.92));
+    const hoop = metalTone(look.metal);
+    return surfacesFor([
+      ball("Body", [0, height / 2 + 0.05, 0], [radius, height / 2, radius], stave),
+      ball("Top", [0, height + 0.06, 0], [radius * 0.92, 0.025, radius * 0.92], solid(scaleRgb(look.wood, 0.8))),
+      ...([0.18, 0.46, 0.74].map((y, index) => ball(`Hoop${index + 1}`, [0, y, 0], [radius + 0.012, 0.035, radius + 0.012], hoop))),
+    ], [[/Hoop/, "metal"], [/./, "wood"]]);
+  }
+  if (/crate|box/.test(lower)) {
+    const width = 0.82;
+    const height = 0.72;
+    const depth = 0.82;
+    const parts: Shape[] = [
+      box("Body", [0, height / 2 + 0.03, 0], [width, height, depth], woodTone, { round: 0.012 }),
+      box("Lid", [0, height + 0.07, 0], [width + 0.05, 0.05, depth + 0.05], solid(scaleRgb(look.wood, 1.10)), { round: 0.008 }),
+    ];
+    for (const x of [-width * 0.42, width * 0.42]) {
+      for (const z of [-depth * 0.38, depth * 0.38]) {
+        parts.push(box(`Foot${x < 0 ? "L" : "R"}${z < 0 ? "B" : "F"}`, [x, 0.035, z], [0.07, 0.07, 0.07], solid(scaleRgb(look.wood, 0.78))));
+      }
+    }
+    return parts;
+  }
+  if (/chest/.test(lower)) {
     // A treasure chest reads from a domed lid, a band around the seam, corner straps that continue
     // over the lid, a hasp and feet. The old flat lid was a box on a box: from three-quarters it
     // looked like a filing cabinet, and the thin straps sank into the body at coarse grids.
@@ -2194,7 +2428,9 @@ const furniture: Recipe = ({ look, subject }) => {
     }
     return surfacesFor(parts, [[/Trim|Lock|Keyhole|Hinge|Foot|LidRim/, "brushedMetal"], [/./, "wood"]]);
   }
-  // Chair and anything else seatable.
+  // Chair only. Every other furniture noun above has its own construction; an unlisted noun
+  // returns no plan instead of silently becoming a chair (or a crate).
+  if (!/chair/.test(lower)) return [];
   // A ladder-back chair: two stiles and three slats leave real gaps, so the back reads as
   // joinery instead of a solid plate. Stretchers tie the legs together, which is most of the
   // difference between a chair and four posts holding a board.
@@ -2214,6 +2450,31 @@ const furniture: Recipe = ({ look, subject }) => {
   }
   parts.push(box("StretcherBack", [0, 0.10, -0.13], [0.28, 0.035, 0.028], woodTone));
   parts.push(box("StretcherFront", [0, 0.10, 0.13], [0.28, 0.035, 0.028], woodTone));
+  return surfacesFor(parts, [[/.*/, "wood"]]);
+};
+
+/**
+ * Frames are a structural family: they are mostly an opening. A distance-field mesh can round
+ * that opening into a ring, so the recognised plan owns the four rails and the empty aperture.
+ * The recipe is shared by window, door, picture and mirror frames; only the proportions differ.
+ */
+const frame: Recipe = ({ look, subject }) => {
+  const lower = subject.toLowerCase();
+  const window = /window/.test(lower);
+  const door = /door/.test(lower);
+  const width = door ? 0.94 : 1.0;
+  const height = window ? 1.44 : door ? 2.02 : 0.78;
+  const rail = window ? 0.10 : door ? 0.12 : 0.08;
+  const depth = window ? 0.10 : door ? 0.14 : 0.07;
+  const tone = solid(scaleRgb(look.wood, 0.92));
+  // Full extents, not half-extents. The stiles run the full height and the rails the full width,
+  // so the four corners overlap into one watertight rectangle and the centre stays empty.
+  const parts: Shape[] = [
+    box("StileL", [-(width - rail) / 2, height / 2, 0], [rail, height, depth], tone, { round: 0.004 }),
+    box("StileR", [(width - rail) / 2, height / 2, 0], [rail, height, depth], tone, { round: 0.004 }),
+    box("RailTop", [0, height - rail / 2, 0], [width, rail, depth], tone, { round: 0.004 }),
+    box("RailBottom", [0, rail / 2, 0], [width, rail, depth], tone, { round: 0.004 }),
+  ];
   return surfacesFor(parts, [[/.*/, "wood"]]);
 };
 
@@ -2266,16 +2527,9 @@ const crate: Recipe = ({ look, subject }) => {
       box("Label", [0, 0.20, 0], [0.176, 0.06, 0.176], solid(mixRgb(look.accent, WHITE, 0.4))),
     ], [[/Cork/, "wood"], [/Body/, "plain"]]);
   }
-  // Keep the chest's base wood continuous. The old global gradient clamped halfway up the
-  // body and left a straight tonal band that looked like a cross-part texture seam.
-  const woodTone = solid(scaleRgb(look.wood, 0.9));
-  return surfacesFor([
-    box("Body", [0, 0.22, 0], [0.44, 0.44, 0.44], woodTone, { round: 0.02 }),
-    box("BandTop", [0, 0.39, 0], [0.46, 0.05, 0.46], metalTone(look.metal)),
-    box("BandBottom", [0, 0.05, 0], [0.46, 0.05, 0.46], metalTone(look.metal)),
-    box("CrossA", [0, 0.22, 0.225], [0.40, 0.05, 0.02], woodTone, { rot: [0, 0, 0.7] }),
-    box("CrossB", [0, 0.22, 0.225], [0.40, 0.05, 0.02], woodTone, { rot: [0, 0, -0.7] }),
-  ], [[/Body|Cross/, "wood"], [/Band/, "metal"]]);
+  // No default crate. A word that reached this recipe without matching one of its real props
+  // returns no plan instead of silently becoming the shipping box that caused this report.
+  return [];
 };
 
 const RECIPES: Record<Family, Recipe> = {
@@ -2299,6 +2553,7 @@ const RECIPES: Record<Family, Recipe> = {
   rock,
   mushroom,
   furniture,
+  frame,
   crate,
 };
 
@@ -2635,11 +2890,20 @@ export function makeVoxelModel(prompt: string, detail: MakerDetail = "Balanced")
   if (!text) throw new Error("Describe the 3D model you want to create.");
   if (text.length > 800) throw new Error("Model descriptions must be 800 characters or shorter.");
 
+  // A known word keeps its authored recipe. An unread word goes through the planner, which reads
+  // the research description and refuses a generic body when neither source names a structure.
   const look = readLook(text);
-  const { family, subject } = readFamily(text);
-  const bust = family === "humanoid" && readsAsBust(text);
-  const shapes = refinePromptSurfaces(RECIPES[family]({ look, subject, prompt: text, detail, bust }), text);
-  if (!shapes.length) throw new Error("The maker could not plan any shape for this prompt.");
+  const local = readFamily(text);
+  const planned = local.recognised ? null : planShapes(text, detail, { variationSeed: 0 });
+  if (!local.recognised && !planned) {
+    throw new Error("The maker could not recognise this subject. Add a shape or material detail, or try again when the research lookup is available.");
+  }
+  const family = (planned?.family ?? local.family) as Family;
+  const subject = planned?.subject ?? local.subject;
+  const bust = planned?.bust ?? (family === "humanoid" && readsAsBust(text));
+  const shapes = planned
+    ? planned.shapes
+    : refinePromptSurfaces(RECIPES[family]({ look, subject, prompt: text, detail, bust }), text);
 
   let resolution = RESOLUTION[detail];
   let built: VoxelBuild | null = null;
@@ -2786,6 +3050,8 @@ export type PromptPlan = {
   recognised: boolean;
   /** Surface code per grid cell, from the part that owns the cell. */
   materials?: Uint8Array;
+  /** 1 where the part under the cell had a colour/material explicitly named by the prompt. */
+  authored?: Uint8Array;
   /** Studied facts this plan used, in words, for the result notes. */
   studied?: string[];
 };
@@ -2879,7 +3145,7 @@ function varyShapes(shapes: Shape[], seed: number): Shape[] {
 export function planShapes(
   prompt: string,
   detail: MakerDetail = "Balanced",
-  options: { generic?: boolean; study?: StudyApplication; description?: string; variationSeed?: number } = {},
+  options: { study?: StudyApplication; description?: string; variationSeed?: number } = {},
 ): PlanParts | null {
   const text = prompt.trim();
   if (!text) return null;
@@ -2946,9 +3212,10 @@ export function planShapes(
     // it is; the caller passes that description in. The same reading was taken before research
     // so a recognized prompt can keep its recipe.
     const { family, subject, recognised } = wordFamily;
-    // A caller with no trained field has nothing else to build from, so it asks for the generic
-    // object plan instead of the raw density grid.
-    if (!recognised && !options.generic) return null;
+    // An unread noun gets no plan. Answering it with the generic object (a base and a body) is
+    // the silent default this app must never produce. Research runs before this point; when it
+    // could not name the subject's parts, the caller builds without a plan instead.
+    if (!recognised) return null;
     const bust = family === "humanoid" && readsAsBust(text);
     let shapes = refinePromptSurfaces(membraneParts(RECIPES[family]({ look, subject, prompt: text, detail, bust })), text);
     if (!shapes.length) return null;
@@ -2961,7 +3228,14 @@ export function planShapes(
     // Every build gets a different body from the same words. Without this, a recognised recipe
     // returned byte-identical geometry on every press, which made the generator look stuck.
     shapes = varyShapes(shapes, options.variationSeed ?? 0);
-    return { family, subject: bust ? `${subject} bust` : subject, recognised, bust, shapes, studied };
+    return {
+      family,
+      subject: bust ? `${subject} bust` : subject,
+      recognised,
+      bust,
+      shapes,
+      studied,
+    };
   } catch {
     return null;
   }
@@ -2976,12 +3250,29 @@ export function planPromptField(
   prompt: string,
   detail: MakerDetail = "Balanced",
   grid = 32,
-  options: { generic?: boolean; study?: StudyApplication; description?: string; variationSeed?: number } = {},
+  options: { gridOnly?: boolean; study?: StudyApplication; description?: string; variationSeed?: number } = {},
 ): PromptPlan | null {
   if (!prompt.trim() || grid < 4) return null;
   try {
     const parts = planShapes(prompt, detail, options);
-    if (!parts) return null;
+    if (!parts) {
+      // An unread subject still needs the caller's sampling grid, but never a generic body. The
+      // empty plan carries no composition (recognised is false), so the trained field stays the
+      // shape while the frame and extraction ladder remain the same as every other build.
+      if (!options.gridOnly) return null;
+      return {
+        size: grid,
+        values: new Float32Array(grid ** 3),
+        colours: new Float32Array(grid ** 3 * 3),
+        materials: new Uint8Array(grid ** 3),
+        authored: new Uint8Array(grid ** 3),
+        family: "object",
+        subject: prompt.trim(),
+        parts: 0,
+        recognised: false,
+        studied: [],
+      };
+    }
     const { family, subject, recognised, bust, shapes, studied } = parts;
     const low: V3 = [Infinity, Infinity, Infinity];
     const high: V3 = [-Infinity, -Infinity, -Infinity];
@@ -3006,6 +3297,7 @@ export function planPromptField(
     const values = new Float32Array(grid ** 3);
     const colours = new Float32Array(grid ** 3 * 3);
     const materials = new Uint8Array(grid ** 3);
+    const authored = new Uint8Array(grid ** 3);
     // Which solid cells actually received a part's colour. The fill below paints only a thin shell
     // around each part's surface, because that is the only place the model's own surface can be;
     // everything deeper stays black. The colour sampler then reads the nearest solid cell, which
@@ -3018,7 +3310,7 @@ export function planPromptField(
     // Hard-surface subjects get a tighter reach and a faster ramp: a car's panels, a crate's
     // edges and a well's stones should read as planes, not as soap. Organics keep the soft
     // margin because a creature's legs and ears are the things that vanish when it narrows.
-    const hardSurface = /^(vehicle|furniture|crate|building|weapon)$/.test(family);
+    const hardSurface = /^(vehicle|furniture|frame|crate|building|weapon)$/.test(family);
     const surfaceMargin = cell * (hardSurface ? 0.16 : 0.25);
     const fieldWidth = cell * (hardSurface ? 0.55 : 1.0);
     // Every part is sampled half a cell fatter. Two parts that meet at exactly the same
@@ -3069,6 +3361,10 @@ export function planPromptField(
             }
           }
           if (!owner) continue;
+          // Which parts may contribute an authored colour. A prompt that names only one area
+          // must not let the recipe's defaults fill every other part; every unauthored cell is
+          // painted by the trained colour head and finished by the trained material model.
+          if (owner.explicitSurface) authored[offset] = 1;
           // Encode the signed distance as a density. The surface sits slightly outside the
           // part, matching the old half-cell reach while keeping the contour continuous.
           values[offset] = clamp01(0.5 + (surfaceMargin - (nearest - inflate)) / fieldWidth);
@@ -3116,6 +3412,7 @@ export function planPromptField(
       size: grid,
       values,
       colours,
+      authored,
       materials,
       family,
       subject,

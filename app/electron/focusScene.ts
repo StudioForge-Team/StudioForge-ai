@@ -87,7 +87,6 @@ export async function buildFocusScene(rawPrompt: string): Promise<FocusScene> {
     cacheFile: path.join(app.getPath("userData"), "mesh-knowledge.json"),
   });
   const plan = planPromptField(prompt, "Balanced", GRID, {
-    generic: true,
     variationSeed: promptSeed(prompt),
     ...(studied ? { study: { study: studied.record.study, lesson: studied.record.lesson }, description: studied.record.study.extract } : {}),
   });

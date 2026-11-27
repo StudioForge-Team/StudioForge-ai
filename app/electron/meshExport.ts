@@ -140,8 +140,8 @@ function writeSidecars(glb: Buffer, targetPath: string): MaterialMaps {
 
 const fmt = (value: number): string => Number.isFinite(value) ? String(Number(value.toFixed(6))) : "0";
 
-/** Minimal RGBA/RGB PNG reader for the split Roblox maps. */
-function decodePng(buffer: Buffer): { width: number; height: number; channels: number; data: Buffer } | null {
+/** Minimal RGBA/RGB PNG reader for texture QA and the split Roblox maps. */
+export function decodePng(buffer: Buffer): { width: number; height: number; channels: number; data: Buffer } | null {
   try {
     let offset = 8;
     let width = 0, height = 0, colourType = 6, bitDepth = 8;
@@ -256,6 +256,7 @@ export function exportObj(glb: Buffer, targetPath: string): { path: string; byte
   const base = path.basename(targetPath, path.extname(targetPath));
   const mtlPath = path.join(path.dirname(targetPath), `${base}.mtl`);
   const maps = writeSidecars(glb, targetPath);
+  const robloxMaps = writeRobloxMaps(glb, targetPath);
   const lines: string[] = [
     "# StudioForge OBJ export",
     `# xatlas UVs and baked PBR maps; ${decoded.geometry.reduce((n, g) => n + g.indices.length / 3, 0)} triangles`,
@@ -308,6 +309,11 @@ export function exportObj(glb: Buffer, targetPath: string): { path: string; byte
     maps.albedo ? `map_Kd ${maps.albedo}` : "",
     maps.normal ? `map_Bump ${maps.normal}` : "",
     maps.normal ? `norm ${maps.normal}` : "",
+    // Roblox splits the packed ORM into the grayscale maps SurfaceAppearance imports. The
+    // OBJ material references those same files so a DCC round-trip does not lose roughness or
+    // metalness when it cannot read the packed ORM convention.
+    maps.orm ? `map_Pr ${base}_RoughnessMap.png` : "",
+    maps.orm ? `map_Pm ${base}_MetalnessMap.png` : "",
     maps.emissive ? `map_Ke ${maps.emissive}` : "",
     "# Roughness and metalness are in the ORM sidecar: G = roughness, B = metalness.",
   ].filter(Boolean).join("\n");
@@ -315,7 +321,7 @@ export function exportObj(glb: Buffer, targetPath: string): { path: string; byte
   return {
     path: targetPath,
     bytes: fs.statSync(targetPath).size,
-    sidecars: [mtlPath, ...Object.values(maps).filter((value): value is string => Boolean(value)).map((name) => path.join(path.dirname(targetPath), name)), ...writeRobloxMaps(glb, targetPath)],
+    sidecars: [mtlPath, ...Object.values(maps).filter((value): value is string => Boolean(value)).map((name) => path.join(path.dirname(targetPath), name)), ...robloxMaps],
   };
 }
 

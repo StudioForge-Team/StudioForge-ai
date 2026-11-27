@@ -1,6 +1,6 @@
 /**
- * SDXS-512-DreamShaper, running locally for the one thing a single-view sculptor cannot see:
- * the back of the subject.
+ * SDXS-512-DreamShaper, running locally to paint the front reference the shape model reads.
+ * Texture itself is baked from the trained material maps, not from painted rear/side views.
  *
  * The model is a 0.3B one-step diffusion model exported to fp16 ONNX. On this machine the UNet
  * runs on WebGPU in about a second, and the text encoder/VAE fit comfortably in 4 GB because
@@ -15,7 +15,7 @@ import os from "node:os";
 import path from "node:path";
 import { bundledSdxsModelDir } from "./bundledAssets";
 import { downloadFile } from "./localAI";
-import { isGpuRuntimeError, ort, sdxsSupported } from "./ortRuntime";
+import { ort, sdxsSupported } from "./ortRuntime";
 import { encodePng, removeImageBackground, type RgbaImage } from "./meshTexture";
 
 const MODEL_BASE = "https://huggingface.co/blinkfy/CVClass-SDXS-ONNX/resolve/main";
@@ -24,11 +24,6 @@ const SIGMA = 14.6146;
 const GUIDANCE = 2;
 /** CLIP is CPU work here; leave the other cores for the desktop and the 3D worker. */
 const CPU_THREADS = Math.max(1, Math.min(2, Math.floor((os.availableParallelism?.() ?? os.cpus().length) / 4) || 1));
-const NEGATIVE_SHARED = "front view, looking at camera, portrait, three-quarter view, 3/4 view, angled view, multiple views, grid, text, watermark, multiple objects, duplicate, cropped head, extra limbs";
-/** The rear has no face at all, so suppressing facial features there is correct. */
-const REAR_NEGATIVE_PROMPT = `${NEGATIVE_SHARED}, side view, face, eyes, snout, nose, both ears from the front`;
-/** A profile needs one eye and a snout; the old rear negative erased them and produced rear views. */
-const SIDE_NEGATIVE_PROMPT = `${NEGATIVE_SHARED}, frontal, both eyes, symmetrical front view, centered face, full face, front-facing snout`;
 /** A material swatch must not turn into a picture of an object wearing that material. */
 export const TEXTURE_SWATCH_NEGATIVE = "3d object, product photo, still life, cube, block, box, chest, trunk, container, furniture, bag, character, person, animal, face, scene, perspective, depth of field, shadow, specular highlight, reflection, folded fabric, seams, grid lines, frame, border, text, watermark, logo, letters, writing, label, blurry, low quality";
 
@@ -45,78 +40,7 @@ const MODEL_FILES: ModelFile[] = [
 const MODEL_BYTES = MODEL_FILES.reduce((total, file) => total + file.bytes, 0);
 export const SDXS_MODEL_BYTES = MODEL_BYTES;
 
-type BackPromptContext = {
-  subject?: string;
-  look?: string[];
-  style?: string;
-  category?: string;
-  quadruped?: boolean;
-} | null;
-
-export type TextureView = "back" | "left" | "right";
-
-/**
- * A rear and a profile need different negative prompts. Using the rear's "no eyes, no snout"
- * prompt for a side erased the profile and made the one-step model paint another front/rear
- * view. The side guard now blocks a frontal composition while allowing one eye and a snout.
- */
-export function textureViewNegativePrompt(view: TextureView): string {
-  return view === "back" ? REAR_NEGATIVE_PROMPT : SIDE_NEGATIVE_PROMPT;
-}
-
-/**
- * The painter is asked for a viewing angle rather than a texture swatch. The negative prompt is
- * applied with classifier-free guidance; a single-step model needs that guard or it tends to
- * draw the familiar front of the character. Rear wording stays exactly as verified on the RX
- * 6400; the side views use a screen direction that matches the atlas camera.
- */
-export function textureViewPrompt(brief: BackPromptContext, fallback: string, view: TextureView): string {
-  const subject = brief?.subject?.trim() || fallback.trim().replace(/\s+/g, " ").slice(0, 160);
-  const animal = brief?.quadruped === true || /animal|creature/i.test(brief?.category ?? "");
-  // Extra adjectives such as colour or studio style make this one-step model revert to the
-  // familiar front view; colour is applied separately with the front's dominant body colour.
-  if (view === "back") {
-    const details = [
-      animal ? "back of head" : "rear surface",
-      animal ? "tail" : "",
-      "directly behind",
-      "flat rear elevation",
-      "symmetrical back",
-      "no face",
-      "full body",
-      "plain white background",
-    ]
-      .filter(Boolean)
-      .join(", ");
-    return `rear view of ${subject}, viewed from behind, ${details}`;
-  }
-  // A camera on the object's right sees the snout on the left side of the frame. Naming that
-  // direction stops both side passes from producing the same profile.
-  const facing = view === "right" ? "left" : "right";
-  const details = [
-    "strict side profile",
-    "flat orthographic 90-degree elevation",
-    "only one side of the body visible",
-    animal ? "one visible eye" : "",
-    animal ? "one ear visible" : "",
-    animal ? `head facing ${facing}` : `front facing ${facing}`,
-    animal ? `tail behind, snout to the ${facing}` : "",
-    "no front-facing face",
-    "no three-quarter view",
-    "full body",
-    "plain white background",
-  ]
-    .filter(Boolean)
-    .join(", ");
-  return `${view} side view of ${subject}, camera at the ${view} side, ${details}`;
-}
-
-/** Keeps the original rear-view entry point for callers and tests. */
-export function backViewPrompt(brief: BackPromptContext, fallback: string): string {
-  return textureViewPrompt(brief, fallback, "back");
-}
-
-/** Where the local back-view model lives: the installer bundle first, the profile second. */
+/** Where the local reference model lives: the installer bundle first, the profile second. */
 export function sdxsModelDir(): string {
   const bundled = bundledSdxsModelDir();
   if (MODEL_FILES.every((file) => fileSize(path.join(bundled, file.path)) === file.bytes)) return bundled;
@@ -161,7 +85,7 @@ export function sdxsAvailable(platform: NodeJS.Platform = process.platform): boo
  */
 async function ensureSdxsModel(onProgress?: (message: string, percent: number) => void): Promise<string> {
   if (!sdxsSupported()) {
-    throw new Error("The local reference-texture model is included in the Windows build only.");
+    throw new Error("The local reference model is included in the Windows build only.");
   }
   const dir = sdxsModelDir();
   fs.mkdirSync(dir, { recursive: true });
@@ -169,7 +93,7 @@ async function ensureSdxsModel(onProgress?: (message: string, percent: number) =
   for (const file of MODEL_FILES) {
     const target = path.join(dir, file.path);
     if (fileSize(target) === file.bytes) continue;
-    onProgress?.(`Downloading the on-PC back-view model — ${file.path}`, Math.round((completed / MODEL_BYTES) * 6));
+    onProgress?.(`Downloading the on-PC reference model — ${file.path}`, Math.round((completed / MODEL_BYTES) * 6));
     // A single graph can take a little while on a slow connection; the timeout is a guard
     // against a dead socket, not a speed target.
     const signal = AbortSignal.timeout(15 * 60_000);
@@ -179,12 +103,12 @@ async function ensureSdxsModel(onProgress?: (message: string, percent: number) =
       onProgress: (received, total) => {
         const fileFraction = total > 0 ? Math.min(1, received / total) : 0;
         const percent = Math.round(((completed + file.bytes * fileFraction) / MODEL_BYTES) * 6);
-        onProgress?.(`Downloading the on-PC back-view model — ${Math.round(fileFraction * 100)}%`, percent);
+        onProgress?.(`Downloading the on-PC reference model — ${Math.round(fileFraction * 100)}%`, percent);
       },
     });
     completed += file.bytes;
   }
-  onProgress?.("On-PC back-view model ready.", 6);
+  onProgress?.("On-PC reference model ready.", 6);
   return dir;
 }
 
@@ -438,83 +362,6 @@ function latentNoise(seed: number): Float32Array {
   return data;
 }
 
-function averageColour(image: RgbaImage): [number, number, number] {
-  let red = 0;
-  let green = 0;
-  let blue = 0;
-  let count = 0;
-  for (let index = 0; index < image.width * image.height; index += 1) {
-    const at = index * 4;
-    if (image.data[at + 3] < 160) continue;
-    red += image.data[at];
-    green += image.data[at + 1];
-    blue += image.data[at + 2];
-    count += 1;
-  }
-  return count ? [red / count, green / count, blue / count] : [128, 128, 128];
-}
-
-/** The dominant opaque colour, so eyes or a dark accessory do not become the back's body colour. */
-function dominantColour(image: RgbaImage): [number, number, number] {
-  const bins = new Uint32Array(16 * 16 * 16);
-  for (let index = 0; index < image.width * image.height; index += 1) {
-    const at = index * 4;
-    if (image.data[at + 3] < 160) continue;
-    bins[((image.data[at] >> 4) << 8) | ((image.data[at + 1] >> 4) << 4) | (image.data[at + 2] >> 4)] += 1;
-  }
-  let best = 0;
-  let bestCount = 0;
-  for (let index = 0; index < bins.length; index += 1) {
-    if (bins[index] > bestCount) {
-      best = index;
-      bestCount = bins[index];
-    }
-  }
-  if (!bestCount) return averageColour(image);
-  const key = best;
-  let red = 0;
-  let green = 0;
-  let blue = 0;
-  let count = 0;
-  for (let index = 0; index < image.width * image.height; index += 1) {
-    const at = index * 4;
-    if (image.data[at + 3] < 160) continue;
-    if ((((image.data[at] >> 4) << 8) | ((image.data[at + 1] >> 4) << 4) | (image.data[at + 2] >> 4)) !== key) continue;
-    red += image.data[at];
-    green += image.data[at + 1];
-    blue += image.data[at + 2];
-    count += 1;
-  }
-  return count ? [red / count, green / count, blue / count] : averageColour(image);
-}
-
-/**
- * The model often invents the right form but a neutral studio colour. Preserve the generated
- * folds and highlights by transferring the front's dominant hue through each pixel's
- * luminance; a per-channel gain can leave blue studio fringes visibly blue on a red subject.
- */
-function matchFrontColour(image: RgbaImage, front: RgbaImage): RgbaImage {
-  if (!image.width || !image.height) return image;
-  const target = dominantColour(front);
-  const source = averageColour(image);
-  const targetLum = Math.max(8, target[0] * 0.2126 + target[1] * 0.7152 + target[2] * 0.0722);
-  const sourceLum = Math.max(8, source[0] * 0.2126 + source[1] * 0.7152 + source[2] * 0.0722);
-  const distance = Math.hypot(target[0] - source[0], target[1] - source[1], target[2] - source[2]);
-  if (distance < 38) return image;
-  const data = new Uint8Array(image.data);
-  for (let index = 0; index < image.width * image.height; index += 1) {
-    const at = index * 4;
-    if (data[at + 3] === 0) continue;
-    const lum = Math.max(1, data[at] * 0.2126 + data[at + 1] * 0.7152 + data[at + 2] * 0.0722);
-    const shade = Math.max(0.38, Math.min(1.55, lum / sourceLum));
-    for (let channel = 0; channel < 3; channel += 1) {
-      const tinted = target[channel] * shade;
-      data[at + channel] = Math.max(0, Math.min(255, Math.round(data[at + channel] * 0.08 + tinted * 0.92)));
-    }
-  }
-  return { width: image.width, height: image.height, data };
-}
-
 /**
  * A one-step float16 model can technically run on the CPU but produces rainbow pixel noise
  * instead of an image. Measure the local luminance gradient inside the matte and reject that
@@ -572,46 +419,6 @@ function cleanGeneratedMatte(image: RgbaImage): RgbaImage {
   return { width: image.width, height: image.height, data };
 }
 
-type Matte = (image: RgbaImage) => Promise<RgbaImage>;
-
-export type BackViewOptions = {
-  front: RgbaImage;
-  brief?: BackPromptContext;
-  prompt: string;
-  /** Which unseen face of the subject to paint. Defaults to the rear. */
-  view?: TextureView;
-  seed?: number;
-  matte?: Matte;
-  onProgress?: (message: string, percent: number) => void;
-};
-
-export type BackViewResult = {
-  image: RgbaImage;
-  prompt: string;
-  seed: number;
-  generatedInMs: number;
-  gpu: boolean;
-};
-
-export type TextureViewsOptions = {
-  front: RgbaImage;
-  brief?: BackPromptContext;
-  prompt: string;
-  views?: TextureView[];
-  seeds?: Partial<Record<TextureView, number>>;
-  matte?: Matte;
-  onProgress?: (message: string, percent: number) => void;
-};
-
-export type TextureViewsResult = {
-  images: Partial<Record<TextureView, RgbaImage>>;
-  prompts: Partial<Record<TextureView, string>>;
-  seeds: Partial<Record<TextureView, number>>;
-  failures: Array<{ view: TextureView; message: string }>;
-  generatedInMs: number;
-  gpu: boolean;
-};
-
 export type TextureSwatchOptions = {
   prompt: string;
   negativePrompt?: string;
@@ -637,13 +444,6 @@ export function textureSwatchPrompt(prompt: string): string {
   return `seamless ${subject} texture wallpaper, flat 2D material background filling the entire frame edge to edge, straight-on orthographic view, even diffuse lighting, no shadows, no objects, no product, no box, no container, no scene, no perspective, no border, no text, no watermark, high detail, photorealistic`;
 }
 
-function defaultSeed(view: TextureView): number {
-  return view === "back" ? 31 : view === "right" ? 47 : 63;
-}
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
 
 /**
  * Paints the requested views in one model residency. The old path loaded the 690 MB UNet, the
@@ -872,207 +672,5 @@ export async function generatePromptReference(options: PromptReferenceOptions): 
     seed,
     generatedInMs: Date.now() - started,
     gpu: true,
-  };
-}
-
-export async function generateTextureViews(options: TextureViewsOptions): Promise<TextureViewsResult> {
-  const requested = options.views?.length
-    ? Array.from(new Set(options.views))
-    : (["back", "right", "left"] as TextureView[]);
-  const started = Date.now();
-  const dir = await ensureSdxsModel(options.onProgress);
-  const prompts: Partial<Record<TextureView, string>> = {};
-  const seeds: Partial<Record<TextureView, number>> = {};
-  for (const view of requested) {
-    prompts[view] = textureViewPrompt(options.brief ?? null, options.prompt, view);
-    seeds[view] = options.seeds?.[view] ?? defaultSeed(view);
-  }
-
-  const textPath = path.join(dir, "text_encoder", "model.fp16.onnx");
-  const unetPath = path.join(dir, "unet", "model.fp16.onnx");
-  const vaePath = path.join(dir, "vae_decoder", "model.fp16.onnx");
-  const hidden: Partial<Record<TextureView, Float32Array>> = {};
-  const negativeHidden: Partial<Record<TextureView, Float32Array>> = {};
-  const images: Partial<Record<TextureView, RgbaImage>> = {};
-  const failures: Array<{ view: TextureView; message: string }> = [];
-  let gpu = true;
-
-  options.onProgress?.("Encoding the local camera prompts…", 7);
-  {
-    const opened = await openSession(textPath, "cpu");
-    try {
-      const run = async (ids: number[]): Promise<Float32Array> => {
-        const inputName = opened.session.inputNames[0];
-        const result = await opened.session.run({
-          [inputName]: new ort.Tensor("int64", BigInt64Array.from(ids, (id) => BigInt(id)), [1, 77]),
-        });
-        const output = result[opened.session.outputNames[0]] ?? Object.values(result)[0];
-        return Float32Array.from(float32Data(output));
-      };
-      const negativeCache = new Map<string, Float32Array>();
-      for (const view of requested) {
-        hidden[view] = await run(await tokenizeClip(prompts[view] ?? options.prompt));
-        const negativeText = textureViewNegativePrompt(view);
-        let negative = negativeCache.get(negativeText);
-        if (!negative) {
-          negative = await run(await tokenizeClip(negativeText));
-          negativeCache.set(negativeText, negative);
-        }
-        negativeHidden[view] = negative;
-      }
-    } finally {
-      await releaseSession(opened.session);
-    }
-  }
-
-  const latents: Partial<Record<TextureView, { rawLatent: Float32Array; noise: Float32Array }>> = {};
-  let unet: OpenSession;
-  try {
-    unet = await openSession(unetPath, "webgpu");
-  } catch (error) {
-    gpu = false;
-    throw new Error(
-      "The 360° texture model could not start on the GPU. Keeping the clean front/rear material instead of running the noisy CPU fallback. "
-      + (error instanceof Error ? error.message : String(error)),
-    );
-  }
-  try {
-    for (const [index, view] of requested.entries()) {
-      options.onProgress?.(`Painting the ${view} view (${index + 1}/${requested.length}) on the GPU…`, 8 + index);
-      const rawLatent = latentNoise(seeds[view] ?? defaultSeed(view));
-      const sample = new Float32Array(rawLatent.length);
-      const divisor = Math.sqrt(SIGMA * SIGMA + 1);
-      for (let at = 0; at < sample.length; at += 1) sample[at] = rawLatent[at] / divisor;
-      const run = async (conditioning: Float32Array): Promise<Float32Array> => {
-        const feeds: Record<string, ort.Tensor> = {};
-        for (const name of unet.session.inputNames) {
-          if (/sample|latent/i.test(name)) feeds[name] = tensorFor(unet.session, name, sample, [1, 4, 64, 64]);
-          else if (/timestep/i.test(name)) feeds[name] = timestepTensor(unet.session, name, 999);
-          else if (/encoder|hidden|cond/i.test(name)) feeds[name] = tensorFor(unet.session, name, conditioning, [1, 77, 768]);
-          else throw new Error(`Unknown back-view UNet input: ${name}`);
-        }
-        const result = await unet.session.run(feeds);
-        const output = result[unet.session.outputNames[0]] ?? Object.values(result)[0];
-        return float32Data(output);
-      };
-      try {
-        const positive = await run(hidden[view] ?? hidden.back ?? hidden.right ?? hidden.left!);
-        const negative = await run(negativeHidden[view] ?? negativeHidden.back ?? negativeHidden.right ?? negativeHidden.left!);
-        const noise = new Float32Array(positive.length);
-        for (let at = 0; at < noise.length; at += 1) {
-          noise[at] = negative[at] + GUIDANCE * (positive[at] - negative[at]);
-        }
-        latents[view] = { rawLatent, noise };
-        options.onProgress?.(`${view[0].toUpperCase()}${view.slice(1)} view painted.`, 9 + index);
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        failures.push({ view, message });
-        options.onProgress?.(
-          `The ${view} view could not be painted. ${isGpuRuntimeError(error)
-            ? "The GPU lost its context; skipping the slow CPU retry that only produces noise."
-            : message}`,
-          9 + index,
-        );
-        if (isGpuRuntimeError(error)) {
-          gpu = false;
-          break;
-        }
-      }
-      // Give the desktop compositor a turn between GPU-heavy views instead of stacking them.
-      await sleep(90);
-    }
-  } finally {
-    await releaseSession(unet.session);
-  }
-
-  const ready = requested.filter((view) => latents[view]);
-  if (ready.length) {
-    await sleep(100);
-    options.onProgress?.("Decoding the painted view locally…", 10);
-    const opened = await openSession(vaePath, "cpu");
-    try {
-      for (const view of ready) {
-        const latent = latents[view];
-        if (!latent) continue;
-        try {
-          const decoded = new Float32Array(latent.rawLatent.length);
-          for (let at = 0; at < decoded.length; at += 1) decoded[at] = latent.rawLatent[at] - SIGMA * latent.noise[at];
-          const inputName = opened.session.inputNames[0];
-          const result = await opened.session.run({
-            [inputName]: tensorFor(opened.session, inputName, decoded, [1, 4, 64, 64]),
-          });
-          const imageTensor = result[opened.session.outputNames[0]] ?? Object.values(result)[0];
-          const pixels = float32Data(imageTensor);
-          const height = Number(imageTensor.dims[2]);
-          const width = Number(imageTensor.dims[3]);
-          if (!width || !height || pixels.length < width * height * 3) throw new Error("The 360° texture model returned an empty image.");
-          const plane = width * height;
-          const rgba = new Uint8Array(plane * 4);
-          for (let index = 0; index < plane; index += 1) {
-            for (let channel = 0; channel < 3; channel += 1) {
-              const value = (pixels[channel * plane + index] / 2 + 0.5) * 255;
-              rgba[index * 4 + channel] = Math.max(0, Math.min(255, Math.round(value)));
-            }
-            rgba[index * 4 + 3] = 255;
-          }
-          let image: RgbaImage = { width, height, data: rgba };
-          image = options.matte ? await options.matte(image) : removeImageBackground(image);
-          image = cleanGeneratedMatte(image);
-          let opaque = 0;
-          for (let index = 3; index < image.data.length; index += 4) if (image.data[index] > 32) opaque += 1;
-          if (opaque < image.width * image.height * 0.01) throw new Error("The 360° texture model returned an empty subject.");
-          // CPU inference of this fp16 UNet returns noise; the quality gate rejects that. The
-          // VAE runs on the CPU here only, after the GPU session has already gone away.
-          if (!backViewLooksUsable(image, 55)) {
-            throw new Error("The 360° texture model returned an unusable image; keeping the material side.");
-          }
-          images[view] = matchFrontColour(image, options.front);
-          options.onProgress?.(`${view[0].toUpperCase()}${view.slice(1)} view decoded locally.`, 11);
-        } catch (error) {
-          failures.push({ view, message: error instanceof Error ? error.message : String(error) });
-        }
-      }
-    } finally {
-      await releaseSession(opened.session);
-    }
-  }
-
-  if (Object.keys(images).length) {
-    options.onProgress?.(`Painted ${Object.keys(images).length} of ${requested.length} requested view${requested.length === 1 ? "" : "s"}.`, 11);
-  }
-  return {
-    images,
-    prompts,
-    seeds,
-    failures,
-    generatedInMs: Date.now() - started,
-    gpu,
-  };
-}
-
-/**
- * Generates one 512 px rear or side view and returns it as RGBA pixels. Everything is local; the
- * returned image is the model's guess, not a mirrored copy of the front. Kept as a thin wrapper
- * for tests and existing callers; the 360° path uses the shared-session entry point.
- */
-export async function generateBackView(options: BackViewOptions): Promise<BackViewResult> {
-  const { view: requestedView, seed, ...shared } = options;
-  const view = requestedView ?? "back";
-  const result = await generateTextureViews({
-    ...shared,
-    views: [view],
-    ...(seed === undefined ? {} : { seeds: { [view]: seed } }),
-  });
-  const image = result.images[view];
-  if (!image) {
-    throw new Error(result.failures.find((failure) => failure.view === view)?.message
-      ?? `The local texture model could not paint the ${view} view.`);
-  }
-  return {
-    image,
-    prompt: result.prompts[view] ?? "",
-    seed: result.seeds[view] ?? defaultSeed(view),
-    generatedInMs: result.generatedInMs,
-    gpu: result.gpu,
   };
 }

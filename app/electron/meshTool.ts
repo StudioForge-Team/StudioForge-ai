@@ -5,7 +5,7 @@ import { resolveAiAssetPath } from "./aiFileAccess";
 import { MESH_DETAILS, type MeshDetail } from "./meshBuild";
 import { writeMeshOutput } from "./meshOutput";
 import { cleanMeshPrompt } from "./meshUnderstanding";
-import { makeVoxelModel, type MakerResult } from "./meshMaker";
+import type { MakerResult } from "./meshMaker";
 import { scoreMeshShape } from "./meshRevision";
 import { recordOutcome, studySubject } from "./subjectStudy";
 import { getActiveModel } from "./ownVoxelModel";
@@ -112,7 +112,7 @@ export const AI_MESH_TOOL_DEF = {
   },
 };
 
-/** The Brick Maker is bundled, so the tool needs no add-on or downloaded model. */
+/** The trained StudioForge model is bundled, so the tool needs no add-on or downloaded model. */
 export function aiMeshToolAvailable(): boolean {
   return true;
 }
@@ -241,8 +241,6 @@ export async function runAiMeshTool(
   options.onProgress?.({ stage: "plan", progress: 18, message: "The model is shaping the parts" });
   const shapeSample = conditioning?.image ? silhouetteFromImage(conditioning.image, 96) : null;
   let made: MakerResult;
-  let trained = true;
-  let fallbackNote = "";
   try {
     made = await generateMeshShapeInWorker({
       model: activeModel,
@@ -260,10 +258,8 @@ export async function runAiMeshTool(
       variationSeed,
     });
   } catch (error) {
-    if (!prompt) throw error;
-    trained = false;
-    fallbackNote = error instanceof Error ? error.message : String(error);
-    made = makeVoxelModel(prompt, detail);
+    const reason = error instanceof Error ? error.message : String(error);
+    throw new Error(`The trained 3D model could not build this one: ${reason} Open Settings → 3D model to install or import a model.`);
   }
   if (options.signal?.aborted) throw new Error("Stopped by the user.");
 
@@ -323,14 +319,14 @@ export async function runAiMeshTool(
     bytes: glb.length,
     triangles: made.triangles,
     vertices: made.vertices,
-    model: `${trained ? "StudioForge Model" : "Brick Maker"} · ${made.subject}`,
+    model: `StudioForge Model · ${made.subject}`,
     detail,
     parts: made.parts,
     resolution: made.resolution,
     subject: made.subject,
     reference: Boolean(conditioning),
     textured,
-    notes: fallbackNote ? [...made.notes, `The trained model is not installed yet (${fallbackNote}), so the built-in block library built this one.`] : made.notes,
+    notes: made.notes,
   };
 }
 

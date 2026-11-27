@@ -312,7 +312,7 @@ const api = {
         /** Bounding size in studs, for models the local builder placed for us. */
         size?: { x: number; y: number; z: number };
       }>,
-    build: (input: { prompt: string; detail: "Balanced" | "Game-ready" | "Detailed"; engine?: "local" | "offline"; style?: "smooth" | "block"; referenceImage?: { name: string; dataUrl: string }; referenceImages?: Array<{ name: string; dataUrl: string; view?: "front" | "right" | "back" | "left" }>; texture?: boolean; skipReference?: boolean; textureSettings?: { resolution?: number; quality?: "standard" | "high" | "ultra"; materialDetail?: number; roughness?: number; realism?: number; variation?: number; aiRefinement?: boolean } }) =>
+    build: (input: { prompt: string; detail: "Balanced" | "Game-ready" | "Detailed"; engine?: "local" | "offline"; style?: "smooth" | "block"; referenceImage?: { name: string; dataUrl: string }; referenceImages?: Array<{ name: string; dataUrl: string; view?: "front" | "right" | "back" | "left" }>; texture?: boolean; skipReference?: boolean; textureSettings?: { resolution?: number; quality?: "standard" | "high" | "ultra"; materialDetail?: number; roughness?: number; realism?: number; variation?: number } }) =>
       ipcRenderer.invoke("mesh:build", input) as Promise<{
         ok: boolean;
         canceled?: boolean;
@@ -329,9 +329,11 @@ const api = {
         parts?: number;
         painted?: boolean;
         textured?: boolean;
-        textureQa?: { ok: boolean; triangles: number; uvTriangles: number; charts: number; maxStretch: number; issues: string[] };
+        textureQa?: { ok: boolean; triangles: number; uvTriangles: number; charts: number; maxStretch: number; overlapRatio?: number; views?: Array<{ name: string; triangles: number; uvArea: number }>; issues: string[] };
         /** Base64 PNG UV coverage diagnostic for the result panel. */
         textureDiagnostic?: string;
+        /** Base64 PNG of the baked albedo embedded in the result GLB. */
+        texturePreview?: string;
         triangles?: number;
         vertices?: number;
         faces?: number;
@@ -538,9 +540,19 @@ const api = {
       weights: { file: string; iou: number; epochs: number } | null;
       candidates: string[];
       output: string;
+      texture: {
+        trained: boolean;
+        bundled: boolean;
+        file: string;
+        version: number;
+        metrics: { trainMae: number; heldOutMae: number; baselineMae: number };
+        samples: number;
+        trainedAt: string;
+      };
+      textureOutput: string;
     }>,
     start: (samples: number, epochs: number) =>
-      ipcRenderer.invoke("train:start", { samples, epochs }) as Promise<{ ok: boolean; message?: string; samples?: number; epochs?: number }>,
+      ipcRenderer.invoke("train:start", { samples, epochs }) as Promise<{ ok: boolean; message?: string; samples?: number; epochs?: number; texture?: boolean }>,
     cancel: () => ipcRenderer.invoke("train:cancel") as Promise<{ ok: boolean }>,
     onProgress: (handler: (event: Record<string, unknown>) => void) => {
       const listener = (_event: unknown, data: unknown): void => handler(data as Record<string, unknown>);

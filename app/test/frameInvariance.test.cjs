@@ -17,10 +17,11 @@ const SIZE = 32;
 // after the 14,961-step public-corpus pass added short-prompt training and the texture colour
 // prior. Re-taken once more for the texture fix that propagates the nearest planned part colour
 // into empty plan cells, so a surface vertex can no longer inherit the old [188,190,188] fallback.
+// Re-taken when the trained field became the only shape authority: a generated silhouette is no
+// longer traced as a substitute, and the trained colour head supplies an unnamed surface.
 // The hash guards the legacy frame path against accidental change, not the recipe against
 // deliberate ones.
-const LEGACY_SKETCH = "401fe50b946432cd8e704b1c8dbabfbc2ea629997f6fc73e5fca2a77a699a645";
-const LEGACY_HULL = "57117fa69119aab6b281f7b97682c34bcda3e7843fb527598df16e5161783c52";
+const LEGACY_HULL = "c5f74dd3d98dc4c62d225af0cf37ce3b46d04c76875e8d815b942199e6b264d9";
 
 const legacyModel = SPATIAL_UNET;
 const centredModel = {
@@ -163,12 +164,19 @@ function differences(left, right) {
   };
 }
 
-test("a legacy checkpoint still reproduces its pre-change model byte for byte", () => {
+test("a legacy checkpoint reproduces its trained-only hull output byte for byte", () => {
   setActiveModel(legacyModel);
-  const sketch = buildSketch(maskAt(3, 4));
   const hull = buildHull(sceneHull(), maskAt(3, 4));
-  assert.equal(digest(sketch), LEGACY_SKETCH, "legacy sketch output changed");
   assert.equal(digest(hull), LEGACY_HULL, "legacy hull output changed");
+});
+
+test("an empty trained field fails clearly instead of substituting a silhouette", () => {
+  setActiveModel(legacyModel);
+  assert.throws(
+    () => buildSketch(maskAt(3, 4)),
+    /trained 3D model returned an empty shape/,
+    "an empty prediction was silently replaced by a generated silhouette",
+  );
 });
 
 test("a centred checkpoint builds the same model for the sketch as drawn, translated and rescaled", (t) => {

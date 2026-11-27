@@ -60,7 +60,7 @@ export function makeSample(rng: () => number, noun?: string, modifier?: string):
   const chosenModifier = modifier ?? MODIFIERS[Math.floor(rng() * MODIFIERS.length)] ?? "";
   const prompt = `a ${chosenModifier}${chosenNoun}`;
   // 32³ is enough for both the silhouette and the 16³ target, and it samples in a few ms.
-  const plan = planPromptField(prompt, "Balanced", 32, { generic: true });
+  const plan = planPromptField(prompt, "Balanced", 32);
   if (!plan) return null;
   const grid = plan.size;
   const values = plan.values;

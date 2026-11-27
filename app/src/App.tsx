@@ -554,7 +554,6 @@ export function App() {
     roughness: number;
     realism: number;
     variation: number;
-    aiRefinement: boolean;
   }>(() => {
     try {
       const saved = JSON.parse(localStorage.getItem("studioforge.mesh.textureSettings") ?? "null");
@@ -565,10 +564,9 @@ export function App() {
         roughness: typeof saved?.roughness === "number" ? saved.roughness : 0,
         realism: typeof saved?.realism === "number" ? saved.realism : 0.7,
         variation: typeof saved?.variation === "number" ? saved.variation : 0.32,
-        aiRefinement: saved?.aiRefinement !== false,
       };
     } catch {
-      return { resolution: 1024, quality: "high", materialDetail: 0.72, roughness: 0, realism: 0.7, variation: 0.32, aiRefinement: true };
+      return { resolution: 1024, quality: "high", materialDetail: 0.72, roughness: 0, realism: 0.7, variation: 0.32 };
     }
   });
   const patchTextureSettings = (patch: Partial<typeof textureSettings>) => {
@@ -1476,8 +1474,9 @@ export function App() {
     parts: number;
     painted?: boolean;
     textured?: boolean;
-    textureQa?: { ok: boolean; triangles: number; uvTriangles: number; charts: number; maxStretch: number; issues: string[] };
+    textureQa?: { ok: boolean; triangles: number; uvTriangles: number; charts: number; maxStretch: number; overlapRatio?: number; views?: Array<{ name: string; triangles: number; uvArea: number }>; issues: string[] };
     textureDiagnostic?: string;
+    texturePreview?: string;
     triangles: number;
     bytes: number;
     size: { x: number; y: number; z: number };
@@ -1696,6 +1695,7 @@ export function App() {
         textured: built.textured,
         textureQa: built.textureQa,
         textureDiagnostic: built.textureDiagnostic,
+        texturePreview: built.texturePreview,
         triangles: built.triangles ?? 0,
         vertices: built.vertices,
         faces: built.faces,
@@ -2137,18 +2137,25 @@ export function App() {
         )}
 
         {view === "generator" && (
-          <section className="model-generator" aria-labelledby="generator-title">
+          <section className="model-generator modeler-modern" aria-labelledby="generator-title">
             <div className="generator-workspace">
               <header className="generator-header">
-                <div>
-                  <div className="generator-eyebrow">STUDIOFORGE LABS <span> / </span> ROBLOX MESH STUDIO</div>
-                  <h1 id="generator-title">Sculpt a Roblox mesh</h1>
-                  <p className="muted">One modeler, built in. The prompt is read into a deliberate part plan — proportions, layered materials, a closed surface — then meshed and texture-baked on this PC. No download and no API key: the local shape and trained material models do the work; a subject outside the built-in knowledge still gets a planned object rather than a blob. Ask for any subject “as a humanoid”, or press Make humanoid after a build.</p>
+                <div className="generator-intro">
+                  <div className="generator-eyebrow">STUDIOFORGE <span> / </span> 3D STUDIO</div>
+                  <h1 id="generator-title">Make a mesh worth keeping.</h1>
+                  <p className="muted">Describe the asset. StudioForge plans its parts, sculpts a closed surface and bakes PBR maps on this PC — no keys, downloads or uploads.</p>
+                  <div className="generator-proof" aria-label="Modeler capabilities">
+                    <span>Runs locally</span>
+                    <span>PBR baked</span>
+                    <span>Roblox-ready</span>
+                    <span>No upload</span>
+                  </div>
                 </div>
                 <div className="generator-engine generator-engine-single" role="status" aria-label="Mesh engine: StudioForge modeler">
-                  <span className="generator-engine-active">StudioForge modeler</span>
+                  <span className="generator-engine-kicker"><i aria-hidden="true" /> Local inference</span>
+                  <span className="generator-engine-active">StudioForge 3D</span>
                   <span className="generator-engine-runtime">
-                    {trainedInfo?.installed ? `${trainedInfo.steps.toLocaleString()} steps · ${trainedSource}` : "built in · trained models"}
+                    {trainedInfo?.installed ? `${trainedInfo.steps.toLocaleString()} trained steps · ${trainedSource}` : "built in · trained local models"}
                   </span>
                 </div>
               </header>
@@ -2162,8 +2169,8 @@ export function App() {
               ) : (
                 <div className="generator-preview-empty">
                   <span className="generator-preview-icon"><Icon name="cube" size={30} /></span>
-                  <strong>{meshIsStale ? "Preview hidden" : meshResult ? "Your mesh is ready to save" : "Your mesh will appear here"}</strong>
-                  <span>{meshIsStale ? "The settings changed since this build. Rebuild the mesh to preview it." : meshResult ? "Too large to preview here. Use Save a copy, then open the .glb in Studio." : "Describe a model to start."}</span>
+                  <strong>{meshIsStale ? "Preview hidden" : meshResult ? "Your mesh is ready to save" : "Your next asset starts here"}</strong>
+                  <span>{meshIsStale ? "The settings changed since this build. Rebuild the mesh to preview it." : meshResult ? "Too large to preview here. Use Save a copy, then open the .glb in Studio." : "Describe a model and it will appear in the viewport, ready to orbit."}</span>
                 </div>
               )}
 
@@ -2343,14 +2350,14 @@ export function App() {
                     </div>
                   </div>
                   <div className="generator-examples">
-                    <div className="generator-examples-head"><span>Need inspiration?</span><span>Try a prompt</span></div>
+                    <div className="generator-examples-head"><span>Start with a prompt</span><span>One tap to fill the studio</span></div>
                     <div className="generator-example-list">
                       {[
                         "a golden sword with a ruby gem",
                         "a red dragon with horns and folded wings",
                         "a cozy wooden cottage with a red roof and lanterns",
                         "a stone golem with mossy shoulders",
-                      ].map((example, index) => (
+                      ].map((example) => (
                         <button key={example} className="generator-example" disabled={generatingMesh} onClick={() => {
                           setModelDescription(example);
                           setGeneratorError("");
@@ -2358,7 +2365,8 @@ export function App() {
                           setMeshPreview(null);
                           setMeshResult(null);
                         }}>
-                          <span className="generator-example-index">0{index + 1}</span><span>{example}</span><span aria-hidden="true">↗</span>
+                          <Icon name="sparkles" size={13} />
+                          <span>{example}</span>
                         </button>
                       ))}
                     </div>
@@ -2450,12 +2458,19 @@ export function App() {
                       {meshResult.textureQa && (
                         <div className="generator-result-warning">
                           Texture QA: {meshResult.textureQa.ok ? "clean" : meshResult.textureQa.issues.join(", ")} · {meshResult.textureQa.uvTriangles.toLocaleString()} / {meshResult.textureQa.triangles.toLocaleString()} triangles · {meshResult.textureQa.charts} UV charts · worst stretch {meshResult.textureQa.maxStretch.toFixed(2)}×.
+                          {meshResult.textureQa.overlapRatio !== undefined ? ` Overlap ${meshResult.textureQa.overlapRatio.toFixed(2)}×.` : ""}
                         </div>
                       )}
                       {meshResult.textureDiagnostic && (
                         <div className="generator-result-diagnostic">
                           <span>UV diagnostic</span>
                           <img src={`data:image/png;base64,${meshResult.textureDiagnostic}`} alt="UV coverage diagnostic: charts coloured, collapsed UVs red" />
+                        </div>
+                      )}
+                      {meshResult.texturePreview && (
+                        <div className="generator-result-diagnostic">
+                          <span>Baked albedo</span>
+                          <img src={`data:image/png;base64,${meshResult.texturePreview}`} alt="Baked albedo embedded in the exported GLB" />
                         </div>
                       )}
                       {meshResult.savedPath && <div className="generator-result-path">Saved {meshResult.savedPath}</div>}
@@ -2480,7 +2495,7 @@ export function App() {
                     <button className="btn primary generator-submit" onClick={() => void buildMesh()} disabled={(!meshPrompt && !meshReference) || generatingMesh}>
                       <Icon name={generatingMesh ? "loader" : "cube"} size={16} />
                       {generatingMesh
-                        ? "Running the draft, revision and texture passes…"
+                        ? "Sculpting your mesh…"
                         : meshResult ? "Rebuild mesh" : meshReference ? "Build from image" : "Build mesh"}
                       <span aria-hidden="true">→</span>
                     </button>
@@ -2542,11 +2557,11 @@ export function App() {
 
                   <fieldset className="generator-setting-group">
                     <legend>Texture</legend>
-                    <p className="generator-setting-hint">On by default. Bakes base colour, normal, AO and metallic-roughness maps so the mesh does not export as plain vertex colour.</p>
+                    <p className="generator-setting-hint">On by default. Bakes geometry-aware base colour, normal, AO and metallic-roughness maps with edge wear, cavity grime and micro-normal detail, so the mesh does not export as plain vertex colour.</p>
                     <div className="generator-option-list">
                       <button type="button" role="switch" aria-checked={meshTexture} className={`generator-option ${meshTexture ? "selected" : ""}`} disabled={generatingMesh} onClick={toggleMeshTexture}>
                         <span className="generator-radio" aria-hidden="true" />
-                        <span className="generator-option-copy"><strong>{meshTexture ? "Textured" : "Texture off"}</strong><small>{meshTexture ? "Full PBR surface bake · click to turn off" : "Vertex colours only · click to turn back on"}</small></span>
+                        <span className="generator-option-copy"><strong>{meshTexture ? "Textured" : "Texture off"}</strong><small>{meshTexture ? "Geometry-aware PBR · click to turn off" : "Vertex colours only · click to turn back on"}</small></span>
                         <span className="generator-recommended">{meshTexture ? "ON" : "OFF"}</span>
                       </button>
                     </div>
@@ -2602,14 +2617,6 @@ export function App() {
                           />
                         </label>
                       ))}
-                      <button
-                        type="button"
-                        role="switch"
-                        aria-checked={textureSettings.aiRefinement}
-                        className={`generator-texture-refine ${textureSettings.aiRefinement ? "is-on" : ""}`}
-                        disabled={generatingMesh || !meshTexture}
-                        onClick={() => patchTextureSettings({ aiRefinement: !textureSettings.aiRefinement })}
-                      ><span /><strong>AI texture refinement</strong><small>{textureSettings.aiRefinement ? "Second paint pass" : "Single pass"}</small></button>
                     </div>
                   </fieldset>
 
@@ -2668,7 +2675,7 @@ export function App() {
               </div>
               <footer className="generator-footer">
                 <button className="generator-back" onClick={() => setView("chat")}><Icon name="arrow-left" size={13} />Back to chat</button>
-                <span>StudioForge 3D AI · this PC · local inference + painted reference · no upload</span>
+                <span>Runs locally · PBR maps baked on this PC · nothing uploaded</span>
               </footer>
             </div>
           </section>
