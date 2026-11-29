@@ -2568,15 +2568,26 @@ const building: Recipe = ({ look, subject }) => {
     box("Lintel", [0, height - 0.05, 0.27], [0.24, 0.10, 0.06], solid(wall)),
     roof("Roof", [0, height, 0], 0.84, 0.30, 0.70, solid(roofTone)),
     box("Door", [0, 0.18, 0.245], [0.22, 0.36, 0.03], solid(look.wood)),
-    box("WindowL", [-0.22, 0.31, 0.275], [0.13, 0.13, 0.02], solid(look.glowing ? look.glow : [120, 168, 190])),
-    box("WindowR", [0.22, 0.31, 0.275], [0.13, 0.13, 0.02], solid(look.glowing ? look.glow : [120, 168, 190])),
+    // The old glazing sat wholly inside the 0.06-deep front wall, so the stone shell hid it in the
+    // mesher and every rendered house came out with blank walls. Put the pane and its casing on
+    // the front face instead; the frame gives the opening a readable reveal at 104³ and up.
+    box("WindowL", [-0.22, 0.31, 0.31], [0.13, 0.13, 0.02], solid(look.glowing ? look.glow : [120, 168, 190])),
+    box("WindowR", [0.22, 0.31, 0.31], [0.13, 0.13, 0.02], solid(look.glowing ? look.glow : [120, 168, 190])),
+    box("CasingLTop", [-0.22, 0.385, 0.309], [0.17, 0.025, 0.026], solid(scaleRgb(wall, 1.08))),
+    box("CasingRTop", [0.22, 0.385, 0.309], [0.17, 0.025, 0.026], solid(scaleRgb(wall, 1.08))),
+    box("CasingLBottom", [-0.22, 0.235, 0.309], [0.17, 0.025, 0.026], solid(scaleRgb(wall, 1.08))),
+    box("CasingRBottom", [0.22, 0.235, 0.309], [0.17, 0.025, 0.026], solid(scaleRgb(wall, 1.08))),
+    box("CasingLLeft", [-0.295, 0.31, 0.309], [0.025, 0.175, 0.026], solid(scaleRgb(wall, 1.08))),
+    box("CasingLRight", [-0.145, 0.31, 0.309], [0.025, 0.175, 0.026], solid(scaleRgb(wall, 1.08))),
+    box("CasingRLeft", [0.145, 0.31, 0.309], [0.025, 0.175, 0.026], solid(scaleRgb(wall, 1.08))),
+    box("CasingRRight", [0.295, 0.31, 0.309], [0.025, 0.175, 0.026], solid(scaleRgb(wall, 1.08))),
     box("Chimney", [0.20, height + 0.26, -0.14], [0.10, 0.26, 0.10], solid(scaleRgb(wall, 0.9))),
     box("Step", [0, 0.03, 0.33], [0.30, 0.06, 0.12], solid(scaleRgb(wall, 0.85))),
   ];
   return surfacesFor(parts, [
     // FrontLeft/FrontRight are wall segments too. Leaving them as "plain" made the facade split
     // between stone and the generic body finish, and the window insets never read as glazing.
-    [/Wall|Front|Floor|Lintel|Chimney|Step/, "stone"],
+    [/Wall|Front|Floor|Lintel|Chimney|Step|Casing/, "stone"],
     [/^Window/, "glass"],
     [/^Roof$/, "roof"],
     [/^(Door|Stop)$/, "wood"],

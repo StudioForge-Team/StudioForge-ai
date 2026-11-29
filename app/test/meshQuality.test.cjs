@@ -562,6 +562,15 @@ test("a recognised house keeps its authored gable, chimney and recessed openings
   assert.equal(surfaceOf("WindowR"), "glass");
   assert.equal(surfaceOf("Roof"), "roof");
   assert.equal(surfaceOf("Door"), "wood");
+  // The mesher hides a pane that sits inside the wall's 0.06 depth. Every window must stand
+  // proud of the front face (and carry stone casing) or the rendered house has blank walls.
+  const wallFront = Math.max(...["FrontLeft", "FrontRight"].map((part) => plan.shapes.find((shape) => shape.name === part).max[2]));
+  for (const part of ["WindowL", "WindowR"]) {
+    const window = plan.shapes.find((shape) => shape.name === part);
+    assert.ok(window.max[2] > wallFront, `${part} is buried inside the front wall instead of showing glazing`);
+  }
+  assert.ok(names.filter((name) => /^Casing/.test(name)).length >= 8, `the house has no window casing: ${names.join(", ")}`);
+  assert.ok(plan.shapes.filter((shape) => /^Casing/.test(shape.name)).every((shape) => shape.surface === "stone"), "window casing lost its stone finish");
 
   // The gable is a triangular prism, not a box with the same footprint. Its centre must be
   // solid at a height above the eaves, while the same height near its outer edge is outside.
@@ -591,6 +600,7 @@ test("every furniture word has its own recipe instead of the crate or chair", ()
     ["a wooden barrel", /^(Body|Hoop1)$/],
     ["a wooden crate", /^(Body|Lid)$/],
     ["a wooden chair", /^(Seat|BackPostL)$/],
+    ["a wooden door", /^(DoorPanel|PostL)$/],
   ];
   for (const [prompt, expected] of cases) {
     const result = plan(prompt);
@@ -624,7 +634,7 @@ test("every build varies its look without changing the requested object", () => 
   const expected = {
     "a wooden chair": [/^Seat$/, /^BackPost/, /^Leg/, /^Apron/, /^BackTopRail$/],
     "a wooden door": [/^DoorPanel$/, /^(PostL|PostR|Lintel|Sill)$/],
-    "a small house": [/^(BackWall|Walls)$/, /^Roof$/, /^Door$/, /^Window/],
+    "a small house": [/^BackWall$/, /^Roof$/, /^Door$/, /^Window/],
     "window frame": [/^(StileL|StileR|RailTop|RailBottom)$/],
     "a wooden bench": [/^Seat$/, /^Leg/, /^Stretcher$/],
     "a wooden sofa": [/^Base$/, /^Back$/, /^Arm/, /^Cushion/],

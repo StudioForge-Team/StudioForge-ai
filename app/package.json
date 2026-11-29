@@ -136,6 +136,8 @@
       "!node_modules/@modelcontextprotocol/sdk/**/*.map",
       "!node_modules/@modelcontextprotocol/sdk/**/*.d.ts",
       "!node_modules/**/*.map",
+      "!node_modules/**/*.ts",
+      "!node_modules/**/*.tsx",
       "!node_modules/**/*.d.ts",
       "!node_modules/**/README*",
       "!node_modules/**/CHANGELOG*",

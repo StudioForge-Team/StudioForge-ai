@@ -1,0 +1,29 @@
+Packaged payload, before and after this trim
+===========================================
+
+before  installer  1,169,078,788 bytes
+after   installer  1,168,902,349 bytes
+delta                 -176,439 bytes
+
+before  unpacked   1,962,790,250 bytes
+after   unpacked   1,961,876,899 bytes
+delta                 -913,351 bytes
+
+before  app.asar      67,845,103 bytes
+after   app.asar      67,699,909 bytes
+delta                   -145,194 bytes
+
+before  trainer       559,011,877 bytes
+after   trainer       558,243,720 bytes
+delta                   -768,157 bytes
+
+Trimmed:
+- 0.15 MB of TypeScript source files under node_modules (not executable/runtime code)
+- 0.77 MB of Python standard-library docs and the unused turtle/idle GUI payload
+- afterPack's existing prune removed a further 24.1 MB of build-only Python payload
+
+Retained because they are runtime assets:
+- 897 MB SDXS texture/reference models plus 4.4 MB u2netp matte model
+- 318 MB torch_cpu.dll and other PyTorch runtime DLLs
+- 39.5 MB ownVoxelWeights.bin and 15.9 MB ownUnetWeights.js shape models
+- onnxruntime native DLLs (one unpacked copy; no duplicate in app.asar)

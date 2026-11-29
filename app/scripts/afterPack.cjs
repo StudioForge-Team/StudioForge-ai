@@ -26,6 +26,9 @@ const path = require("node:path");
  */
 const DROP_SITE_PACKAGES = ["networkx", "jinja2", "markupsafe", "fsspec", "setuptools", "filelock"];
 const DROP_TEST_DIRS = ["numpy/testing", "sympy/testing"];
+// Standard-library documentation, the teaching turtle and the idle GUI are never imported by
+// the trainer. They are pure payload, unlike torch.testing/torchgen which torch imports while loading.
+const DROP_STDLIB = ["pydoc_data", "turtle.py", "turtledemo", "idlelib"];
 const DROP_DLLS = ["tcl86t.dll", "tk86t.dll", "_tkinter.pyd", "python.cat"];
 const BUILD_ONLY_EXTENSIONS = [".pyi", ".lib", ".exp", ".a", ".pdb", ".h", ".hpp", ".c", ".cpp", ".pxd", ".pyx"];
 
@@ -64,6 +67,7 @@ function prunePythonRuntime(appOutDir) {
   walk(runtime);
   for (const name of DROP_SITE_PACKAGES) drop(path.join(site, name));
   for (const relative of DROP_TEST_DIRS) drop(path.join(site, ...relative.split("/")));
+  for (const name of DROP_STDLIB) drop(path.join(runtime, "Lib", name));
   for (const name of DROP_DLLS) drop(path.join(runtime, "DLLs", name));
   console.log(`  • pruned python runtime: ${(freed / 1024 ** 2).toFixed(1)} MB of build/test/GUI payload`);
 }
