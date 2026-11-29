@@ -20,7 +20,7 @@ app/release/win-unpacked/StudioForge AI.exe \
 
 The CDP target reported `StudioForge AI` and loaded
 `release/win-unpacked/resources/app.asar/dist-renderer/index.html`. The launch log is
-[`launch.log`](launch.log). The modeler screen was opened from the left rail and the balanced
+[`launch.txt`](launch.txt). The modeler screen was opened from the left rail and the balanced
 topology preset was selected before the builds.
 
 ## Rendered results

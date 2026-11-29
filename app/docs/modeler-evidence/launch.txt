@@ -1,0 +1,6 @@
+
+[22988:1129/091524.169:ERROR:electron\shell\common\node_bindings.cc:505] Most NODE_OPTIONs are not supported in packaged apps. See documentation for more details.
+[22988:1129/091524.169:ERROR:electron\shell\common\node_bindings.cc:505] Most NODE_OPTIONs are not supported in packaged apps. See documentation for more details.
+
+DevTools listening on ws://127.0.0.1:9222/devtools/browser/649dfca6-1e82-4c94-822e-73b70b3c989f
+(electron) 'safeStorage.isEncryptionAvailable' is deprecated and will be removed. Please use 'safeStorage.isAsyncEncryptionAvailable' instead.
