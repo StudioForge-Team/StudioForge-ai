@@ -118,6 +118,9 @@ function modelsInFolder(dir: string, label: string, local: boolean, minSteps = 0
     if (candidateSteps !== null && candidateSteps <= minSteps && !(local && newerThanInstalled(file))) continue;
     try {
       const model = validateModel(parseModelFile(fs.readFileSync(file, "utf8")));
+      // Only the 64³ spatial model is eligible; an older 32³ file must not quietly downgrade
+      // the modeler when it is dropped into an imports folder.
+      if (!isHighDetail(model)) continue;
       models.push({ file, model: { ...model, meta: { ...model.meta, source: `${label}${path.sep}${name}` } }, local });
     } catch {
       // A run-status.json or a half-written export in the folder is simply skipped.
@@ -148,6 +151,13 @@ const newerThanInstalled = (file: string): boolean => {
  * 0.005 above this, so a U-Net that measures below the text model never displaces it.
  */
 const MLP_IMAGE_IOU = 0.6948;
+
+/** The shipped modeler runs the high-detail 64³ spatial U-Net, not an older 32³ file. */
+const HIGH_DETAIL_GRID = 64;
+
+function isHighDetail(model: OwnModel | null): boolean {
+  return Boolean(model && model.arch === "spatial-unet" && Number(model.grid) >= HIGH_DETAIL_GRID);
+}
 
 /**
  * A new architecture replaces an older one only when it is demonstrably better on held-out
@@ -287,7 +297,8 @@ export function loadInstalledModel(): void {
   let installed: OwnModel | null = null;
   if (fs.existsSync(file)) {
     try {
-      installed = validateModel(parseModelFile(fs.readFileSync(file, "utf8")));
+      const parsed = validateModel(parseModelFile(fs.readFileSync(file, "utf8")));
+      if (isHighDetail(parsed)) installed = parsed;
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
       installedModelError = `The installed 3D model could not be loaded (${reason}). The bundled trained checkpoint is active instead; import a valid model to replace it.`;
@@ -299,9 +310,9 @@ export function loadInstalledModel(): void {
   const dropped = modelsInImportsFolder(installedSteps);
   const candidates: OwnModel[] = dropped.map((item) => item.model);
   const bundled = getTextModel();
-  if (bundled.trained && bundled.weights && bundled.vocab?.length) candidates.push(bundled);
+  if (bundled.trained && bundled.weights && bundled.vocab?.length && isHighDetail(bundled)) candidates.push(bundled);
   const spatial = SPATIAL_UNET as OwnModel;
-  if (spatial.trained && spatial.weights && spatial.vocab?.length) candidates.push(spatial);
+  if (spatial.trained && spatial.weights && spatial.vocab?.length && isHighDetail(spatial)) candidates.push(spatial);
   const exportFile = trainerPaths().export;
   let exportModel: OwnModel | null = null;
   const exportSteps = stepsFromMeta(exportFile);
@@ -343,6 +354,7 @@ export function loadInstalledModel(): void {
     return;
   }
   if (installed) setActiveModel(installed);
+  else if (isHighDetail(spatial)) setActiveModel(spatial);
 }
 
 /**
@@ -498,6 +510,9 @@ export function startModelImportWatcher(onInstalled: (status: ModelStatus) => vo
 }
 
 function installModelObject(model: OwnModel, source: string): ModelStatus {
+  if (!isHighDetail(model)) {
+    throw new ModelFileError("This build uses the high-detail 64³ model; that file is a 32³ model.");
+  }
   installedModelError = "";
   const file = installedPath();
   fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -519,6 +534,7 @@ export function importModelText(text: string, source: string): ModelStatus {
  */
 export function importModelTextIfPreferred(text: string, source: string): ModelStatus | null {
   const candidate = validateModel(parseModelFile(text));
+  if (!isHighDetail(candidate)) return null;
   const current = getActiveModel();
   if (!compatibleUpgrade(current, candidate)) return null;
   if (!validationAllows(current, candidate)) return null;
@@ -550,6 +566,6 @@ export function removeInstalledModel(): ModelStatus {
   } catch {
     // A locked file just stays; the bundled model is used either way.
   }
-  setActiveModel(null);
+  setActiveModel(isHighDetail(SPATIAL_UNET as OwnModel) ? SPATIAL_UNET as OwnModel : null);
   return modelStatus();
 }

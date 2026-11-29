@@ -26,6 +26,8 @@ export type ImageConditioning = {
   hull?: number[];
   /** Front/right/rear silhouettes concatenated for a multi-view trained image branch. */
   imageInput?: number[];
+  /** The square crop (in source-image pixels) that produced the silhouette. */
+  frame?: { left: number; top: number; span: number };
 };
 
 function foregroundMask(image: RgbaImage): { mask: Uint8Array; minX: number; maxX: number; minY: number; maxY: number; coverage: number } | null {
@@ -147,7 +149,74 @@ export function silhouetteFromImage(image: RgbaImage, size = 32): ImageCondition
   const tint: [number, number, number] | null = samples > 0
     ? [Math.round(red / samples), Math.round(green / samples), Math.round(blue / samples)]
     : null;
-  return { silhouette, size, tint, coverage: cleanedCoverage };
+  return { silhouette, size, tint, coverage: cleanedCoverage, frame: { left, top, span } };
+}
+
+/**
+ * Samples an optional monocular-depth map into the same square crop as a silhouette. The depth
+ * model covers the whole source image, while the mesher only wants the subject frame; mapping it
+ * once here keeps the shape code free of image and camera details. Values are relative inverse
+ * depth (1 = closest), already normalised by the depth pass.
+ */
+export function depthReliefForMask(
+  depth: { width: number; height: number; values: ArrayLike<number>; alignedToFrame?: boolean },
+  image: RgbaImage,
+  frame: { left: number; top: number; span: number },
+  size: number,
+): number[] | null {
+  if (!Number.isInteger(size) || size < 8 || size > 128) return null;
+  if (depth.width < 2 || depth.height < 2 || depth.values.length < depth.width * depth.height) return null;
+  if (!(frame.span > 0) || !(image.width > 0) || !(image.height > 0)) return null;
+  const sample = (u: number, v: number): number => {
+    const x = Math.max(0, Math.min(depth.width - 1, u * (depth.width - 1)));
+    const y = Math.max(0, Math.min(depth.height - 1, v * (depth.height - 1)));
+    const x0 = Math.floor(x);
+    const y0 = Math.floor(y);
+    const x1 = Math.min(depth.width - 1, x0 + 1);
+    const y1 = Math.min(depth.height - 1, y0 + 1);
+    const fx = x - x0;
+    const fy = y - y0;
+    const at = (px: number, py: number): number => Number(depth.values[py * depth.width + px]) || 0;
+    return (at(x0, y0) * (1 - fx) + at(x1, y0) * fx) * (1 - fy)
+      + (at(x0, y1) * (1 - fx) + at(x1, y1) * fx) * fy;
+  };
+  let values: number[] = [];
+  for (let row = 0; row < size; row += 1) {
+    for (let column = 0; column < size; column += 1) {
+      // A frame-aligned prediction is already the square subject crop. The full-image branch is
+      // kept for callers that run depth before a crop is known.
+      const u = depth.alignedToFrame
+        ? (column + 0.5) / size
+        : (frame.left + ((column + 0.5) / size) * frame.span) / image.width;
+      const v = depth.alignedToFrame
+        ? (row + 0.5) / size
+        : (frame.top + ((row + 0.5) / size) * frame.span) / image.height;
+      values.push(Math.max(0, Math.min(1, sample(u, v))));
+    }
+  }
+  // A 3×3 blur removes the depth model's per-pixel shimmer without erasing a nose, brow or fold.
+  for (let pass = 0; pass < 2; pass += 1) {
+    const next = new Array<number>(values.length).fill(0);
+    for (let row = 0; row < size; row += 1) {
+      for (let column = 0; column < size; column += 1) {
+        let sum = 0;
+        let count = 0;
+        for (let dy = -1; dy <= 1; dy += 1) {
+          const sy = row + dy;
+          if (sy < 0 || sy >= size) continue;
+          for (let dx = -1; dx <= 1; dx += 1) {
+            const sx = column + dx;
+            if (sx < 0 || sx >= size) continue;
+            sum += values[sy * size + sx];
+            count += 1;
+          }
+        }
+        next[row * size + column] = sum / Math.max(1, count);
+      }
+    }
+    values = next;
+  }
+  return values;
 }
 
 /**
@@ -250,14 +319,20 @@ function maskBounds(mask: ArrayLike<number>, size: number): MaskBounds | null {
 }
 
 /**
- * Builds a conservative visual hull from independently painted front, rear and side silhouettes.
+ * Builds a conservative visual hull from independently cropped front, rear and side silhouettes.
  * A single front mask can only carve the X/Y outline; adding a rear and a profile view carves the
  * depth as well, which is what keeps the own model from producing a relief.
  *
- * The masks are already in the same cropped frame the trainer uses (top row = up, centre =
- * subject). Each voxel is projected into every available view; a voxel survives only when every
- * view says the subject is there. If the views disagree badly the hull is rejected rather than
- * letting a bad local view flatten the build.
+ * Cropping each view to its own subject is necessary (photos have different margins), but the old
+ * projection then stretched every crop across the whole cube. A front view 0.75 as wide as it was
+ * tall and a profile 0.25 as deep as it was tall both became full-width/full-depth slabs, so every
+ * multi-view character came out equally wide and deep. The views are now measured in a shared,
+ * height-normalised world: width and depth keep their own proportions, and the largest dimension
+ * fits inside the unit cube. That is the difference between a visual hull and a loaf.
+ *
+ * Each voxel is projected into every available view; a voxel survives only when every view says
+ * the subject is there. If the views disagree badly the hull is rejected rather than letting a bad
+ * local view flatten the build.
  */
 export function visualHullFromViews(
   views: { front: ArrayLike<number>; back?: ArrayLike<number>; right?: ArrayLike<number>; left?: ArrayLike<number> },
@@ -278,6 +353,26 @@ export function visualHullFromViews(
   // A single front mask still has no depth, so it must not become a flat hull.
   if (frontal < 2 && !(frontal >= 1 && profiles >= 1)) return null;
 
+  const ratio = (entry: typeof masks[number]): number => {
+    const width = entry.bounds.maxColumn - entry.bounds.minColumn + 1;
+    const height = entry.bounds.maxRow - entry.bounds.minRow + 1;
+    return height > 0 ? width / height : 0;
+  };
+  const meanRatio = (entries: typeof masks): number => {
+    if (!entries.length) return 1;
+    return entries.reduce((sum, entry) => sum + ratio(entry), 0) / entries.length;
+  };
+  const frontalRatio = meanRatio(masks.filter((entry) => entry.axis === "front" || entry.axis === "back"));
+  const profileRatio = profiles > 0
+    ? meanRatio(masks.filter((entry) => entry.axis === "right" || entry.axis === "left"))
+    : 1;
+  // Height is the shared axis. Fitting the widest measured axis inside the cube keeps a tall
+  // character tall and a wide vehicle wide instead of normalising both to the same box.
+  const maxRatio = Math.max(1, frontalRatio, profileRatio);
+  const halfAcross = frontalRatio / (2 * maxRatio);
+  const halfHeight = 1 / (2 * maxRatio);
+  const halfDepth = profileRatio / (2 * maxRatio);
+
   const inside = (entry: typeof masks[number], u: number, v: number): boolean => {
     const { minColumn, maxColumn, minRow, maxRow } = entry.bounds;
     const across = entry.axis === "back" || entry.axis === "left" ? 1 - u : u;
@@ -291,14 +386,19 @@ export function visualHullFromViews(
   let filled = 0;
   for (let z = 0; z < size; z += 1) {
     const depth = (z + 0.5) / size;
+    const uDepth = (depth - 0.5 + halfDepth) / (2 * halfDepth);
     for (let y = 0; y < size; y += 1) {
       const height = (y + 0.5) / size;
+      const v = (height - 0.5 + halfHeight) / (2 * halfHeight);
       for (let x = 0; x < size; x += 1) {
         const across = (x + 0.5) / size;
+        const uAcross = (across - 0.5 + halfAcross) / (2 * halfAcross);
+        // Outside the subject's measured width/depth there is no evidence for solid geometry.
+        if (uAcross < 0 || uAcross > 1 || uDepth < 0 || uDepth > 1 || v < 0 || v > 1) continue;
         let solid = true;
         for (const entry of masks) {
-          const u = entry.axis === "right" || entry.axis === "left" ? depth : across;
-          if (!inside(entry, u, height)) {
+          const u = entry.axis === "right" || entry.axis === "left" ? uDepth : uAcross;
+          if (!inside(entry, u, v)) {
             solid = false;
             break;
           }
@@ -311,8 +411,10 @@ export function visualHullFromViews(
   }
   const coverage = filled / values.length;
   // A hull that is almost empty means one of the generated views was unusable. A hull that is
-  // almost the whole cube means the background removal failed and would fill the whole model.
-  if (coverage < 0.045 || coverage > 0.9) return null;
+  // almost the whole cube means the background removal failed and would fill the whole model. A
+  // genuinely thin subject (sword, sign, plank) can occupy well under 1% of the cube; the
+  // connected-body and front-coverage checks below are what reject a broken carve.
+  if (coverage < 0.005 || coverage > 0.9) return null;
 
   // The generated rear/profile views are independent, so their silhouette intersection can
   // break into floating layers. Raising those disconnected cells made the previous robot look

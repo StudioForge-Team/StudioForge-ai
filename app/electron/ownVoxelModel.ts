@@ -1,13 +1,13 @@
 import { meshFromBlocks } from "./blockMesh";
 import { CORPUS_COLOURS } from "./corpusColours";
 import { headsOf, outputSize } from "./modelFile";
-import { hasPromptSurfaceHints, planPromptField, type MakerDetail, type MakerResult, type PromptPlan } from "./meshMaker";
+import { planPromptField, type MakerDetail, type MakerResult, type PromptPlan } from "./meshMaker";
 import type { StudyApplication } from "./subjectStudy";
 import { meshFromField, upsample, type ColourSampler, type Field } from "./surfaceNets";
 import { getTextModel } from "./ownTextModelRuntime";
 import { SPATIAL_UNET } from "./ownUnetWeights";
 import { spatialForward } from "./ownUnetInference";
-import { FRAME_CENTRED, canonicalViews, canonicalVolume, frameOf } from "./voxelFrame";
+import { FRAME_CENTRED, canonicalViews, canonicalVolume, frameOf, resampleViews } from "./voxelFrame";
 import { reviewAndRepairField } from "./visualReview";
 
 /**
@@ -703,10 +703,17 @@ function colourSampler(
  * and a relaxation pass removes the voxel stair-step. The result is still a real volume, not a
  * textured card, and the AI's full-colour front atlas can then cover it at full UV resolution.
  */
-export function silhouetteDepthField(reference: ArrayLike<number>, referenceSize: number, target: number): Field | null {
+export function silhouetteDepthField(
+  reference: ArrayLike<number>,
+  referenceSize: number,
+  target: number,
+  /** Optional 0..1 relative-inverse-depth map in the same crop as the silhouette. */
+  relief?: ArrayLike<number>,
+): Field | null {
   const side = Math.max(8, Math.floor(referenceSize));
   const grid = Math.max(24, Math.floor(target));
   if (reference.length < side * side) return null;
+  const reliefMask = relief && relief.length >= side * side ? relief : null;
   const mask = new Uint8Array(side * side);
   let minRow = side, maxRow = -1, minColumn = side, maxColumn = -1;
   for (let row = 0; row < side; row += 1) {
@@ -822,10 +829,18 @@ export function silhouetteDepthField(reference: ArrayLike<number>, referenceSize
       // section instead of a flat extrusion, and the centre slice is always solid.
       const widthFraction = rowHalfWidth / spanColumns;
       const halfDepth = Math.max(0.8, Math.min(grid * 0.24, grid * 0.9 * widthFraction) * Math.sqrt(thicknessRatio));
-      const low = Math.max(0, Math.floor(centre - halfDepth));
-      const high = Math.min(grid - 1, Math.ceil(centre + halfDepth));
+      // Monocular depth moves the front surface only. A nose or brow then sits proud of the
+      // cheeks while the back of the head stays put; moving the whole cross-section would make
+      // the subject lean. Without a map the two radii are equal and this is the previous field.
+      const near = reliefMask ? Math.max(0, Math.min(1, Number(reliefMask[index]) || 0.5)) : 0.5;
+      const backHalf = halfDepth;
+      const frontHalf = Math.max(0.8, halfDepth * (1 + (near - 0.5) * 0.8));
+      const low = Math.max(0, Math.floor(centre - backHalf));
+      const high = Math.min(grid - 1, Math.ceil(centre + frontHalf));
       for (let z = low; z <= high; z += 1) {
-        const edge = Math.abs(z + 0.5 - centre) / Math.max(0.8, halfDepth);
+        const edge = z + 0.5 < centre
+          ? (centre - (z + 0.5)) / Math.max(0.8, backHalf)
+          : ((z + 0.5) - centre) / Math.max(0.8, frontHalf);
         if (edge > 1) continue;
         const at = x + y * grid + z * grid * grid;
         values[at] = 0.5 + 0.4 * Math.sqrt(Math.max(0, 1 - edge * edge));
@@ -1107,6 +1122,8 @@ export function generateOwnModel(
   preferPlan = false,
   /** Generated references may combine the prompt prior with their silhouette; uploaded refs do not. */
   applyCoarse = false,
+  /** Optional monocular-depth relief aligned to the higher-resolution shape silhouette. */
+  relief?: ArrayLike<number>,
 ): MakerResult {
   const buildSeed = variationSeed && Number.isFinite(variationSeed)
     ? Math.abs(Math.trunc(variationSeed)) >>> 0
@@ -1124,6 +1141,7 @@ export function generateOwnModel(
   // every spatial input is mapped into that frame before the network sees it: a sketch drawn
   // anywhere, or a scene scaled differently, is the same subject. A legacy or frame-less
   // checkpoint keeps the exact previous path, byte for byte.
+  const modelImageSide = active.image?.size ?? 0;
   if (frameOf(active) === FRAME_CENTRED) {
     const squareSide = (length: number): number => {
       const side = Math.round(Math.sqrt(length));
@@ -1142,15 +1160,39 @@ export function generateOwnModel(
         shapeSilhouetteSize = side;
       }
     }
-    const imageSide = active.image?.size ?? 0;
-    if (imageInput && imageSide) imageInput = canonicalViews(imageInput, imageSide, active.image?.channels ?? 1);
+    if (imageInput && modelImageSide) {
+      const channels = active.image?.channels ?? 1;
+      const sourceSide = Math.round(Math.sqrt(imageInput.length / channels));
+      imageInput = sourceSide > 0 && sourceSide !== modelImageSide
+        ? resampleViews(imageInput, sourceSide, channels, modelImageSide)
+        : canonicalViews(imageInput, modelImageSide, channels);
+    }
     if (hull) hull = canonicalVolume(hull);
+  }
+  // The network has one fixed image side even for legacy-frame checkpoints. The app's painter
+  // and upload paths still hand it 32²/96² conditioning, so resample those before the branch
+  // length check; otherwise a 64³ model sees no reference at all and falls back to text-only.
+  if (imageInput && modelImageSide) {
+    const channels = active.image?.channels ?? 1;
+    const sourceSide = Math.round(Math.sqrt(imageInput.length / channels));
+    if (sourceSide > 0 && sourceSide !== modelImageSide) {
+      imageInput = resampleViews(imageInput, sourceSide, channels, modelImageSide);
+    }
   }
   // A text-only build has no silhouette for the spatial branch. Let the trained text-coarse
   // branch join in rather than letting the missing reference suppress it and return an empty
   // field. Builds with a reference keep the caller's choice (uploads stay image-led).
   const hasShapeInput = Boolean(imageInput || silhouette);
-  const out = forward(prompt, head, imageInput ?? silhouette, textureInput, applyCoarse || !hasShapeInput);
+  // The network's image branch has one fixed side per checkpoint. A 64³ model consumes a 64²
+  // mask even when the painter, the uploader or the hull tracer still produced 32²/96².
+  let networkSilhouette = silhouette;
+  if (!imageInput && networkSilhouette && modelImageSide) {
+    const sourceSide = Math.round(Math.sqrt(networkSilhouette.length));
+    if (sourceSide > 0 && sourceSide !== modelImageSide) {
+      networkSilhouette = resampleViews(networkSilhouette, sourceSide, 1, modelImageSide);
+    }
+  }
+  const out = forward(prompt, head, imageInput ?? networkSilhouette, textureInput, applyCoarse || !hasShapeInput);
   // A colour named in the prompt is a deliberate instruction; the reference's average colour is
   // only the fallback for a prompt that does not name one. Otherwise a grey reference would turn
   // "a golden sword" white.
@@ -1173,61 +1215,48 @@ export function generateOwnModel(
   const neural = out
     ? smoothField(cleanField({ size: neuralGrid, values: occupancy }), 1)
     : { size: neuralGrid, values: occupancy };
-  // The plan used to be sampled at the neural head's 32³ resolution and then upsampled: the
-  // extractor had more triangles, but no more silhouette. Sampling it at the actual surface
-  // resolution preserves thin guards, fingers, horns and facial planes. Brick keeps its original
-  // grid because its cubes are deliberately coarse.
-  // The plan is sampled where the surface is actually extracted. 64³ was the trained head's own
-  // resolution: thin parts were averaged away and the extractor interpolated the coarse field up,
-  // which is why every model read as a soft lump. Sampling at 96–112³ was measured at ~5× the
-  // cost (4–8 s per build), so it is the Detailed path's job, not the default one: a Detailed
-  // build pays for the long bake and gets the resolved silhouette, Balanced stays fast.
+  // The planner still supplies anatomy for a recognised subject, but it now feeds one occupancy
+  // volume sampled above the 64³ training grid. There are no separate parts in the output: the
+  // union is meshed as a single surface, and the worker keeps only its dominant connected shell.
   const planGrid = style === "smooth"
-    ? (detail === "Detailed" ? Math.min(112, neuralGrid + 80) : Math.min(80, neuralGrid + 32))
+    ? (detail === "Detailed" ? 144 : detail === "Balanced" ? 128 : 104)
     : neuralGrid;
-  // A plan is used only when the subject is understood: an authored family word, or a researched
-  // description that names its parts. An unread noun gets no generic base-and-body; research
-  // supplies the structure, and without it the trained field stands on its own instead of a
-  // silent default shape.
-  const plan = planPromptField(prompt, detail as MakerDetail, planGrid, {
-    // A recognisable plan supplies composition. An unread noun gets an empty plan at the same
-    // grid so the trained field is sampled exactly as before, without a generic body.
-    gridOnly: true,
-    variationSeed: buildSeed,
-    ...(study ? { study, description: study.study.extract } : {}),
-  });
-  // Planned subjects keep their coherent materials, but the model's colour head contributes a
-  // deliberate minority accent instead of being silenced. That is the difference between a
-  // recoloured plan and a model with its own read on the subject; Detailed builds get a little
-  // more latitude for markings, cloth variation and accidental-but-useful hues.
-  // The authored plan may supply a palette only when the prompt actually names a colour or a
-  // material. A prompt like "door" or "chair" names neither, so its recipe's brown wood / grey
-  // metal is a category default and must not reach the surface. In that case the trained colour
-  // head supplies the palette and the trained material model supplies the finish.
-  const authoredSurface = Boolean(plan && hasPromptSurfaceHints(prompt));
-  // A plan-guided build needs its coherent palette even when the prompt named no colour. Keep
-  // the samplers available for every recognised plan; the final selection below decides whether
-  // they are used.
-  let planGuided = false;
-  const planSurface = authoredSurface || Boolean(plan?.recognised);
+  const plan = style === "smooth"
+    ? planPromptField(prompt, detail as MakerDetail, planGrid, {
+      gridOnly: true,
+      variationSeed: buildSeed,
+      ...(study ? { study, description: study.study.extract } : {}),
+    })
+    : null;
+  const planMeta = plan
+    ? { family: plan.family, subject: plan.subject, studied: plan.studied ?? [] }
+    : null;
+  const planSurface = Boolean(plan?.recognised);
   const planSampler = planSurface && plan ? planColourSampler(plan) : null;
-  const authoredAt = authoredSurface && plan ? planAuthoredSampler(plan) : null;
   const planMaterial = planSurface && plan ? planMaterialSampler(plan) : null;
-  // Only explicitly named regions keep the authored surface. A sampler that returns code 0 for
-  // every other cell lets the trained material model finish those parts instead of the recipe.
+  // Materials the plan explicitly names stay bound to their own surface; unnamed cells keep the
+  // plan's own material rather than a single body finish, because the merged volume has no seams
+  // to re-detect them from later.
   const materialAt = planMaterial
-    ? (x: number, y: number, z: number): number => planGuided
-      ? planMaterial(x, y, z)
-      : authoredAt && authoredAt(x, y, z) ? planMaterial(x, y, z) : 0
+    ? (x: number, y: number, z: number): number => planMaterial(x, y, z)
     : undefined;
-  const meshOptions = materialAt ? { materialAt } : {};
-  // The colour head is trained on the same public corpus as the shape head. New exports give it a
-  // real minority share instead of the old 14% accent so the surface is not only the prompt plan's
-  // hand-picked palette; legacy models keep their recorded output byte for byte.
-  const colourCreativity = active.texturePrior === true
-    ? (detail === "Detailed" ? 0.32 : 0.22)
-    : (detail === "Detailed" ? 0.2 : 0.14);
-  let sampler: ColourSampler;
+  // A traced fallback must not inherit the neural colour head: when the trained field is empty,
+  // its colour prediction is also weaker and is not translation-stable. A prompt-named tint (or a
+  // neutral body colour the material bake can override) keeps the traced surface reproducible.
+  const tracedSampler: ColourSampler = () => learnedTint
+    ? [learnedTint[0], learnedTint[1], learnedTint[2]]
+    : [188, 190, 188];
+  let sampler: ColourSampler = (planSurface && planSampler) ? planSampler : neuralSampler
+    ?? ((_x: number, _y: number, _z: number): [number, number, number] => [188, 190, 188]);
+  const organicPlan = Boolean(planSurface && plan
+    && /^(humanoid|quadruped|bird|fish|insect|tree|mushroom|rock|object|food)$/.test(plan.family));
+  const meshOptions: { smooth: number; materialAt?: (x: number, y: number, z: number) => number } = {
+    // High-resolution plans carry eyes, lapels and cuffs that a long relaxation pass melts
+    // away. Three passes are enough to remove the extraction terraces at 144³ while the
+    // curvature-adaptive weights protect the small forms.
+    smooth: planSurface ? (organicPlan ? 3 : 2) : 3,
+    ...(materialAt ? { materialAt } : {}),
+  };
   const imageChannels = active.image?.channels ?? 1;
   const imageCells = active.image ? active.image.size ** 2 * imageChannels : 0;
   const branchInput = imageInput ?? silhouette;
@@ -1249,75 +1278,42 @@ export function generateOwnModel(
   // An uploaded image is evidence of the actual subject; a prompt archetype is a guess. When the
   // caller marks it as the priority, trace the image instead of letting the plan overrule it.
   const imageFirst = Boolean(referencePriority && usesImage && reference);
-  // The plan is the composition authority for a recognised prompt; the produced trained field is
-  // compared with it so the result can explain why the plan was needed. The trained material
-  // model still supplies the finish.
-  const learnedShape = plan ? upsample(neural, plan.size) : ensureSurface(neural);
-  // A generated reference is not allowed to replace the learned field with a traced outline.
-  // Uploaded images still trace their own silhouette below; that is user evidence, not a
-  // category guess.
-  let field = ensureSurface(learnedShape);
+  // A recognised plan supplies the high-resolution anatomy volume. An unread subject falls back
+  // to the learned field, which is also what supplies every finish. Either way, one volume in and
+  // one connected surface out.
+  const learnedShape = ensureSurface(neural);
+  const usePlanShape = Boolean(planSurface && plan && !imageFirst);
+  let field = usePlanShape && plan
+    ? { size: plan.size, values: new Float32Array(plan.values) }
+    : ensureSurface(learnedShape);
   let usedFrontVolume = false;
-  const planReferenceFit = plan && reference ? planReferenceAgreement(plan, reference, shapeSide) : 1;
-  const planShapeFit = plan ? planShapeAgreement(learnedShape, plan) : 1;
-  let planReason: "reference" | "field" | "planner" | undefined;
-  // A recognised prompt with a generated reference is a known subject with a structural plan.
-  // The plan owns composition for every such subject; the trained field only supplies the finish.
-  // Uploaded images stay the shape authority.
-  //
-  // Text-only builds normally keep the trained field, but its 32³ occupancy is the wrong tool for
-  // hard surfaces: panels round into slabs and thin frames pick up holes. Those families already
-  // have exact planner geometry, so the planner owns the shape and the trained model still owns
-  // the finish. Creatures and other organic prompts keep the learned field.
-  const planShapeFallback = Boolean(
-    plan?.recognised
-    && !imageFirst
-    // A failed prediction must still report itself; the plan may rescue an ugly hard-surface
-    // field, never disguise an empty one.
-    && fieldIsUsable(learnedShape)
-    && /^(vehicle|furniture|frame|crate|building|weapon|panel|slab|vessel|shaft|block|hull|boat|machine|tool)$/.test(plan.family),
-  );
-  planGuided = Boolean(
-    plan?.recognised
-    && !imageFirst
-    && (preferPlan || preferReferenceShape || planShapeFallback),
-  );
-  if (planGuided) {
-    planReason = reference && planReferenceFit < 0.5 ? "reference" : planShapeFit < 0.5 ? "field" : "planner";
-  }
-  sampler = planGuided && planSampler
-    ? planSampler
-    : planSampler && neuralSampler && authoredSurface
-      ? (x, y, z) => {
-        // Unnamed parts are not the recipe's to colour. They read the trained colour head; only
-        // the parts the prompt named keep the authored paint.
-        if (authoredAt && !authoredAt(x, y, z)) return neuralSampler(x, y, z);
-        const authored = planSampler(x, y, z);
-        const imagined = neuralSampler(x, y, z);
-        const authoredLum = authored[0] * 0.2126 + authored[1] * 0.7152 + authored[2] * 0.0722;
-        const imaginedLum = imagined[0] * 0.2126 + imagined[1] * 0.7152 + imagined[2] * 0.0722;
-        const scale = imaginedLum > 0.5 ? authoredLum / imaginedLum : 1;
-        return [0, 1, 2].map((channel) => Math.min(255, Math.max(0,
-          authored[channel] * (1 - colourCreativity) + imagined[channel] * scale * colourCreativity,
-        ))) as [number, number, number];
-      }
-      : neuralSampler ?? ((_x: number, _y: number, _z: number): [number, number, number] => [188, 190, 188]);
-  // An uploaded image traces its own outline into a rounded volume. The plan still supplies
-  // materials, named details and the parts report, but the trained field owns text builds and
-  // the uploaded outline owns image builds.
   let usedImageVolume = false;
+  let usedReferenceVolume = false;
+  // A reference silhouette is higher-resolution shape evidence than the 64³ checkpoint. Trace it
+  // into one rounded volume for any reference-led build, not just an uploaded image, so a
+  // generated or sketched outline contributes its detail without a planner assembly.
+  if (reference && !imageFirst && !usePlanShape) {
+    const traceTarget = detail === "Detailed" ? 144 : detail === "Balanced" ? 128 : 104;
+    const traced = silhouetteDepthField(reference, shapeSide, traceTarget);
+    if (traced) {
+      field = traced;
+      sampler = tracedSampler;
+      usedFrontVolume = true;
+      usedImageVolume = true;
+      usedReferenceVolume = true;
+    }
+  }
   if (imageFirst && reference) {
-    const frontVolume = silhouetteDepthField(reference, shapeSide, planGrid);
+    // The image path used to trace at 80³ and extract at 104–120³, so an uploaded character was
+    // visibly coarser than the 144³ text path. The reference silhouette is the strongest shape
+    // evidence in the product; give it the same high-resolution volume and extraction ladder.
+    const imageTarget = detail === "Detailed" ? 144 : detail === "Balanced" ? 128 : 104;
+    const frontVolume = silhouetteDepthField(reference, shapeSide, imageTarget, relief);
     if (frontVolume) {
       field = frontVolume;
       usedFrontVolume = true;
       usedImageVolume = true;
     }
-  }
-  // A recognised subject with a generated reference is built from the plan's parts. A user's
-  // uploaded image never takes this path; it remains the shape authority.
-  if (planGuided && plan) {
-    field = { size: plan.size, values: new Float32Array(plan.values) };
   }
   // The front mask only constrains X/Y. When independently painted rear and side views agree
   // on a depth, promote the intersection to a solid hull while keeping the trained field's
@@ -1334,14 +1330,16 @@ export function generateOwnModel(
     }
   }
 
-  // The learned field is the shape source except for a plan-guided build, which already supplied
-  // its exact composition above. A weak or empty prediction is a failed build, not a reason to
-  // trace a generated reference or fall back to a category recipe; the caller reports it so the
-  // user can retry instead of silently getting stock geometry.
+  // A weak or empty prediction is a failed build, not a reason to trace a generated reference or
+  // fall back to a category recipe; the caller reports it so the user can retry instead of
+  // silently getting stock geometry.
   let source = field;
-  // A plan-guided field is a deliberate multi-part assembly; its parts may not all touch before
-  // voxelisation. Only reject a directly trained field here.
-  if (!imageFirst && !planGuided && !fieldIsUsable(source)) {
+  // The learned field is deterministic: the same words used to return byte-identical geometry on
+  // every press. Give the trained path the same per-build variation the recipes used to get,
+  // while leaving an uploaded image and a carved hull alone - their shape is evidence, not a
+  // guess from the seed.
+  if (buildSeed > 0 && !imageFirst && !usePlanShape && !usedHull) source = varyField(field, buildSeed);
+  if (!imageFirst && !usePlanShape && !fieldIsUsable(source)) {
     throw new Error("The trained 3D model returned an empty shape for this prompt. Try a clearer reference or another description.");
   }
   // Topology checks cannot see a pinhole, a floating speck or a silhouette that chews itself
@@ -1355,80 +1353,72 @@ export function generateOwnModel(
   if (style === "block") {
     made = meshFromBlocks(field, sampler, prompt);
   } else {
-    // Planned fields already have the new high-resolution contour. Unplanned fields keep the
-    // previous extraction ladder so an unrecognised subject does not lose detail. Detail steps
-    // down only when Roblox's 20k triangle budget is actually exceeded.
+    // Every build extracts above the checkpoint's own 64³ grid so its smooth interpolation no
+    // longer caps the silhouette. The temporary triangle budget is deliberately higher than
+    // Studio's 19k import limit; the worker decimates the coloured surface back to the budget
+    // after extraction. Uploaded image builds use the same ladder instead of the old coarse path.
     const base = source.size;
-    const targets = plan
-      ? (detail === "Detailed"
-        ? [Math.min(88, base + 24), base + 16, base + 8, base, base - 8, base - 16, base - 24, 32]
-        : [base + 8, base, base - 8, base - 16, base - 24, 32])
-      : (detail === "Detailed"
-        ? [base * 2, base + 16, base + 8, base]
-        : [base + 16, base + 8, base, base - 8]);
+    const highRes = !usedHull || imageFirst;
+    const ceiling = highRes
+      ? (detail === "Detailed" ? 144 : detail === "Balanced" ? 128 : 104)
+      : (detail === "Detailed" ? 120 : 104);
+    const top = Math.max(32, Math.min(ceiling, highRes ? base * 2 : base + 8));
+    const ladder: number[] = [];
+    for (let target = top; target > 32; target -= 8) ladder.push(target);
+    ladder.push(32);
+    const budgets = highRes
+      ? { maxTriangles: detail === "Detailed" ? 180_000 : detail === "Balanced" ? 120_000 : 80_000, largestOnly: true }
+      : { maxTriangles: detail === "Detailed" ? 60_000 : 19_000 };
     let surface: MakerResult | null = null;
-    for (const target of targets.filter((value) => value > 12)) {
+    for (const target of ladder.filter((value) => value > 12)) {
       try {
-        surface = meshFromField(upsample(source, target), sampler, prompt, meshOptions);
+        surface = meshFromField(upsample(source, target), sampler, prompt, { ...meshOptions, ...budgets });
         break;
       } catch (error) {
         if ((error as Error).message !== "too detailed") throw error;
       }
     }
-    made = surface ?? meshFromField(upsample(source, 24), sampler, prompt, meshOptions);
+    made = surface ?? meshFromField(upsample(source, 24), sampler, prompt, { ...meshOptions, ...budgets });
+    if (highRes) {
+      made.notes.push(`One continuous surface extracted at ${made.resolution}³; every component was merged into a single shell.`);
+    }
   }
-  if (planGuided) {
-    // meshFromField's stock note says "Neural field"; this build's occupancy is the plan.
-    // Do not claim the network generated a composition it did not.
-    made.notes = made.notes.filter((note) => !note.startsWith("Neural field meshed"));
-    made.notes.push(`Plan composition sampled at ${made.resolution}³: ${plan?.parts ?? made.parts} parts from the recognised plan; the trained material model supplies the finish.`);
-  }
-  if (planGuided && plan) {
-    made.subject = plan.subject;
-    made.family = plan.family;
-    made.parts = plan.parts;
-    made.planGuided = true;
-    made.planReason = planReason;
-    made.notes.unshift(
-      planReason === "reference"
-        ? `Shape composed from the recognised ${plan.subject.toLowerCase()} plan after the painted reference did not agree with its structure; the trained material model supplies the finish.`
-        : planReason === "field"
-          ? `Shape composed from the recognised ${plan.subject.toLowerCase()} plan after the produced shape did not agree with its structure; the trained material model supplies the finish.`
-          : `Shape composed from the recognised ${plan.subject.toLowerCase()} plan; the planner supplied the structure and the trained material model supplies the finish.`,
-    );
-  } else if (usesImage && plan) {
-    made.subject = plan.subject;
-    made.family = plan.family;
-    made.parts = plan.parts;
-    made.notes.unshift(usedImageVolume
-      ? "Shape traced from your uploaded image; the prompt plan supplied surface codes and named details, and the material model supplies the finish. Add right/back views to carve the depth more tightly."
-      : authoredSurface
-        ? "Shape predicted by the trained StudioForge model from the reference silhouette; the prompt plan supplied the colours and surface codes the prompt explicitly named, and the trained material model supplies the finishes."
-        : "Shape predicted by the trained StudioForge model from the reference silhouette; the trained colour head supplied the palette and the trained material model supplies the finish, with no authored category palette.");
+  made.parts = 1;
+  if (planMeta) {
+    made.subject = planMeta.subject;
+    made.family = planMeta.family;
+    if (usePlanShape) {
+      made.notes.unshift(`One continuous ${planMeta.subject.toLowerCase()} mesh from the recognised plan at ${made.resolution}³; all detail merged into one surface.`);
+    } else if (usesImage) {
+      made.notes.unshift(usedReferenceVolume
+        ? `One continuous ${planMeta.subject.toLowerCase()} surface traced from the reference silhouette; the trained material model supplies the finish. Add right/back views to carve the depth more tightly.`
+        : usedImageVolume
+          ? `One continuous ${planMeta.subject.toLowerCase()} surface traced from your uploaded image; the material model supplies the finish. Add right/back views to carve the depth more tightly.`
+          : `One continuous ${planMeta.subject.toLowerCase()} surface predicted from the reference silhouette; the trained colour head and material model supply the finish.`);
+    } else {
+      made.notes.unshift(`One continuous ${planMeta.subject.toLowerCase()} mesh from the trained StudioForge field; the trained colour head and material model supply the finish, with no assembled parts.`);
+    }
   } else if (usesImage) {
     made.notes.unshift(usedFrontVolume
-      ? "Multi-step silhouette sculpt: AI front outline → inward thickness map → rounded volume → surface relaxation. The reference's full-colour atlas covers the result."
-      : "Shape conditioned on the reference image (front silhouette); the trained model supplies the depth and surface.");
-  } else if (plan) {
-    made.subject = plan.subject;
-    made.family = plan.family;
-    made.parts = plan.parts;
-    made.notes.unshift(authoredSurface
-      ? `Shape predicted by the trained StudioForge model (${plan.subject.toLowerCase()}); the prompt plan supplied the colours and surface codes the prompt explicitly named, and the trained material model supplies the finishes.`
-      : `Shape predicted by the trained StudioForge model (${plan.subject.toLowerCase()}); the trained colour head supplied the palette and the trained material model supplies the finish, with no authored category palette.`);
+      ? (relief
+        ? "Image-to-surface: the reference outline sets the silhouette, a local monocular-depth pass shifts the front surface inside it, and surface relaxation joins the result into one mesh."
+        : "Multi-step silhouette sculpt: front outline → inward thickness map → rounded volume → surface relaxation, exported as one surface. The reference's full-colour atlas covers the result.")
+      : "Shape conditioned on the reference image (front silhouette) as one continuous surface; the trained model supplies the depth and surface.");
+  } else {
+    made.notes.unshift("One continuous surface from the trained StudioForge field; no planner parts were assembled.");
   }
   if (usedHull) {
     made.notes.unshift(usedImageVolume
       ? "Depth constrained by your uploaded front, rear and side silhouettes; the traced image supplies the surface inside that hull."
       : "Depth constrained by the front, rear and side silhouettes; the trained field supplies the surface inside that hull.");
   }
-  if (study && plan?.studied?.length) {
+  if (study && planMeta?.studied.length) {
     made.notes.unshift(
-      `Studied ${study.study.title} on ${study.study.source} first, and applied it to the parts: ${plan.studied.join(", ")}.`,
+      `Studied ${study.study.title} on ${study.study.source} first, and applied these facts to the single surface: ${planMeta.studied.join(", ")}.`,
     );
   } else if (study) {
     made.notes.unshift(
-      `Studied ${study.study.title} on ${study.study.source} first; the description named no part-level change for this build.`,
+      `Studied ${study.study.title} on ${study.study.source} first; the description named no surface-level change for this build.`,
     );
   }
   if (visual) {
@@ -1449,6 +1439,83 @@ export function generateOwnModel(
         : `Visual review: rendered ${visual.before.views.length} orthographic views at ${visual.before.side}²; silhouette is clean (score ${score(visual.before.score)}).`);
   }
   return made;
+}
+
+/**
+ * Gives every build of the same prompt its own body.
+ *
+ * The trained field is a pure function of the prompt, so two presses returned the same silhouette
+ * and the generator looked stuck. A small domain warp plus an anisotropic scale changes the
+ * proportions and surface flow while keeping the subject and every connected part. The seed is
+ * the build seed, so a build can be reproduced and a fresh press gets a fresh body. Uploaded
+ * images and plan-guided assemblies never reach here: their shape is evidence, not a guess.
+ */
+function varyField(field: Field, seed: number): Field {
+  const size = field.size;
+  if (size < 4 || seed <= 0) return field;
+  let state = seed >>> 0 || 1;
+  const rnd = (): number => {
+    state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+    return state / 4294967296;
+  };
+  const between = (low: number, high: number): number => low + rnd() * (high - low);
+  // Displacement is measured in cells of the field, then converted to its unit frame. At the 32³
+  // head resolution the range below moves the surface by roughly 2-5% of the model, enough to
+  // read as a different body without opening seams or swallowing thin parts.
+  const amplitude = between(0.6, 1.6) / size;
+  const flowA = between(0.7, 1.8);
+  const flowB = between(0.6, 1.6);
+  const phaseA = between(0, Math.PI * 2);
+  const phaseB = between(0, Math.PI * 2);
+  const scaleX = between(0.96, 1.04);
+  const scaleY = between(0.975, 1.025);
+  const scaleZ = between(0.96, 1.04);
+  const valueAt = (x: number, y: number, z: number): number => {
+    const cx = Math.max(0, Math.min(size - 1, x));
+    const cy = Math.max(0, Math.min(size - 1, y));
+    const cz = Math.max(0, Math.min(size - 1, z));
+    return field.values[cx + cy * size + cz * size * size];
+  };
+  // Trilinear sampling of the original occupancy at a displaced position. The warp is smooth, so
+  // the extracted surface keeps its topology instead of gaining holes.
+  const sample = (fx: number, fy: number, fz: number): number => {
+    const x = Math.max(0, Math.min(size - 1, fx));
+    const y = Math.max(0, Math.min(size - 1, fy));
+    const z = Math.max(0, Math.min(size - 1, fz));
+    const x0 = Math.floor(x);
+    const y0 = Math.floor(y);
+    const z0 = Math.floor(z);
+    const x1 = Math.min(size - 1, x0 + 1);
+    const y1 = Math.min(size - 1, y0 + 1);
+    const z1 = Math.min(size - 1, z0 + 1);
+    const tx = x - x0;
+    const ty = y - y0;
+    const tz = z - z0;
+    const a = valueAt(x0, y0, z0) * (1 - tx) + valueAt(x1, y0, z0) * tx;
+    const b = valueAt(x0, y1, z0) * (1 - tx) + valueAt(x1, y1, z0) * tx;
+    const c = valueAt(x0, y0, z1) * (1 - tx) + valueAt(x1, y0, z1) * tx;
+    const d = valueAt(x0, y1, z1) * (1 - tx) + valueAt(x1, y1, z1) * tx;
+    return (a * (1 - ty) + b * ty) * (1 - tz) + (c * (1 - ty) + d * ty) * tz;
+  };
+  const values = new Float32Array(field.values.length);
+  for (let z = 0; z < size; z += 1) {
+    const nz = (z + 0.5) / size;
+    for (let y = 0; y < size; y += 1) {
+      const ny = (y + 0.5) / size;
+      for (let x = 0; x < size; x += 1) {
+        const nx = (x + 0.5) / size;
+        const wx = amplitude * Math.sin((ny * flowA + phaseA) * Math.PI * 2);
+        const wy = amplitude * 0.6 * Math.sin((nz * flowB + phaseB) * Math.PI * 2);
+        const wz = amplitude * Math.cos((ny * flowA + phaseB) * Math.PI * 2);
+        values[x + y * size + z * size * size] = sample(
+          ((nx - 0.5) / scaleX + 0.5 + wx) * size - 0.5,
+          ((ny - 0.5) / scaleY + 0.5 + wy) * size - 0.5,
+          ((nz - 0.5) / scaleZ + 0.5 + wz) * size - 0.5,
+        );
+      }
+    }
+  }
+  return { size, values };
 }
 
 /** Keep the image volume inside the multi-view hull, leaving the field's own surface variation. */

@@ -23,6 +23,21 @@ test("texture map generation and texture QA run in the mesh worker", () => {
   assert.doesNotMatch(ipc, /\bgenerateTextureModel\(/, "texture generation must not run in the main process");
 });
 
+test("the xatlas unwrap runs in the mesh worker", () => {
+  const ipc = electron("meshIpc.ts");
+  const client = electron("meshCpuClient.ts");
+  const worker = electron("meshCpuWorker.ts");
+  assert.equal(
+    (ipc.match(/await unwrapMeshAtlasInWorker\(/g) ?? []).length,
+    3,
+    "shape, texture retry and humanoid unwraps must all await the worker",
+  );
+  assert.doesNotMatch(ipc, /from "\.\/meshAtlas"/, "xatlas must not be loaded by the main process");
+  assert.doesNotMatch(ipc, /\bunwrapGlbAtlas\(/, "xatlas must not generate charts on the main thread");
+  assert.match(client, /type: "atlas"/, "the main process needs an atlas job kind");
+  assert.match(worker, /job\.type === "atlas"/, "the worker must handle atlas jobs");
+});
+
 test("the local reference painter runs in its own utility process", () => {
   const ipc = electron("meshIpc.ts");
   const client = electron("sdxsClient.ts");

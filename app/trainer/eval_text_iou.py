@@ -52,6 +52,8 @@ def evaluate(checkpoint: str, cache: str, seed: int, val_fraction: float, limit:
     if saved.get("arch") != "spatial-unet":
         raise SystemExit(f"{checkpoint} is not a spatial U-Net checkpoint")
     frame = str(saved.get("frame") or data.FRAME_LEGACY)
+    import train_unet
+    grid = train_unet.set_grid(int(saved.get("grid", 32)))
     occupancy, colour, texts, tokeniser = build_dataset(cache, 1, frame)
     identities = [str(text) for text in texts]
     val_indices, train_indices, signature = stable_validation_split(
@@ -60,7 +62,7 @@ def evaluate(checkpoint: str, cache: str, seed: int, val_fraction: float, limit:
     if limit:
         val_indices = val_indices[:limit]
 
-    model = SpatialModel()
+    model = SpatialModel(grid=grid)
     model.load_state_dict(saved["model"])
     model.eval()
     batch = max(1, min(16, len(val_indices)))
@@ -77,8 +79,8 @@ def evaluate(checkpoint: str, cache: str, seed: int, val_fraction: float, limit:
     with torch.no_grad():
         for tokens, truth, _colour_truth, _block, _block_colour, image, _texture in loader:
             tokens = tokens.long()
-            truth = truth.reshape(-1, 1, GRID, GRID, GRID)
-            image = image.reshape(-1, 3, GRID, GRID)
+            truth = truth.reshape(-1, 1, grid, grid, grid)
+            image = image.reshape(-1, 3, grid, grid)
             for use_image, scores in ((False, text_scores), (True, image_scores)):
                 logits, _ = model(
                     tokens, image if use_image else torch.zeros_like(image),

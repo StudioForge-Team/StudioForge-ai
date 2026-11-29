@@ -19,6 +19,7 @@ import { gpuTrainerBudget, trainerBudget } from "./trainerBudget";
 import { savedDisplayName } from "./profile";
 import { buildFocusScene, normalizeFocusPrompt, type FocusScene } from "./focusScene";
 import { contributeDir, trainerDir } from "./storagePaths";
+import { parseTrainerStepLine } from "./trainerOutput";
 
 export type TrainingDeviceMode = "auto" | "gpu" | "cuda" | "directml" | "cpu";
 export type ContributionSettings = {
@@ -683,21 +684,18 @@ async function runPass(epoch: number) {
   // point is never lost (or counted twice) by the monitor.
   let stdoutBuffer = "";
   const inspect = (line: string) => {
-    const step = /step\s+([\d,]+)\s*\/\s*([\d,]+)\s+loss\s+([\d.]+)\s+([\d.]+)\s*it\/s/i.exec(line);
+    const step = parseTrainerStepLine(line);
     if (step) {
-      status.steps = Number(step[1].replace(/,/g, ""));
-      status.target = Number(step[2].replace(/,/g, ""));
-      status.rate = Number(step[4]);
-      const loss = Number(step[3]);
-      if (Number.isFinite(loss)) {
-        status.loss = loss;
-        const point: ContributionPoint = { at: Date.now(), step: status.steps, loss };
-        const last = status.history[status.history.length - 1];
-        status.history = last?.step === point.step
-          ? [...status.history.slice(0, -1), point].slice(-240)
-          : [...status.history, point].slice(-240);
-        persistHistory();
-      }
+      status.steps = step.steps;
+      status.target = step.target;
+      status.rate = step.rate;
+      status.loss = step.loss;
+      const point: ContributionPoint = { at: Date.now(), step: step.steps, loss: step.loss };
+      const last = status.history[status.history.length - 1];
+      status.history = last?.step === point.step
+        ? [...status.history.slice(0, -1), point].slice(-240)
+        : [...status.history, point].slice(-240);
+      persistHistory();
     }
     const validation = /(?:final\s+)?validation text IoU ([\d.]+)\s*·\s*image\+text IoU ([\d.]+)(?:\s*·\s*EMA text ([\d.]+)\s*\/\s*image\+text ([\d.]+))?/i.exec(line);
     if (validation) {

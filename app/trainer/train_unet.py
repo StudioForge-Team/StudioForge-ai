@@ -62,6 +62,25 @@ BLOCK_GRID = 16
 BLOCK_COLOUR = 8
 
 
+def set_grid(grid: int) -> int:
+    """Choose the occupancy resolution a process trains or evaluates.
+
+    The architecture is fully convolutional in 3D, so every weight except the three
+    resolution-shaped tensors (the constant, the prompt volume and the coarse prompt head)
+    transfers between grids. Keeping the grid in one module global matches the existing
+    trainer scripts and lets a 64³ checkpoint resume from a 32³ one instead of starting over.
+    """
+    global GRID, COLOUR_GRID
+    value = int(grid)
+    if value < 32 or value % 8 != 0 or value // 8 < 4:
+        raise ValueError(f"grid must be a multiple of 8 and at least 32, got {value}")
+    GRID = value
+    # The colour head averages the decoder by 2, so its natural side is half the occupancy
+    # grid: 16³ at 32 and 32³ at 64. This adds colour detail without any new convolution.
+    COLOUR_GRID = value // 2
+    return GRID
+
+
 class FiLMBlock(nn.Module):
     def __init__(self, channels: int, condition: int):
         super().__init__()
@@ -82,10 +101,14 @@ class FiLMBlock(nn.Module):
 
 
 class SpatialModel(nn.Module):
-    """Text + three silhouettes -> 32³ occupancy and 16³ colour."""
+    """Text + three silhouettes -> grid³ occupancy and 16³ colour."""
 
-    def __init__(self, vocab: int = 606, condition: int = 256, base: int = 64):
+    def __init__(self, vocab: int = 606, condition: int = 256, base: int = 64,
+                 grid: int | None = None):
         super().__init__()
+        self.grid = int(grid or GRID)
+        self.base_side = self.grid // 8
+        self.coarse_side = self.grid // 4
         self.embedding = nn.Embedding(vocab, 64, padding_idx=0)
         self.attention = nn.Linear(64, 1)
         nn.init.zeros_(self.attention.weight)
@@ -93,22 +116,22 @@ class SpatialModel(nn.Module):
         self.text = nn.Sequential(nn.Linear(64, condition), nn.SiLU(), nn.Linear(condition, condition))
         # A prompt-conditioned coarse volume prior. FiLM can only rescale channels globally, so
         # the old text-only path collapsed toward one average blob. This low-rank projection
-        # gives each prompt its own 4³ spatial code before the decoder expands to 32³. The last
+        # gives each prompt its own spatial code before the decoder expands to the full grid. The last
         # layer starts at zero, so an existing checkpoint resumes with exactly its old output.
         self.text_volume = nn.Sequential(
             nn.Linear(condition, 32),
             nn.SiLU(),
-            nn.Linear(32, base * 4 ** 3),
+            nn.Linear(32, base * self.base_side ** 3),
         )
         nn.init.zeros_(self.text_volume[2].weight)
         nn.init.zeros_(self.text_volume[2].bias)
-        # A directly supervised prompt-to-shape head. The 4³ feature prior above has to learn
-        # through several upsampling blocks; this 8³ occupancy head gets its own coarse target
-        # and is added back to the 32³ logits, so a caption cannot collapse to one average blob.
+        # A directly supervised prompt-to-shape head. The feature prior above has to learn
+        # through several upsampling blocks; this occupancy head gets its own coarse target
+        # and is added back to the full-grid logits, so a caption cannot collapse to one average blob.
         self.text_coarse = nn.Sequential(
             nn.Linear(condition, 256),
             nn.SiLU(),
-            nn.Linear(256, 8 ** 3),
+            nn.Linear(256, self.coarse_side ** 3),
         )
         nn.init.zeros_(self.text_coarse[2].weight)
         nn.init.zeros_(self.text_coarse[2].bias)
@@ -129,8 +152,8 @@ class SpatialModel(nn.Module):
             nn.SiLU(),
         )
         self.image_projection = nn.Linear(128, condition)
-        # Keep the silhouette's layout, not only its average: a 4x4 spatial map is added to the
-        # learned 4^3 constant so the decoder knows where the subject is in the frame.
+        # Keep the silhouette's layout, not only its average: a spatial map is added to the
+        # learned constant so the decoder knows where the subject is in the frame.
         self.image_spatial = nn.Conv2d(128, base, 1)
         # Skip connections carry the input contours into every decoder resolution. Without them
         # the decoder only sees a 4x4 average and cannot recover thin legs, handles or horns.
@@ -140,7 +163,7 @@ class SpatialModel(nn.Module):
         self.condition = nn.Sequential(nn.Linear(condition, condition), nn.SiLU())
 
         self.base = base
-        self.constant = nn.Parameter(torch.zeros(1, base, 4, 4, 4))
+        self.constant = nn.Parameter(torch.zeros(1, base, self.base_side, self.base_side, self.base_side))
         nn.init.normal_(self.constant, 0.0, 0.02)
         self.block1 = FiLMBlock(base, condition)
         self.up1 = nn.ConvTranspose3d(base, base // 2, 4, stride=2, padding=1)
@@ -153,6 +176,68 @@ class SpatialModel(nn.Module):
         self.colour = nn.Conv3d(base // 4, 3, 1)
 
     def load_state_dict(self, state_dict, strict: bool = True, assign: bool = False):
+        """Load a checkpoint, adapting the three resolution-shaped tensors.
+
+        Every convolution is resolution-agnostic; only the constant and the two prompt
+        heads change size with the grid. A 32³ checkpoint can therefore initialize a 64³
+        model: the constant is interpolated to the new grid, and the prompt heads start at
+        their zero initialisation. Any other shape mismatch is still an error.
+        """
+        own = self.state_dict()
+        adapted = {}
+        for name, tensor in state_dict.items():
+            if name not in own:
+                adapted[name] = tensor
+                continue
+            if tensor.shape == own[name].shape:
+                adapted[name] = tensor
+                continue
+            if name == "constant":
+                source = tensor.reshape(1, self.base, tensor.shape[-3], tensor.shape[-2], tensor.shape[-1])
+                adapted[name] = F.interpolate(
+                    source.float(), size=(self.base_side, self.base_side, self.base_side),
+                    mode="trilinear", align_corners=False,
+                ).reshape(own[name].shape)
+                continue
+            if name == "text_volume.2.weight":
+                # A prompt head is a spatial map, not an arbitrary matrix. Upsample its 4³/8³
+                # map instead of throwing the learned text prior away when the grid changes.
+                old = round((tensor.shape[0] / self.base) ** (1 / 3))
+                width = tensor.shape[1]
+                w = tensor.reshape(self.base, old, old, old, width).permute(0, 4, 1, 2, 3)
+                w = w.reshape(-1, 1, old, old, old)
+                new = round((own[name].shape[0] / self.base) ** (1 / 3))
+                w = F.interpolate(w.float(), size=(new, new, new), mode="trilinear", align_corners=False)
+                adapted[name] = w.reshape(self.base, width, new ** 3).permute(0, 2, 1).reshape(own[name].shape)
+                continue
+            if name == "text_volume.2.bias":
+                old = round((tensor.shape[0] / self.base) ** (1 / 3))
+                b = tensor.reshape(1, self.base, old, old, old)
+                new = round((own[name].shape[0] / self.base) ** (1 / 3))
+                b = F.interpolate(b.float(), size=(new, new, new), mode="trilinear", align_corners=False)
+                adapted[name] = b.reshape(own[name].shape)
+                continue
+            if name == "text_coarse.2.weight":
+                old = round(tensor.shape[0] ** (1 / 3))
+                width = tensor.shape[1]
+                w = tensor.reshape(old, old, old, width).permute(3, 0, 1, 2).unsqueeze(1)
+                new = round(own[name].shape[0] ** (1 / 3))
+                w = F.interpolate(w.float(), size=(new, new, new), mode="trilinear", align_corners=False)
+                adapted[name] = w.squeeze(1).permute(1, 2, 3, 0).reshape(own[name].shape)
+                continue
+            if name == "text_coarse.2.bias":
+                old = round(tensor.shape[0] ** (1 / 3))
+                b = tensor.reshape(1, 1, old, old, old)
+                new = round(own[name].shape[0] ** (1 / 3))
+                b = F.interpolate(b.float(), size=(new, new, new), mode="trilinear", align_corners=False)
+                adapted[name] = b.reshape(own[name].shape)
+                continue
+            if name.startswith("text_volume.") or name.startswith("text_coarse."):
+                # Earlier layers of the prompt heads are grid-independent; a mismatch here is
+                # not a resolution change and must not be silently dropped.
+                raise RuntimeError(f"checkpoint tensor {name} has shape {tuple(tensor.shape)}, expected {tuple(own[name].shape)}")
+            raise RuntimeError(f"checkpoint tensor {name} has shape {tuple(tensor.shape)}, expected {tuple(own[name].shape)}")
+        state_dict = adapted
         # Checkpoints written before the text-volume branch have no text_volume.* tensors.
         # Missing only those leaves the new branch at its zero initialisation and reproduces
         # the old model exactly; any other mismatch is still a hard error.
@@ -180,25 +265,25 @@ class SpatialModel(nn.Module):
         weights = weights / weights.sum(1, keepdim=True).clamp(min=1.0)
         text = (embedded * weights.unsqueeze(-1)).sum(1)
         text = self.text(text)
-        volume_prior = self.text_volume(text).reshape(-1, self.base, 4, 4, 4)
-        coarse_logits = self.text_coarse(text).reshape(-1, 1, 8, 8, 8)
-        raw_image = image.reshape(-1, 3, GRID, GRID)
+        volume_prior = self.text_volume(text).reshape(-1, self.base, self.base_side, self.base_side, self.base_side)
+        coarse_logits = self.text_coarse(text).reshape(-1, 1, self.coarse_side, self.coarse_side, self.coarse_side)
+        raw_image = image.reshape(-1, 3, self.grid, self.grid)
         image16 = self.image[:3](raw_image)
         image8 = self.image[3:6](image16)
         feature = self.image[6:](image8)
         pixels = feature.mean((2, 3))
         condition = self.condition(text + self.image_projection(pixels))
-        spatial = self.image_spatial(feature).unsqueeze(2).expand(-1, -1, 4, -1, -1)
+        spatial = self.image_spatial(feature).unsqueeze(2).expand(-1, -1, self.base_side, -1, -1)
         x = self.block1(self.constant.expand(tokens.shape[0], -1, -1, -1, -1) + spatial + volume_prior, condition)
-        skip8 = self.image_skip8(image8).unsqueeze(2).expand(-1, -1, 8, -1, -1)
+        skip8 = self.image_skip8(image8).unsqueeze(2).expand(-1, -1, self.grid // 4, -1, -1)
         x = self.block2(self.up1(x) + skip8, condition)
-        skip16 = self.image_skip16(image16).unsqueeze(2).expand(-1, -1, 16, -1, -1)
+        skip16 = self.image_skip16(image16).unsqueeze(2).expand(-1, -1, self.grid // 2, -1, -1)
         x = self.block3(self.up2(x) + skip16, condition)
-        skip32 = self.image_skip32(raw_image).unsqueeze(2).expand(-1, -1, 32, -1, -1)
+        skip32 = self.image_skip32(raw_image).unsqueeze(2).expand(-1, -1, self.grid, -1, -1)
         x = self.block4(self.up3(x) + skip32, condition)
         occupancy = self.occupancy(x)
         if apply_coarse:
-            occupancy = occupancy + self.coarse_scale * F.interpolate(coarse_logits, size=GRID, mode="nearest")
+            occupancy = occupancy + self.coarse_scale * F.interpolate(coarse_logits, size=self.grid, mode="nearest")
         colour = self.colour(F.avg_pool3d(x, 2))
         if return_coarse:
             return occupancy, colour, coarse_logits
@@ -270,6 +355,7 @@ def configure_data(cache: str, frame: str = data.FRAME_LEGACY):
 
 
 def build_dataset(cache: str, aug: int, frame: str = data.FRAME_LEGACY):
+    _require_cache_grid(cache)
     configure_data(cache, frame)
     occupancy, colour, texts = data.load_cache()
     data.TEXTS = texts
@@ -279,10 +365,32 @@ def build_dataset(cache: str, aug: int, frame: str = data.FRAME_LEGACY):
 
 def build_store(cache: str, frame: str = data.FRAME_LEGACY):
     """Lazy corpus for ordinary passes: no full-corpus RAM copy."""
+    _require_cache_grid(cache)
     configure_data(cache, frame)
     tokeniser = data.Tokeniser(data.build_vocab(512), 512)
     store = data.open_scene_store(cache, tokeniser)
     return store, tokeniser
+
+
+def _require_cache_grid(cache: str) -> None:
+    """Refuse to train a grid the cache cannot supply.
+
+    A 32³ corpus opened by a 64³ run used to fail later inside a reshape, after the corpus
+    had already been read. The trainer should say exactly which cache to prepare instead.
+    """
+    try:
+        summary = data.cache_summary(cache)
+    except Exception:
+        return
+    if not summary:
+        return
+    shape = tuple(int(part) for part in summary.get("grid_shape", ()))
+    if shape and shape != (GRID, GRID, GRID):
+        raise SystemExit(
+            f"cache {cache} is {shape[0]}³, but --grid {GRID} needs a {GRID}³ cache. "
+            f"Prepare one with: python trainer/train_anywhere.py --prepare-only --grid {GRID} "
+            f"--cache {cache}"
+        )
 
 
 FOCUS_STOPWORDS = {
@@ -469,6 +577,8 @@ def main() -> int:
     parser.add_argument("--test-min-iou", type=float, default=0.45)
     parser.add_argument("--test-min-view-iou", type=float, default=0.45)
     parser.add_argument("--test-max-colour", type=float, default=0.30)
+    parser.add_argument("--grid", type=int, default=32,
+                        help="occupancy resolution; 64 is the high-detail model")
     parser.add_argument("--frame", choices=["auto", "centred", "legacy"], default="auto",
                         help="voxel frame for new passes; a resumed checkpoint keeps its own")
     parser.add_argument("--seed", type=int, default=1234)
@@ -519,6 +629,9 @@ def main() -> int:
     resume_payload: dict = {}
     if args.resume and os.path.exists(args.resume):
         resume_payload = torch.load(args.resume, map_location="cpu", weights_only=False)
+    # A checkpoint fixes its own grid: opening a 64³ checkpoint as 32³ would silently mismatch
+    # every target and tensor. A fresh pass takes the requested grid explicitly.
+    set_grid(int(resume_payload.get("grid", args.grid)))
 
     def resolve_frame() -> str:
         recorded = resume_payload.get("frame")
@@ -716,7 +829,7 @@ def main() -> int:
                                   shuffle=False, num_workers=0, pin_memory=pin_memory)
         print(f"focus evaluation {len(focus_eval_indices):,} scenes", flush=True)
 
-    model = SpatialModel().to(device)
+    model = SpatialModel(grid=GRID).to(device)
     print(f"parameters {sum(p.numel() for p in model.parameters()):,}", flush=True)
     resumed_score: float | None = None
     resumed_text = 0.0
@@ -739,12 +852,19 @@ def main() -> int:
             if payload.get("arch") != "spatial-unet":
                 print(f"ignored {args.init_from_model}: not a spatial U-Net model", flush=True)
             else:
+                source_grid = int(payload.get("grid", 32))
+                source = SpatialModel(grid=source_grid)
+                order = list(ORDER)
+                if payload.get("textVolume") is False:
+                    order = [name for name in order if not name.startswith("text_volume.")]
+                if payload.get("textCoarse") is False:
+                    order = [name for name in order if not name.startswith("text_coarse.")]
                 raw = base64.b64decode(payload["weights"])
                 values = np.frombuffer(raw, dtype=np.float32)
-                state = model.state_dict()
+                state = source.state_dict()
                 offset = 0
                 loaded = {}
-                for name in ORDER:
+                for name in order:
                     tensor = state[name]
                     count = tensor.numel()
                     if offset + count > values.size:
@@ -753,7 +873,10 @@ def main() -> int:
                     offset += count
                 if offset != values.size:
                     raise ValueError(f"model has {values.size - offset} unused values")
-                model.load_state_dict(loaded)
+                source.load_state_dict(loaded)
+                # Adapt the 32³ constant and resample the resolution-shaped prompt maps when the
+                # target is a different grid; every other weight transfers exactly.
+                model.load_state_dict(source.state_dict())
                 meta = payload.get("meta") or {}
                 resumed_step = int(meta.get("steps", 0))
                 resumed_score = float(meta.get("imageIou", 0)) or None
@@ -1049,7 +1172,8 @@ def main() -> int:
                 image_drop = torch.rand(tokens.shape[0], device=tokens.device) < args.image_dropout
                 image = image.clone()
                 image[image_drop] = 0
-            coarse_truth = F.max_pool3d(truth, kernel_size=GRID // 8)
+            # The prompt head sits at grid/4, so the pooling factor is always 4.
+            coarse_truth = F.max_pool3d(truth, kernel_size=GRID // (GRID // 4))
             with torch.autocast(device_type=autocast_device, dtype=amp_dtype, enabled=amp_enabled):
                 logits, colour_logits, coarse_logits = model(
                     tokens, image, return_coarse=True, apply_coarse=False

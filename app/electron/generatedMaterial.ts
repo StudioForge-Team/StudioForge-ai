@@ -111,13 +111,27 @@ function noise3(x: number, y: number, z: number): number {
   const sx = tx * tx * (3 - 2 * tx);
   const sy = ty * ty * (3 - 2 * ty);
   const sz = tz * tz * (3 - 2 * tz);
-  const corner = (dx: number, dy: number, dz: number): number =>
-    texelNoise(xi + dx + (zi + dz) * 7919, yi + dy + (zi + dz) * 104729);
-  const c00 = corner(0, 0, 0) * (1 - sx) + corner(1, 0, 0) * sx;
-  const c10 = corner(0, 1, 0) * (1 - sx) + corner(1, 1, 0) * sx;
-  const c01 = corner(0, 0, 1) * (1 - sx) + corner(0, 1, 1) * sx;
-  const c11 = corner(0, 1, 1) * (1 - sx) + corner(1, 1, 1) * sx;
-  return (c00 * (1 - sy) + c10 * sy) * (1 - sz) + (c01 * (1 - sy) + c11 * sy) * sz;
+  // Direct corner hashes: a per-sample closure allocated millions of functions in a bake.
+  // Keep the historical x-interpolation of the z=1 layer (c01/c11) so existing materials do not
+  // shift; this is a performance change, not a noise redesign.
+  const z0 = zi * 7919;
+  const z1 = z0 + 7919;
+  const y0 = yi + zi * 104729;
+  const y1 = y0 + 104729;
+  const c000 = texelNoise(xi + z0, y0);
+  const c100 = texelNoise(xi + 1 + z0, y0);
+  const c010 = texelNoise(xi + z0, y0 + 1);
+  const c110 = texelNoise(xi + 1 + z0, y0 + 1);
+  const c001 = texelNoise(xi + z1, y1);
+  const c011 = texelNoise(xi + z1, y1 + 1);
+  const c111 = texelNoise(xi + 1 + z1, y1 + 1);
+  const c00 = c000 + (c100 - c000) * sx;
+  const c10 = c010 + (c110 - c010) * sx;
+  const c01 = c001 + (c011 - c001) * sx;
+  const c11 = c011 + (c111 - c011) * sx;
+  const low = c00 + (c10 - c00) * sy;
+  const high = c01 + (c11 - c01) * sy;
+  return low + (high - low) * sz;
 }
 
 /**
@@ -531,7 +545,9 @@ const FAMILY_DETAIL: Record<Exclude<SurfaceFamily, "plain">, {
   wood: { microNormal: 0.46, edgeWear: 0.58, cavityDirt: 0.34, roughnessVariation: 0.34, detailScale: 1.25 },
   stone: { microNormal: 0.66, edgeWear: 0.14, cavityDirt: 0.74, roughnessVariation: 0.52, detailScale: 1.7 },
   metal: { microNormal: 0.54, edgeWear: 0.72, cavityDirt: 0.16, roughnessVariation: 0.2, detailScale: 2.4 },
-  cloth: { microNormal: 0.38, edgeWear: 0.03, cavityDirt: 0.34, roughnessVariation: 0.62, detailScale: 1.35 },
+  // Cloth is where a garment shows its age: cuffs, hems and shoulder peaks lighten, while
+  // seams and folds collect dust. The old near-zero edge wear left every coat a flat colour.
+  cloth: { microNormal: 0.44, edgeWear: 0.18, cavityDirt: 0.44, roughnessVariation: 0.66, detailScale: 1.35 },
   leaf: { microNormal: 0.3, edgeWear: 0.06, cavityDirt: 0.2, roughnessVariation: 0.44, detailScale: 1.15 },
   roof: { microNormal: 0.56, edgeWear: 0.28, cavityDirt: 0.62, roughnessVariation: 0.46, detailScale: 1.5 },
   membrane: { microNormal: 0.18, edgeWear: 0.02, cavityDirt: 0.12, roughnessVariation: 0.24, detailScale: 0.8 },
@@ -550,7 +566,7 @@ export function familyForPrompt(prompt: string): SurfaceFamily {
   if (/\b(lava|magma|molten|ember|inferno|volcanic|fire|flame)\b/.test(value)) return "lava";
   if (/\bmarble\b/.test(value)) return "marble";
   if (/\b(dragon|wyrm|lizard|crocodile|serpent|reptile|scales?|fish|shark)\b/.test(value)) return "scale";
-  if (/\b(fox|wolf|dog|cat|bear|rabbit|hare|plush|fur|furry|sheep|wool|deer|horse|lion|tiger)\b/.test(value)) return "fur";
+  if (/\b(fox|wolf|dog|cat|bear|rabbit|hare|plush|fur|furry|sheep|wool|reindeer|deer|horse|lion|tiger)\b/.test(value)) return "fur";
   if (/\b(robot|mech|spaceship|rocket|shuttle|car|truck|tank|armou?r|helmet|blade|sword|axe|dagger|hammer|gear|engine|drone|cyber)\b/.test(value)) return "metal";
   if (/\b(tree|leaf|leaves|bush|shrub|plant|fern|vine|flower|moss|palm|cactus)\b/.test(value)) return "leaf";
   if (/\b(cloth|fabric|cape|flag|banner|tent|sail|curtain|rug|scarf|robe)\b/.test(value)) return "cloth";
@@ -565,6 +581,23 @@ export function familyForPrompt(prompt: string): SurfaceFamily {
   // iron bracket. Kept after the subject nouns so "wooden door with brass hinges" stays wood.
   if (/\b(?:metal|metallic|steel|iron|brass|bronze|copper|chrome|silver)\b/.test(value)) return "metal";
   return "plain";
+}
+
+/**
+ * The family for a body cell (code 0). `familyForPrompt` falls back to any material noun in the
+ * sentence, so "a wizard holding a wooden staff" used to give the wizard's face the staff's wood
+ * grain. A named character keeps a plain body unless the prompt explicitly names a body material;
+ * props and animals still inherit their own family.
+ */
+export function bodyFamilyForPrompt(prompt: string): SurfaceFamily {
+  const explicit = explicitSurfaceFamily(prompt);
+  if (explicit) return explicit;
+  const value = prompt.toLowerCase();
+  if (/\b(student|wizard|witch|child|boy|girl|man|woman|person|human|knight|king|queen|prince|princess|hero|villager|farmer|pirate|ninja|soldier|gingerbread|snowman|scarecrow|mermaid|angel|demon|character|avatar|figure)\b/.test(value)) {
+    const inferred = familyForPrompt(prompt);
+    return inferred === "lava" || inferred === "marble" ? inferred : "plain";
+  }
+  return familyForPrompt(prompt);
 }
 
 /**
@@ -599,7 +632,12 @@ export function promptSurfaceClass(prompt: string): number | null {
  * that never named a material.
  */
 export function explicitSurfaceFamily(prompt: string): SurfaceFamily | null {
-  const value = prompt.toLowerCase();
+  const full = prompt.toLowerCase();
+  // The body family belongs to the object before a "with/and" attachment. "a stone well with a
+  // wooden roof" used to classify as wood because the first material word won, which painted
+  // stonework with timber grain; the roof's own surface code still overrides this fallback.
+  const main = full.split(/\b(?:with|and)\b/)[0].trim();
+  const value = main.length > 0 ? main : full;
   if (/\b(lava|magma|molten|ember|inferno|volcanic)\b/.test(value)) return "lava";
   if (/\bmarble\b/.test(value)) return "marble";
   if (/\b(wood|wooden|timber|plank|planks|crate|barrel|oak|walnut|pine)\b/.test(value)) return "wood";
@@ -743,8 +781,9 @@ export function materialForSurface(
   code: number,
   promptFamily: SurfaceFamily,
   prompt = "",
+  bodyFamily?: SurfaceFamily,
 ): GeneratedMaterial {
-  const family = familyForSurfaceCode(code, promptFamily);
+  const family = code === 0 && bodyFamily ? bodyFamily : familyForSurfaceCode(code, promptFamily);
   const synthesized = synthesizeMaterial({
     prompt: prompt || family,
     family,
@@ -755,6 +794,24 @@ export function materialForSurface(
   // code must not repaint lava as masonry or marble as construction stone, and view-preserving
   // class corrections would undo their palette and emissive ramp.
   const finished = family === "lava" || family === "marble" ? synthesized : applySurfaceClass(code, synthesized);
+  // Code 0 is the body cell the planner could not classify. On a character that is skin, hair,
+  // scales or cloth rather than an unknown manufactured surface, so the random plate/weave mix
+  // of the generic fallback reads as dirt on a face. Keep the generated palette and soft cloud,
+  // but make the unclassified body a calm micro-surface instead of noise.
+  if (code === 0 && family === "plain") {
+    return {
+      ...finished,
+      normalScale: Math.min(0.7, finished.normalScale),
+      microNormal: Math.min(0.18, finished.microNormal),
+      grain: Math.min(0.025, finished.grain),
+      plate: Math.min(0.01, finished.plate),
+      vein: Math.min(0.12, finished.vein),
+      weave: Math.min(0.02, finished.weave),
+      roughnessVariation: Math.min(0.16, finished.roughnessVariation),
+      albedoRange: Math.min(0.1, finished.albedoRange),
+      relief: Math.min(0.78, finished.relief),
+    };
+  }
   // Wood grain is directional: a high-amplitude normal field turns the grain into a ridge of
   // random knots, especially on a thin leg. Keep the trained palette and flow, but take the
   // polish out of it. The raw material head is closer to lacquered honey-oak; real timber is
@@ -857,12 +914,22 @@ export function generatedField(
   return { tone, relief, crack: clamp01(vein * material.vein) };
 }
 
-/** Fine material-specific grit, generated per build rather than selected by material name. */
+/**
+ * Fine material-specific grit, generated per build rather than selected by material name.
+ *
+ * This used to be hash noise indexed by `floor(x / scale)`, which is a field of hard squares:
+ * every block boundary became a one-texel step, and the normal pass turned those steps into the
+ * crushed foil speckle that made every bake read as compression noise. Two interpolated value
+ * octaves give the same fine tooth with a real gradient, so a highlight rolls across the grain
+ * instead of catching on cube edges. The stretch follows the material's own anisotropy, which is
+ * why timber keeps long pores and brushed metal keeps its directional strokes.
+ */
 export function generatedMicro(material: GeneratedMaterial, x: number, y: number, scale: number): number {
   const s = Math.max(1, Math.round(scale));
-  const stretch = Math.max(1, Math.round(material.micro * 7));
-  const a = texelNoise(Math.floor(x / s), Math.floor(y / (s * stretch)));
-  const b = texelNoise(Math.floor(x / (s * 3)), Math.floor(y / (s * 3)));
-  const c = texelNoise(Math.floor(x / (s * 7)), Math.floor(y / (s * 2)));
-  return 0.5 + (a - 0.5) * 0.48 + (b - 0.5) * 0.34 + (c - 0.5) * 0.18;
+  const stretch = Math.max(1, material.micro * 7);
+  const nx = x / s;
+  const ny = y / (s * stretch);
+  const broad = noise3(nx * 0.62, ny * 0.62, 0.37);
+  const fine = noise3(nx * 1.55 + 11.3, ny * 1.55 + 5.1, 4.7);
+  return 0.5 + (broad - 0.5) * 0.62 + (fine - 0.5) * 0.38;
 }

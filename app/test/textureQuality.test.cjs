@@ -6,10 +6,10 @@ const { generateOwnModel, planColourSampler } = require("../dist-electron/ownVox
 const { makeVoxelModel, planPromptField, planShapes } = require("../dist-electron/meshMaker");
 const { generateSurfaceTexture, fillAtlasGutter, medianColourByCode, surfacePromptForFamily } = require("../dist-electron/surfaceTexture");
 const { deriveTriplanarTint } = require("../dist-electron/triplanarTint");
-const { meshBakeGeometry, meshSurfaceInfo, paintMeshFromViews } = require("../dist-electron/meshTexture");
+const { meshBakeGeometry, meshSurfaceInfo, paintMeshFromViews, simplifyColoredGlbToBudget } = require("../dist-electron/meshTexture");
 const { unwrapGlbAtlas } = require("../dist-electron/meshAtlas");
 const { verifyTextureGlb, createTexturePreview } = require("../dist-electron/meshTextureQa");
-const { familyForPrompt, generateMaterial, materialForSurface } = require("../dist-electron/generatedMaterial");
+const { bodyFamilyForPrompt, familyForPrompt, generateMaterial, materialForSurface } = require("../dist-electron/generatedMaterial");
 
 function parseGlb(glb) {
   const buffer = Buffer.from(glb);
@@ -157,12 +157,13 @@ function coverage(uvs, indices) {
     if (Math.abs(area2) < 1e-12) continue;
     const x0 = Math.max(0, Math.floor(Math.min(au, bu, cu) * SIDE));
     const x1 = Math.min(SIDE - 1, Math.ceil(Math.max(au, bu, cu) * SIDE));
-    const y0 = Math.max(0, Math.floor((1 - Math.max(av, bv, cv)) * SIDE));
-    const y1 = Math.min(SIDE - 1, Math.ceil((1 - Math.min(av, bv, cv)) * SIDE));
+    const y0 = Math.max(0, Math.floor(Math.min(av, bv, cv) * SIDE));
+    const y1 = Math.min(SIDE - 1, Math.ceil(Math.max(av, bv, cv) * SIDE));
     for (let y = y0; y <= y1; y += 1) {
       for (let x = x0; x <= x1; x += 1) {
         const px = (x + 0.5) / SIDE;
-        const py = 1 - (y + 0.5) / SIDE;
+        // glTF's v=0 is the image's top row; this mask indexes image rows directly.
+        const py = (y + 0.5) / SIDE;
         const w0 = ((bu - px) * (cv - py) - (cu - px) * (bv - py)) / area2;
         const w1 = ((cu - px) * (av - py) - (au - px) * (cv - py)) / area2;
         const w2 = 1 - w0 - w1;
@@ -286,10 +287,10 @@ test("baked maps carry relief and colour instead of an even coat of paint", () =
     assert.equal(baked.base.height, 512, `${prompt}: albedo stays at the requested size`);
     assert.ok(baked.normal, `${prompt}: normal map exists`);
     assert.ok(baked.orm, `${prompt}: ORM map exists`);
-    // Occlusion, roughness and metalness are masks, but a quarter of the albedo erased too
-    // much per-material roughness breakup; half resolution keeps the identity readable.
-    assert.equal(baked.orm.width * 2, baked.base.width, `${prompt}: ORM is a half-resolution mask`);
-    assert.equal(baked.orm.height * 2, baked.base.height, `${prompt}: ORM is a half-resolution mask`);
+    // Occlusion, roughness and metalness now ship at the albedo's own resolved resolution so
+    // edge wear and material breakup are not blurred across neighbouring texels.
+    assert.equal(baked.orm.width, baked.base.width, `${prompt}: ORM is not full resolution`);
+    assert.equal(baked.orm.height, baked.base.height, `${prompt}: ORM is not full resolution`);
 
     const stats = mapStats(baked);
     // The atlas has empty space between islands; the surface itself is what has to carry detail.
@@ -361,6 +362,9 @@ test("wood bakes as brown timber instead of orange lacquer", () => {
   assert.ok(luminance > 0.16 && luminance < 0.46, `the wood value is not a mid-brown: ${luminance.toFixed(3)}`);
   const stats = mapStats(baked);
   assert.ok(stats.paintedTilt > 0.1 && stats.paintedTilt < 0.5, `wood relief is not grain-sized: ${stats.paintedTilt.toFixed(3)}`);
+  // The grain has to reach the colour map, not only the normal map. A flat brown wash passed
+  // every old check because the detail field was clamped out of the albedo before it was written.
+  assert.ok(stats.paintedContrast > 0.012, `the wood albedo is a flat wash (${stats.paintedContrast.toFixed(4)})`);
   // ORM green is roughness. A lacquered chair sat near 0.5; timber sits above 0.7.
   for (let y = 0; y < baked.orm.height; y += 2) {
     for (let x = 0; x < baked.orm.width; x += 2) {
@@ -751,7 +755,7 @@ test("the exported mesh carries the xatlas layout and every triangle is baked", 
   assert.ok(textured.json.images.length >= 3, "the GLB has no baked base/normal/ORM maps");
 });
 
-test("authored colours are flattened to one median per surface code", () => {
+test("the median helper returns one shade per used surface code", () => {
   const colors = new Float32Array([
     0.2, 0.1, 0.05,
     0.9, 0.8, 0.7,
@@ -766,6 +770,34 @@ test("authored colours are flattened to one median per surface code", () => {
   assert.ok(median, "the used code got no authored colour");
   assert.ok(Math.abs(median[0] - 0.21) < 1e-6 && Math.abs(median[1] - 0.11) < 1e-6 && Math.abs(median[2] - 0.06) < 1e-6, `the code did not get its median shade: ${JSON.stringify(median)}`);
   assert.equal(medians.has(7), false, "unused atlas space contributed an authored colour");
+});
+
+test("decimation keeps integer surface codes for the texture bake", async () => {
+  const made = makeVoxelModel("a wooden door", "Balanced");
+  const source = parseGlb(made.glb);
+  const primitive = source.json.meshes[0].primitives[0];
+  const sourceMaterials = accessor(source.json, source.bin, primitive.attributes._MATERIAL);
+  const sourceCodes = new Set(Array.from({ length: sourceMaterials.count }, (_, index) => sourceMaterials.read(index, 0)));
+  const sourceTriangles = source.json.accessors[primitive.indices].count / 3;
+  const simplified = await simplifyColoredGlbToBudget(made.glb, Math.max(200, Math.floor(sourceTriangles / 2)));
+  const after = parseGlb(simplified);
+  const afterPrimitive = after.json.meshes[0].primitives[0];
+  const afterMaterials = accessor(after.json, after.bin, afterPrimitive.attributes._MATERIAL);
+  const afterCodes = new Set(Array.from({ length: afterMaterials.count }, (_, index) => afterMaterials.read(index, 0)));
+  for (const code of sourceCodes) {
+    assert.ok(afterCodes.has(code), `surface code ${code} was lost during decimation (kept ${[...afterCodes].join(", ")})`);
+  }
+});
+
+test("an accessory material does not become a character body", () => {
+  assert.equal(bodyFamilyForPrompt("a young wizard in a grey coat holding a staff"), "plain");
+  assert.equal(bodyFamilyForPrompt("a little student with open arms"), "plain");
+  assert.equal(bodyFamilyForPrompt("a wooden chair"), "wood");
+  assert.equal(bodyFamilyForPrompt("a sleepy christmas reindeer"), "fur");
+  // A material in a "with" attachment describes a part, not the body: the well is stone and
+  // the roof is timber. The old first-word check painted the whole well with grain.
+  assert.equal(bodyFamilyForPrompt("a stone well with a wooden roof"), "stone");
+  assert.equal(bodyFamilyForPrompt("a wooden chair with metal legs"), "wood");
 });
 
 test("a multi-primitive unwrap bakes every primitive, not only the first", async () => {
@@ -808,4 +840,57 @@ test("mixed UV layouts fall back to one generated layout for every primitive", a
   const baked = generateSurfaceTexture(mixed, "a wooden door", { size: 256, supersample: 1 });
   assert.equal(baked.uv, "box", "the exporter kept one UV layout while the bake used another");
   assert.equal(verifyTextureGlb(baked.glb, 256).report.uvTriangles, verifyTextureGlb(baked.glb, 256).report.triangles, "the box layout covered only part of the mesh");
+});
+
+test("baked atlas rows match glTF's top-left texture coordinates", () => {
+  // A vertical quad whose colours identify its ends. glTF stores v=0 at the image top, so a
+  // conforming bake must put the red top edge in the upper half of the atlas. The old flip put
+  // it at the bottom, which made the viewport sample a different island than the one baked.
+  const positions = Buffer.from(new Float32Array([-1, 0, 0, 1, 0, 0, 1, 1, 0, -1, 1, 0]).buffer);
+  const normals = Buffer.from(new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1]).buffer);
+  const uvs = Buffer.from(new Float32Array([0, 0.75, 1, 0.75, 1, 0.25, 0, 0.25]).buffer);
+  const colours = Buffer.from(new Float32Array([0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0, 0]).buffer);
+  const indices = Buffer.from(new Uint16Array([0, 1, 2, 0, 2, 3]).buffer);
+  const parts = [positions, normals, uvs, colours, indices];
+  const views = [];
+  let offset = 0;
+  for (const part of parts) {
+    views.push({ buffer: 0, byteOffset: offset, byteLength: part.length });
+    offset += Math.ceil(part.length / 4) * 4;
+  }
+  const bin = Buffer.alloc(offset);
+  parts.forEach((part, index) => part.copy(bin, views[index].byteOffset));
+  const quad = buildGlb({
+    asset: { version: "2.0" },
+    scene: 0,
+    scenes: [{ nodes: [0] }],
+    nodes: [{ mesh: 0 }],
+    meshes: [{ primitives: [{
+      attributes: { POSITION: 0, NORMAL: 1, TEXCOORD_0: 2, COLOR_0: 3 },
+      indices: 4,
+      material: 0,
+    }] }],
+    materials: [{ pbrMetallicRoughness: { baseColorFactor: [1, 1, 1, 1], metallicFactor: 0, roughnessFactor: 0.8 } }],
+    buffers: [{ byteLength: bin.length }],
+    bufferViews: views,
+    accessors: [
+      { bufferView: 0, componentType: 5126, count: 4, type: "VEC3", min: [-1, 0, 0], max: [1, 1, 0] },
+      { bufferView: 1, componentType: 5126, count: 4, type: "VEC3" },
+      { bufferView: 2, componentType: 5126, count: 4, type: "VEC2" },
+      { bufferView: 3, componentType: 5126, count: 4, type: "VEC3" },
+      { bufferView: 4, componentType: 5123, count: 6, type: "SCALAR" },
+    ],
+  }, bin);
+  const baked = generateSurfaceTexture(quad, "a plain quad", { size: 64, supersample: 1, materialSeed: 3 });
+  assert.equal(baked.uv, "preserved");
+  const { json, bin: bakedBin } = parseGlb(baked.glb);
+  const base = image(json, bakedBin, json.textures[json.materials[0].pbrMetallicRoughness.baseColorTexture.index].source);
+  const pixel = (v) => {
+    const at = (Math.round(base.height * v) * base.width + Math.round(base.width / 2)) * base.channels;
+    return [base.data[at], base.data[at + 1], base.data[at + 2]];
+  };
+  const top = pixel(0.25);
+  const bottom = pixel(0.75);
+  assert.ok(top[0] > top[2], `the image top holds the bottom edge: ${top.join(",")}`);
+  assert.ok(bottom[2] > bottom[0], `the image bottom holds the top edge: ${bottom.join(",")}`);
 });

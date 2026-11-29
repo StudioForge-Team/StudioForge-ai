@@ -28,7 +28,7 @@ export function TrainingChart({ history, live = false, enabled = null }: Props) 
       ? "Turn on Training on this PC above. Each pass draws its loss here."
       : enabled === true
         ? (live
-          ? "The trainer reports its loss every 20 steps. This updates while a pass runs."
+          ? "The trainer reports its loss every 100 steps. This updates while a pass runs."
           : "The next pass will draw its loss here. The switch stays on between passes.")
         : "The graph appears as soon as the app reads the saved training setting.";
     return (

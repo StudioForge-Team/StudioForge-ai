@@ -243,7 +243,10 @@ export function summarizeTool(name: string, args: Record<string, unknown>): stri
       return `Build and rig a ${str(args.kind) || "humanoid"}: ${str(args.prompt).slice(0, 120) || "(no prompt)"}`;
     case "insert_3d_model": {
       const file = str(args.path).split(/[\\/]/).pop() || "a .glb";
-      return `Import ${file} into Workspace.GeneratedMeshes`;
+      const position = Array.isArray(args.position) && args.position.length === 3
+        ? ` at (${args.position.map((value) => typeof value === "number" ? value.toFixed(1) : "?").join(", ")})`
+        : "";
+      return `Import ${file} into Workspace.GeneratedMeshes${position}`;
     }
     case "script_read":
       return str(args.target_file) || "a script";

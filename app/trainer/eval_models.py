@@ -196,7 +196,11 @@ def main() -> int:
     loaded = load_mlp(args.mlp)
     print(f"MLP: {loaded['model'].get('arch', 'v3')} step {loaded['model'].get('meta', {}).get('steps')}", flush=True)
     saved = torch.load(args.unet, map_location="cpu", weights_only=False)
-    unet = SpatialModel()
+    import train_unet
+    grid = train_unet.set_grid(int(saved.get("grid", 32)))
+    if grid != 32:
+        raise SystemExit("eval_models compares the 32³ MLP ensemble; use eval_text_iou.py for a 64³ checkpoint")
+    unet = SpatialModel(grid=grid)
     unet.load_state_dict(saved["model"])
     unet.eval()
     print(f"U-Net: step {saved.get('step'):,} recorded image IoU {saved.get('imageIou', 0):.4f}", flush=True)

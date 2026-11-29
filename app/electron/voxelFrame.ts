@@ -133,3 +133,37 @@ export function canonicalViews(values: ArrayLike<number>, size: number, channels
   }
   return out;
 }
+
+/**
+ * Resample square view masks (one or three channels) to another side length.
+ *
+ * A 64³ checkpoint consumes 64² silhouettes, while the reference painter and older
+ * callers still hand the app 32² or 96² masks. Nearest-neighbour resampling preserves the
+ * hard mask edges the trainer used; it does not invent new silhouette detail.
+ */
+export function resampleViews(
+  values: ArrayLike<number>,
+  size: number,
+  channels: number,
+  target: number,
+): Float32Array {
+  const out = new Float32Array(target * target * channels);
+  if (!Number.isInteger(size) || size < 1 || !Number.isInteger(target) || target < 1
+    || !Number.isInteger(channels) || channels < 1 || values.length !== size * size * channels) return out;
+  if (size === target) {
+    for (let i = 0; i < values.length; i += 1) out[i] = Number(values[i]);
+    return out;
+  }
+  for (let channel = 0; channel < channels; channel += 1) {
+    const inputBase = channel * size * size;
+    const outputBase = channel * target * target;
+    for (let y = 0; y < target; y += 1) {
+      const sourceY = Math.min(size - 1, Math.floor(((y + 0.5) * size) / target));
+      for (let x = 0; x < target; x += 1) {
+        const sourceX = Math.min(size - 1, Math.floor(((x + 0.5) * size) / target));
+        out[outputBase + y * target + x] = Number(values[inputBase + sourceY * size + sourceX]);
+      }
+    }
+  }
+  return out;
+}

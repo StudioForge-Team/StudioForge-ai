@@ -99,13 +99,16 @@ def main() -> int:
 
     base = torch.load(args.checkpoint, map_location="cpu", weights_only=False)
     frame = str(base.get("frame") or data.FRAME_LEGACY)
+    import train_unet
+    grid = train_unet.set_grid(int(base.get("grid", 32)))
+    coarse_side = grid // 4
     occupancy, colour, texts, tokeniser = build_dataset(args.cache, 1, frame)
     val_indices, train_indices, signature = stable_validation_split(
         [str(text) for text in texts], args.val_fraction, 512, base.get("seed", 1234), frame
     )
     print(f"training {len(train_indices):,} · held out {len(val_indices):,} · split {signature}", flush=True)
 
-    model = SpatialModel()
+    model = SpatialModel(grid=grid)
     model.load_state_dict(base["model"])
     model.eval()
     for parameter in model.parameters():
@@ -119,19 +122,19 @@ def main() -> int:
             indices = np.arange(start, min(len(occupancy), start + 128))
             tokens = batch_tokens(tokeniser, texts, indices)
             features.append(text_features(model, tokens))
-            truth = torch.from_numpy(occupancy[indices].astype(np.float32)).reshape(-1, 1, GRID, GRID, GRID)
+            truth = torch.from_numpy(occupancy[indices].astype(np.float32)).reshape(-1, 1, grid, grid, grid)
             targets.append(F.max_pool3d(truth, 4))
     features = torch.cat(features)
     targets = torch.cat(targets)
     train_ids = torch.tensor(train_indices, dtype=torch.long)
     val_ids = torch.tensor(val_indices, dtype=torch.long)
 
-    head = nn.Sequential(nn.Linear(256, 256), nn.SiLU(), nn.Linear(256, 8 ** 3))
+    head = nn.Sequential(nn.Linear(256, 256), nn.SiLU(), nn.Linear(256, coarse_side ** 3))
     optimiser = torch.optim.AdamW(head.parameters(), lr=args.lr, weight_decay=1e-4)
     rng = np.random.default_rng(args.seed)
     for step in range(1, args.steps + 1):
         ids = torch.tensor(rng.choice(train_indices, size=min(args.batch, len(train_indices)), replace=False), dtype=torch.long)
-        logits = head(features[ids]).reshape(-1, 1, 8, 8, 8)
+        logits = head(features[ids]).reshape(-1, 1, coarse_side, coarse_side, coarse_side)
         loss = coarse_occupancy_loss(logits, targets[ids])
         optimiser.zero_grad(set_to_none=True)
         loss.backward()
@@ -139,7 +142,7 @@ def main() -> int:
         optimiser.step()
         if step % 200 == 0:
             with torch.no_grad():
-                coarse = head(features[val_ids]).reshape(-1, 1, 8, 8, 8)
+                coarse = head(features[val_ids]).reshape(-1, 1, coarse_side, coarse_side, coarse_side)
                 print(f"step {step} loss {float(loss):.4f} coarse IoU {iou_at_half(coarse, targets[val_ids]):.4f}", flush=True)
 
     state = model.state_dict()
@@ -154,12 +157,12 @@ def main() -> int:
         for start in range(0, len(val_indices), 16):
             ids = val_indices[start:start + 16]
             tokens = batch_tokens(tokeniser, texts, ids)
-            truth = torch.from_numpy(occupancy[ids].astype(np.float32)).reshape(-1, 1, GRID, GRID, GRID)
-            image = torch.zeros(len(ids), 3, GRID, GRID)
+            truth = torch.from_numpy(occupancy[ids].astype(np.float32)).reshape(-1, 1, grid, grid, grid)
+            image = torch.zeros(len(ids), 3, grid, grid)
             text_logits, _ = model(tokens, image, apply_coarse=True)
             image = torch.from_numpy(
-                np.stack([data.image_input(occupancy[int(i)], GRID, 3) for i in ids]).astype(np.float32)
-            ).reshape(-1, 3, GRID, GRID)
+                np.stack([data.image_input(occupancy[int(i)], grid, 3) for i in ids]).astype(np.float32)
+            ).reshape(-1, 3, grid, grid)
             image_logits, _ = model(tokens, image, apply_coarse=False)
             text_scores.append(iou_at_half(text_logits, truth))
             image_scores.append(iou_at_half(image_logits, truth))

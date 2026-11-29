@@ -10,8 +10,9 @@ import { scoreMeshShape } from "./meshRevision";
 import { recordOutcome, studySubject } from "./subjectStudy";
 import { getActiveModel } from "./ownVoxelModel";
 import { generateMeshShapeInWorker, generateMeshSurfaceInWorker } from "./meshCpuClient";
-import { conditioningFromUpload, silhouetteFromImage, visualHullFromViews } from "./meshConditioning";
+import { conditioningFromUpload, depthReliefForMask, silhouetteFromImage, visualHullFromViews } from "./meshConditioning";
 import type { Texture360Views } from "./meshTexture";
+import { estimateDepth, monocularDepthAvailable } from "./monocularDepth";
 
 const MAX_REFERENCE_BYTES = 20 * 1024 * 1024;
 const REFERENCE_VIEWS = ["front", "right", "back", "left"] as const;
@@ -213,7 +214,7 @@ export async function runAiMeshTool(
   let views360: Texture360Views | undefined;
   let hull: number[] | undefined;
   if (conditioning?.image && views.length > 1) {
-    const hullSize = 96;
+    const hullSize = detail === "Detailed" ? 128 : detail === "Balanced" ? 128 : 96;
     const masks = new Map<ReferenceView, number[]>();
     const frontMask = silhouetteFromImage(conditioning.image, hullSize);
     if (frontMask) masks.set("front", frontMask.silhouette);
@@ -240,6 +241,14 @@ export async function runAiMeshTool(
 
   options.onProgress?.({ stage: "plan", progress: 18, message: "The model is shaping the parts" });
   const shapeSample = conditioning?.image ? silhouetteFromImage(conditioning.image, 96) : null;
+  let relief: number[] | undefined;
+  if (conditioning?.image && views.length <= 1 && shapeSample?.frame && monocularDepthAvailable()) {
+    options.onProgress?.({ stage: "plan", progress: 16, message: "Reading surface depth from the reference on this PC" });
+    const depth = await estimateDepth(conditioning.image, shapeSample.frame);
+    if (depth) {
+      relief = depthReliefForMask(depth, conditioning.image, shapeSample.frame, shapeSample.size) ?? undefined;
+    }
+  }
   let made: MakerResult;
   try {
     made = await generateMeshShapeInWorker({
@@ -256,6 +265,7 @@ export async function runAiMeshTool(
       study: studied ? { study: studied.record.study, lesson: studied.record.lesson } : null,
       // A tool call is a new build, not a repeat of the previous one.
       variationSeed,
+      relief,
     });
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
@@ -335,7 +345,7 @@ export function aiMeshToolResultText(prompt: string, result: AiMeshToolResult, c
     `Generated a local 3D model for: ${prompt || result.subject}`,
     `Saved: ${result.path}`,
     `Geometry: ${result.triangles.toLocaleString()} triangles, ${result.vertices.toLocaleString()} vertices.`,
-    `Built from ${result.parts} parts placed by the app's own trained model, on a ${result.resolution}-block grid${result.textured ? ", with baked surface maps" : ", painted on every face"}.`,
+    `Built as one continuous surface by the app's own trained model, sampled on a ${result.resolution}³ field${result.textured ? ", with baked surface maps" : ", painted on every face"}.`,
     `File: ${(result.bytes / 1_048_576).toFixed(2)} MB, GLB with baked colours.`,
     ...result.notes,
     canInsert

@@ -16,9 +16,10 @@ import os
 import sys
 
 import torch
+import train_unet
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from train_unet import BLOCK_COLOUR, BLOCK_GRID, COLOUR_GRID, GRID, SpatialModel  # noqa: E402
+from train_unet import BLOCK_COLOUR, BLOCK_GRID, COLOUR_GRID, GRID, SpatialModel, set_grid  # noqa: E402
 
 
 ORDER = [
@@ -103,7 +104,10 @@ def load_vocab(path: str = "") -> list[str]:
 
 def metadata_from_saved(saved: dict, image_iou: float | None = None,
                         text_iou: float | None = None, vocab_path: str = "") -> dict:
-    model = SpatialModel()
+    grid = int(saved.get("grid", GRID))
+    set_grid(grid)
+    colour_grid = train_unet.COLOUR_GRID
+    model = SpatialModel(grid=grid)
     model.load_state_dict(saved["model"])
     state = model.state_dict()
     has_text_volume = "text_volume.2.weight" in state and "text_volume.2.weight" in saved["model"]
@@ -120,17 +124,17 @@ def metadata_from_saved(saved: dict, image_iou: float | None = None,
     vocab = load_vocab(vocab_path)
     metadata = {
         "trained": True,
-        "version": 7 if (has_text_volume or has_text_coarse) else 6,
+        "version": 8 if grid != 32 else (7 if (has_text_volume or has_text_coarse) else 6),
         "arch": "spatial-unet",
-        "grid": GRID,
-        "colourGrid": COLOUR_GRID,
+        "grid": grid,
+        "colourGrid": colour_grid,
         "hidden": saved.get("condition", 256),
         "embed": 64,
         "weightCount": count,
         "subwords": 512,
-        "image": {"size": GRID, "channels": 3},
+        "image": {"size": grid, "channels": 3},
         "heads": [
-            {"style": "smooth", "grid": GRID, "colourGrid": COLOUR_GRID},
+            {"style": "smooth", "grid": grid, "colourGrid": colour_grid},
         ],
         "vocab": vocab,
         # New exports opt into the public-corpus colour prior and the stronger trained-colour
@@ -143,7 +147,7 @@ def metadata_from_saved(saved: dict, image_iou: float | None = None,
             "steps": int(saved.get("step", 0)),
             "scenes": int(saved.get("scenes", 7867)),
             "styles": "smooth",
-            "image": "front/right/rear silhouettes 32x32",
+            "image": f"front/right/rear silhouettes {grid}x{grid}",
             "valLoss": saved.get("valLoss"),
             "imageIou": float(image_iou if image_iou is not None else saved.get("imageIou", 0)),
             "textIou": float(text_iou if text_iou is not None else saved.get("textIou", 0)),
@@ -158,7 +162,7 @@ def metadata_from_saved(saved: dict, image_iou: float | None = None,
             "focusIou": saved.get("focusIou"),
             # Bump when the held-out split or metric changes. Loaders may compare absolute
             # validation losses only within one model revision.
-            "modelRevision": int(saved.get("modelRevision", 3 if has_text_volume else 2)),
+            "modelRevision": 4 if grid != 32 else int(saved.get("modelRevision", 3 if has_text_volume else 2)),
             "source": "local-spatial-unet",
         },
     }

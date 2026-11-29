@@ -375,7 +375,16 @@ export function meshFromField(
   field: Field,
   sampler: ColourSampler,
   label: string,
-  options: { projection?: number; materialAt?: (x: number, y: number, z: number) => number } = {},
+  options: {
+    projection?: number;
+    materialAt?: (x: number, y: number, z: number) => number;
+    /** Taubin passes over the extracted vertices. More passes round organic forms; hard surfaces use fewer. */
+    smooth?: number;
+    /** Wall-clock/device budget for this build. Detailed previews may spend more; Studio imports are decimated back to 20k. */
+    maxTriangles?: number;
+    /** Keep only the largest connected patch, so the export is exactly one surface. */
+    largestOnly?: boolean;
+  } = {},
 ): MakerResult {
   // Meshing happens one empty cell wider than the authored field, so a subject that fills its
   // grid still ends in a closed surface. Positions and samplers keep the authored field's
@@ -541,18 +550,30 @@ export function meshFromField(
   // Not Math.max(...values): a shape full of islands can have tens of thousands of components,
   // and spreading them into an argument list overflows the stack.
   let largest = 0;
-  for (const count of componentTriangles.values()) if (count > largest) largest = count;
-  const minimum = Math.max(64, Math.floor(largest * 0.002));
+  let largestRoot = -1;
+  for (const [root, count] of componentTriangles) {
+    if (count > largest) {
+      largest = count;
+      largestRoot = root;
+    }
+  }
+  // A one-surface build keeps the dominant patch and drops every detached crumb. The default
+  // path keeps any substantial piece, because a deliberately separate prop is still valid there.
+  const minimum = options.largestOnly ? Infinity : Math.max(64, Math.floor(largest * 0.002));
   if (componentTriangles.size > 1) {
     const kept: number[] = [];
     for (let i = 0; i < indices.length; i += 3) {
-      if ((componentTriangles.get(find(indices[i])) ?? 0) >= minimum) kept.push(indices[i], indices[i + 1], indices[i + 2]);
+      const root = find(indices[i]);
+      if (options.largestOnly ? root === largestRoot : (componentTriangles.get(root) ?? 0) >= minimum) {
+        kept.push(indices[i], indices[i + 1], indices[i + 2]);
+      }
     }
     if (kept.length >= 3) replaceAll(indices, kept);
   }
   const triangles = indices.length / 3;
   if (!triangles) throw new Error("The model's surface could not be stitched.");
-  if (triangles > MAX_TRIANGLES) throw new Error("too detailed");
+  const triangleBudget = Math.max(1, Math.round(options.maxTriangles ?? MAX_TRIANGLES));
+  if (triangles > triangleBudget) throw new Error("too detailed");
 
   // Projection happens after stitching, because a collapsed face can only be detected once the
   // triangles exist. On a thin feature two vertices can converge onto the same crossing; that
@@ -574,6 +595,97 @@ export function meshFromField(
       if (area < smallest) smallest = area;
     }
     if (smallest < 1e-9) replaceAll(positions, before);
+  }
+
+  // Surface nets gives every cell one vertex. At the extraction ladder used for plans that is
+  // visible as terraced rings and a stair-stepped silhouette, especially on a torso or a cheek.
+  // Taubin smoothing removes those rings without the volume loss of a plain Laplacian, and the
+  // per-pass cap keeps a hand, nose or blade from folding. Topology is untouched, so the mesh
+  // stays closed and manifold; a pass that collapses a triangle is rolled back whole.
+  const smoothPasses = Math.max(0, Math.round(options.smooth ?? 2));
+  if (smoothPasses > 0) {
+    const neighbours: number[][] = Array.from({ length: positions.length / 3 }, () => []);
+    for (let index = 0; index < indices.length; index += 3) {
+      const a = indices[index], b = indices[index + 1], c = indices[index + 2];
+      neighbours[a].push(b, c);
+      neighbours[b].push(a, c);
+      neighbours[c].push(a, b);
+    }
+    const smoothBefore = positions.slice();
+    const cap = 0.45 / Math.max(1, originalDims);
+    // Curvature-adaptive Taubin: the same number of passes rounds a torso without melting a
+    // nose, ear, blade or finger. A vertex whose incident faces disagree with its own averaged
+    // normal is on a real feature, so it receives less of the pass; a broad cheek or sleeve sees
+    // almost none of that disagreement and is smoothed normally. This is the difference between
+    // "high resolution" and a high-resolution surface that keeps its small forms after relaxation.
+    const vertexCount = positions.length / 3;
+    const averaged = new Float32Array(vertexCount * 3);
+    for (let index = 0; index < indices.length; index += 3) {
+      const a = indices[index] * 3, b = indices[index + 1] * 3, c = indices[index + 2] * 3;
+      const abx = positions[b] - positions[a], aby = positions[b + 1] - positions[a + 1], abz = positions[b + 2] - positions[a + 2];
+      const acx = positions[c] - positions[a], acy = positions[c + 1] - positions[a + 1], acz = positions[c + 2] - positions[a + 2];
+      const nx = aby * acz - abz * acy, ny = abz * acx - abx * acz, nz = abx * acy - aby * acx;
+      for (const vertex of [a, b, c]) {
+        averaged[vertex] += nx; averaged[vertex + 1] += ny; averaged[vertex + 2] += nz;
+      }
+    }
+    for (let index = 0; index < averaged.length; index += 3) {
+      const length = Math.hypot(averaged[index], averaged[index + 1], averaged[index + 2]) || 1;
+      averaged[index] /= length; averaged[index + 1] /= length; averaged[index + 2] /= length;
+    }
+    const agreement = new Float32Array(vertexCount).fill(1);
+    for (let index = 0; index < indices.length; index += 3) {
+      const a = indices[index] * 3, b = indices[index + 1] * 3, c = indices[index + 2] * 3;
+      const abx = positions[b] - positions[a], aby = positions[b + 1] - positions[a + 1], abz = positions[b + 2] - positions[a + 2];
+      const acx = positions[c] - positions[a], acy = positions[c + 1] - positions[a + 1], acz = positions[c + 2] - positions[a + 2];
+      let nx = aby * acz - abz * acy, ny = abz * acx - abx * acz, nz = abx * acy - aby * acx;
+      const length = Math.hypot(nx, ny, nz) || 1;
+      nx /= length; ny /= length; nz /= length;
+      for (const vertex of [a, b, c]) {
+        const dot = nx * averaged[vertex] + ny * averaged[vertex + 1] + nz * averaged[vertex + 2];
+        if (dot < agreement[vertex / 3]) agreement[vertex / 3] = dot;
+      }
+    }
+    const sharpness = new Float32Array(vertexCount);
+    for (let vertex = 0; vertex < vertexCount; vertex += 1) {
+      sharpness[vertex] = Math.max(0, Math.min(1, (0.82 - agreement[vertex]) / 0.62));
+    }
+    const pass = (factor: number): void => {
+      const next = positions.slice();
+      for (let vertex = 0; vertex < neighbours.length; vertex += 1) {
+        const around = neighbours[vertex];
+        if (around.length < 3) continue;
+        const weight = factor * (1 - sharpness[vertex] * 0.82);
+        if (Math.abs(weight) < 1e-6) continue;
+        let ax = 0, ay = 0, az = 0;
+        for (const other of around) {
+          ax += positions[other * 3]; ay += positions[other * 3 + 1]; az += positions[other * 3 + 2];
+        }
+        const count = around.length;
+        let dx = (ax / count - positions[vertex * 3]) * weight;
+        let dy = (ay / count - positions[vertex * 3 + 1]) * weight;
+        let dz = (az / count - positions[vertex * 3 + 2]) * weight;
+        const length = Math.hypot(dx, dy, dz);
+        if (length > cap) {
+          const scale = cap / length;
+          dx *= scale; dy *= scale; dz *= scale;
+        }
+        next[vertex * 3] += dx; next[vertex * 3 + 1] += dy; next[vertex * 3 + 2] += dz;
+      }
+      replaceAll(positions, next);
+    };
+    for (let iteration = 0; iteration < smoothPasses; iteration += 1) {
+      pass(0.5);
+      pass(-0.53);
+    }
+    let collapsed = false;
+    for (let index = 0; index < indices.length && !collapsed; index += 3) {
+      const a = indices[index] * 3, b = indices[index + 1] * 3, c = indices[index + 2] * 3;
+      const abx = positions[b] - positions[a], aby = positions[b + 1] - positions[a + 1], abz = positions[b + 2] - positions[a + 2];
+      const acx = positions[c] - positions[a], acy = positions[c + 1] - positions[a + 1], acz = positions[c + 2] - positions[a + 2];
+      collapsed = Math.hypot(aby * acz - abz * acy, abz * acx - abx * acz, abx * acy - aby * acx) / 2 < 1e-10;
+    }
+    if (collapsed) replaceAll(positions, smoothBefore);
   }
 
   // A closed surface must enclose positive volume with outward winding. If the whole mesh came

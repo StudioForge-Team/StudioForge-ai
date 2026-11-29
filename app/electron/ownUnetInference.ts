@@ -9,7 +9,6 @@ import type { OwnModel } from "./ownVoxelModel";
  * fixed by trainer/export_unet.py; keep the two files in sync.
  */
 
-const GRID = 32;
 const COLOUR_GRID = 16;
 const CONDITION = 256;
 const BASE = 64;
@@ -18,8 +17,10 @@ let decoded: { model: OwnModel; data: Float32Array; tensors: Tensors } | null = 
 
 type Tensors = ReturnType<typeof readTensors>;
 
-function readTensors(flat: Float32Array, hasTextVolume: boolean, hasTextCoarse: boolean) {
+function readTensors(flat: Float32Array, hasTextVolume: boolean, hasTextCoarse: boolean, grid: number) {
   let at = 0;
+  const side = Math.floor(grid / 8);
+  const coarse = Math.floor(grid / 4);
   const take = (count: number): Float32Array => {
     const value = flat.subarray(at, at + count);
     at += count;
@@ -36,12 +37,12 @@ function readTensors(flat: Float32Array, hasTextVolume: boolean, hasTextCoarse: 
     // v7 only: low-rank prompt -> 4³ spatial code. Old exports do not carry these values.
     textVolume0W: hasTextVolume ? take(32 * 256) : new Float32Array(0),
     textVolume0B: hasTextVolume ? take(32) : new Float32Array(0),
-    textVolume2W: hasTextVolume ? take(64 * 4 * 4 * 4 * 32) : new Float32Array(0),
-    textVolume2B: hasTextVolume ? take(64 * 4 * 4 * 4) : new Float32Array(0),
+    textVolume2W: hasTextVolume ? take(64 * side ** 3 * 32) : new Float32Array(0),
+    textVolume2B: hasTextVolume ? take(64 * side ** 3) : new Float32Array(0),
     textCoarse0W: hasTextCoarse ? take(256 * 256) : new Float32Array(0),
     textCoarse0B: hasTextCoarse ? take(256) : new Float32Array(0),
-    textCoarse2W: hasTextCoarse ? take(8 * 8 * 8 * 256) : new Float32Array(0),
-    textCoarse2B: hasTextCoarse ? take(8 * 8 * 8) : new Float32Array(0),
+    textCoarse2W: hasTextCoarse ? take(coarse ** 3 * 256) : new Float32Array(0),
+    textCoarse2B: hasTextCoarse ? take(coarse ** 3) : new Float32Array(0),
     image0W: take(32 * 3 * 9),
     image0B: take(32),
     image1W: take(32),
@@ -66,7 +67,7 @@ function readTensors(flat: Float32Array, hasTextVolume: boolean, hasTextCoarse: 
     imageSkip32B: take(16),
     conditionW: take(256 * 256),
     conditionB: take(256),
-    constant: take(64 * 4 * 4 * 4),
+    constant: take(64 * side ** 3),
     block1: readBlock(take, 64),
     up1W: take(64 * 32 * 64),
     up1B: take(32),
@@ -107,7 +108,12 @@ function tensorsFor(model: OwnModel): Tensors {
   const copy = new ArrayBuffer(binary.byteLength - (binary.byteLength % 4));
   new Uint8Array(copy).set(binary.subarray(0, copy.byteLength));
   const flat = new Float32Array(copy);
-  const tensors = readTensors(flat, model.textVolume === true, model.textCoarse === true);
+  const tensors = readTensors(
+    flat,
+    model.textVolume === true,
+    model.textCoarse === true,
+    Number.isInteger(model.grid) && model.grid >= 32 ? model.grid : 32,
+  );
   decoded = { model, data: flat, tensors };
   return tensors;
 }
@@ -362,6 +368,10 @@ function film(
 
 /** Runs the spatial model and returns [occupancy logits 32³, colour logits 16³ RGB]. */
 export function spatialForward(model: OwnModel, tokens: ArrayLike<number>, imageInput?: ArrayLike<number>, applyCoarse?: boolean): Float32Array {
+  const GRID = Number.isInteger(model.grid) && model.grid >= 32 ? model.grid : 32;
+  const SIDE = Math.floor(GRID / 8);
+  const COARSE = Math.floor(GRID / 4);
+  const COLOUR_GRID = Number.isInteger(model.colourGrid) && model.colourGrid >= 2 ? model.colourGrid : 16;
   const t = tensorsFor(model);
   const pooled = new Float32Array(64);
   let total = 0;
@@ -394,13 +404,13 @@ export function spatialForward(model: OwnModel, tokens: ArrayLike<number>, image
   if (model.textVolume === true) {
     const seed = linear(text, t.textVolume0W, t.textVolume0B, 32);
     for (let i = 0; i < seed.length; i += 1) seed[i] = silu(seed[i]);
-    textVolume = linear(seed, t.textVolume2W, t.textVolume2B, BASE * 4 * 4 * 4);
+    textVolume = linear(seed, t.textVolume2W, t.textVolume2B, BASE * SIDE ** 3);
   }
   let textCoarse: Float32Array | null = null;
   if (model.textCoarse === true) {
     const coarseSeed = linear(text, t.textCoarse0W, t.textCoarse0B, 256);
     for (let i = 0; i < coarseSeed.length; i += 1) coarseSeed[i] = silu(coarseSeed[i]);
-    textCoarse = linear(coarseSeed, t.textCoarse2W, t.textCoarse2B, 8 * 8 * 8);
+    textCoarse = linear(coarseSeed, t.textCoarse2W, t.textCoarse2B, COARSE ** 3);
   }
 
   const pixels = new Float32Array(3 * GRID * GRID);
@@ -420,8 +430,8 @@ export function spatialForward(model: OwnModel, tokens: ArrayLike<number>, image
   let h3 = conv2d(h2.data, 64, h2.height, h2.width, t.image6W, t.image6B, 128, 2);
   h3 = { data: groupNorm(h3.data, 128, h3.height, h3.width, t.image7W, t.image7B), height: h3.height, width: h3.width };
   for (let i = 0; i < h3.data.length; i += 1) h3.data[i] = silu(h3.data[i]);
-  const skip8 = project2d(h2.data, 64, 8, 8, t.imageSkip8W, t.imageSkip8B, 32);
-  const skip16 = project2d(h.data, 32, 16, 16, t.imageSkip16W, t.imageSkip16B, 16);
+  const skip8 = project2d(h2.data, 64, h2.height, h2.width, t.imageSkip8W, t.imageSkip8B, 32);
+  const skip16 = project2d(h.data, 32, h.height, h.width, t.imageSkip16W, t.imageSkip16B, 16);
   const skip32 = project2d(pixels, 3, GRID, GRID, t.imageSkip32W, t.imageSkip32B, 16);
   const image = new Float32Array(128);
   const plane = h3.height * h3.width;
@@ -439,27 +449,28 @@ export function spatialForward(model: OwnModel, tokens: ArrayLike<number>, image
 
   const constant = new Float32Array(t.constant.length);
   constant.set(t.constant);
-  const spatialPlane = 4 * 4;
+  const spatialPlane = SIDE * SIDE;
   for (let channel = 0; channel < 64; channel += 1) {
-    for (let z = 0; z < 4; z += 1) {
+    for (let z = 0; z < SIDE; z += 1) {
       for (let cell = 0; cell < spatialPlane; cell += 1) {
         let sum = t.imageSpatialB[channel];
         for (let input = 0; input < 128; input += 1) sum += h3.data[input * spatialPlane + cell] * t.imageSpatialW[channel * 128 + input];
-        constant[channel * 64 + z * spatialPlane + cell] += sum;
-        if (textVolume) constant[channel * 64 + z * spatialPlane + cell] += textVolume[channel * 64 + z * spatialPlane + cell];
+        const index = channel * SIDE ** 3 + z * spatialPlane + cell;
+        constant[index] += sum;
+        if (textVolume) constant[index] += textVolume[index];
       }
     }
   }
-  let x = film(constant, 64, 4, condition, t.block1.filmW, t.block1.filmB, t.block1.conv1W, t.block1.conv1B, t.block1.conv2W, t.block1.conv2B, t.block1.norm1W, t.block1.norm1B, t.block1.norm2W, t.block1.norm2B);
-  x = up3d(x, 64, 4, t.up1W, t.up1B, 32);
-  x = addDepth(skip8, 32, 8, x);
-  x = film(x, 32, 8, condition, t.block2.filmW, t.block2.filmB, t.block2.conv1W, t.block2.conv1B, t.block2.conv2W, t.block2.conv2B, t.block2.norm1W, t.block2.norm1B, t.block2.norm2W, t.block2.norm2B);
-  x = up3d(x, 32, 8, t.up2W, t.up2B, 16);
-  x = addDepth(skip16, 16, 16, x);
-  x = film(x, 16, 16, condition, t.block3.filmW, t.block3.filmB, t.block3.conv1W, t.block3.conv1B, t.block3.conv2W, t.block3.conv2B, t.block3.norm1W, t.block3.norm1B, t.block3.norm2W, t.block3.norm2B);
-  x = up3d(x, 16, 16, t.up3W, t.up3B, 16);
-  x = addDepth(skip32, 16, 32, x);
-  x = film(x, 16, 32, condition, t.block4.filmW, t.block4.filmB, t.block4.conv1W, t.block4.conv1B, t.block4.conv2W, t.block4.conv2B, t.block4.norm1W, t.block4.norm1B, t.block4.norm2W, t.block4.norm2B);
+  let x = film(constant, 64, SIDE, condition, t.block1.filmW, t.block1.filmB, t.block1.conv1W, t.block1.conv1B, t.block1.conv2W, t.block1.conv2B, t.block1.norm1W, t.block1.norm1B, t.block1.norm2W, t.block1.norm2B);
+  x = up3d(x, 64, SIDE, t.up1W, t.up1B, 32);
+  x = addDepth(skip8, 32, GRID / 4, x);
+  x = film(x, 32, GRID / 4, condition, t.block2.filmW, t.block2.filmB, t.block2.conv1W, t.block2.conv1B, t.block2.conv2W, t.block2.conv2B, t.block2.norm1W, t.block2.norm1B, t.block2.norm2W, t.block2.norm2B);
+  x = up3d(x, 32, GRID / 4, t.up2W, t.up2B, 16);
+  x = addDepth(skip16, 16, GRID / 2, x);
+  x = film(x, 16, GRID / 2, condition, t.block3.filmW, t.block3.filmB, t.block3.conv1W, t.block3.conv1B, t.block3.conv2W, t.block3.conv2B, t.block3.norm1W, t.block3.norm1B, t.block3.norm2W, t.block3.norm2B);
+  x = up3d(x, 16, GRID / 2, t.up3W, t.up3B, 16);
+  x = addDepth(skip32, 16, GRID, x);
+  x = film(x, 16, GRID, condition, t.block4.filmW, t.block4.filmB, t.block4.conv1W, t.block4.conv1B, t.block4.conv2W, t.block4.conv2B, t.block4.norm1W, t.block4.norm1B, t.block4.norm2W, t.block4.norm2B);
 
   const occupancy = new Float32Array(GRID ** 3);
   const cells = GRID ** 3;
@@ -467,10 +478,11 @@ export function spatialForward(model: OwnModel, tokens: ArrayLike<number>, image
     let sum = t.occupancyB[0];
     for (let channel = 0; channel < 16; channel += 1) sum += x[channel * cells + i] * t.occupancyW[channel];
     if (textCoarse && coarseAllowed) {
-      const cx = Math.floor((i % GRID) / 4);
-      const cy = Math.floor((Math.floor(i / GRID) % GRID) / 4);
-      const cz = Math.floor(Math.floor(i / (GRID * GRID)) / 4);
-      sum += 0.5 * textCoarse[cx + cy * 8 + cz * 64];
+      const factor = GRID / COARSE;
+      const cx = Math.floor((i % GRID) / factor);
+      const cy = Math.floor((Math.floor(i / GRID) % GRID) / factor);
+      const cz = Math.floor(Math.floor(i / (GRID * GRID)) / factor);
+      sum += 0.5 * textCoarse[cx + cy * COARSE + cz * COARSE * COARSE];
     }
     occupancy[i] = sum;
   }

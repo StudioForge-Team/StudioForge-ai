@@ -30,7 +30,21 @@ function loadSimplifier(): Promise<MeshoptSimplifier> {
   return simplifierPromise;
 }
 
-export type IndexedMesh = { positions: ArrayLike<number>; indices: ArrayLike<number> };
+export type IndexedMesh = {
+  positions: ArrayLike<number>;
+  indices: ArrayLike<number>;
+  /** Optional per-vertex RGB kept aligned through simplification. */
+  colours?: ArrayLike<number>;
+  /** Optional per-vertex surface code kept aligned through simplification. */
+  materials?: ArrayLike<number>;
+};
+
+export type SimplifiedMesh = {
+  positions: ArrayLike<number>;
+  indices: ArrayLike<number>;
+  colours?: ArrayLike<number>;
+  materials?: ArrayLike<number>;
+};
 
 /**
  * Reduces a dense reconstructed surface to a hard triangle budget while preserving its
@@ -41,7 +55,7 @@ export type IndexedMesh = { positions: ArrayLike<number>; indices: ArrayLike<num
  * The returned mesh is compacted: unused vertices are removed and every index refers to the
  * returned positions buffer.
  */
-export async function simplifyMeshToBudget(mesh: IndexedMesh, maxTriangles: number): Promise<IndexedMesh> {
+export async function simplifyMeshToBudget(mesh: IndexedMesh, maxTriangles: number): Promise<SimplifiedMesh> {
   const triangles = Math.floor(mesh.indices.length / 3);
   const budget = Math.floor(maxTriangles);
   if (!Number.isFinite(budget) || budget < 1) throw new Error("The triangle budget must be a positive number.");
@@ -80,12 +94,20 @@ export async function simplifyMeshToBudget(mesh: IndexedMesh, maxTriangles: numb
   const [remap, unique] = MeshoptSimplifier.compactMesh(compactedIndices);
   if (!unique) throw new Error("The simplified surface came out empty.");
   const compactedPositions = new Float32Array(unique * 3);
+  const colours = mesh.colours ? new Float32Array(unique * 3) : undefined;
+  const materials = mesh.materials ? new Uint8Array(unique) : undefined;
   for (let old = 0; old < remap.length; old += 1) {
     const next = remap[old];
     if (next === 0xffff_ffff) continue;
     compactedPositions[next * 3] = positions[old * 3];
     compactedPositions[next * 3 + 1] = positions[old * 3 + 1];
     compactedPositions[next * 3 + 2] = positions[old * 3 + 2];
+    if (colours && mesh.colours) {
+      colours[next * 3] = mesh.colours[old * 3] ?? 0;
+      colours[next * 3 + 1] = mesh.colours[old * 3 + 1] ?? 0;
+      colours[next * 3 + 2] = mesh.colours[old * 3 + 2] ?? 0;
+    }
+    if (materials && mesh.materials) materials[next] = mesh.materials[old] ?? 0;
   }
-  return { positions: compactedPositions, indices: compactedIndices };
+  return { positions: compactedPositions, indices: compactedIndices, ...(colours ? { colours } : {}), ...(materials ? { materials } : {}) };
 }

@@ -1,0 +1,13 @@
+Depth Anything V2 Small — ONNX export
+=====================================
+
+Model: Depth Anything V2 Small (ViT-S, 24.8M parameters), quantized ONNX export
+Upstream: https://github.com/DepthAnything/Depth-Anything-V2
+Weights: https://huggingface.co/onnx-community/depth-anything-v2-small
+License: Apache License 2.0 (see depth-anything-v2-small.LICENSE)
+Copyright 2024-2026 the Depth Anything V2 authors and contributors.
+
+This app uses the model locally, on the user's CPU, only when a single reference
+image is used for a 3D build. No image or prediction is uploaded. The model is
+optional: if it is missing or fails, StudioForge keeps its silhouette-only shape
+path and the build still completes.

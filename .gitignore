@@ -9,6 +9,14 @@ release-next/
 artifacts/
 app/build/bundle/
 app/build/StudioForge Contribute.exe
+# Generated modeler evidence, diagnostics, maps and test exports. The icon, installer
+# script and make-icon helper are tracked below and stay in the repository.
+/app/build/*
+!/app/build/icon.icns
+!/app/build/icon.ico
+!/app/build/icon.png
+!/app/build/installer.nsh
+!/app/build/make-icon.py
 mesh-previews/
 renders/
 app/services/TripoSG/
@@ -22,6 +30,7 @@ app/trainer/*.npz
 app/trainer/*.sqlite
 app/trainer/checkpoint*
 app/trainer/own-model.json
+app/trainer/own-model-*.json
 app/trainer/state.json
 
 # Local profiles, caches and Freebuff metadata

@@ -378,16 +378,38 @@ function luaString(value: string): string {
 }
 
 /**
+ * Where the finished model should stand. The point is the middle of the model's base, not its
+ * centre, so a scale change never pushes it through the floor.
+ */
+export type MeshImportPlacement = {
+  position: [number, number, number];
+  /** Yaw in degrees. Zero faces positive Z. */
+  rotation?: number;
+};
+
+export type MeshImportCodeOptions = {
+  name?: string;
+  prompt?: string;
+  /** Omitted in the app's own viewport flow, which lets Studio find a clear spot. */
+  placement?: MeshImportPlacement;
+};
+
+/**
  * The Luau that rebuilds the model as one MeshPart. Colours travel as a small palette plus one
  * index per face corner, which keeps a 20,000-triangle model inside a single tool call.
  */
-export function buildMeshImportCode(mesh: ImportedMesh, options: { name?: string; prompt?: string } = {}): string {
+export function buildMeshImportCode(mesh: ImportedMesh, options: MeshImportCodeOptions = {}): string {
   const name = meshImportName(options.name ?? options.prompt ?? "Model");
   const prompt = options.prompt ?? options.name ?? "Imported model";
   const palette = mesh.palette.map((rgb) => `{${rgb[0]}, ${rgb[1]}, ${rgb[2]}}`).join(", ");
   // A perfectly flat model has a zero axis, and Roblox rejects a zero-size part.
   const axis = (value: number): number => Math.max(0.05, value);
   const size = `Vector3.new(${axis(mesh.size.x)}, ${axis(mesh.size.y)}, ${axis(mesh.size.z)})`;
+  const placement = options.placement;
+  const requestedPosition = placement
+    ? `Vector3.new(${placement.position.map((value) => Number(value.toFixed(3))).join(", ")})`
+    : "nil";
+  const requestedYaw = placement ? `math.rad(${Number((placement.rotation ?? 0).toFixed(3))})` : "0";
 
   return `-- StudioForge mesh import: the .glb's own triangles become one real MeshPart through
 -- EditableMesh. Nothing is uploaded and Studio's 3D Importer is not used.
@@ -478,7 +500,8 @@ end
 
 local index = #folder:GetChildren() + 1
 local targetName = ${luaString(name)} .. "_" .. tostring(index)
-local spacing = math.max(size.X, size.Z) + 4
+local requestedPosition = ${requestedPosition}
+local requestedYaw = ${requestedYaw}
 meshPart.Name = "Mesh"
 meshPart.Size = size
 meshPart.Transparency = 0
@@ -491,7 +514,62 @@ meshPart.RenderFidelity = Enum.RenderFidelity.Automatic
 -- A local glTF can wind inward after coordinate conversion; double-sided keeps the whole
 -- object visible without changing the source geometry.
 meshPart.DoubleSided = true
-meshPart.CFrame = CFrame.new(((index - 1) % 4) * spacing, size.Y / 2, math.floor((index - 1) / 4) * spacing)
+
+-- Placement is a decision, not a grid slot. The caller can name the model's base point and
+-- yaw after looking at the place. Without one, test the ground around the current view and
+-- use the first clear spot instead of stacking every model on the same four-column grid.
+local function groundHeight(x, z)
+    local params = RaycastParams.new()
+    params.FilterType = Enum.RaycastFilterType.Exclude
+    params.FilterDescendantsInstances = {folder}
+    params.IgnoreWater = true
+    local hit = Workspace:Raycast(Vector3.new(x, 512, z), Vector3.new(0, -1024, 0), params)
+    return hit and hit.Position.Y or 0
+end
+
+local function isClear(cframe)
+    local params = OverlapParams.new()
+    params.FilterType = Enum.RaycastFilterType.Exclude
+    params.FilterDescendantsInstances = {folder}
+    return #Workspace:GetPartBoundsInBox(cframe, size + Vector3.new(0.6, 0.6, 0.6), params) == 0
+end
+
+local targetCFrame
+if requestedPosition then
+    targetCFrame = CFrame.new(requestedPosition + Vector3.new(0, size.Y / 2 + 0.02, 0)) * CFrame.Angles(0, requestedYaw, 0)
+else
+    local camera = Workspace.CurrentCamera
+    local origin = Vector3.new(0, 0, 0)
+    if camera then
+        local look = camera.CFrame.LookVector
+        origin = Vector3.new(camera.CFrame.Position.X + look.X * 12, 0, camera.CFrame.Position.Z + look.Z * 12)
+    end
+    local step = math.max(3, math.max(size.X, size.Z) + 2)
+    for ring = 0, 10 do
+        local count = math.max(1, ring * 6)
+        for slot = 0, count - 1 do
+            local angle = (slot / count) * math.pi * 2
+            local x = origin.X + math.cos(angle) * ring * step
+            local z = origin.Z + math.sin(angle) * ring * step
+            local y = groundHeight(x, z)
+            local candidate = CFrame.new(x, y + size.Y / 2 + 0.02, z)
+            if isClear(candidate) then
+                targetCFrame = candidate
+                break
+            end
+        end
+        if targetCFrame then break end
+    end
+    if not targetCFrame then
+        local spacing = math.max(size.X, size.Z) + 4
+        targetCFrame = CFrame.new(((index - 1) % 4) * spacing, size.Y / 2, math.floor((index - 1) / 4) * spacing)
+    elseif camera then
+        local toCamera = camera.CFrame.Position - targetCFrame.Position
+        local yaw = math.atan2(toCamera.X, toCamera.Z)
+        targetCFrame = CFrame.new(targetCFrame.Position) * CFrame.Angles(0, yaw, 0)
+    end
+end
+meshPart.CFrame = targetCFrame
 -- Face colours carry the model's paint; only fall back to the material colour if none took.
 pcall(function() meshPart.UsePartColor = coloured == 0 end)
 
@@ -508,14 +586,17 @@ model:SetAttribute("Triangles", triangles)
 model:SetAttribute("Vertices", vertices)
 model:SetAttribute("Studs", size)
 model:SetAttribute("ColourSource", ${luaString(mesh.colourSource)})
+model:SetAttribute("Placement", requestedPosition and "Chosen" or "Automatic")
+model:SetAttribute("BasePosition", targetCFrame.Position - Vector3.new(0, size.Y / 2, 0))
 
 pcall(function()
     Selection:Set({model})
 end)
 
+local base = targetCFrame.Position - Vector3.new(0, size.Y / 2, 0)
 return string.format(
-    "Imported %s into Workspace.GeneratedMeshes: %d triangles, %d vertices, %d colours.",
-    targetName, triangles, vertices, #palette
+    "Imported %s into Workspace.GeneratedMeshes at (%.1f, %.1f, %.1f): %d triangles, %d vertices, %d colours.",
+    targetName, base.X, base.Y, base.Z, triangles, vertices, #palette
 )
 `;
 }

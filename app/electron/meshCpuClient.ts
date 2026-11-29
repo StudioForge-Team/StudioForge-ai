@@ -12,6 +12,7 @@ import type { MakerResult } from "./meshMaker";
 import type { SurfaceTextureOptions, SurfaceTextureResult } from "./surfaceTexture";
 import type { TextureModelOptions, TextureModelResult } from "./textureModel";
 import type { MeshCpuRequest, MeshCpuResponse, MeshShapeJob, MeshTextureJob, MeshCpuJob, TextureQaPayload } from "./meshCpuTypes";
+import type { AtlasUnwrapOptions, AtlasUnwrapResult } from "./meshAtlas";
 
 type Pending = {
   resolve: (response: MeshCpuResponse & { ok: true }) => void;
@@ -200,6 +201,7 @@ export async function generateMeshShapeInWorker(options: {
   preferReferenceShape?: boolean;
   preferPlan?: boolean;
   applyCoarse?: boolean;
+  relief?: ArrayLike<number>;
 }): Promise<MakerResult> {
   const job: MeshShapeJob = {
     type: "shape",
@@ -220,6 +222,7 @@ export async function generateMeshShapeInWorker(options: {
     preferReferenceShape: options.preferReferenceShape,
     preferPlan: options.preferPlan,
     applyCoarse: options.applyCoarse,
+    relief: options.relief,
   };
   const response = await send(job);
   if (response.kind !== "shape") throw new Error("The local mesh worker returned the wrong result.");
@@ -239,6 +242,15 @@ export async function generateMeshSurfaceInWorker(
   };
   const response = await send(job);
   if (response.kind !== "texture") throw new Error("The local mesh worker returned the wrong texture result.");
+  return { ...response.result, glb: Buffer.from(response.result.glb) };
+}
+
+export async function unwrapMeshAtlasInWorker(
+  glb: Buffer,
+  options: AtlasUnwrapOptions,
+): Promise<AtlasUnwrapResult> {
+  const response = await send({ type: "atlas", glb: new Uint8Array(glb), options });
+  if (response.kind !== "atlas") throw new Error("The local mesh worker returned the wrong atlas result.");
   return { ...response.result, glb: Buffer.from(response.result.glb) };
 }
 

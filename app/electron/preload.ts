@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer } from "electron";
 import type { ModelGenerationOptions } from "./modelGenerator";
 import type { MeshBrief } from "./meshUnderstanding";
+import type { MeshProfile } from "./meshProfile";
 import type { UninstallInfo, UninstallResult } from "./uninstall";
 import type { UninstallDataOptions } from "./uninstallPlan";
 
@@ -292,6 +293,7 @@ const api = {
   mesh: {
     status: () =>
       ipcRenderer.invoke("mesh:status") as Promise<{ engine: "local"; localSculptor: boolean }>,
+    capabilities: () => ipcRenderer.invoke("mesh:capabilities") as Promise<MeshProfile>,
     setEngine: (engine: "local") =>
       ipcRenderer.invoke("mesh:setEngine", engine) as Promise<{ ok: boolean; message?: string }>,
     reveal: (file: string) => ipcRenderer.invoke("mesh:reveal", file) as Promise<{ ok: boolean; message?: string }>,

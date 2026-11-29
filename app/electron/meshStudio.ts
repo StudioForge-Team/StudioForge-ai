@@ -180,6 +180,45 @@ if material == "Neon" then
 end
 
 local target
+-- A finished prop should land on clear ground near the view, not on top of an earlier model.
+-- Tools and accessories keep their local origin because they are parented, not placed in the world.
+local function groundHeight(x, z)
+    local params = RaycastParams.new()
+    params.FilterType = Enum.RaycastFilterType.Exclude
+    params.FilterDescendantsInstances = {folder}
+    params.IgnoreWater = true
+    local hit = Workspace:Raycast(Vector3.new(x, 512, z), Vector3.new(0, -1024, 0), params)
+    return hit and hit.Position.Y or 0
+end
+
+local function isClear(cframe)
+    local params = OverlapParams.new()
+    params.FilterType = Enum.RaycastFilterType.Exclude
+    params.FilterDescendantsInstances = {folder}
+    return #Workspace:GetPartBoundsInBox(cframe, size + Vector3.new(0.6, 0.6, 0.6), params) == 0
+end
+
+local function clearWorldCFrame()
+    local camera = Workspace.CurrentCamera
+    local origin = Vector3.new(0, 0, 0)
+    if camera then
+        local look = camera.CFrame.LookVector
+        origin = Vector3.new(camera.CFrame.Position.X + look.X * 12, 0, camera.CFrame.Position.Z + look.Z * 12)
+    end
+    local step = math.max(3, math.max(size.X, size.Z) + 2)
+    for ring = 0, 10 do
+        local count = math.max(1, ring * 6)
+        for slot = 0, count - 1 do
+            local angle = (slot / count) * math.pi * 2
+            local x = origin.X + math.cos(angle) * ring * step
+            local z = origin.Z + math.sin(angle) * ring * step
+            local candidate = CFrame.new(x, groundHeight(x, z) + size.Y / 2 + 0.02, z)
+            if isClear(candidate) then return candidate end
+        end
+    end
+    return CFrame.new(index * (size.X + 4), size.Y / 2, 0)
+end
+
 if insertAs == "tool" then
     local tool = Instance.new("Tool")
     tool.Name = targetName
@@ -225,7 +264,7 @@ else
     meshPart.Anchored = true
     meshPart.CanCollide = true
     meshPart.CollisionFidelity = Enum.CollisionFidelity.PreciseConvexDecomposition
-    meshPart.CFrame = CFrame.new(index * (size.X + 4), size.Y / 2, 0)
+    meshPart.CFrame = clearWorldCFrame()
     meshPart.Parent = model
     model.PrimaryPart = meshPart
     model.Parent = folder

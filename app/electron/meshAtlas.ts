@@ -244,8 +244,8 @@ export async function unwrapGlbAtlas(glb: Buffer, options: AtlasUnwrapOptions = 
   }
   if (!primitives.length) throw new Error("The generated mesh has no triangles to unwrap.");
 
-  const resolution = Math.max(256, Math.min(2048, Math.round(options.resolution ?? 1024)));
-  const padding = Math.max(2, Math.min(16, Math.round(options.padding ?? (resolution >= 2048 ? 8 : resolution >= 1024 ? 6 : 4))));
+  const resolution = Math.max(256, Math.min(4096, Math.round(options.resolution ?? 1024)));
+  const padding = Math.max(2, Math.min(32, Math.round(options.padding ?? (resolution >= 4096 ? 16 : resolution >= 2048 ? 8 : resolution >= 1024 ? 6 : 4))));
   const module = await loadXAtlas();
   const atlas = module.createAtlas();
   try {
@@ -356,7 +356,21 @@ export async function unwrapGlbAtlas(glb: Buffer, options: AtlasUnwrapOptions = 
         uvs[vertex * 2] = Math.max(0, Math.min(1, out.uv[0] / width));
         uvs[vertex * 2 + 1] = Math.max(0, Math.min(1, out.uv[1] / height));
       }
-      const indices = Uint32Array.from(output.indices);
+      // xatlas can emit a handful of trim triangles whose UV corners collapse to one point even
+      // though their 3D area is real. They cover no texel, so keeping them only makes texture QA
+      // fail and leaves invisible slivers in Studio. Drop those triangles from the exported strip;
+      // the remaining surface is unchanged and every exported triangle has a real UV area.
+      const filteredIndices: number[] = [];
+      for (let i = 0; i + 2 < output.indices.length; i += 3) {
+        const a = output.indices[i], b = output.indices[i + 1], c = output.indices[i + 2];
+        const uvArea = Math.abs(
+          (uvs[b * 2] - uvs[a * 2]) * (uvs[c * 2 + 1] - uvs[a * 2 + 1])
+          - (uvs[c * 2] - uvs[a * 2]) * (uvs[b * 2 + 1] - uvs[a * 2 + 1]),
+        ) * 0.5;
+        if (uvArea <= 1e-9) continue;
+        filteredIndices.push(a, b, c);
+      }
+      const indices = Uint32Array.from(filteredIndices);
       const tangents = computeTangents(positions, normals, uvs, indices, count);
       const wide = count > 65535;
       const indexBuffer = Buffer.from((wide ? indices : Uint16Array.from(indices)).buffer);

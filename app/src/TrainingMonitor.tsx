@@ -435,7 +435,7 @@ export function TrainingMonitor() {
         <div className="tm-card-head">
           <div>
             <h2 id="training-chart-title" className="tm-card-title">Training loss</h2>
-            <p className="tm-card-sub">Lower is better. This pass reports a point every 20 steps.</p>
+            <p className="tm-card-sub">Lower is better. This pass reports a point every 100 steps.</p>
           </div>
           <span className={`tm-chip ${running ? "on" : ""}`}>{running ? "Live" : "Last pass"}</span>
         </div>

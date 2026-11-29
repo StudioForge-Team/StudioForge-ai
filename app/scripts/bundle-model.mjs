@@ -90,6 +90,9 @@ function stepsOf(file) {
   try {
     const model = JSON.parse(fs.readFileSync(file, "utf8"));
     if (!model || !model.weights || !Array.isArray(model.vocab) || model.vocab.length < 2) return null;
+    // This slot is the old text/MLP ensemble member, not the spatial U-Net. Never let a 64³
+    // spatial export land here: it is decoded with the MLP layout and would corrupt the blend.
+    if (model.arch === "spatial-unet") return null;
     // Never bake a shifted or otherwise damaged export into the installer.
     if (!saneWeights(model.weights)) {
       console.warn(`skipping damaged model at ${file}`);

@@ -10,6 +10,7 @@
 
 import { deflateSync } from "node:zlib";
 import webp from "webp-wasm";
+import { encodeGlb } from "./meshMaker";
 import { simplifyMeshToBudget } from "./meshSimplify";
 
 export type RgbaImage = { width: number; height: number; data: Uint8Array };
@@ -983,6 +984,8 @@ export type MeshBakeGeometry = {
    * sampled in texture space cannot see.
    */
   curvature: Float32Array | null;
+  /** Geometric ambient occlusion per vertex: dark under an arm, inside a skirt or under a hem. */
+  ao: Float32Array | null;
 };
 
 /**
@@ -1058,6 +1061,152 @@ function vertexCurvature(positions: Float32Array, normals: Float32Array, indices
   for (let vertex = 0; vertex < count; vertex += 1) {
     const merged = canonical[vertex];
     result[vertex] = convex[merged] - concave[merged];
+  }
+  return result;
+}
+
+/**
+ * Geometric ambient occlusion, baked per vertex from the finished surface.
+ *
+ * Texture-space cavity shading only knows the height pattern; it cannot see that the space under
+ * an arm, between two legs or inside an open coat is actually occluded. Those broad shadows are
+ * most of what separates a rendered character from a flat painted mannequin. The mesh is voxelised
+ * at a modest resolution and a small hemisphere of short rays is traced from each vertex. The
+ * result is interpolated onto the UV atlas and multiplied into the ORM occlusion channel.
+ */
+function vertexOcclusion(positions: Float32Array, normals: Float32Array, indices: Uint32Array): Float32Array | null {
+  const count = positions.length / 3;
+  if (!count || !indices.length) return null;
+  let minX = Infinity, minY = Infinity, minZ = Infinity;
+  let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+  for (let vertex = 0; vertex < count; vertex += 1) {
+    minX = Math.min(minX, positions[vertex * 3]);
+    minY = Math.min(minY, positions[vertex * 3 + 1]);
+    minZ = Math.min(minZ, positions[vertex * 3 + 2]);
+    maxX = Math.max(maxX, positions[vertex * 3]);
+    maxY = Math.max(maxY, positions[vertex * 3 + 1]);
+    maxZ = Math.max(maxZ, positions[vertex * 3 + 2]);
+  }
+  const span = Math.max(maxX - minX, maxY - minY, maxZ - minZ, 1e-6);
+  const resolution = 56;
+  const cell = span / (resolution - 1);
+  const originX = minX - cell;
+  const originY = minY - cell;
+  const originZ = minZ - cell;
+  const cells = resolution + 2;
+  const surface = new Uint8Array(cells * cells * cells);
+  const toCell = (value: number, origin: number): number => Math.round((value - origin) / cell);
+  const occupied = (x: number, y: number, z: number): boolean => {
+    const ix = toCell(x, originX), iy = toCell(y, originY), iz = toCell(z, originZ);
+    if (ix < 0 || iy < 0 || iz < 0 || ix >= cells || iy >= cells || iz >= cells) return false;
+    return surface[ix + iy * cells + iz * cells * cells] === 1;
+  };
+  // Voxelise every triangle, not just its corners: a two-triangle wall would become a dotted line
+  // and every ray would slip through the holes between the dots.
+  for (let index = 0; index + 2 < indices.length; index += 3) {
+    const ia = indices[index], ib = indices[index + 1], ic = indices[index + 2];
+    if (ia >= count || ib >= count || ic >= count) continue;
+    const ax = positions[ia * 3], ay = positions[ia * 3 + 1], az = positions[ia * 3 + 2];
+    const bx = positions[ib * 3], by = positions[ib * 3 + 1], bz = positions[ib * 3 + 2];
+    const cx = positions[ic * 3], cy = positions[ic * 3 + 1], cz = positions[ic * 3 + 2];
+    let nx = (by - ay) * (cz - az) - (bz - az) * (cy - ay);
+    let ny = (bz - az) * (cx - ax) - (bx - ax) * (cz - az);
+    let nz = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+    const length = Math.hypot(nx, ny, nz) || 1;
+    nx /= length; ny /= length; nz /= length;
+    const lowX = Math.max(0, Math.floor((Math.min(ax, bx, cx) - originX) / cell) - 1);
+    const lowY = Math.max(0, Math.floor((Math.min(ay, by, cy) - originY) / cell) - 1);
+    const lowZ = Math.max(0, Math.floor((Math.min(az, bz, cz) - originZ) / cell) - 1);
+    const highX = Math.min(cells - 1, Math.ceil((Math.max(ax, bx, cx) - originX) / cell) + 1);
+    const highY = Math.min(cells - 1, Math.ceil((Math.max(ay, by, cy) - originY) / cell) + 1);
+    const highZ = Math.min(cells - 1, Math.ceil((Math.max(az, bz, cz) - originZ) / cell) + 1);
+    const v0x = bx - ax, v0y = by - ay, v0z = bz - az;
+    const v1x = cx - ax, v1y = cy - ay, v1z = cz - az;
+    const d00 = v0x * v0x + v0y * v0y + v0z * v0z;
+    const d01 = v0x * v1x + v0y * v1y + v0z * v1z;
+    const d11 = v1x * v1x + v1y * v1y + v1z * v1z;
+    const denominator = d00 * d11 - d01 * d01;
+    if (Math.abs(denominator) < 1e-12) continue;
+    for (let iz = lowZ; iz <= highZ; iz += 1) {
+      for (let iy = lowY; iy <= highY; iy += 1) {
+        for (let ix = lowX; ix <= highX; ix += 1) {
+          const px = originX + (ix + 0.5) * cell;
+          const py = originY + (iy + 0.5) * cell;
+          const pz = originZ + (iz + 0.5) * cell;
+          const plane = (px - ax) * nx + (py - ay) * ny + (pz - az) * nz;
+          if (Math.abs(plane) > cell * 0.72) continue;
+          const v2x = px - ax, v2y = py - ay, v2z = pz - az;
+          const d20 = v2x * v0x + v2y * v0y + v2z * v0z;
+          const d21 = v2x * v1x + v2y * v1y + v2z * v1z;
+          const v = (d11 * d20 - d01 * d21) / denominator;
+          const w = (d00 * d21 - d01 * d20) / denominator;
+          if (v < -0.02 || w < -0.02 || v + w > 1.02) continue;
+          surface[ix + iy * cells + iz * cells * cells] = 1;
+        }
+      }
+    }
+  }
+  // A small cosine-ish hemisphere: two rings of six rays plus the normal. Three distances keep
+  // the test local enough to catch a skirt hem or an armpit without turning the whole torso dark.
+  const rayDirections: Array<[number, number, number]> = [];
+  for (let ring = 0; ring < 2; ring += 1) {
+    const elevation = 0.28 + ring * 0.38;
+    const radius = Math.sqrt(Math.max(0, 1 - elevation * elevation));
+    for (let ray = 0; ray < 6; ray += 1) {
+      const angle = (ray / 6) * Math.PI * 2 + ring * 0.52;
+      rayDirections.push([Math.cos(angle) * radius, elevation, Math.sin(angle) * radius]);
+    }
+  }
+  rayDirections.push([0, 1, 0]);
+  const distances = [1.4, 3.0, 5.2];
+  const result = new Float32Array(count);
+  for (let vertex = 0; vertex < count; vertex += 1) {
+    const nx = normals[vertex * 3], ny = normals[vertex * 3 + 1], nz = normals[vertex * 3 + 2];
+    const length = Math.hypot(nx, ny, nz) || 1;
+    const ux = nx / length, uy = ny / length, uz = nz / length;
+    const helperX = Math.abs(uy) < 0.9 ? 0 : 1;
+    const helperY = Math.abs(uy) < 0.9 ? 1 : 0;
+    let tx = uy * helperX - uz * helperY;
+    let ty = uz * helperX - ux * 0;
+    let tz = ux * helperY - uy * helperX;
+    const tLength = Math.hypot(tx, ty, tz) || 1;
+    tx /= tLength; ty /= tLength; tz /= tLength;
+    const bx = uy * tz - uz * ty;
+    const by = uz * tx - ux * tz;
+    const bz = ux * ty - uy * tx;
+    const px = positions[vertex * 3], py = positions[vertex * 3 + 1], pz = positions[vertex * 3 + 2];
+    let hits = 0;
+    for (const [dx, dy, dz] of rayDirections) {
+      const rx = tx * dx + bx * dy + ux * dz;
+      const ry = ty * dx + by * dy + uy * dz;
+      const rz = tz * dx + bz * dy + uz * dz;
+      for (const distance of distances) {
+        if (occupied(px + rx * distance * cell, py + ry * distance * cell, pz + rz * distance * cell)) hits += 1;
+      }
+    }
+    // The surface itself must not count as an occluder, and a fully open ray fan should stay
+    // near white. The 0.9 factor lets the deepest armpit reach roughly 0.2 instead of black.
+    result[vertex] = Math.max(0.18, Math.min(1, 1 - (hits / (rayDirections.length * distances.length)) * 0.9));
+  }
+  // One light smoothing pass over shared positions removes the dot pattern from the voxel test.
+  const canonical = new Int32Array(count);
+  const byPosition = new Map<string, number>();
+  const sums = new Float32Array(count);
+  const totals = new Uint16Array(count);
+  for (let vertex = 0; vertex < count; vertex += 1) {
+    const key = `${Math.round(positions[vertex * 3] * 100000)},${Math.round(positions[vertex * 3 + 1] * 100000)},${Math.round(positions[vertex * 3 + 2] * 100000)}`;
+    let merged = byPosition.get(key);
+    if (merged === undefined) {
+      merged = vertex;
+      byPosition.set(key, merged);
+    }
+    canonical[vertex] = merged;
+    sums[merged] += result[vertex];
+    totals[merged] += 1;
+  }
+  for (let vertex = 0; vertex < count; vertex += 1) {
+    const merged = canonical[vertex];
+    result[vertex] = totals[merged] ? sums[merged] / totals[merged] : result[vertex];
   }
   return result;
 }
@@ -1185,6 +1334,7 @@ export function meshBakeGeometry(glb: Buffer): MeshBakeGeometry | null {
     colors: hasColours ? outColors : null,
     uvs: hasUvs ? outUvs : null,
     curvature: vertexCurvature(out, outNormals, outIndices),
+    ao: vertexOcclusion(out, outNormals, outIndices),
   };
 }
 
@@ -2843,6 +2993,79 @@ export async function simplifyGlbToBudget(glb: Buffer, maxTriangles: number): Pr
     ],
   };
   return writeGlb(document, binary);
+}
+
+/**
+ * Decimates a dense shape while keeping its vertex colours and per-vertex material codes. The
+ * cloud-mesh helper above intentionally drops them for a later texture bake; a Detailed build
+ * is already coloured and must stay coloured when it is brought back inside the Studio budget.
+ */
+export async function simplifyColoredGlbToBudget(glb: Buffer, maxTriangles: number): Promise<Buffer> {
+  const { json, bin } = parseGlb(glb);
+  const positions: number[] = [];
+  const colours: number[] = [];
+  const materials: number[] = [];
+  const indices: number[] = [];
+  for (const mesh of json.meshes ?? []) {
+    for (const primitive of mesh.primitives ?? []) {
+      const positionIndex = primitive?.attributes?.POSITION;
+      if (typeof positionIndex !== "number") continue;
+      const info = accessorInfo(json, bin, positionIndex);
+      if (!info) continue;
+      const base = positions.length / 3;
+      const colourIndex = primitive?.attributes?.COLOR_0;
+      const colourInfo = typeof colourIndex === "number" ? accessorInfo(json, bin, colourIndex) : null;
+      const materialIndex = primitive?.attributes?._MATERIAL;
+      const materialInfo = typeof materialIndex === "number" ? accessorInfo(json, bin, materialIndex) : null;
+      for (let vertex = 0; vertex < info.accessor.count; vertex += 1) {
+        positions.push(readValue(bin, info, vertex, 0), readValue(bin, info, vertex, 1), readValue(bin, info, vertex, 2));
+        if (colourInfo) {
+          colours.push(
+            readValue(bin, colourInfo, vertex, 0),
+            readValue(bin, colourInfo, vertex, 1),
+            readValue(bin, colourInfo, vertex, 2),
+          );
+        } else {
+          colours.push(0.78, 0.78, 0.8);
+        }
+        // Surface codes are integers. readValue normalises 8-bit accessors to 0–1, which would
+        // turn every code except 0 into a rounded-down zero and collapse all part materials.
+        materials.push(materialInfo ? readInteger(bin, materialInfo, vertex) : 0);
+      }
+      const indexInfo = primitive.indices !== undefined ? accessorInfo(json, bin, primitive.indices) : null;
+      if (indexInfo) {
+        for (let i = 0; i < indexInfo.accessor.count; i += 1) indices.push(base + readIndex(bin, indexInfo, i));
+      } else {
+        for (let i = 0; i < info.accessor.count; i += 1) indices.push(base + i);
+      }
+    }
+  }
+  if (indices.length < 3) throw new Error("That shape has no triangles to simplify.");
+  if (indices.length / 3 <= maxTriangles) return glb;
+  const simplified = await simplifyMeshToBudget({ positions, indices, colours, materials }, maxTriangles);
+  const pos = simplified.positions instanceof Float32Array ? simplified.positions : new Float32Array(simplified.positions);
+  const index = simplified.indices instanceof Uint32Array ? simplified.indices : new Uint32Array(simplified.indices);
+  const colour = simplified.colours instanceof Float32Array ? simplified.colours : new Float32Array(simplified.colours ?? colours);
+  const material = simplified.materials instanceof Uint8Array ? simplified.materials : new Uint8Array(simplified.materials ?? materials);
+  const normals = new Float32Array(pos.length);
+  for (let i = 0; i < index.length; i += 3) {
+    const a = index[i] * 3, b = index[i + 1] * 3, c = index[i + 2] * 3;
+    const nx = (pos[b + 1] - pos[a + 1]) * (pos[c + 2] - pos[a + 2]) - (pos[b + 2] - pos[a + 2]) * (pos[c + 1] - pos[a + 1]);
+    const ny = (pos[b + 2] - pos[a + 2]) * (pos[c] - pos[a]) - (pos[b] - pos[a]) * (pos[c + 2] - pos[a + 2]);
+    const nz = (pos[b] - pos[a]) * (pos[c + 1] - pos[a + 1]) - (pos[b + 1] - pos[a + 1]) * (pos[c] - pos[a]);
+    for (const vertex of [a, b, c]) {
+      normals[vertex] += nx;
+      normals[vertex + 1] += ny;
+      normals[vertex + 2] += nz;
+    }
+  }
+  for (let i = 0; i < normals.length; i += 3) {
+    const length = Math.hypot(normals[i], normals[i + 1], normals[i + 2]) || 1;
+    normals[i] /= length;
+    normals[i + 1] /= length;
+    normals[i + 2] /= length;
+  }
+  return encodeGlb(pos, normals, colour, index, material);
 }
 
 /**

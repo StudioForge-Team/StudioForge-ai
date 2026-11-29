@@ -9,6 +9,9 @@ import { generateOwnModel, setActiveModel } from "./ownVoxelModel";
 import { generateSurfaceTexture } from "./surfaceTexture";
 import { generateTextureModel } from "./textureModel";
 import { createTexturePreview, verifyTextureGlb } from "./meshTextureQa";
+import { unwrapGlbAtlas } from "./meshAtlas";
+import { simplifyColoredGlbToBudget } from "./meshTexture";
+import { countGlbTriangles } from "./meshImport";
 import type {
   MeshCpuRequest,
   MeshCpuResponse,
@@ -55,31 +58,49 @@ function textureModelPayload(result: ReturnType<typeof generateTextureModel>): T
   return { ...rest, glb: new Uint8Array(glb), baseGlb: new Uint8Array(baseGlb) };
 }
 
-function run(job: MeshCpuRequest): MeshCpuResponse {
+async function run(job: MeshCpuRequest): Promise<MeshCpuResponse> {
   if (job.type === "shape") {
     useModel(job);
+    const generated = generateOwnModel(
+      job.prompt,
+      job.detail,
+      job.style,
+      job.silhouette,
+      job.imageTint,
+      job.textureInput,
+      job.hull,
+      job.imageInput,
+      job.study,
+      job.variationSeed,
+      job.referencePriority,
+      job.shapeSilhouette,
+      job.shapeSilhouetteSize,
+      job.preferReferenceShape,
+      job.preferPlan,
+      job.applyCoarse,
+      job.relief,
+    );
+    // Text builds extract a 104–112³ contour, then spend the Studio triangle budget where the
+    // silhouette needs it. Anything over the import limit is decimated back to 19k.
+    const result = generated.triangles > 19_000
+      ? (() => {
+        return simplifyColoredGlbToBudget(generated.glb, 19_000).then((glb) => {
+          const triangles = countGlbTriangles(glb);
+          return {
+            ...generated,
+            glb,
+            triangles,
+            vertices: Math.max(1, Math.round(generated.vertices * triangles / generated.triangles)),
+            notes: [...generated.notes, "High-resolution continuous surface decimated to Studio's 19k triangle budget."],
+          };
+        });
+      })()
+      : generated;
     return {
       id: job.id,
       ok: true,
       kind: "shape",
-      result: shapePayload(generateOwnModel(
-        job.prompt,
-        job.detail,
-        job.style,
-        job.silhouette,
-        job.imageTint,
-        job.textureInput,
-        job.hull,
-        job.imageInput,
-        job.study,
-        job.variationSeed,
-        job.referencePriority,
-        job.shapeSilhouette,
-        job.shapeSilhouetteSize,
-        job.preferReferenceShape,
-        job.preferPlan,
-        job.applyCoarse,
-      )),
+      result: shapePayload(await result),
     };
   }
   if (job.type === "texture") {
@@ -106,6 +127,15 @@ function run(job: MeshCpuRequest): MeshCpuResponse {
       )),
     };
   }
+  if (job.type === "atlas") {
+    const unwrapped = await unwrapGlbAtlas(Buffer.from(job.glb), job.options);
+    return {
+      id: job.id,
+      ok: true,
+      kind: "atlas",
+      result: { ...unwrapped, glb: new Uint8Array(unwrapped.glb) },
+    };
+  }
   const glb = Buffer.from(job.glb);
   const qa = verifyTextureGlb(glb, job.size ?? 512);
   return {
@@ -123,7 +153,7 @@ if (!port) {
   port.on("message", (event) => {
     const job = event.data as Partial<MeshCpuRequest> | null;
     const valid = job && typeof job === "object" && typeof job.id === "number"
-      && (job.type === "shape" || job.type === "texture" || job.type === "textureModel" || job.type === "verifyTexture");
+      && (job.type === "shape" || job.type === "texture" || job.type === "textureModel" || job.type === "verifyTexture" || job.type === "atlas");
     if (!valid) {
       send({ id: typeof job?.id === "number" ? job.id : 0, ok: false, message: "The local mesh worker received an invalid job." });
       return;
@@ -131,7 +161,17 @@ if (!port) {
     try {
       // Keep the response inside the handler's try so a model or texture failure is reported to
       // the window instead of looking like a crashed worker.
-      send(run(job as MeshCpuRequest));
+      void (async () => {
+        try {
+          send(await run(job as MeshCpuRequest));
+        } catch (error) {
+          send({
+            id: typeof job.id === "number" ? job.id : 0,
+            ok: false,
+            message: error instanceof Error ? error.message : String(error),
+          });
+        }
+      })();
     } catch (error) {
       send({
         id: typeof job.id === "number" ? job.id : 0,

@@ -371,6 +371,11 @@ const REGION_TARGETS: Array<{ noun: RegExp; parts: RegExp }> = [
   { noun: /\b(?:bases?|plinths?)\b/, parts: /base|plinth|foot/i },
   { noun: /\b(?:straps?|bands?)\b/, parts: /strap|band|trim/i },
   { noun: /\bwindows?\b/, parts: /window|pane|glass/i },
+  // Clothing nouns must scope a colour to the garment. "Grey coat" used to paint the head and
+  // hands grey because no region owned the coat word.
+  { noun: /\b(?:coats?|jackets?|robes?|cloaks?|gowns?|dress(?:es)?)\b/, parts: /robe|coat|jacket|cloak|gown|dress/i },
+  { noun: /\b(?:shirts?|sweaters?|jumpers?|uniforms?|skirts?|trousers?|pants?|shorts?)\b/, parts: /shirt|sweater|jumper|uniform|skirt|trouser|pant|short/i },
+  { noun: /\b(?:hats?|caps?|helmets?|hoods?)\b/, parts: /hat|cap|helmet|hood|brim|cone/i },
 ];
 
 /** Material words a prompt can aim at one area, with the finish each one asks for. */
@@ -723,6 +728,69 @@ const WOOD: Rgb = [112, 76, 44];
 const METAL: Rgb = [158, 166, 176];
 const LEAF: Rgb = [66, 138, 70];
 const STONE: Rgb = [132, 134, 138];
+
+/** Seeded design values for one build. With no seed every accessor returns the authored default. */
+export type Design = {
+  active: boolean;
+  seed: number;
+  between: (low: number, high: number) => number;
+  int: (low: number, high: number, fallback: number) => number;
+  pick: <T>(items: readonly T[], fallback: T) => T;
+  chance: (probability: number, fallback: boolean) => boolean;
+};
+
+function designFor(seed: number): Design {
+  const active = Number.isFinite(seed) && seed > 0;
+  let state = (Math.abs(Math.trunc(seed)) >>> 0) || 1;
+  const rnd = (): number => {
+    state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+    return state / 4294967296;
+  };
+  return {
+    active,
+    seed,
+    between: (low, high) => (active ? low + rnd() * (high - low) : (low + high) / 2),
+    int: (low, high, fallback) => (active ? low + Math.floor(rnd() * (high - low + 1)) : fallback),
+    pick: <T,>(items: readonly T[], fallback: T): T =>
+      (active && items.length ? items[Math.floor(rnd() * items.length)] ?? fallback : fallback),
+    chance: (probability, fallback) => (active ? rnd() < probability : fallback),
+  };
+}
+
+// A prompt that names a colour or a species keeps it. Otherwise each build picks a plausible
+// material from its own family, which is the difference between six identical oak chairs and a
+// set of oak, walnut, cherry and ash ones.
+const WOOD_SPECIES: Rgb[] = [
+  [152, 104, 58], // oak
+  [128, 84, 52], // walnut
+  [126, 66, 48], // cherry
+  [178, 136, 88], // ash
+  [196, 164, 120], // maple
+  [124, 86, 50], // teak
+  [104, 72, 46], // dark walnut
+  [186, 146, 92], // pine
+];
+const METAL_FINISHES: Rgb[] = [
+  [158, 166, 176], // steel
+  [178, 184, 192], // bright steel
+  [104, 110, 120], // iron
+  [188, 150, 76], // aged brass
+  [178, 110, 62], // copper
+  [150, 118, 72], // bronze
+  [78, 80, 86], // blackened steel
+];
+const STONE_TONES: Rgb[] = [
+  [132, 134, 138], // granite
+  [176, 168, 150], // limestone
+  [96, 102, 110], // slate
+  [176, 146, 110], // sandstone
+  [148, 148, 144], // fieldstone
+  [120, 124, 124], // basalt
+];
+const LEAF_TONES: Rgb[] = [
+  [66, 138, 70], [54, 120, 62], [84, 148, 76], [96, 132, 58], [58, 112, 92],
+];
+
 const DARK: Rgb = [32, 32, 36];
 
 const COLOR_WORDS: Array<[RegExp, Rgb]> = [
@@ -744,7 +812,7 @@ const COLOR_WORDS: Array<[RegExp, Rgb]> = [
   [/\b(rust|rusty)\b/, [140, 74, 44]],
 ];
 
-function readLook(prompt: string, knowledge = ""): Look {
+function readLook(prompt: string, knowledge = "", design: Design = designFor(0)): Look {
   const text = prompt.toLowerCase();
   const anatomy = readAnatomy(prompt, knowledge);
   const found: Array<{ at: number; color: Rgb }> = [];
@@ -761,10 +829,26 @@ function readLook(prompt: string, knowledge = ""): Look {
     metal: /\b(gold|golden|brass)\b/.test(text) ? [246, 190, 58]
       : /\b(copper|bronze)\b/.test(text) ? [178, 110, 62]
       : /\b(iron|steel|gunmetal|dark metal)\b/.test(text) ? [104, 110, 120]
-      : METAL,
-    wood: /\b(dark wood|ebony)\b/.test(text) ? [74, 50, 32] : /\b(oak|cedar|warm wood)\b/.test(text) ? [152, 104, 58] : WOOD,
-    leaf: /\b(autumn|orange leaves|red leaves)\b/.test(text) ? [206, 118, 44] : LEAF,
-    stone: /\b(snow|icy|frost)\b/.test(text) ? [198, 208, 216] : /\b(moss|mossy|ancient|overgrown)\b/.test(text) ? [118, 132, 104] : STONE,
+      : /\b(silver|chrome)\b/.test(text) ? [178, 184, 192]
+      : design.pick(METAL_FINISHES, METAL),
+    wood: /\b(dark wood|ebony)\b/.test(text) ? [74, 50, 32]
+      : /\b(walnut)\b/.test(text) ? [128, 84, 52]
+      : /\b(mahogany)\b/.test(text) ? [138, 66, 44]
+      : /\b(cherry)\b/.test(text) ? [126, 66, 48]
+      : /\b(maple)\b/.test(text) ? [196, 164, 120]
+      : /\b(teak)\b/.test(text) ? [124, 86, 50]
+      : /\b(pine)\b/.test(text) ? [186, 146, 92]
+      : /\b(oak|cedar|warm wood)\b/.test(text) ? [152, 104, 58]
+      : design.pick(WOOD_SPECIES, WOOD),
+    leaf: /\b(autumn|orange leaves|red leaves)\b/.test(text) ? [206, 118, 44]
+      : design.pick(LEAF_TONES, LEAF),
+    stone: /\b(snow|icy|frost)\b/.test(text) ? [198, 208, 216]
+      : /\b(moss|mossy|ancient|overgrown)\b/.test(text) ? [118, 132, 104]
+      : /\b(marble)\b/.test(text) ? [214, 212, 206]
+      : /\b(sandstone)\b/.test(text) ? [176, 146, 110]
+      : /\b(slate)\b/.test(text) ? [96, 102, 110]
+      : /\b(limestone)\b/.test(text) ? [176, 168, 150]
+      : design.pick(STONE_TONES, STONE),
     dark: DARK,
     light: WHITE,
     glow: glowWord ?? [92, 220, 236],
@@ -786,6 +870,7 @@ function readLook(prompt: string, knowledge = ""): Look {
     })(),
   };
 }
+
 
 type Family =
   | "humanoid"
@@ -824,9 +909,9 @@ const FAMILY_WORDS: Array<{ family: Family; pattern: RegExp }> = [
   { family: "insect", pattern: /\b(bee|bumblebee|honeybee|wasp|hornet|ant|beetle|ladybug|ladybird|butterfly|moth|dragonfly|firefly|grasshopper|cricket|mantis|praying|spider|scorpion|insect|bug|termite|flea|mosquito|centipede)\b/ },
   { family: "bird", pattern: /\b(bird|owl|chicken|parrot|penguin|duck|eagle|crow|raven|phoenix|sparrow|falcon|pigeon)\b/ },
   { family: "fish", pattern: /\b(fish|shark|whale|dolphin|eel|octopus|squid|crab|lobster|jellyfish|seahorse)\b/ },
-  { family: "quadruped", pattern: /\b(dog|cat|wolf|fox|horse|cow|pig|sheep|bear|lion|tiger|rabbit|deer|dragon|dinosaur|rex|elephant|monkey|gorilla|goat|lizard|turtle|frog|camel|zebra|pony|puppy|kitten|moose|boar|hyena|panther)\b/ },
-  { family: "humanoid", pattern: /\b(person|human|man|woman|boy|girl|guy|dude|chap|fellow|lady|gentleman|teen|adult|citizen|worker|businessman|businesswoman|knight|warrior|zombie|skeleton|robot|android|wizard|mage|ninja|pirate|soldier|character|hero|villain|alien|golem|guard|viking|king|queen|cowboy|astronaut|dummy|rig|adventurer|explorer|ranger|paladin|rogue|bard|cleric|druid|monk|samurai|barbarian|mercenary|jester|noble|villager|blacksmith|buddha|budda|buddah|buddhist|bodhisattva|gautama|lokeshvara|amitabha|shiva|ganesh|ganesha|vishnu|krishna)\b/ },
-  { family: "tree", pattern: /\b(tree|pine|oak|palm|forest|bush|cactus|flower|plant|vine|sapling|log)\b/ },
+  { family: "quadruped", pattern: /\b(dog|cat|wolf|fox|horse|cow|pig|sheep|bear|lion|tiger|rabbit|deer|dragon|dinosaur|rex|elephant|monkey|gorilla|goat|lizard|turtle|frog|camel|zebra|pony|puppy|kitten|moose|boar|hyena|panther|axolotl|salamander|newt|gecko|chameleon|hedgehog|otter|raccoon|squirrel|hamster|ferret|badger|sloth|koala|panda)\b/ },
+  { family: "humanoid", pattern: /\b(person|human|man|woman|boy|girl|guy|dude|chap|fellow|lady|gentleman|teen|adult|citizen|worker|businessman|businesswoman|knight|warrior|zombie|skeleton|robot|android|wizard|mage|ninja|pirate|soldier|character|hero|villain|alien|golem|guard|viking|king|queen|prince|princess|cowboy|astronaut|dummy|rig|adventurer|explorer|ranger|paladin|rogue|bard|cleric|druid|monk|samurai|barbarian|mercenary|jester|noble|villager|blacksmith|student|schoolboy|schoolgirl|teacher|professor|scholar|snowman|buddha|budda|buddah|buddhist|bodhisattva|gautama|lokeshvara|amitabha|shiva|ganesh|ganesha|vishnu|krishna)\b/ },
+  { family: "tree", pattern: /\b(tree|pine|oak|palm|forest|bush|cactus|flower|blossom|cherry|plant|vine|sapling|log)\b/ },
   { family: "mushroom", pattern: /\b(mushroom|toadstool|fungus|shroom)\b/ },
   { family: "rock", pattern: /\b(rock|stone|boulder|crystal|gem|asteroid|meteor|island|cliff|pebble)\b/ },
   { family: "furniture", pattern: /\b(chair|table|desk|bed|sofa|couch|lamp|shelf|bookcase|bookshelf|chest|throne|bench|stool|door|fence|sign|barrel|crate|box|cabinet|dresser|wardrobe|drawer|cupboard|sideboard)\b/ },
@@ -1126,6 +1211,11 @@ function seatedDeity(look: Look, subject: string): Shape[] {
 
 const humanoid: Recipe = ({ look, subject, prompt, bust }) => {
   if (SEATED_DEITY.test(prompt) || SEATED_DEITY.test(subject)) return seatedDeity(look, subject);
+  // A snowman and a gingerbread man are humanoid silhouettes but not people: their whole read is
+  // three snowballs or a flat iced biscuit. The shared knight/person anatomy erased both.
+  const identity = `${subject} ${prompt}`.toLowerCase();
+  if (/\bsnowman\b/.test(identity)) return snowmanRecipe(look);
+  if (/\bgingerbread\b/.test(identity)) return gingerbreadRecipe(look);
   const artificial = /robot|android|skeleton|golem|dummy|mech/i.test(subject);
   const mech = /robot|android|mech/i.test(subject);
   const armoured = look.helmet && !artificial;
@@ -1145,6 +1235,14 @@ const humanoid: Recipe = ({ look, subject, prompt, bust }) => {
   // cool mass when a full helm covers the face.
   const leather = mixRgb(look.wood, DARK, 0.32);
   const hair = scaleRgb(skin, 0.55);
+  const wizard = /\b(wizard|mage|sorcerer|witch|warlock)\b/i.test(identity);
+  // A pointed hat is part of the wizard silhouette, not an optional accessory. The old
+  // condition required the prompt to say "hat", so "a young wizard in a grey coat" produced a
+  // bald figure with a staff and lost the subject's most recognisable cue.
+  const wizardHat = wizard || /\b(hat|pointed|witch|cap)\b/i.test(identity);
+  const wizardBeard = /\b(old|elder|wise|beard|greybeard|white\s+beard)\b/i.test(identity);
+  const student = /\b(student|schoolboy|schoolgirl|school\s*(?:kid|child|uniform))\b/i.test(identity);
+  const gown = /\b(princess|queen|empress|geisha|kimono|gown|dress|ballgown)\b/i.test(identity);
   const glove = armoured ? metal : solid(skin);
   // A small, repeatable stance change so two builds of the same subject are not identical twins.
   const step = subject.length % 2 === 0 ? 1 : -1;
@@ -1161,27 +1259,29 @@ const humanoid: Recipe = ({ look, subject, prompt, bust }) => {
     // poke through the side of the dome as a pale patch. Bare heads keep the skin cranium.
     ...(look.helmet ? [] : [ball("Head", [0, 0.80, -0.004], [0.112, 0.106, 0.10], solid(skin))]),
     ...(look.helmet ? [] : [
-      box("Jaw", [0, 0.724, 0.035], [0.118, 0.065, 0.105], solid(skin), { round: 0.02 }),
-      ball("Chin", [0, 0.704, 0.055], [0.068, 0.038, 0.038], solid(skin)),
+      box("Jaw", [0, 0.732, 0.025], [0.096, 0.045, 0.07], solid(skin), { round: 0.02 }),
+      ball("Chin", [0, 0.714, 0.042], [0.04, 0.022, 0.024], solid(skin)),
     ]),
     ...(look.helmet ? [] : [
-      ball("FaceCheekL", [-0.082, 0.775, 0.055], [0.04, 0.046, 0.032], solid(skin)),
-      ball("FaceCheekR", [0.082, 0.775, 0.055], [0.04, 0.046, 0.032], solid(skin)),
+      ball("FaceCheekL", [-0.078, 0.778, 0.046], [0.028, 0.034, 0.024], solid(skin)),
+      ball("FaceCheekR", [0.078, 0.778, 0.046], [0.028, 0.034, 0.024], solid(skin)),
     ]),
     // Eyes stand proud of the face, with whites behind dark pupils so they read at any size.
     // A full helm owns the face instead: its visor slit and nasal guard are the expression, and
     // hidden eye boxes would otherwise colour the slit white through the part union.
     ...(look.helmet ? [] : [
-      box("EyeWhiteL", [-0.052, 0.806, 0.088], [0.07, 0.056, 0.042], solid(WHITE)),
-      box("EyeWhiteR", [0.052, 0.806, 0.088], [0.07, 0.056, 0.042], solid(WHITE)),
-      box("EyeL", [-0.05, 0.804, 0.112], [0.029, 0.04, 0.03], solid(DARK)),
-      box("EyeR", [0.05, 0.804, 0.112], [0.029, 0.04, 0.03], solid(DARK)),
-      box("BrowL", [-0.052, 0.846, 0.094], [0.068, 0.018, 0.026], solid(hair)),
-      box("BrowR", [0.052, 0.846, 0.094], [0.068, 0.018, 0.026], solid(hair)),
+      // Simple dark eyes with a single glint read as eyes at game scale. The earlier white
+      // sclera boxes were wider than the pupils and turned every face into a pair of goggles.
+      box("EyeL", [-0.05, 0.805, 0.108], [0.026, 0.032, 0.02], solid([48, 38, 34])),
+      box("EyeR", [0.05, 0.805, 0.108], [0.026, 0.032, 0.02], solid([48, 38, 34])),
+      box("EyeGlintL", [-0.056, 0.814, 0.121], [0.006, 0.007, 0.004], solid(WHITE)),
+      box("EyeGlintR", [0.044, 0.814, 0.121], [0.006, 0.007, 0.004], solid(WHITE)),
+      box("BrowL", [-0.052, 0.842, 0.101], [0.06, 0.014, 0.022], solid(hair), { rot: [0, 0, -0.12] }),
+      box("BrowR", [0.052, 0.842, 0.101], [0.06, 0.014, 0.022], solid(hair), { rot: [0, 0, 0.12] }),
     ]),
     ...(look.helmet ? [] : [
-      box("Nose", [0, 0.772, 0.10], [0.031, 0.048, 0.031], solid(scaleRgb(skin, 0.9))),
-      box("Mouth", [0, 0.722, 0.094], [0.066, 0.021, 0.024], solid(mixRgb(skin, DARK, 0.55))),
+      box("Nose", [0, 0.778, 0.10], [0.022, 0.03, 0.02], solid(scaleRgb(skin, 0.9)), { round: 0.006 }),
+      box("Mouth", [0, 0.736, 0.098], [0.04, 0.012, 0.014], solid(mixRgb(skin, DARK, 0.55)), { round: 0.006 }),
     ]),
     box("Torso", [0, 0.565, 0], [0.30, 0.275, 0.185], solid(cloth), { round: 0.03 }),
     box("Chest", [0, 0.60, 0.072], [0.24, 0.20, 0.06], armoured ? metal : solid(mixRgb(cloth, WHITE, 0.12)), { round: 0.03 }),
@@ -1274,6 +1374,14 @@ const humanoid: Recipe = ({ look, subject, prompt, bust }) => {
     if (!artificial) {
       parts.push(ball("Hair", [0, 0.892, -0.018], [0.12, 0.07, 0.11], solid(hair)));
       parts.push(box("Fringe", [0, 0.866, 0.082], [0.195, 0.03, 0.05], solid(hair)));
+      // A few rounded locks break the hair cap's helmet edge and give the crown a readable
+      // silhouette at game scale without turning it into a pile of separate spikes.
+      for (let lock = 0; lock < 5; lock += 1) {
+        const x = (lock - 2) * 0.035;
+        parts.push(ball(`HairLock${lock}`,
+          [x, 0.918 - Math.abs(x) * 0.35, 0.035 - Math.abs(x) * 0.2],
+          [0.034, 0.032, 0.036], solid(scaleRgb(hair, lock % 2 ? 0.92 : 1.04))));
+      }
       parts.push(ball("EarSkinL", [-0.112, 0.785, -0.005], [0.023, 0.042, 0.028], solid(skin)));
       parts.push(ball("EarSkinR", [0.112, 0.785, -0.005], [0.023, 0.042, 0.028], solid(skin)));
       if (beast) {
@@ -1288,6 +1396,83 @@ const humanoid: Recipe = ({ look, subject, prompt, bust }) => {
     for (let i = 0; i < 3; i += 1) {
       parts.push(cone("CrownPoint", [(i - 1) * 0.07, 0.958, 0], 0.028, 0.09, metal, [0, 0, 0]));
     }
+  }
+  if (wizard) {
+    // A grey travelling coat (Rudeus) and a purple pointed-hat wizard are different subjects.
+    // Keep the hat and beard for prompts that ask for them; a young mage gets the coat and hair.
+    const greyCoat = /\b(grey|gray|silver|ash)\b/i.test(identity);
+    const robe: Rgb = greyCoat ? [92, 98, 108] : mixRgb(look.secondary, [86, 62, 148], 0.62);
+    const trim: Rgb = look.hasAccent ? look.accent : greyCoat ? [62, 66, 76] : [216, 178, 92];
+    parts.push(
+      ball("RobeBody", [0, 0.48, 0], [0.21, 0.22, 0.17], solid(robe)),
+      box("RobeSkirt", [0, 0.28, 0], [0.38, 0.32, 0.28], solid(robe), { round: 0.07 }),
+      box("RobeHem", [0, 0.055, 0], [0.42, 0.08, 0.30], solid(scaleRgb(robe, 0.82)), { round: 0.03 }),
+      // A travelling coat reads through its opening, collar and belt. The old white shirt
+      // panel and lapels were wider than the coat's V and looked like a chest plate; a narrow
+      // recessed opening keeps the silhouette clean at any resolution.
+      box("CoatOpening", [0, 0.575, 0.176], [0.016, 0.19, 0.018], solid([52, 56, 64] as Rgb), { round: 0.004 }),
+      box("CoatCollar", [0, 0.695, 0], [0.25, 0.04, 0.18], solid(robe), { round: 0.015 }),
+      box("CoatBelt", [0, 0.435, 0.172], [0.33, 0.03, 0.024], solid([38, 40, 46] as Rgb), { round: 0.008 }),
+      box("CoatBuckle", [0, 0.435, 0.188], [0.042, 0.038, 0.014], metal, { round: 0.005 }),
+      ...(wizardHat ? [
+        ball("HatBrim", [0, 0.902, 0], [0.225, 0.026, 0.225], solid(robe)),
+        cone("HatCone", [0, 1.03, 0], 0.155, 0.30, solid(robe), [0, 0, 0.03]),
+        box("HatBand", [0, 0.925, 0.08], [0.16, 0.028, 0.10], solid(trim), { round: 0.008 }),
+      ] : []),
+      ...(wizardBeard ? [
+        ball("Beard", [0, 0.735, 0.075], [0.085, 0.085, 0.055], solid([236, 232, 222] as Rgb)),
+        box("BeardTip", [0, 0.672, 0.085], [0.045, 0.06, 0.04], solid([236, 232, 222] as Rgb), { round: 0.02 }),
+      ] : []),
+      ...heldWeapon("staff", hand, look),
+    );
+  }
+  if (student) {
+    // The reference student is a school uniform with both arms out, not a small knight. Replace
+    // the weapon arm with a symmetrical open-arms pose and layer the sweater, collar and tie.
+    parts.push(
+      box("Sweater", [0, 0.60, 0], [0.42, 0.27, 0.25], solid([112, 38, 52] as Rgb), { round: 0.06 }),
+      box("Waistband", [0, 0.455, 0], [0.40, 0.035, 0.23], solid([72, 76, 84] as Rgb), { round: 0.012 }),
+      box("Tie", [0, 0.617, 0.134], [0.028, 0.085, 0.012], solid([62, 28, 40] as Rgb), { round: 0.006 }),
+      // The shirt collar sits on the sweater's real front instead of floating in front of it;
+      // the old tie was 7 cm proud of the chest and read as a detached dark chip.
+      box("ShirtCollarL", [-0.034, 0.666, 0.132], [0.04, 0.026, 0.016], solid([238, 236, 228] as Rgb), { rot: [0, 0, 0.12], round: 0.004 }),
+      box("ShirtCollarR", [0.034, 0.666, 0.132], [0.04, 0.026, 0.016], solid([238, 236, 228] as Rgb), { rot: [0, 0, -0.12], round: 0.004 }),
+      box("Skirt", [0, 0.365, 0], [0.40, 0.14, 0.26], solid([72, 76, 84] as Rgb), { round: 0.03 }),
+      // Pleat ridges give the uniform skirt a readable construction instead of one smooth
+      // grey drum. Alternating tones survive decimation even when the tiny relief does not.
+      ...[-0.15, -0.09, -0.03, 0.03, 0.09, 0.15].map((x, index) =>
+        box(`Pleat${index}`, [x, 0.365, 0.132], [0.022, 0.125, 0.014],
+          solid(index % 2 ? [58, 62, 70] : [88, 92, 100]), { round: 0.003 })),
+      box("SockL", [-0.09, 0.19, 0.02], [0.065, 0.11, 0.075], solid([238, 236, 228] as Rgb)),
+      box("SockR", [0.09, 0.19, 0.02], [0.065, 0.11, 0.075], solid([238, 236, 228] as Rgb)),
+      limb("LegSkinL", [-0.09, 0.235, 0.02], [-0.09, 0.335, 0.02], 0.043, solid(skin)),
+      limb("LegSkinR", [0.09, 0.235, 0.02], [0.09, 0.335, 0.02], 0.043, solid(skin)),
+      box("ShoeL", [-0.09, 0.075, 0.06], [0.095, 0.06, 0.16], solid([32, 30, 34] as Rgb), { round: 0.025 }),
+      box("ShoeR", [0.09, 0.075, 0.06], [0.095, 0.06, 0.16], solid([32, 30, 34] as Rgb), { round: 0.025 }),
+      box("ShoeSoleL", [-0.09, 0.042, 0.06], [0.105, 0.022, 0.17], solid([18, 18, 20] as Rgb), { round: 0.006 }),
+      box("ShoeSoleR", [0.09, 0.042, 0.06], [0.105, 0.022, 0.17], solid([18, 18, 20] as Rgb), { round: 0.006 }),
+      box("ShoeToeL", [-0.09, 0.088, 0.125], [0.082, 0.042, 0.042], solid([48, 46, 50] as Rgb), { round: 0.01 }),
+      box("ShoeToeR", [0.09, 0.088, 0.125], [0.082, 0.042, 0.042], solid([48, 46, 50] as Rgb), { round: 0.01 }),
+      limb("OpenArmL", [-0.19, 0.66, 0.02], [-0.42, 0.66, 0.09], 0.052, solid([112, 38, 52] as Rgb)),
+      limb("OpenArmR", [0.19, 0.66, 0.02], [0.42, 0.66, 0.09], 0.052, solid([112, 38, 52] as Rgb)),
+      // Ribbed cuffs and a hem give the sweater a finished edge instead of letting the sleeve
+      // fade into a bare sphere of skin.
+      box("SweaterCuffL", [-0.405, 0.66, 0.087], [0.035, 0.105, 0.108], solid([86, 28, 40] as Rgb), { round: 0.008 }),
+      box("SweaterCuffR", [0.405, 0.66, 0.087], [0.035, 0.105, 0.108], solid([86, 28, 40] as Rgb), { round: 0.008 }),
+      ball("OpenHandL", [-0.445, 0.66, 0.10], [0.044, 0.044, 0.044], solid(skin)),
+      ball("OpenHandR", [0.445, 0.66, 0.10], [0.044, 0.044, 0.044], solid(skin)),
+      // Sideburns break the hair cap's hard lower edge and frame the face.
+      box("SideburnL", [-0.098, 0.79, 0.055], [0.018, 0.055, 0.035], solid(hair), { round: 0.004 }),
+      box("SideburnR", [0.098, 0.79, 0.055], [0.018, 0.055, 0.035], solid(hair), { round: 0.004 }),
+    );
+  }
+  if (gown) {
+    const dress: Rgb = look.hasAccent ? look.accent : [132, 42, 58];
+    parts.push(
+      box("Gown", [0, 0.30, 0], [0.30, 0.28, 0.20], solid(dress), { round: 0.05 }),
+      box("GownHem", [0, 0.045, 0], [0.34, 0.055, 0.23], solid(scaleRgb(dress, 0.82)), { round: 0.02 }),
+      box("GownBelt", [0, 0.46, 0.115], [0.20, 0.035, 0.02], solid([216, 178, 92] as Rgb), { round: 0.008 }),
+    );
   }
   if (look.cape) {
     parts.push(box("Cape", [0, 0.52, -0.118], [0.32, 0.38, 0.02], solid(look.accent), { rot: [0.12, 0, 0] }));
@@ -1332,18 +1517,168 @@ const humanoid: Recipe = ({ look, subject, prompt, bust }) => {
   }
   // A bust ends at the chest: keep the head, face, neck, torso, shoulders and any headwear.
   // Keeping the legs and hands would turn a portrait request back into a full character.
-  const shown = bust
+  let shown = bust
     ? parts.filter((part) => /^(?:Neck|Head|Eye|Brow|Nose|Mouth|Jaw|Chin|Cheek|Ear|Torso|Chest|Collar|Shoulder|Pauldron|Helmet|Visor|VisorSlit|NasalGuard|ChinGuard|MouthSlit|HelmBrow|Gorget|HelmCrest|CrestInlay|Hair|Fringe|CrownPoint|Cape|Horn|JawPlate|Antenna|BustBase|BustRim|Plinth)/.test(part.name))
     : parts;
+  if (student) shown = shown.filter((part) => !/^(?:ArmL|ElbowL|ForearmL|BracerL|HandL|FingersL|FingerGrooveL|KnucklesL|HandCuffL|ThumbL|ArmR|ElbowR|ForearmR|BracerR|HandR|KnucklesR|HandCuffR|ThumbR|Boot|BootSole|BootCuff|ToeCap|Thigh|Shin|Calf|Knee|Tasset|Pauldron|Chest|Tabard|BeltPouch|Torso|Abdomen|Collar|Belt|Buckle|Shoulder|Pelvis)/.test(part.name));
+  if (wizard) shown = shown.filter((part) => part.name !== "Chest");
   return surfacesFor(shown, [
     [/Torso|Cape|Arm|Sleeve|Abdomen|Tabard|Collar|BustBase|Thigh|Shin|Calf|Pelvis|Tasset|Elbow/, "cloth"],
     [/Boot|Belt|Pouch|Bracer|HandCuff|Strap/, "leather"],
     [/Shoulder|Chest|Knee|Pauldron|BustRim/, armoured ? "metal" : "cloth"],
     [/Helmet|Visor|VisorSlit|Cheek|Buckle|ToeCap|HelmCrest|CrestInlay|NasalGuard|ChinGuard|MouthSlit|HelmBrow|Gorget/, "metal"],
+    // A held weapon is not part of the hand. Without these rules a sword blade and a staff gem
+    // inherited the generic hand material and baked as skin-coloured props.
+    [/HandBlade|HandGuard|HandPommel|HandAxeHead|HandHammerHead|HandGemCollar/, "metal"],
+    [/HandGem/, "membrane"],
+    [/HandGrip/, "wood"],
     [/Hand|Finger|Knuckle|Thumb/, armoured ? "metal" : "plain"],
     [/Plinth/, "stone"],
+    [/Robe|Hat|Sweater|Skirt|Tie|Sock|Shoe|OpenArm|OpenHand|Gown/, "cloth"],
   ]);
 };
+
+/** Three snowballs, coal and a carrot. Deliberately not the shared person anatomy. */
+function snowmanRecipe(_look: Look): Shape[] {
+  const snow: Rgb = [244, 247, 250];
+  const shade: Rgb = [214, 224, 232];
+  const coal: Rgb = [34, 36, 40];
+  const scarf: Rgb = [176, 42, 48];
+  const twig: Rgb = [94, 66, 42];
+  const carrot: Rgb = [232, 124, 38];
+  const parts: Shape[] = [
+    ball("SnowBase", [0, 0.17, 0], [0.21, 0.17, 0.21], solid(snow)),
+    ball("SnowBelly", [0, 0.40, 0], [0.155, 0.15, 0.155], solid(snow)),
+    ball("SnowHead", [0, 0.62, 0], [0.11, 0.105, 0.10], solid(snow)),
+    ball("EyeL", [-0.042, 0.655, 0.106], [0.017, 0.017, 0.014], solid(coal)),
+    ball("EyeR", [0.042, 0.655, 0.106], [0.017, 0.017, 0.014], solid(coal)),
+    ball("Mouth1", [-0.045, 0.585, 0.108], [0.010, 0.009, 0.009], solid(coal)),
+    ball("Mouth2", [0, 0.576, 0.112], [0.010, 0.009, 0.009], solid(coal)),
+    ball("Mouth3", [0.045, 0.585, 0.108], [0.010, 0.009, 0.009], solid(coal)),
+    cone("Carrot", [0, 0.625, 0.16], 0.032, 0.15, solid(carrot), [Math.PI / 2, 0, 0]),
+    ball("Button1", [0, 0.455, 0.15], [0.02, 0.02, 0.016], solid(coal)),
+    ball("Button2", [0, 0.385, 0.15], [0.02, 0.02, 0.016], solid(coal)),
+    ball("Button3", [0, 0.315, 0.145], [0.02, 0.02, 0.016], solid(coal)),
+    box("ScarfWrap", [0, 0.545, 0], [0.185, 0.032, 0.175], solid(scarf), { round: 0.012 }),
+    box("ScarfTail", [0.105, 0.49, 0.15], [0.035, 0.09, 0.026], solid(scarf), { round: 0.008 }),
+    box("HatBrim", [0, 0.727, 0], [0.125, 0.014, 0.125], solid(coal), { round: 0.008 }),
+    box("HatTop", [0, 0.79, 0], [0.078, 0.072, 0.078], solid(coal), { round: 0.01 }),
+    limb("TwigArmL", [-0.135, 0.43, 0], [-0.36, 0.53, 0.015], 0.018, solid(twig)),
+    limb("TwigFingerL1", [-0.33, 0.515, 0.01], [-0.40, 0.60, 0.03], 0.011, solid(twig)),
+    limb("TwigFingerL2", [-0.33, 0.515, 0.01], [-0.405, 0.47, 0.04], 0.011, solid(twig)),
+    limb("TwigArmR", [0.135, 0.43, 0], [0.36, 0.53, 0.015], 0.018, solid(twig)),
+    limb("TwigFingerR1", [0.33, 0.515, 0.01], [0.40, 0.60, 0.03], 0.011, solid(twig)),
+    limb("TwigFingerR2", [0.33, 0.515, 0.01], [0.405, 0.47, 0.04], 0.011, solid(twig)),
+  ];
+  return surfacesFor(parts, [
+    [/^Twig/, "wood"],
+    [/^Scarf/, "cloth"],
+    [/.*/, "plain"],
+  ]);
+}
+
+/** A flat iced biscuit with piped trim, gumdrop buttons and a bow tie. */
+function gingerbreadRecipe(_look: Look): Shape[] {
+  const cookie: Rgb = [176, 112, 62];
+  const darkCookie: Rgb = [138, 82, 44];
+  const icing: Rgb = [246, 242, 230];
+  const red: Rgb = [196, 44, 52];
+  const green: Rgb = [58, 146, 88];
+  const parts: Shape[] = [
+    box("CookieBody", [0, 0.43, 0], [0.185, 0.225, 0.058], solid(cookie), { round: 0.05 }),
+    ball("CookieHead", [0, 0.70, 0], [0.125, 0.115, 0.062], solid(cookie)),
+    limb("CookieArmL", [-0.16, 0.545, 0], [-0.34, 0.47, 0.006], 0.052, solid(cookie)),
+    limb("CookieArmR", [0.16, 0.545, 0], [0.34, 0.47, 0.006], 0.052, solid(cookie)),
+    limb("CookieLegL", [-0.085, 0.24, 0], [-0.10, 0.055, 0.012], 0.057, solid(cookie)),
+    limb("CookieLegR", [0.085, 0.24, 0], [0.10, 0.055, 0.012], 0.057, solid(cookie)),
+    ball("CookieFootL", [-0.105, 0.045, 0.035], [0.078, 0.045, 0.10], solid(darkCookie)),
+    ball("CookieFootR", [0.105, 0.045, 0.035], [0.078, 0.045, 0.10], solid(darkCookie)),
+    box("IcingCuffL", [-0.315, 0.482, 0.008], [0.045, 0.061, 0.064], solid(icing), { round: 0.01 }),
+    box("IcingCuffR", [0.315, 0.482, 0.008], [0.045, 0.061, 0.064], solid(icing), { round: 0.01 }),
+    limb("IcingArmL", [-0.21, 0.545, 0.052], [-0.32, 0.485, 0.052], 0.011, solid(icing)),
+    limb("IcingArmR", [0.21, 0.545, 0.052], [0.32, 0.485, 0.052], 0.011, solid(icing)),
+    box("IcingHemL", [-0.095, 0.080, 0.012], [0.07, 0.018, 0.067], solid(icing), { round: 0.006 }),
+    box("IcingHemR", [0.095, 0.080, 0.012], [0.07, 0.018, 0.067], solid(icing), { round: 0.006 }),
+    limb("IcingLegL", [-0.085, 0.225, 0.05], [-0.10, 0.10, 0.05], 0.011, solid(icing)),
+    limb("IcingLegR", [0.085, 0.225, 0.05], [0.10, 0.10, 0.05], 0.011, solid(icing)),
+    box("IcingNeck", [0, 0.585, 0.03], [0.10, 0.024, 0.04], solid(icing), { round: 0.008 }),
+    box("IcingBelt", [0, 0.305, 0.058], [0.155, 0.022, 0.012], solid(icing), { round: 0.006 }),
+    box("IcingCrown", [0, 0.81, 0.02], [0.19, 0.013, 0.03], solid(icing), { round: 0.006 }),
+    box("EyeWhiteL", [-0.05, 0.72, 0.056], [0.054, 0.058, 0.012], solid(icing), { round: 0.012 }),
+    box("EyeWhiteR", [0.05, 0.72, 0.056], [0.054, 0.058, 0.012], solid(icing), { round: 0.012 }),
+    box("EyeL", [-0.05, 0.72, 0.062], [0.024, 0.03, 0.01], solid([44, 28, 20])),
+    box("EyeR", [0.05, 0.72, 0.062], [0.024, 0.03, 0.01], solid([44, 28, 20])),
+    box("Smile", [0, 0.655, 0.066], [0.068, 0.014, 0.01], solid(icing), { round: 0.006 }),
+    ball("ButtonRed", [0, 0.47, 0.062], [0.024, 0.024, 0.014], solid(red)),
+    ball("ButtonGreen", [0, 0.40, 0.062], [0.024, 0.024, 0.014], solid(green)),
+    ball("ButtonRed2", [0, 0.33, 0.062], [0.024, 0.024, 0.014], solid(red)),
+    box("BowL", [-0.052, 0.565, 0.074], [0.055, 0.035, 0.014], solid(red), { rot: [0, 0, 0.35], round: 0.008 }),
+    box("BowR", [0.052, 0.565, 0.074], [0.055, 0.035, 0.014], solid(red), { rot: [0, 0, -0.35], round: 0.008 }),
+    ball("BowKnot", [0, 0.565, 0.078], [0.026, 0.026, 0.016], solid(green)),
+  ];
+  return surfacesFor(parts, [
+    [/^Icing|^Bow|^Button|^Eye|^Smile/, "plain"],
+    [/.*/, "plain"],
+  ]);
+}
+
+/** A weapon shrunk into a character's hand, so a knight actually holds a sword. */
+/**
+ * A low, long salamander with a broad head, four short legs, a finned tail and three feathery
+ * external gills per side. The shared dog body could never read as the reference axolotl even
+ * after gills were bolted on.
+ */
+function axolotlRecipe(look: Look): Shape[] {
+  const body: Rgb = look.hasAccent ? look.accent : [232, 156, 180];
+  const bellyTone = mixRgb(body, WHITE, 0.62);
+  const gill = solid([244, 228, 204]);
+  const gillTip = solid([255, 247, 232]);
+  const paint = belly(body, bellyTone, 0.12, 0.62);
+  const parts: Shape[] = [
+    ball("Body", [0, 0.23, 0.02], [0.19, 0.13, 0.33], paint),
+    ball("Chest", [0, 0.24, 0.24], [0.16, 0.12, 0.18], paint),
+    ball("Head", [0, 0.27, 0.43], [0.165, 0.115, 0.14], solid(body)),
+    box("Snout", [0, 0.235, 0.545], [0.125, 0.075, 0.065], solid(mixRgb(body, WHITE, 0.18)), { round: 0.02 }),
+    box("Mouth", [0, 0.205, 0.582], [0.075, 0.012, 0.012], solid(mixRgb(body, DARK, 0.5))),
+    ball("EyeL", [-0.072, 0.312, 0.575], [0.029, 0.032, 0.022], solid(DARK)),
+    ball("EyeR", [0.072, 0.312, 0.575], [0.029, 0.032, 0.022], solid(DARK)),
+    ball("EyeRingL", [-0.072, 0.312, 0.562], [0.045, 0.047, 0.020], solid(mixRgb(body, WHITE, 0.3))),
+    ball("EyeRingR", [0.072, 0.312, 0.562], [0.045, 0.047, 0.020], solid(mixRgb(body, WHITE, 0.3))),
+    ball("Belly", [0, 0.175, 0.07], [0.145, 0.075, 0.24], solid(bellyTone)),
+    box("DorsalFin", [0, 0.375, -0.05], [0.025, 0.075, 0.30], gill),
+  ];
+  // External gills: three curved stalks per side with two feather filaments each. They sit behind
+  // the eyes and sweep back, as in the reference, instead of reading as two wide wings.
+  for (const side of [-1, 1]) {
+    const tag = side < 0 ? "L" : "R";
+    for (let i = 0; i < 3; i += 1) {
+      const baseY = 0.275 + i * 0.045;
+      const baseZ = 0.405 - i * 0.022;
+      const endX = side * (0.30 + i * 0.012);
+      const endY = baseY + 0.055 + i * 0.018;
+      const endZ = baseZ - 0.035 - i * 0.018;
+      parts.push(ball(`GillBase${tag}${i}`, [side * 0.155, baseY, baseZ], [0.035, 0.03, 0.035], gill));
+      parts.push(limb(`GillStem${tag}${i}`, [side * 0.155, baseY, baseZ], [endX, endY, endZ], 0.018, gill));
+      parts.push(limb(`GillFeatherA${tag}${i}`, [side * 0.23, baseY + 0.03, baseZ - 0.012], [endX + side * 0.025, endY + 0.045, endZ + 0.025], 0.010, gillTip));
+      parts.push(limb(`GillFeatherB${tag}${i}`, [side * 0.23, baseY + 0.03, baseZ - 0.012], [endX + side * 0.018, endY - 0.015, endZ + 0.055], 0.010, gillTip));
+      parts.push(ball(`GillTip${tag}${i}`, [endX, endY, endZ], [0.024, 0.028, 0.024], gillTip));
+    }
+  }
+  // Four short legs keep the belly close to the ground; the old dog legs made a tall, leggy body.
+  for (const x of [-0.13, 0.13]) {
+    for (const z of [-0.15, 0.17]) {
+      const side = `${x < 0 ? "L" : "R"}${z < 0 ? "Back" : "Front"}`;
+      parts.push(limb(`Leg${side}`, [x, 0.18, z], [x * 1.08, 0.055, z + 0.015], 0.042, paint));
+      parts.push(box(`Foot${side}`, [x * 1.08, 0.035, z + 0.045], [0.075, 0.045, 0.12], solid(bellyTone), { round: 0.018 }));
+    }
+  }
+  // A long tail carries a vertical fin; its tip nearly doubles the animal's length.
+  parts.push(limb("Tail", [0, 0.23, -0.24], [0, 0.195, -0.48], 0.072, paint));
+  parts.push(limb("TailTip", [0, 0.195, -0.48], [0, 0.18, -0.66], 0.038, solid(mixRgb(body, bellyTone, 0.35))));
+  parts.push(box("TailFin", [0, 0.255, -0.52], [0.026, 0.15, 0.22], gill));
+  parts.push(box("TailFinTip", [0, 0.32, -0.68], [0.020, 0.09, 0.13], gillTip));
+  return surfacesFor(parts, [[/Gill|TailFin|Dorsal|Foot/, "membrane"], [/.*/, "plain"]]);
+}
 
 /** A weapon shrunk into a character's hand, so a knight actually holds a sword. */
 function heldWeapon(kind: string, hand: V3, look: Look): Shape[] {
@@ -1361,9 +1696,12 @@ function heldWeapon(kind: string, hand: V3, look: Look): Shape[] {
     ];
   }
   if (/staff|wand/.test(kind)) {
+    // A pointed crystal, not a ball on a stick: the latter reads as a mace at silhouette scale.
     return [
       limb("HandGrip", [hand[0], hand[1] - 0.10, hand[2]], [hand[0], hand[1] + 0.30, hand[2]], 0.014, solid(look.wood)),
-      ball("HandGem", [hand[0], hand[1] + 0.34, hand[2]], [0.035, 0.035, 0.035], solid(look.glow)),
+      box("HandGemCollar", [hand[0], hand[1] + 0.30, hand[2]], [0.05, 0.022, 0.05], grip, { round: 0.004 }),
+      cone("HandGem", [hand[0], hand[1] + 0.37, hand[2]], 0.038, 0.11, solid(look.glow), [0, 0, 0]),
+      ball("HandGemCore", [hand[0], hand[1] + 0.37, hand[2]], [0.022, 0.045, 0.022], solid(mixRgb(look.glow, WHITE, 0.24))),
     ];
   }
   return [
@@ -1381,7 +1719,14 @@ function heldWeapon(kind: string, hand: V3, look: Look): Shape[] {
 const quadruped: Recipe = ({ look, subject }) => {
   const dragon = /dragon|wyvern|drake|serpent/i.test(subject);
   const canid = /fox|wolf|dog|coyote|dhole|shiba|husky/i.test(subject);
-  const fur: Rgb = look.hasAccent ? look.accent : [146, 118, 88];
+  const deer = /\b(reindeer|deer|moose|elk|stag|antelope)\b/i.test(subject);
+  const axolotl = /\b(axolotl|salamander|newt)\b/i.test(subject);
+  if (axolotl) return axolotlRecipe(look);
+  const fur: Rgb = axolotl
+    ? (look.hasAccent ? look.accent : [232, 156, 180])
+    : deer
+      ? (look.hasAccent ? look.accent : [150, 108, 74])
+      : look.hasAccent ? look.accent : [146, 118, 88];
   const bellyTone = mixRgb(fur, WHITE, 0.55);
   // Scaled hides get a speckled pattern; fur keeps a soft belly gradient.
   const paint = dragon ? speckle(fur, scaleRgb(fur, 0.72), 7, 4) : belly(fur, bellyTone, 0.1, 0.62);
@@ -1414,6 +1759,18 @@ const quadruped: Recipe = ({ look, subject }) => {
     parts.push(ball("CheekL", [-0.075, headY - 0.035, headZ + 0.06], [0.045, 0.055, 0.07], solid(marking)));
     parts.push(ball("CheekR", [0.075, headY - 0.035, headZ + 0.06], [0.045, 0.055, 0.07], solid(marking)));
     parts.push(ball("TailTip", [0, 0.69, -0.64], [0.065, 0.055, 0.085], solid(marking)));
+  }
+  if (deer) {
+    // Antlers are the reindeer's whole silhouette; the canine ears alone made it a brown dog.
+    const antler = solid([224, 210, 184]);
+    for (const side of [-1, 1]) {
+      const tag = side < 0 ? "L" : "R";
+      parts.push(limb(`AntlerStem${tag}`, [side * 0.075, headY + 0.12, headZ - 0.015], [side * 0.16, headY + 0.34, headZ - 0.04], 0.018, antler));
+      parts.push(limb(`AntlerTineA${tag}`, [side * 0.13, headY + 0.24, headZ - 0.03], [side * 0.25, headY + 0.31, headZ + 0.02], 0.014, antler));
+      parts.push(limb(`AntlerTineB${tag}`, [side * 0.155, headY + 0.31, headZ - 0.04], [side * 0.10, headY + 0.42, headZ - 0.06], 0.013, antler));
+      parts.push(limb(`AntlerTineC${tag}`, [side * 0.16, headY + 0.34, headZ - 0.04], [side * 0.27, headY + 0.40, headZ - 0.09], 0.011, antler));
+    }
+    parts.push(ball("DeerNose", [0, headY - 0.03, headZ + 0.168], [0.055, 0.04, 0.025], solid(mixRgb(fur, DARK, 0.35))));
   }
   const legPaint = solid(mixRgb(fur, DARK, 0.18));
   const pawPaint = solid(mixRgb(fur, DARK, 0.34));
@@ -2004,12 +2361,12 @@ const instrument: Recipe = ({ look, subject }) => {
   return surfacesFor(parts, [[/Body|Waist|Neck/, "wood"], [/Head|Bridge/, "metal"]]);
 };
 
-const vehicle: Recipe = ({ look, subject }) => {
+const vehicle: Recipe = ({ look, subject, prompt }) => {
   const body: Rgb = look.hasAccent ? look.accent : [176, 54, 48];
   const paint = vertical(scaleRgb(body, 0.82), scaleRgb(body, 1.08), 0.16, 0.46);
   const glass: Rgb = look.glowing ? look.glow : [96, 150, 176];
   const tyre = solid([34, 34, 38]);
-  const lower = subject.toLowerCase();
+  const lower = `${subject} ${prompt}`.toLowerCase();
   const parts: Shape[] = [];
   // A spacecraft is not a car with a wing. "Spaceship" used to fall through to the road-car
   // branch and came out as a pickup with wheels, which is the one silhouette the word cannot
@@ -2059,40 +2416,64 @@ const vehicle: Recipe = ({ look, subject }) => {
   // A car reads by its proportions before any detail: long, low and wide. The old body was 0.56
   // long and 0.47 tall, which the normaliser turned into a cube with fenders.
   const van = /bus|truck|van|train/.test(lower);
-  const length = van ? 1.34 : 1.18;
-  const width = van ? 0.56 : 0.50;
-  const waist = van ? 0.34 : 0.23;
-  const bodyHeight = van ? 0.34 : 0.22;
-  const wheelRadius = van ? 0.13 : 0.115;
+  const sports = /sports|supercar|race|racing|coupe|sedan|saloon/.test(lower) && !van;
+  const length = van ? 1.34 : sports ? 1.42 : 1.18;
+  const width = van ? 0.56 : sports ? 0.56 : 0.50;
+  const waist = van ? 0.34 : sports ? 0.17 : 0.23;
+  const bodyHeight = van ? 0.34 : sports ? 0.16 : 0.22;
+  const wheelRadius = van ? 0.13 : sports ? 0.135 : 0.115;
   parts.push(box("Chassis", [0, waist, 0], [width, bodyHeight, length], paint, { round: 0.05 }));
   // Bonnet and boot step down from the cabin so the side view is a silhouette, not a slab.
   parts.push(box("Bonnet", [0, waist + bodyHeight * 0.42, length * 0.30], [width * 0.94, 0.07, length * 0.30], paint, { round: 0.04 }));
   parts.push(box("Boot", [0, waist + bodyHeight * 0.38, -length * 0.36], [width * 0.92, 0.06, length * 0.24], paint, { round: 0.04 }));
-  const cabinHeight = van ? 0.42 : 0.19;
+  const cabinHeight = van ? 0.42 : sports ? 0.105 : 0.19;
   const cabinBase = waist + bodyHeight / 2;
-  parts.push(box("Cabin", [0, cabinBase + cabinHeight / 2, -length * 0.05], [width * 0.86, cabinHeight, length * 0.46], paint, { round: 0.06 }));
-  parts.push(box("Roof", [0, cabinBase + cabinHeight - 0.01, -length * 0.05], [width * 0.82, 0.035, length * 0.42], solid(scaleRgb(body, 0.94)), { round: 0.02 }));
-  // Side glass sits proud of the paint so the cabin has a visible belt line.
-  for (const side of [-1, 1]) {
-    parts.push(box(`Window${side < 0 ? "L" : "R"}`, [side * width * 0.432, cabinBase + cabinHeight * 0.55, -length * 0.05], [0.012, cabinHeight * 0.52, length * 0.36], solid(glass), { round: 0.008 }));
+  if (sports) {
+    // A low glass canopy on a long body is the strongest car read at this scale. The old tall
+    // painted cabin made the sports car look like a pickup with a cap.
+    parts.push(ball("Cabin", [0, cabinBase + cabinHeight * 0.38, -length * 0.055], [width * 0.40, cabinHeight * 0.78, length * 0.205], solid(glass)));
+    parts.push(box("Roof", [0, cabinBase + cabinHeight * 0.86, -length * 0.075], [width * 0.56, 0.025, length * 0.27], solid(scaleRgb(body, 0.94)), { round: 0.02 }));
+    for (const side of [-1, 1]) {
+      parts.push(box(`Window${side < 0 ? "L" : "R"}`, [side * width * 0.405, cabinBase + cabinHeight * 0.40, -length * 0.055], [0.018, cabinHeight * 0.45, length * 0.30], solid(glass), { round: 0.008 }));
+    }
+  } else {
+    parts.push(box("Cabin", [0, cabinBase + cabinHeight / 2, -length * 0.05], [width * 0.86, cabinHeight, length * 0.46], paint, { round: 0.06 }));
+    parts.push(box("Roof", [0, cabinBase + cabinHeight - 0.01, -length * 0.05], [width * 0.82, 0.035, length * 0.42], solid(scaleRgb(body, 0.94)), { round: 0.02 }));
+    // Side glass sits proud of the paint so the cabin has a visible belt line.
+    for (const side of [-1, 1]) {
+      parts.push(box(`Window${side < 0 ? "L" : "R"}`, [side * width * 0.432, cabinBase + cabinHeight * 0.55, -length * 0.05], [0.012, cabinHeight * 0.52, length * 0.36], solid(glass), { round: 0.008 }));
+    }
   }
   // A raked windscreen and rear screen are the difference between a car and a bread van.
   parts.push(box("Windscreen", [0, cabinBase + cabinHeight * 0.52, length * 0.17], [width * 0.78, 0.014, 0.22], solid(glass), { rot: [-0.62, 0, 0] }));
   parts.push(box("RearScreen", [0, cabinBase + cabinHeight * 0.5, -length * 0.27], [width * 0.74, 0.014, 0.18], solid(glass), { rot: [0.7, 0, 0] }));
   parts.push(box("Grille", [0, waist - bodyHeight * 0.18, length / 2 - 0.005], [width * 0.44, bodyHeight * 0.4, 0.02], solid(DARK)));
+  if (sports) {
+    // A low nose, splitter and side skirts: a sports car's visual signature is its ride height,
+    // not another box on the same wheels.
+    parts.push(box("Splitter", [0, 0.045, length * 0.46], [width * 0.92, 0.035, 0.16], solid(scaleRgb(body, 0.72)), { round: 0.012 }));
+    for (const side of [-1, 1]) {
+      parts.push(box(`Skirt${side < 0 ? "L" : "R"}`, [side * width * 0.49, 0.09, 0], [0.035, 0.06, length * 0.58], solid(scaleRgb(body, 0.76)), { round: 0.01 }));
+      parts.push(box(`Spoiler${side < 0 ? "L" : "R"}`, [side * width * 0.40, waist + bodyHeight * 0.22, -length * 0.46], [width * 0.18, 0.028, 0.10], solid(scaleRgb(body, 0.8)), { rot: [0, 0, side * 0.08], round: 0.008 }));
+    }
+  }
   parts.push(box("Bumper", [0, waist - bodyHeight * 0.14, length / 2 - 0.02], [width * 0.9, 0.06, 0.05], solid(scaleRgb(body, 0.8)), { round: 0.02 }));
   for (const x of [-width * 0.34, width * 0.34]) {
     parts.push(box(`Light${x < 0 ? "L" : "R"}`, [x, waist + bodyHeight * 0.12, length / 2 - 0.012], [0.11, 0.055, 0.03], solid(look.glowing ? look.glow : [250, 236, 190]), { round: 0.012 }));
     parts.push(box(`Tail${x < 0 ? "L" : "R"}`, [x, waist + bodyHeight * 0.1, -length / 2 + 0.012], [0.10, 0.045, 0.03], solid([196, 42, 38]), { round: 0.01 }));
   }
-  for (const x of [-0.252, 0.252]) {
+  const wheelX = width / 2 + (sports ? 0.06 : 0.012);
+  for (const x of [-wheelX, wheelX]) {
     for (const z of [-length * 0.32, length * 0.32]) {
       const side = `${x < 0 ? "L" : "R"}${z < 0 ? "Back" : "Front"}`;
       // An ellipsoid wheel with a metal hub reads as a wheel from every angle. A rounded box
       // read as a fender bolted to the side of the body.
       parts.push(ball(`Wheel${side}`, [x, wheelRadius, z], [0.045, wheelRadius, wheelRadius], tyre));
       parts.push(ball(`Hub${side}`, [x * 1.04, wheelRadius, z], [0.022, wheelRadius * 0.52, wheelRadius * 0.52], metalTone(look.metal)));
-      parts.push(box(`Arch${side}`, [x * 0.92, waist - bodyHeight * 0.1, z], [0.02, bodyHeight * 0.8, wheelRadius * 2.6], solid(scaleRgb(body, 0.86)), { rot: [0, 0, 0], round: 0.02 }));
+      if (sports) parts.push(limb(`Axle${side}`, [x - Math.sign(x) * 0.09, wheelRadius, z], [x, wheelRadius, z], 0.022, metalTone(scaleRgb(look.metal, 0.55))));
+      // The thin fender plate was intersecting the tyre and the surface-net extractor turned the
+      // overlap into a ragged crown. The wheel itself reads cleanly without it.
+      if (!sports) parts.push(box(`Arch${side}`, [x * 0.92, waist - bodyHeight * 0.1, z], [0.02, bodyHeight * 0.8, wheelRadius * 2.6], solid(scaleRgb(body, 0.86)), { rot: [0, 0, 0], round: 0.02 }));
     }
   }
   for (const side of [-1, 1]) {
@@ -2239,6 +2620,8 @@ const mushroom: Recipe = ({ look }) => {
     ball("GrassB", [0.24, 0.03, -0.08], [0.05, 0.04, 0.05], solid(look.leaf)),
   ];
 };
+
+/* --- Cabinet and frame recipes ------------------------------------ */
 
 const furniture: Recipe = ({ look, subject }) => {
   // A gradient clamped to model height put a hard horizontal colour seam through a chair's
@@ -2526,6 +2909,16 @@ const furniture: Recipe = ({ look, subject }) => {
   }
   parts.push(box("StretcherBack", [0, 0.10, -0.13], [0.28, 0.035, 0.028], woodTone));
   parts.push(box("StretcherFront", [0, 0.10, 0.13], [0.28, 0.035, 0.028], woodTone));
+  // The apron is the rail frame that ties the four legs into a seat. Without it the legs read as
+  // four posts under a slab; with it the chair has the torsion frame a joiner would actually
+  // build. The top rail closes the stiles and gives the ladder-back a finished crown.
+  parts.push(
+    box("ApronFront", [0, 0.2375, 0.118], [0.28, 0.035, 0.022], woodTone, { round: 0.004 }),
+    box("ApronBack", [0, 0.2375, -0.118], [0.28, 0.035, 0.022], woodTone, { round: 0.004 }),
+    box("ApronL", [-0.118, 0.2375, 0], [0.022, 0.035, 0.23], woodTone, { round: 0.004 }),
+    box("ApronR", [0.118, 0.2375, 0], [0.022, 0.035, 0.23], woodTone, { round: 0.004 }),
+    box("BackTopRail", [0, 0.607, -0.145], [0.30, 0.035, 0.038], woodTone, { round: 0.006 }),
+  );
   return surfacesFor(parts, [[/.*/, "wood"]]);
 };
 
@@ -2553,6 +2946,7 @@ const frame: Recipe = ({ look, subject }) => {
   ];
   return surfacesFor(parts, [[/.*/, "wood"]]);
 };
+
 
 const crate: Recipe = ({ look, subject }) => {
   const lower = subject.toLowerCase();
@@ -3150,7 +3544,16 @@ export type PlanParts = {
  * study benchmark and the build notes both need to know which surface a named part ended up
  * with, which the sampled grid no longer says.
  */
-function varyShapes(shapes: Shape[], seed: number): Shape[] {
+/**
+ * Hard-surface subjects are authored assemblies: legs, slats and rails must stay on their own
+ * axes. Rotating each part a few degrees per build warps the joinery and is the difference
+ * between a chair and a pile of skewed sticks.
+ */
+function variationModeFor(family: string): "organic" | "rigid" {
+  return /^(vehicle|furniture|frame|crate|building|weapon)$/.test(family) ? "rigid" : "organic";
+}
+
+function varyShapes(shapes: Shape[], seed: number, mode: "organic" | "rigid" = "organic"): Shape[] {
   if (!Number.isFinite(seed) || seed <= 0 || !shapes.length) return shapes;
   let state = seed >>> 0 || 1;
   const rnd = (): number => {
@@ -3158,18 +3561,48 @@ function varyShapes(shapes: Shape[], seed: number): Shape[] {
     return state / 4294967296;
   };
   const between = (low: number, high: number): number => low + rnd() * (high - low);
-  // A gentle domain warp bends the whole model as one body, so parts stay joined while the
-  // silhouette changes from build to build. The extra per-part yaw and scale break the
-  // cookie-cutter symmetry without opening gaps at the joints.
-  const amplitude = between(0.004, 0.012);
-  const flowA = between(1.8, 4.4);
-  const flowB = between(1.6, 4.0);
+  const scaleX = between(0.90, 1.10);
+  const scaleY = between(0.90, 1.10);
+  const scaleZ = between(0.90, 1.10);
+  const tint: Rgb = [between(0.95, 1.05), between(0.95, 1.05), between(0.95, 1.05)];
+  // A rigid build varies its finish without changing its hue. Per-channel tinting turned a
+  // named neutral black frame into a slightly mauve one, which is not what the prompt asked
+  // for; one shared exposure keeps black black, brass brass and red red.
+  const rigidShade = between(0.90, 1.10);
+  const tinted = (shape: Shape): Shape => ({
+    ...shape,
+    paint: (point: V3, normal: V3) => {
+      const rgb = shape.paint(point, normal);
+      const shade = (channel: number): number => mode === "rigid" ? rigidShade : tint[channel];
+      return [
+        Math.min(255, Math.max(0, rgb[0] * shade(0))),
+        Math.min(255, Math.max(0, rgb[1] * shade(1))),
+        Math.min(255, Math.max(0, rgb[2] * shade(2))),
+      ];
+    },
+  });
+  // A manufactured object changes its measurements, not its construction: one enlargement per
+  // axis is applied to every part through the same transform. Different sizes read as a
+  // different piece, while table legs, chair slats, door rails and car panels keep their
+  // authored lines because nothing is nudged on its own.
+  if (mode === "rigid") {
+    const midX = (Math.min(...shapes.map((shape) => shape.min[0])) + Math.max(...shapes.map((shape) => shape.max[0]))) / 2;
+    const midY = (Math.min(...shapes.map((shape) => shape.min[1])) + Math.max(...shapes.map((shape) => shape.max[1]))) / 2;
+    const midZ = (Math.min(...shapes.map((shape) => shape.min[2])) + Math.max(...shapes.map((shape) => shape.max[2]))) / 2;
+    const growX = between(0.88, 1.12);
+    const growY = between(0.88, 1.12);
+    const growZ = between(0.88, 1.12);
+    return shapes.map((shape) => scaleShape(
+      scaleShape(scaleShape(tinted(shape), growX, "x", midX), growY, "y", midY), growZ, "z", midZ));
+  }
+  // Organic builds still get a gentle whole-body warp, but each part keeps its own orientation.
+  // The old per-part yaw rotated eyes, hands and feet independently, which made faces look
+  // crooked and joints shear even when the overall silhouette was fine.
+  const amplitude = between(0.007, 0.020);
+  const flowA = between(1.4, 5.2);
+  const flowB = between(1.3, 4.6);
   const phaseA = between(0, Math.PI * 2);
   const phaseB = between(0, Math.PI * 2);
-  const scaleX = between(0.955, 1.045);
-  const scaleY = between(0.955, 1.045);
-  const scaleZ = between(0.955, 1.045);
-  const tint: Rgb = [between(0.95, 1.05), between(0.95, 1.05), between(0.95, 1.05)];
   return shapes.map((shape) => {
     const centre: V3 = [
       (shape.min[0] + shape.max[0]) / 2,
@@ -3182,10 +3615,6 @@ function varyShapes(shapes: Shape[], seed: number): Shape[] {
       shape.max[2] - shape.min[2],
       0.01,
     );
-    const partScale = between(0.975, 1.025);
-    const yaw = between(-0.055, 0.055);
-    const cos = Math.cos(-yaw);
-    const sin = Math.sin(-yaw);
     const sdf = (point: V3): number => {
       const wx = amplitude * Math.sin(point[1] * flowA + phaseA);
       const wy = amplitude * (0.5 + 0.5 * Math.sin(point[2] * flowB + phaseB));
@@ -3193,12 +3622,8 @@ function varyShapes(shapes: Shape[], seed: number): Shape[] {
       const dx = point[0] / scaleX - wx - centre[0];
       const dy = point[1] / scaleY - wy - centre[1];
       const dz = point[2] / scaleZ - wz - centre[2];
-      const local: V3 = [
-        centre[0] + (dx * cos - dz * sin) / partScale,
-        centre[1] + dy / partScale,
-        centre[2] + (dx * sin + dz * cos) / partScale,
-      ];
-      return shape.sdf(local) * partScale * Math.min(scaleX, scaleY, scaleZ);
+      const local: V3 = [centre[0] + dx, centre[1] + dy, centre[2] + dz];
+      return shape.sdf(local) * Math.min(scaleX, scaleY, scaleZ);
     };
     const expand = amplitude * 2.5 + span * 0.04;
     return {
@@ -3206,14 +3631,7 @@ function varyShapes(shapes: Shape[], seed: number): Shape[] {
       sdf,
       min: [shape.min[0] * scaleX - expand, Math.max(0, shape.min[1] * scaleY - expand), shape.min[2] * scaleZ - expand],
       max: [shape.max[0] * scaleX + expand, shape.max[1] * scaleY + expand, shape.max[2] * scaleZ + expand],
-      paint: (point, normal) => {
-        const rgb = shape.paint(point, normal);
-        return [
-          Math.min(255, Math.max(0, rgb[0] * tint[0])),
-          Math.min(255, Math.max(0, rgb[1] * tint[1])),
-          Math.min(255, Math.max(0, rgb[2] * tint[2])),
-        ];
-      },
+      paint: tinted(shape).paint,
     };
   });
 }
@@ -3233,18 +3651,19 @@ export function planShapes(
     const known = resolveWorldKnowledge(text);
     const knownText = [known?.identity ?? "", ...(known?.build ?? []), ...(known?.look ?? [])].join(" ");
     const knowledge = [options.description ?? "", options.study?.study.extract ?? "", known?.identity ?? "", ...(known?.look ?? [])].join(" ");
-    const look = readLook(text, knowledge);
+    const design = designFor(options.variationSeed ?? 0);
+    const look = readLook(text, knowledge, design);
     const wordFamily = readFamily(
       text,
       options.description ? classifyDescription(options.description) : null,
       options.description ?? "",
     );
     if (options.study && !wordFamily.recognised) {
-      const researched = planResearchShapes(text, options.study, knownText);
+      const researched = planResearchShapes(text, options.study, knownText, design);
       if (researched) {
         let shapes = refinePromptSurfaces(membraneParts(researched.shapes), text);
         const result = applyStudyToShapes(shapes, options.study);
-        shapes = varyShapes(result.shapes, options.variationSeed ?? 0);
+        shapes = varyShapes(result.shapes, options.variationSeed ?? 0, variationModeFor(researched.family));
         return {
           family: researched.family,
           subject: researched.subject,
@@ -3263,7 +3682,10 @@ export function planShapes(
     // and the research fallback would route it to the much simpler generic biped builder. Keeping
     // it out of research is what makes a knight, a dragon, a pizza or a chair convert with the
     // same full anatomy instead of losing the head, hands, hips and knees on the way.
-    if (!options.study && !asksForHumanoid(text)) {
+    if (!options.study && !asksForHumanoid(text)
+      && wordFamily.family !== "humanoid"
+      && wordFamily.family !== "quadruped"
+      && wordFamily.family !== "vehicle") {
       const fallback = planResearchShapes(text, {
         study: {
           query: text,
@@ -3276,9 +3698,13 @@ export function planShapes(
           studiedAt: 0,
         },
         lesson: { runs: 0, strength: STARTING_STRENGTH, bestScore: 0, updatedAt: 0 },
-      }, knownText);
+      }, knownText, design);
       if (fallback && (fallback.family !== "object" || knownText.trim())) {
-        const shapes = varyShapes(refinePromptSurfaces(membraneParts(fallback.shapes), text), options.variationSeed ?? 0);
+        const shapes = varyShapes(
+          refinePromptSurfaces(membraneParts(fallback.shapes), text),
+          options.variationSeed ?? 0,
+          variationModeFor(fallback.family),
+        );
         return {
           family: fallback.family,
           subject: fallback.subject,
@@ -3308,7 +3734,7 @@ export function planShapes(
     }
     // Every build gets a different body from the same words. Without this, a recognised recipe
     // returned byte-identical geometry on every press, which made the generator look stuck.
-    shapes = varyShapes(shapes, options.variationSeed ?? 0);
+    shapes = varyShapes(shapes, options.variationSeed ?? 0, variationModeFor(family));
     return {
       family,
       subject: bust ? `${subject} bust` : subject,
@@ -3392,13 +3818,23 @@ export function planPromptField(
     // edges and a well's stones should read as planes, not as soap. Organics keep the soft
     // margin because a creature's legs and ears are the things that vanish when it narrows.
     const hardSurface = /^(vehicle|furniture|frame|crate|building|weapon)$/.test(family);
-    const surfaceMargin = cell * (hardSurface ? 0.16 : 0.25);
-    const fieldWidth = cell * (hardSurface ? 0.55 : 1.0);
+    // Hard surfaces get a tight contour: a manufactured edge should arrive as an edge, not as
+    // the one-cell soap bar a wide organic ramp produces. Parts still inflate enough to overlap
+    // at exact joints, so the result remains one closed shell.
+    const surfaceMargin = cell * (hardSurface ? 0.10 : 0.25);
+    const fieldWidth = cell * (hardSurface ? 0.36 : 1.0);
+    // Organic bodies are a smooth union, not a pile of overlapping primitives. Plain min()
+    // keeps a crease wherever two parts meet, which is why a shoulder, hip or wrist read as a
+    // welded seam under the texture. A sub-cell smooth-min blends only the junction: the plan's
+    // eyes, nose, buttons and other small features are larger than this radius and keep their
+    // form. Hard-surface subjects deliberately stay a sharp union so panels and rims read as
+    // manufactured edges.
+    const blend = hardSurface ? 0 : cell * 0.55;
     // Every part is sampled half a cell fatter. Two parts that meet at exactly the same
     // coordinate otherwise leave an empty cell row between them: the head floated above the neck
     // and a lighthouse's tiers arrived as separate shells. Half a cell is under 1% of the model
     // and it is what makes a joined plan actually join.
-    const inflate = cell * 0.45;
+    const inflate = cell * (hardSurface ? 0.30 : 0.45);
     // A junction needs one owner, and colour is the visible half of ownership. Where two parts
     // both contain a cell, the larger part keeps it: a wooden post entering a stone ring is
     // inside the ring, and the ring's rim is what a viewer sees there, so the rim must stay
@@ -3420,6 +3856,8 @@ export function planPromptField(
           ];
           const offset = i + j * grid + k * grid * grid;
           let nearest = Infinity;
+          let blended = Infinity;
+          let hasBlended = false;
           let owner: Shape | null = null;
           // Colour and material belong to the surface nearest the cell, not to whichever part
           // reaches deepest. A post standing in a stone rim is *inside* the rim, and the deepest
@@ -3432,6 +3870,15 @@ export function planPromptField(
             const distance = shape.sdf(point);
             if (!Number.isFinite(distance)) continue;
             if (distance < nearest) nearest = distance;
+            if (blend > 0) {
+              if (!hasBlended) {
+                blended = distance;
+                hasBlended = true;
+              } else {
+                const h = clamp01(0.5 + 0.5 * (distance - blended) / blend);
+                blended = distance * (1 - h) + blended * h - blend * h * (1 - h);
+              }
+            }
             const surfaceDistance = Math.abs(distance);
             if (!owner
               || surfaceDistance < ownerDistance - ownershipTie
@@ -3448,7 +3895,8 @@ export function planPromptField(
           if (owner.explicitSurface) authored[offset] = 1;
           // Encode the signed distance as a density. The surface sits slightly outside the
           // part, matching the old half-cell reach while keeping the contour continuous.
-          values[offset] = clamp01(0.5 + (surfaceMargin - (nearest - inflate)) / fieldWidth);
+          const contour = blend > 0 ? blended : nearest;
+          values[offset] = clamp01(0.5 + (surfaceMargin - (contour - inflate)) / fieldWidth);
           // Preserve the material the recipe chose for this part. Sampling the neural colour
           // head alone made recognised subjects come back as rainbow speckle.
           if (ownerDistance <= surfaceMargin + cell * 0.8) {

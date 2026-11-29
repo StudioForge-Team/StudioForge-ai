@@ -1,9 +1,9 @@
 /**
  * Message types shared by the Electron main process and the disposable mesh CPU process.
  *
- * Shape inference and the multi-megapixel surface bake are pure CPU work. They used to run on the
- * main process, which cannot answer window messages while they run, so Windows reported the app
- * as "Not Responding". They now travel over this protocol to a utility process instead.
+ * Shape inference, the xatlas unwrap and the multi-megapixel surface bake are pure CPU work. They
+ * used to run on the main process, which cannot answer window messages while they run, so Windows
+ * reported the app as "Not Responding". They now travel over this protocol to a utility process.
  */
 import type { ModelStyle, OwnModel } from "./ownVoxelModel";
 import type { MakerResult } from "./meshMaker";
@@ -12,6 +12,7 @@ import type { RgbaImage, Texture360Views } from "./meshTexture";
 import type { SurfaceTextureOptions, SurfaceTextureResult } from "./surfaceTexture";
 import type { TextureMapInspection, TextureQualityReport } from "./meshTextureQa";
 import type { TextureModelOptions, TextureModelResult } from "./textureModel";
+import type { AtlasUnwrapOptions, AtlasUnwrapResult } from "./meshAtlas";
 
 export type MeshShapeJob = {
   type: "shape";
@@ -37,6 +38,8 @@ export type MeshShapeJob = {
   preferPlan?: boolean;
   /** Prompt shape prior for generated/text references; uploaded images keep their exact path. */
   applyCoarse?: boolean;
+  /** Optional monocular-depth relief aligned to the higher-resolution shape silhouette. */
+  relief?: ArrayLike<number>;
 };
 
 export type MeshTextureJob = {
@@ -60,7 +63,14 @@ export type MeshTextureQaJob = {
   size?: number;
 };
 
-export type MeshCpuJob = MeshShapeJob | MeshTextureJob | MeshTextureModelJob | MeshTextureQaJob;
+/** xatlas is CPU-only and can take tens of seconds, so it must not run on the window thread. */
+export type MeshAtlasJob = {
+  type: "atlas";
+  glb: Uint8Array;
+  options: AtlasUnwrapOptions;
+};
+
+export type MeshCpuJob = MeshShapeJob | MeshTextureJob | MeshTextureModelJob | MeshTextureQaJob | MeshAtlasJob;
 export type MeshCpuRequest = MeshCpuJob & { id: number };
 
 export type ShapePayload = Omit<MakerResult, "glb"> & { glb: Uint8Array };
@@ -76,12 +86,14 @@ export type TextureQaPayload = {
   /** Base64 of the albedo map embedded in the GLB, for the result panel. */
   preview: string | null;
 };
+export type AtlasPayload = Omit<AtlasUnwrapResult, "glb"> & { glb: Uint8Array };
 
 export type MeshCpuResponse =
   | { id: number; ok: true; kind: "shape"; result: ShapePayload }
   | { id: number; ok: true; kind: "texture"; result: TexturePayload }
   | { id: number; ok: true; kind: "textureModel"; result: TextureModelPayload }
   | { id: number; ok: true; kind: "verifyTexture"; result: TextureQaPayload }
+  | { id: number; ok: true; kind: "atlas"; result: AtlasPayload }
   | { id: number; ok: false; message: string };
 
 /** Structured-clone-safe copies of the image inputs used by the texture bake. */

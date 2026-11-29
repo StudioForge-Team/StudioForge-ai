@@ -7,7 +7,7 @@
  * made object. The geometry is then assembled from those facts. There is no per-subject table
  * here; a subject the app has never seen works as long as its description names parts.
  */
-import type { Shape } from "./meshMaker";
+import type { Design, Shape } from "./meshMaker";
 import type { StudyApplication } from "./subjectStudy";
 
 type V3 = [number, number, number];
@@ -273,9 +273,10 @@ function readSubject(prompt: string, application: StudyApplication, knownText: s
   const text = `${prompt}. ${knownText} ${application.study.title}. ${application.study.extract}`.replace(/\s+/g, " ").trim();
   const has = (pattern: RegExp): boolean => pattern.test(text);
   const part = (name: string): boolean => new RegExp(`\\b${name}s?\\b`, "i").test(text);
+  const countPattern = (name: string): RegExp =>
+    new RegExp(`\\b(one|two|three|four|five|six|seven|eight|nine|ten|twelve|\\d+)\\s+(?:[a-z-]+\\s+){0,2}${name}s?\\b`, "i");
   const count = (name: string, fallback: number): number => {
-    const pattern = new RegExp(`\\b(one|two|three|four|five|six|seven|eight|nine|ten|twelve|\\d+)\\s+(?:[a-z-]+\\s+){0,2}${name}s?\\b`, "i");
-    const match = pattern.exec(text);
+    const match = countPattern(name).exec(text);
     if (!match) return fallback;
     const raw = match[1].toLowerCase();
     const value = NUMBER_WORDS[raw] ?? Number(raw);
@@ -284,7 +285,36 @@ function readSubject(prompt: string, application: StudyApplication, knownText: s
   return { prompt, text, layout: layoutOf(text, prompt), has, part, count };
 }
 
-function palette(read: Read, application: StudyApplication): { base: Rgb; secondary: Rgb; accent: Rgb; skin: Rgb } {
+const WOOD_TONES: Rgb[] = [
+  [112, 76, 44], [128, 84, 52], [126, 66, 48], [152, 104, 58], [196, 164, 120], [104, 72, 46],
+];
+const METAL_TONES: Rgb[] = [[158, 166, 176], [104, 110, 120], [78, 80, 86], [188, 150, 76], [150, 118, 72]];
+const STONE_TONES: Rgb[] = [[132, 134, 138], [176, 168, 150], [96, 102, 110], [176, 146, 110], [148, 148, 144]];
+const BRICK_TONES: Rgb[] = [[148, 74, 58], [176, 96, 72], [128, 66, 54], [164, 86, 62]];
+const ROOF_TONES: Rgb[] = [[150, 66, 54], [104, 84, 70], [72, 86, 88], [88, 104, 74], [128, 72, 58], [96, 96, 102]];
+const LAYOUT_TONES: Record<ResearchLayout, Rgb[]> = {
+  panel: WOOD_TONES,
+  building: STONE_TONES,
+  boat: WOOD_TONES,
+  aircraft: METAL_TONES,
+  vehicle: [[176, 58, 52], [52, 96, 158], [64, 124, 86], [42, 44, 50], [210, 210, 206], [178, 184, 192], [196, 148, 54], [86, 72, 110]],
+  fish: [[82, 128, 164], [164, 120, 84], [96, 148, 120], [196, 150, 72], [120, 96, 140]],
+  insect: [[92, 76, 52], [54, 54, 58], [136, 102, 48], [72, 88, 56]],
+  bird: [[164, 142, 112], [210, 210, 204], [60, 68, 84], [188, 120, 72], [92, 120, 148]],
+  biped: [[194, 154, 120], [142, 96, 68], [230, 188, 158], [106, 74, 52], [198, 166, 138]],
+  quadruped: [[142, 110, 82], [176, 150, 120], [96, 78, 64], [200, 196, 184], [122, 96, 72]],
+  snake: [[92, 126, 70], [136, 116, 72], [72, 92, 58]],
+  plant: [[66, 138, 70], [54, 120, 62], [84, 148, 76], [96, 132, 58]],
+  mushroom: [[178, 132, 94], [196, 164, 128], [150, 110, 86]],
+  food: [[206, 154, 82], [186, 120, 64], [210, 178, 120], [160, 96, 64]],
+  vessel: [[170, 126, 92], [120, 130, 140], [196, 150, 110], [90, 110, 130]],
+  tool: METAL_TONES,
+  machine: METAL_TONES,
+  umbrella: [[160, 78, 58], [52, 96, 150], [64, 124, 86], [92, 80, 120]],
+  object: [[150, 150, 154], [176, 168, 150], [110, 116, 124], [188, 170, 140]],
+};
+
+function palette(read: Read, application: StudyApplication, design: Design): { base: Rgb; secondary: Rgb; accent: Rgb; skin: Rgb } {
   const promptColour = COLOUR_WORDS.find(([pattern]) => pattern.test(read.prompt))?.[1];
   const studyColour = application.study.colours.map((name) => STUDY_COLOURS[name]).find(Boolean);
   const fallback: Record<ResearchLayout, Rgb> = {
@@ -308,9 +338,19 @@ function palette(read: Read, application: StudyApplication): { base: Rgb; second
     umbrella: [160, 78, 58],
     object: [150, 150, 154],
   };
-  const base = promptColour ?? studyColour ?? fallback[read.layout];
+  // A brick house should vary within brick, not become granite. Material words narrow the
+  // palette; a named colour always wins over both.
+  const tones = read.layout === "building" && read.has(/\b(?:brick|bricks)\b/i)
+    ? BRICK_TONES
+    : LAYOUT_TONES[read.layout];
+  const named = promptColour ?? studyColour;
+  const base = named ?? design.pick(tones, fallback[read.layout]);
   const secondary = shade(base, 0.78);
-  const accent = promptColour ? mix(base, WHITE, 0.28) : shade(base, 1.2);
+  const accent = named
+    ? mix(base, WHITE, 0.28)
+    : read.layout === "building"
+      ? design.pick(ROOF_TONES, shade(base, 1.2))
+      : shade(base, 1.2);
   const skin = mix(base, [214, 176, 142], read.layout === "biped" ? 0.4 : 0.15);
   return { base, secondary, accent, skin };
 }
@@ -329,11 +369,12 @@ export type ResearchPlan = {
 export function planResearchShapes(
   prompt: string,
   application: StudyApplication,
-  knownText = "",
+  knownText: string,
+  design: Design,
 ): ResearchPlan | null {
   const read = readSubject(prompt, application, knownText);
   if (!read.text) return null;
-  const colours = palette(read, application);
+  const colours = palette(read, application, design);
   const bust = read.layout === "biped" && /\b(?:bust|headshot|portrait|head\s*(?:and|&)\s*shoulders)\b/i.test(prompt)
     && !/\b(?:full[- ]?body|full[- ]?figure|whole[- ]?body|statue)\b/i.test(prompt);
   const shapes = builders[read.layout](read, colours, bust);

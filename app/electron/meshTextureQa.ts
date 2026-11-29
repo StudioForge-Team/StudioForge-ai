@@ -123,10 +123,12 @@ export function createUvDiagnostic(glb: Buffer, size = 512): string | null {
         if (!source) continue;
         for (let i = 0; i + 2 < source.indices.length; i += 3) {
           const a = source.indices[i], b = source.indices[i + 1], c = source.indices[i + 2];
+          // Match the bake and the CLI/viewer: glTF texture coordinates start at the image's
+          // top-left, so the diagnostic must draw the same rows the shader samples.
           const points: Array<[number, number]> = [
-            [source.uvs[a * 2] * width, (1 - source.uvs[a * 2 + 1]) * height],
-            [source.uvs[b * 2] * width, (1 - source.uvs[b * 2 + 1]) * height],
-            [source.uvs[c * 2] * width, (1 - source.uvs[c * 2 + 1]) * height],
+            [source.uvs[a * 2] * width, source.uvs[a * 2 + 1] * height],
+            [source.uvs[b * 2] * width, source.uvs[b * 2 + 1] * height],
+            [source.uvs[c * 2] * width, source.uvs[c * 2 + 1] * height],
           ];
           const area = triangleArea(points[0], points[1], points[2]);
           const code = source.materials ? source.materials[a] : 0;

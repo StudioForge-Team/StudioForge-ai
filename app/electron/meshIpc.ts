@@ -1,6 +1,7 @@
 import { app, BrowserWindow, dialog, ipcMain, shell } from "electron";
 import { randomInt, randomUUID } from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { buildRobloxSculpt, type RobloxStudioMesh } from "./robloxSculptor";
 import { buildLocalMeshGlb } from "./meshGeneratorLocal";
@@ -8,8 +9,9 @@ import { produceReferenceImage } from "./meshGeneratorImage";
 import { MESH_DETAILS, glbTriangles, type MeshDetail } from "./meshBuild";
 import { normalizeTextureStyleOverride, resolveTextureStyle } from "./textureModel";
 import { describeQuality, detectQuality } from "./quality";
+import { chooseMeshProfile } from "./meshProfile";
 import { sdxsAvailable, sdxsModelDir } from "./textureModelSDXS";
-import { silhouetteFromImage, textureFromViews, visualHullFromViews } from "./meshConditioning";
+import { conditioningFromUpload, depthReliefForMask, silhouetteFromImage, textureFromViews, visualHullFromViews } from "./meshConditioning";
 import { buildStudioMeshCode } from "./meshStudio";
 import { meshSlug, writeMeshOutput, type MeshOutput } from "./meshOutput";
 import { researchSubject, type SubjectReference } from "./reference";
@@ -25,6 +27,7 @@ import {
   generateMeshSurfaceInWorker,
   generateMeshTextureModelInWorker,
   verifyMeshTextureInWorker,
+  unwrapMeshAtlasInWorker,
 } from "./meshCpuClient";
 import { generateReferenceInWorker } from "./sdxsClient";
 import { stepsOf } from "./modelFile";
@@ -35,11 +38,10 @@ import { isPathWithin } from "./pathSafety";
 
 import { buildMeshImportCode, readGlbMesh } from "./meshImport";
 import { decodeImage, paintMeshFromViews, type RgbaImage, type Texture360Views } from "./meshTexture";
-import { unwrapGlbAtlas } from "./meshAtlas";
 
 import { exportModel, type ExportFormat } from "./meshExport";
-import { conditioningFromUpload } from "./meshConditioning";
 import { explicitSurfaceFamily, familyForPrompt, promptSurfaceClass } from "./generatedMaterial";
+import { estimateDepth, monocularDepthAvailable } from "./monocularDepth";
 
 export type MeshEngine = "local";
 
@@ -84,7 +86,7 @@ function readSurfaceSettings(raw: unknown): SurfaceSettings {
     : {};
   return {
     resolution: typeof value.resolution === "number" && Number.isFinite(value.resolution)
-      ? Math.max(256, Math.min(2048, Math.round(value.resolution))) : undefined,
+      ? Math.max(256, Math.min(4096, Math.round(value.resolution))) : undefined,
     quality: value.quality === "high" || value.quality === "ultra" || value.quality === "standard"
       ? value.quality : undefined,
     materialDetail: typeof value.materialDetail === "number" ? Math.max(0, Math.min(1, value.materialDetail)) : undefined,
@@ -157,6 +159,17 @@ function fileName(prompt: string): string {
 /** Every local build lands here automatically, even when Studio is not connected. */
 function localOutputDirectory(): string {
   return path.join(app.getPath("downloads"), "StudioForge AI");
+}
+
+/** Free bytes on the output volume; null keeps Auto conservative if the OS cannot report it. */
+function freeDiskGb(directory: string): number | null {
+  try {
+    const stats = fs.statfsSync(directory);
+    const free = Number(stats.bavail) * Number(stats.bsize);
+    return Number.isFinite(free) ? free / 1024 ** 3 : null;
+  } catch {
+    return null;
+  }
 }
 
 /** Resolve links before checking them, so a symlink cannot escape an allowed folder. */
@@ -285,6 +298,19 @@ export function registerMeshIpc(settings: MeshSettings, studio: MeshStudioBridge
     localSculptor: true,
   }));
 
+  // The renderer's Auto mode reads this before a build, so topology and texture size follow the
+  // machine that will actually do the work. It is recalculated on every request; disk space can
+  // change while the app is open.
+  ipcMain.handle("mesh:capabilities", () => {
+    const output = localOutputDirectory();
+    const target = fs.existsSync(output) ? output : app.getPath("downloads");
+    return chooseMeshProfile({
+      cores: os.availableParallelism?.() ?? os.cpus()?.length ?? 4,
+      memoryGb: os.totalmem() / 1024 ** 3,
+      freeDiskGb: freeDiskGb(target),
+    });
+  });
+
 
   ipcMain.handle("mesh:setEngine", (_event, raw: unknown) => {
     if (raw !== "local") return { ok: false, message: "StudioForge uses its own on-PC 3D model." };
@@ -378,7 +404,7 @@ export function registerMeshIpc(settings: MeshSettings, studio: MeshStudioBridge
     // Whether the plan also supplies composition is decided after the trained shape is built, by
     // comparing the painted silhouette with the plan (and by the absence of painted evidence).
     const authoredSurface = hasPromptSurfaceHints(prompt);
-    const surfacePlan = prompt && input.style !== "block" ? planPromptField(prompt, detail as MakerDetail, 32, {
+    const surfacePlan = prompt && input.style !== "block" ? planPromptField(prompt, detail as MakerDetail, Math.max(32, getActiveModel().grid), {
         ...(studied ? { study: studied } : {}),
         ...(studied ? { description: studied.study.extract } : {}),
       }) : null;
@@ -475,7 +501,9 @@ export function registerMeshIpc(settings: MeshSettings, studio: MeshStudioBridge
           conditioning.textureWidth = values.width;
           conditioning.textureHeight = values.height;
         }
-        const hullSize = 80;
+        // 128 is the highest mask size silhouetteFromImage accepts. The hull used to stop at 80,
+        // which rounded ears, hands and thin props before the 144³ surface pass saw them.
+        const hullSize = detail === "Detailed" ? 128 : detail === "Balanced" ? 112 : 96;
         const high: { front?: number[]; back?: number[]; right?: number[]; left?: number[] } = {};
         for (const view of REFERENCE_VIEWS) {
           const image = views360[view];
@@ -504,11 +532,27 @@ export function registerMeshIpc(settings: MeshSettings, studio: MeshStudioBridge
       }
     }
     // The trained image branch is fed the model's own 32px mask, while the silhouette volume is
-    // traced from the same matted photo at 80px. A 32-cell mask turns a face, ear or blade into a
+    // traced from the same matted photo at 96px. A 32-cell mask turns a face, ear or blade into a
     // staircase; the higher-resolution copy keeps those shapes readable in the finished mesh.
     const shapeSample = conditioning?.shapeImage ? silhouetteFromImage(conditioning.shapeImage, 96) : null;
     const shapeSilhouette = shapeSample?.silhouette ?? conditioning?.silhouette;
     const shapeSilhouetteSize = shapeSample?.size ?? imageSize;
+    // One uploaded image has no second view to measure depth. The optional local depth graph
+    // recovers relief inside the exact outline; it never changes the silhouette and never runs
+    // for a multi-view hull, where real views are stronger evidence. If the model is absent or
+    // its prediction is flat, the existing rounded volume is kept unchanged.
+    let depthRelief: number[] | undefined;
+    if (!hasUploadedOrbit && uploaded.image && conditioning?.image && shapeSample?.frame && monocularDepthAvailable()) {
+      report("plan", 10, "Reading surface depth from the reference on this PC…");
+      const depth = await estimateDepth(conditioning.image, shapeSample.frame);
+      if (depth) {
+        const sampled = depthReliefForMask(depth, conditioning.image, shapeSample.frame, shapeSample.size);
+        if (sampled) {
+          depthRelief = sampled;
+          report("plan", 11, "Depth relief ready; shaping the surface inside the reference outline…");
+        }
+      }
+    }
     // A generated reference is a guess about the subject, and a bad matte can leave only a handle
     // or a few highlights. Those fragments used to become the whole mesh. Trace a generated
     // reference only when its cleaned subject covers a plausible share of the frame; otherwise
@@ -555,6 +599,7 @@ export function registerMeshIpc(settings: MeshSettings, studio: MeshStudioBridge
           // Generated references still get the measured prompt prior; the user's uploaded
           // image is the authority and must keep the untouched reference path.
           applyCoarse: !uploaded.image,
+          relief: depthRelief,
         });
         shapePasses = 1;
       } catch (error) {
@@ -600,6 +645,7 @@ export function registerMeshIpc(settings: MeshSettings, studio: MeshStudioBridge
             shapeSilhouetteSize,
             preferReferenceShape: Boolean(generatedReference),
             preferPlan: Boolean(generatedReference),
+            relief: depthRelief,
           });
           candidates.push({ made: refined, kind: "local" });
         } catch {
@@ -637,6 +683,9 @@ export function registerMeshIpc(settings: MeshSettings, studio: MeshStudioBridge
       made.notes.unshift(shapePasses > 1
         ? `Multi-step shape: draft plus ${candidates.length} revision candidate${candidates.length === 1 ? "" : "s"}, selected by a ${conditioning?.silhouette ? "reference-silhouette" : "structure"} score.`
         : "Shape pass: no revision candidate was available; the draft was kept.");
+      if (depthRelief) {
+        made.notes.unshift("Surface depth: the local Depth Anything V2 Small model ran on this PC and shifted the front surface inside the reference outline; no image left the computer.");
+      }
       // Feed the build's real score back into the study book. A subject whose studied facts keep
       // scoring better gets them applied harder on the next prompt; one that scores worse hands
       // some of the plan back to the authored recipe. This is the loop that makes it better each
@@ -659,7 +708,7 @@ export function registerMeshIpc(settings: MeshSettings, studio: MeshStudioBridge
           // The mesh is built and textured; bookkeeping must not fail the build.
         }
       }
-      report("blocks", 75, `Meshing ${made.parts.toLocaleString()} parts from a ${made.resolution}³ StudioForge field…`);
+      report("blocks", 75, `Meshing one continuous surface from a ${made.resolution}³ StudioForge field…`);
       // Only an explicit colour/material request keeps the authored palette. Every other build
       // uses the trained colour/material outputs instead of the recipe's category defaults.
       // Uploaded references always paint their own colours.
@@ -720,9 +769,19 @@ export function registerMeshIpc(settings: MeshSettings, studio: MeshStudioBridge
         report("texture", 91, "Unwrapping every surface into one packed UV atlas with xatlas…");
         try {
           preAtlasGlb = output;
-          const unwrapped = await unwrapGlbAtlas(output, {
-            resolution: textureSettings.resolution ?? detectQuality().textureSize,
-            padding: textureSettings.resolution && textureSettings.resolution >= 1024 ? 6 : 4,
+          // Padding must follow the map the build will actually bake. The old test looked only at
+          // an explicit setting, so the default quality size got a 4 px gutter while the same size
+          // chosen in the panel got 6 px, and mip filtering could pull the gutter into the surface.
+          const requestedSize = textureSettings.resolution ?? detectQuality().textureSize;
+          // UVs are normalised. Packing them at 4K made xatlas spend minutes on the same
+          // layout without adding a texel to the result, so pack at 2K and bake at 4K. The
+          // wider 16 px gutter below still becomes 32 output texels on a 4K map.
+          const unwrapResolution = Math.min(2048, requestedSize);
+          const unwrapped = await unwrapMeshAtlasInWorker(output, {
+            resolution: unwrapResolution,
+            // Gutter scales with the output map: a 4096 bake needs 16 px at the 2K packing
+            // density to protect its lower mips.
+            padding: requestedSize >= 4096 ? 16 : unwrapResolution >= 2048 ? 10 : unwrapResolution >= 1024 ? 6 : 4,
             splitByMaterial: true,
           });
           output = unwrapped.glb;
@@ -771,7 +830,9 @@ export function registerMeshIpc(settings: MeshSettings, studio: MeshStudioBridge
           const quality = detectQuality();
           const bakeSize = textureSettings.resolution ?? quality.textureSize;
           const bakeSupersample = Math.min(
-            bakeSize >= 2048 ? 2 : 3,
+            // A 2× 4K bake would be an 8K intermediate and four times the memory. Keep 4K at
+            // one sample; 2K keeps the old two, and smaller maps can still use three.
+            bakeSize >= 4096 ? 1 : bakeSize >= 2048 ? 2 : 3,
             textureSettings.quality === "standard" ? 1 : textureSettings.quality === "high" ? 2 : textureSettings.quality === "ultra" ? 3 : quality.supersample,
           );
           report("texture", 95, `Resolving surface pass 1/2 at ${bakeSize} px · ${bakeSupersample}× samples…`);
@@ -790,12 +851,13 @@ export function registerMeshIpc(settings: MeshSettings, studio: MeshStudioBridge
           // re-bake. Re-baking alone cannot repair collapsed UVs, so the retry starts at xatlas.
           let qa = await verifyMeshTextureInWorker(output, 512);
           if ((!qa.report.ok || qa.maps.issues.length > 0) && preAtlasGlb) {
-            const retrySize = Math.min(2048, Math.max(bakeSize * 2, 1024));
+            const retrySize = Math.min(4096, Math.max(bakeSize, 2048));
+            const retryUnwrapResolution = Math.min(2048, retrySize);
             report("texture", 96, `Texture QA found ${qa.report.issues.join(", ")}; re-unwrapping and retrying at ${retrySize} px…`);
             try {
-              const retryUnwrap = await unwrapGlbAtlas(preAtlasGlb, {
-                resolution: retrySize,
-                padding: 6,
+              const retryUnwrap = await unwrapMeshAtlasInWorker(preAtlasGlb, {
+                resolution: retryUnwrapResolution,
+                padding: retrySize >= 4096 ? 16 : retrySize >= 2048 ? 10 : retrySize >= 1024 ? 6 : 4,
                 // Joining material boundaries into shared charts trades a little bleed risk for
                 // far fewer seam edges on a fragmented shape. The bake still records each
                 // triangle's own surface code, so the material itself does not change.
@@ -837,7 +899,7 @@ export function registerMeshIpc(settings: MeshSettings, studio: MeshStudioBridge
           made.notes.push(qa.maps.issues.length
             ? `Texture map QA: ${qa.maps.issues.join(", ")}.`
             : `Texture map QA: albedo ${qa.maps.albedo?.width ?? 0} px, normal tilt ${(qa.maps.normal?.tilt ?? 0).toFixed(3)}, ORM roughness variation ${(qa.maps.orm?.roughnessSd ?? 0).toFixed(1)} levels${qa.maps.emissive ? `, emission coverage ${(qa.maps.emissive.coverage * 100).toFixed(1)}%` : ""}.`);
-          made.notes.push(`Surface maps: ${surface.method} · ${surface.aiPainted ? (surface.method.startsWith("ai-views-360") ? "uploaded front, rear and side views baked into every xatlas island" : surface.method === "ai-views" ? "uploaded reference views projected onto the full surface" : surface.method.includes("-detail") ? "uploaded view detail over the authored materials" : surface.method.startsWith("ai-360") ? "uploaded 360° albedo wrapped around the full mesh" : "uploaded front reference wrapped around the mesh") : "material albedo"} · ${surface.uv} UV · ${describeQuality(quality)}${surface.emissive ? " + emission" : ""}.`);
+          made.notes.push(`Surface maps: ${surface.method} · ${surface.aiPainted ? (surface.method.startsWith("ai-views-360") ? "uploaded front, rear and side views baked into every xatlas island" : surface.method === "ai-views" ? "uploaded reference views projected onto the full surface" : surface.method.includes("-detail") ? "uploaded view detail over the authored materials" : surface.method.startsWith("ai-360") ? "uploaded 360° albedo wrapped around the full mesh" : "uploaded front reference wrapped around the mesh") : "material albedo"} · ${surface.uv} UV · ${describeQuality({ ...quality, textureSize: bakeSize, supersample: bakeSupersample })}${surface.emissive ? " + emission" : ""}.`);
         } catch (error) {
           made.notes.push(`Surface maps were unavailable (${error instanceof Error ? error.message : String(error)}); keeping vertex colours.`);
         }
@@ -995,7 +1057,7 @@ export function registerMeshIpc(settings: MeshSettings, studio: MeshStudioBridge
         : humanoidTextureSettings.quality === "high" ? 2
           : humanoidTextureSettings.quality === "ultra" ? 3
             : quality.supersample;
-      const samples = Math.min(bakeSize >= 2048 ? 2 : 3, bakeSupersample);
+      const samples = Math.min(bakeSize >= 4096 ? 1 : bakeSize >= 2048 ? 2 : 3, bakeSupersample);
       const humanoidTextureOptions = {
         materialSeed: variationSeed,
         ...(held.views360 ? { views360: held.views360 } : {}),
@@ -1008,7 +1070,14 @@ export function registerMeshIpc(settings: MeshSettings, studio: MeshStudioBridge
         realism: humanoidTextureSettings.realism,
         textureVariation: humanoidTextureSettings.variation,
       };
-      const unwrapped = await unwrapGlbAtlas(made.glb, { resolution: bakeSize, padding: bakeSize >= 1024 ? 6 : 4, splitByMaterial: true });
+      // UVs are normalised; packing a 4K bake at 2K is enough and avoids xatlas spending
+      // minutes on a layout the 4K sampler resolves identically. Padding still follows the
+      // output map so the extra mip footprint at 4K stays protected.
+      const unwrapped = await unwrapMeshAtlasInWorker(made.glb, {
+        resolution: Math.min(2048, bakeSize),
+        padding: bakeSize >= 4096 ? 16 : bakeSize >= 2048 ? 10 : bakeSize >= 1024 ? 6 : 4,
+        splitByMaterial: true,
+      });
       humanoidBase = unwrapped.glb;
       humanoidGlb = (await generateMeshSurfaceInWorker(unwrapped.glb, prompt, {
         ...humanoidTextureOptions,

@@ -219,7 +219,9 @@ def evaluate_checkpoint(
     # The checkpoint records the voxel frame it trained with. Legacy checkpoints stay on the
     # library's own frame; canonical ones are scored against the same centred truth they learned.
     frame = str(saved.get("frame") or data.FRAME_LEGACY)
-    model = SpatialModel()
+    import train_unet
+    grid = train_unet.set_grid(int(saved.get("grid", 32)))
+    model = SpatialModel(grid=grid)
     model.load_state_dict(saved["model"])
     model.eval()
 
@@ -254,15 +256,15 @@ def evaluate_checkpoint(
                     occupancy, colour = data.canonical_volume(occupancy, colour)
                     item_views = render_views(occupancy, colour)
                     # Feed the exact silhouette the trainer fed, not the app's upload ordering.
-                    image = data.image_input(occupancy, GRID, 3).astype(np.float32)
+                    image = data.image_input(occupancy, grid, 3).astype(np.float32)
                 elif item_views is not None:
-                    image = conditioning_from_views(item_views, GRID).astype(np.float32)
+                    image = conditioning_from_views(item_views, grid).astype(np.float32)
                 else:
-                    image = data.image_input(occupancy, GRID, 3).astype(np.float32)
+                    image = data.image_input(occupancy, grid, 3).astype(np.float32)
                 tokens = tokeniser.encode(text)
                 token_tensor = torch.zeros(1, 16, dtype=torch.long)
                 token_tensor[0, : len(tokens)] = torch.tensor(tokens[:16], dtype=torch.long)
-                image_tensor = torch.from_numpy(image).reshape(1, 3, GRID, GRID)
+                image_tensor = torch.from_numpy(image).reshape(1, 3, grid, grid)
                 logits, colour_logits = model(token_tensor, image_tensor, apply_coarse=False)
                 text_logits, _ = model(token_tensor, torch.zeros_like(image_tensor), apply_coarse=True)
                 predicted = (torch.sigmoid(logits)[0, 0] > 0.5).numpy()

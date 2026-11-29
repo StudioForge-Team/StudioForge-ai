@@ -32,6 +32,7 @@ import { loadStreak, recordStreakVisit, type StreakState } from "./streak";
 import { MeshBriefCard, type MeshBriefData } from "./MeshBriefCard";
 import { SAVE_REQUEST, SAVE_SYNC, reportSave, type SaveStatus } from "./saveEvents";
 import { mergeTombstones, type CloudChat, type CloudPayload, type CloudTombstone } from "../electron/saveData";
+import type { MeshProfile } from "../electron/meshProfile";
 import studioforgeIcon from "./assets/studioforge-icon.png";
 
 type ModelDetail = "Balanced" | "Game-ready" | "Detailed";
@@ -75,11 +76,13 @@ function pickAutoTextureSettings({
   detail,
   style,
   hasReference,
+  profile,
 }: {
   prompt: string;
   detail: ModelDetail;
   style: "smooth" | "block";
   hasReference: boolean;
+  profile?: MeshProfile | null;
 }): TextureSettings {
   const words = prompt.toLowerCase();
   const glassy = /\b(glass|crystal|gem|jewel|window|porcelain|ceramic)\b/.test(words);
@@ -92,9 +95,18 @@ function pickAutoTextureSettings({
   const lava = /\b(lava|magma|molten|fire|flame|ember)\b/.test(words);
 
   let resolution = detail === "Game-ready" ? 512 : detail === "Detailed" ? 2048 : 1024;
+  // Auto follows the machine's real ceiling and costs. A Detailed build can use the 4K final
+  // pass only when the CPU, RAM and free disk all allow it; a low-space laptop stays small even
+  // if its CPU is fast. Manual controls bypass this and remain the user's choice.
+  if (profile) {
+    const ceiling = detail === "Detailed" ? 4096 : detail === "Balanced" ? 2048 : 512;
+    resolution = Math.min(ceiling, profile.maxTextureResolution);
+  }
   // Brick geometry is already chunky; a 2048 map mostly buys bake time, not visible blocks.
   if (style === "block") resolution = Math.min(resolution, 1024);
-  const quality: TextureQuality = detail === "Game-ready" ? "standard" : "high";
+  const quality: TextureQuality = profile
+    ? resolution >= 1024 ? "high" : "standard"
+    : detail === "Game-ready" ? "standard" : "high";
 
   let materialDetail = detail === "Game-ready" ? 0.52 : detail === "Detailed" ? 0.88 : 0.72;
   if (style === "block") materialDetail -= 0.22;
@@ -638,7 +650,7 @@ export function App() {
     try {
       const saved = JSON.parse(localStorage.getItem("studioforge.mesh.textureSettings") ?? "null");
       return {
-        resolution: [512, 1024, 2048].includes(saved?.resolution) ? saved.resolution : DEFAULT_TEXTURE_SETTINGS.resolution,
+        resolution: [512, 1024, 2048, 4096].includes(saved?.resolution) ? saved.resolution : DEFAULT_TEXTURE_SETTINGS.resolution,
         quality: saved?.quality === "standard" || saved?.quality === "high" || saved?.quality === "ultra" ? saved.quality : DEFAULT_TEXTURE_SETTINGS.quality,
         materialDetail: typeof saved?.materialDetail === "number" ? saved.materialDetail : DEFAULT_TEXTURE_SETTINGS.materialDetail,
         roughness: typeof saved?.roughness === "number" ? saved.roughness : DEFAULT_TEXTURE_SETTINGS.roughness,
@@ -667,8 +679,30 @@ export function App() {
     : meshReferences.filter((ref) => ref.view === "front");
   const meshReference = activeMeshReferences.find((ref) => ref.view === "front") ?? activeMeshReferences[0] ?? null;
   const meshReferenceSignature = `${meshMultiView ? "multi" : "single"}:${activeMeshReferences.map((ref) => `${ref.id}:${ref.view}`).join(",")}`;
-  // Balanced is the measured default on a 4 GB card; Detailed remains available for a final pass.
+  // Balanced is the fallback until the main process reports this machine's profile. Auto is
+  // the default so a fast PC is not held to a laptop's detail and a nearly full disk is not
+  // handed a 4K bake that would fail at the final write.
   const [modelDetail, setModelDetail] = useState<ModelDetail>("Balanced");
+  const [modelDetailAuto, setModelDetailAuto] = useState(true);
+  const [meshProfile, setMeshProfile] = useState<MeshProfile | null>(null);
+  useEffect(() => {
+    let alive = true;
+    // Re-read when the generator opens: free disk space can change during a session.
+    const request = sf.mesh.capabilities?.();
+    if (request) {
+      void request
+        .then((profile) => {
+          if (alive) setMeshProfile(profile);
+        })
+        .catch(() => undefined);
+    }
+    return () => {
+      alive = false;
+    };
+  }, [view]);
+  const effectiveModelDetail: ModelDetail = modelDetailAuto && meshProfile
+    ? meshProfile.detail
+    : modelDetail;
   const [meshStyle, setMeshStyle] = useState<"smooth" | "block">("smooth");
   // The generator always runs the StudioForge model trained on this PC. There is no downloaded
   // model catalogue: the prompt and the locally trained model decide every build.
@@ -1582,9 +1616,10 @@ export function App() {
   const meshPrompt = modelDescription.trim() || (meshReference ? meshReference.name.replace(/\.[^.]+$/, "").trim() || "uploaded reference" : "");
   const autoTextureSettings = pickAutoTextureSettings({
     prompt: meshPrompt,
-    detail: modelDetail,
+    detail: effectiveModelDetail,
     style: meshStyle,
     hasReference: activeMeshReferences.length > 0,
+    profile: meshProfile,
   });
   const effectiveTextureSettings = textureAuto ? autoTextureSettings : textureSettings;
   const chooseTextureMode = (auto: boolean) => {
@@ -1615,7 +1650,14 @@ export function App() {
       return next;
     });
   };
-  const textureSamples = effectiveTextureSettings.quality === "standard" ? 1 : effectiveTextureSettings.quality === "high" ? 2 : 3;
+  const textureTierSamples = effectiveTextureSettings.quality === "standard" ? 1 : effectiveTextureSettings.quality === "high" ? 2 : 3;
+  // The bake caps itself as the map grows: 4K uses one sample, 2K two, so a high sample count
+  // cannot ask for a 12K intermediate and exhaust memory. The panel must show that real number,
+  // not the tier's requested one.
+  const textureSamples = Math.min(
+    textureTierSamples,
+    effectiveTextureSettings.resolution >= 4096 ? 1 : effectiveTextureSettings.resolution >= 2048 ? 2 : 3,
+  );
   const textureRoughness = effectiveTextureSettings.roughness > 0.05
     ? `matte +${Math.round(effectiveTextureSettings.roughness * 100)}%`
     : effectiveTextureSettings.roughness < -0.05
@@ -1764,7 +1806,7 @@ export function App() {
     try {
       const built = await sf.mesh.build({
         prompt: description,
-        detail: modelDetail,
+        detail: effectiveModelDetail,
         engine: meshEngine,
         style: meshStyle,
         referenceImage: meshReference ? { name: meshReference.name, dataUrl: meshReference.dataUrl } : undefined,
@@ -1789,7 +1831,7 @@ export function App() {
       setMeshResult({
         id: built.id,
         prompt: description,
-        detail: modelDetail,
+        detail: effectiveModelDetail,
         style: meshStyle,
         engine: built.engine ?? "local",
         model: built.model,
@@ -2072,7 +2114,7 @@ export function App() {
   // The composer's thinking control follows the selected model's published capability.
   const think = thinkingView(settings?.modelReasoning, settings?.thinking);
   // A preview is only insertable while it still describes the current prompt and detail.
-  const meshIsStale = !!meshResult && (meshResult.prompt !== meshPrompt || meshResult.detail !== modelDetail || meshResult.style !== meshStyle || meshResult.engine !== meshEngine || meshResult.referenceIds !== meshReferenceSignature || meshResult.textureRequested !== meshTexture);
+  const meshIsStale = !!meshResult && (meshResult.prompt !== meshPrompt || meshResult.detail !== effectiveModelDetail || meshResult.style !== meshStyle || meshResult.engine !== meshEngine || meshResult.referenceIds !== meshReferenceSignature || meshResult.textureRequested !== meshTexture);
   const robloxClass = meshResult?.insertAs === "tool" ? "Tool" : meshResult?.insertAs === "accessory" ? "Accessory" : "Model";
   const trainedSource = trainedInfo?.source?.includes("bundled") ? "bundled trainer" : "trained on this PC";
   const meshStuds = meshResult
@@ -2677,7 +2719,7 @@ export function App() {
 
                   <fieldset className="generator-setting-group">
                     <legend>Texture</legend>
-                    <p className="generator-setting-hint">On by default. Bakes geometry-aware base colour, normal, AO and metallic-roughness maps with edge wear, cavity grime and micro-normal detail, so the mesh does not export as plain vertex colour.</p>
+                    <p className="generator-setting-hint">On by default. Bakes geometry-aware base colour, normal, AO and metallic-roughness maps with edge wear, cavity grime and micro-normal detail, so the mesh does not export as plain vertex colour. Auto matches map size to this PC's CPU, RAM and free disk; manual 4096 is a final-pass option and takes longer.</p>
                     <div className="generator-option-list">
                       <button type="button" role="switch" aria-checked={meshTexture} className={`generator-option ${meshTexture ? "selected" : ""}`} disabled={generatingMesh} onClick={toggleMeshTexture}>
                         <span className="generator-radio" aria-hidden="true" />
@@ -2694,76 +2736,89 @@ export function App() {
                         </div>
                       </div>
                       {textureAuto && meshTexture && (
-                        <div className="generator-texture-auto" title="Chosen from the prompt, model style, reference and topology detail.">
+                        <div className="generator-texture-auto" title="Chosen from this PC's performance, free disk, the prompt, model style, reference and topology detail.">
                           <strong>Auto-picked for this build</strong>
                           <span>{effectiveTextureSettings.resolution} px · {textureSamples}× sample{textureSamples === 1 ? "" : "s"} · {Math.round(effectiveTextureSettings.materialDetail * 100)}% material detail</span>
+                          <small>{meshProfile ? meshProfile.summary : "Checking this PC's CPU, memory and free disk…"}</small>
                           <small>{textureRoughness} · {Math.round(effectiveTextureSettings.realism * 100)}% realism · {Math.round(effectiveTextureSettings.variation * 100)}% variation</small>
                         </div>
                       )}
-                      <div className="generator-texture-row">
-                        <span>Resolution</span>
-                        <div className="generator-resolution" role="radiogroup" aria-label="Texture resolution">
-                          {[512, 1024, 2048].map((size) => (
-                            <button
-                              key={size}
-                              type="button"
-                              role="radio"
-                              aria-checked={effectiveTextureSettings.resolution === size}
-                              className={effectiveTextureSettings.resolution === size ? "selected" : ""}
-                              disabled={generatingMesh || !meshTexture || textureAuto}
-                              onClick={() => patchTextureSettings({ resolution: size })}
-                            >{size}</button>
+                      {!textureAuto && (
+                        <>
+                          <div className="generator-texture-row">
+                            <span>Resolution</span>
+                            <div className="generator-resolution" role="radiogroup" aria-label="Texture resolution">
+                              {[512, 1024, 2048, 4096].map((size) => (
+                                <button
+                                  key={size}
+                                  type="button"
+                                  role="radio"
+                                  aria-checked={effectiveTextureSettings.resolution === size}
+                                  className={effectiveTextureSettings.resolution === size ? "selected" : ""}
+                                  disabled={generatingMesh || !meshTexture}
+                                  onClick={() => patchTextureSettings({ resolution: size })}
+                                >{size}</button>
+                              ))}
+                            </div>
+                          </div>
+                          <div className="generator-texture-row">
+                            <span>Quality</span>
+                            <div className="generator-resolution" role="radiogroup" aria-label="Texture quality">
+                              {([["standard", "1×"], ["high", "2×"], ["ultra", "3×"]] as const).map(([quality, label]) => (
+                                <button
+                                  key={quality}
+                                  type="button"
+                                  role="radio"
+                                  aria-checked={effectiveTextureSettings.quality === quality}
+                                  className={effectiveTextureSettings.quality === quality ? "selected" : ""}
+                                  disabled={generatingMesh || !meshTexture}
+                                  onClick={() => patchTextureSettings({ quality })}
+                                >{label}</button>
+                              ))}
+                            </div>
+                          </div>
+                          {([
+                            ["materialDetail", "Material detail", 0.15, 1, 0.05],
+                            ["roughness", "Surface roughness", -0.3, 0.3, 0.05],
+                            ["realism", "Realism", 0, 1, 0.05],
+                            ["variation", "Texture variation", 0, 1, 0.05],
+                          ] as const).map(([key, label, min, max, step]) => (
+                            <label key={key} className="generator-texture-range">
+                              <span>{label}<b>{key === "roughness" ? `${effectiveTextureSettings[key] > 0 ? "+" : ""}${Math.round(effectiveTextureSettings[key] * 100)}%` : `${Math.round(effectiveTextureSettings[key] * 100)}%`}</b></span>
+                              <input
+                                type="range"
+                                min={min}
+                                max={max}
+                                step={step}
+                                value={effectiveTextureSettings[key]}
+                                disabled={generatingMesh || !meshTexture}
+                                onChange={(event) => patchTextureSettings({ [key]: Number(event.target.value) } as Partial<TextureSettings>)}
+                              />
+                            </label>
                           ))}
-                        </div>
-                      </div>
-                      <div className="generator-texture-row">
-                        <span>Quality</span>
-                        <div className="generator-resolution" role="radiogroup" aria-label="Texture quality">
-                          {([["standard", "1×"], ["high", "2×"], ["ultra", "3×"]] as const).map(([quality, label]) => (
-                            <button
-                              key={quality}
-                              type="button"
-                              role="radio"
-                              aria-checked={effectiveTextureSettings.quality === quality}
-                              className={effectiveTextureSettings.quality === quality ? "selected" : ""}
-                              disabled={generatingMesh || !meshTexture || textureAuto}
-                              onClick={() => patchTextureSettings({ quality })}
-                            >{label}</button>
-                          ))}
-                        </div>
-                      </div>
-                      {([
-                        ["materialDetail", "Material detail", 0.15, 1, 0.05],
-                        ["roughness", "Surface roughness", -0.3, 0.3, 0.05],
-                        ["realism", "Realism", 0, 1, 0.05],
-                        ["variation", "Texture variation", 0, 1, 0.05],
-                      ] as const).map(([key, label, min, max, step]) => (
-                        <label key={key} className="generator-texture-range">
-                          <span>{label}<b>{key === "roughness" ? `${effectiveTextureSettings[key] > 0 ? "+" : ""}${Math.round(effectiveTextureSettings[key] * 100)}%` : `${Math.round(effectiveTextureSettings[key] * 100)}%`}</b></span>
-                          <input
-                            type="range"
-                            min={min}
-                            max={max}
-                            step={step}
-                            value={effectiveTextureSettings[key]}
-                            disabled={generatingMesh || !meshTexture || textureAuto}
-                            onChange={(event) => patchTextureSettings({ [key]: Number(event.target.value) } as Partial<TextureSettings>)}
-                          />
-                        </label>
-                      ))}
+                        </>
+                      )}
                     </div>
                   </fieldset>
 
                   <fieldset className="generator-setting-group">
                     <legend>Topology detail</legend>
-                    <p className="generator-setting-hint">Game-ready is fastest; Detailed adds surface detail and time.</p>
+                    <p className="generator-setting-hint">Auto matches detail to this PC's CPU and memory; free disk can lower the texture budget. Pick a size to override it.</p>
                     <div className="generator-option-list" role="radiogroup" aria-label="Mesh detail">
+                      <button type="button" role="radio" aria-checked={modelDetailAuto} className={`generator-option ${modelDetailAuto ? "selected" : ""}`} disabled={generatingMesh} onClick={() => setModelDetailAuto(true)}>
+                        <span className="generator-radio" aria-hidden="true" />
+                        <span className="generator-option-copy">
+                          <strong>Auto</strong>
+                          <small>{meshProfile ? `${meshProfile.detail} · ${meshProfile.cores} cores · ${Math.round(meshProfile.memoryGb)} GB RAM` : "Checking this PC's performance…"}</small>
+                        </span>
+                        <span className="generator-recommended">AUTO</span>
+                      </button>
                       {([
                         ["Game-ready", "Fastest build · lower detail"],
                         ["Balanced", "Default · 160³ scan · 20k triangle aware"],
                         ["Detailed", "Maximum surface detail · 192³ scan"],
                       ] as const).map(([detail, hint]) => (
-                        <button key={detail} type="button" role="radio" aria-checked={modelDetail === detail} className={`generator-option ${modelDetail === detail ? "selected" : ""}`} disabled={generatingMesh} onClick={() => setModelDetail(detail)}>
+                        <button key={detail} type="button" role="radio" aria-checked={!modelDetailAuto && modelDetail === detail} className={`generator-option ${!modelDetailAuto && modelDetail === detail ? "selected" : ""}`} disabled={generatingMesh} onClick={() => { setModelDetail(detail); setModelDetailAuto(false); }}>
                           <span className="generator-radio" aria-hidden="true" />
                           <span className="generator-option-copy"><strong>{detail}</strong><small>{hint}</small></span>
                           {detail === "Balanced" && <span className="generator-recommended">DEFAULT</span>}

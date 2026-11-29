@@ -24,14 +24,17 @@ export type BuildQuality = {
 };
 
 const TIERS: Record<QualityTier, Omit<BuildQuality, "tier">> = {
-  // One texel per output texel, at the resolution Roblox itself recommends for a 20×20 stud object.
-  balanced: { textureSize: 1024, supersample: 1 },
-  // A 2048 bake resolved to 1024: fewer stair-stepped normal edges, real texel-scale relief.
-  high: { textureSize: 1024, supersample: 2 },
-  // The largest map Roblox's own guidance asks for, with a 2× bake: this is the tier that can hold
-  // fur strands and stone joints at arm's length. The old 4096 was silently clamped to 2048 by the
-  // bake, so it never produced a 4096 map; the note now says what the file actually contains.
-  ultra: { textureSize: 2048, supersample: 2 },
+  // Roblox's recommended map size for a 20×20 stud object, baked at 2× and filtered down. The old
+  // 1× bake left stair-stepped normal and edge texels at exactly the size most users ship.
+  balanced: { textureSize: 1024, supersample: 2 },
+  // A 2048 map with a 2× bake. The previous high tier resolved a 2048 bake back down to 1024,
+  // which threw away the texel-scale grain on every material; keeping the full 2048 is what makes
+  // cloth weave, timber latewood and stone joints survive at arm's length.
+  high: { textureSize: 2048, supersample: 2 },
+  // The largest map Roblox's own guidance asks for. A 4K map bakes at one sample rather than
+  // an 8K intermediate, so the top tier stays within memory while still producing a real 4096
+  // map; the note reports what the file actually contains.
+  ultra: { textureSize: 4096, supersample: 1 },
 };
 
 function tierFor(cores: number, memoryGb: number): QualityTier {

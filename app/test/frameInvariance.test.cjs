@@ -19,9 +19,13 @@ const SIZE = 32;
 // into empty plan cells, so a surface vertex can no longer inherit the old [188,190,188] fallback.
 // Re-taken when the trained field became the only shape authority: a generated silhouette is no
 // longer traced as a substitute, and the trained colour head supplies an unnamed surface.
+// Re-taken after curvature-adaptive Taubin smoothing: the legacy hull now keeps its small
+// features instead of relaxing every vertex equally, which is a deliberate mesher improvement.
+// Re-taken again when uploaded-image builds moved from the 80³/104³ path to the same 128–144³
+// extraction ladder as text builds and kept their depth-hull aspect ratio.
 // The hash guards the legacy frame path against accidental change, not the recipe against
 // deliberate ones.
-const LEGACY_HULL = "c5f74dd3d98dc4c62d225af0cf37ce3b46d04c76875e8d815b942199e6b264d9";
+const LEGACY_HULL = "aa62124567e81e385099ea8b33bfc15c7c8aa1def8538506f6ad03dd48ec0679";
 
 const legacyModel = SPATIAL_UNET;
 const centredModel = {
@@ -173,7 +177,10 @@ test("a legacy checkpoint reproduces its trained-only hull output byte for byte"
 test("an empty trained field fails clearly instead of substituting a silhouette", () => {
   setActiveModel(legacyModel);
   assert.throws(
-    () => buildSketch(maskAt(3, 4)),
+    () => generateOwnModel(
+      "a zorblat monolith", "Balanced", "smooth",
+      maskAt(3, 4), undefined, undefined, undefined, undefined, null, 12345, false,
+    ),
     /trained 3D model returned an empty shape/,
     "an empty prediction was silently replaced by a generated silhouette",
   );
