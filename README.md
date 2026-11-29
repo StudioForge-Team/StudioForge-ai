@@ -137,8 +137,8 @@ on macOS.
 ## Release details
 
 - **Version:** 0.1.25
-- **Windows installer:** `StudioForge.Installer.exe` (1,169,072,152 bytes)
-- **SHA-256 (Windows):** `2bf48f2e1738bb100130910dca9d5e400d3372692b415703ad0486c27a51606f`
+- **Windows installer:** `StudioForge.Installer.exe` (1,169,078,788 bytes)
+- **SHA-256 (Windows):** `607957a77da6a958c126fb54130831424ed52f43ff766d18c4b9cb660386f45f`
 - **macOS:** `StudioForge-0.1.25-arm64.dmg` (168,616,224 bytes) and `StudioForge-0.1.25-x64.dmg` (172,685,087 bytes), plus matching `.zip` files (164,357,788 and 168,408,481 bytes) for the updater
 - **Checksums:** [SHA256SUMS.txt](SHA256SUMS.txt) covers the Windows installer and `latest.yml`; `latest.yml` and
   `latest-mac.yml` carry sha512 hashes for every file they list

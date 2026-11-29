@@ -187,8 +187,13 @@ function roof(name: string, at: V3, width: number, height: number, depth: number
       const x = Math.abs(point[0] - at[0]);
       const y = point[1] - at[1];
       const z = Math.abs(point[2] - at[2]);
-      const slope = height * (1 - x / halfW) - y;
-      return Math.max(Math.max(slope, -y), Math.max(x - halfW, z - depth / 2));
+      // Same triangular-prism rule as the authored roof. The old sign made every interior
+      // point positive, so researched buildings silently lost their pitched roofs too.
+      const ridge = height * (1 - x / halfW);
+      return Math.max(
+        Math.max(x - halfW, z - depth / 2),
+        Math.max(-y, y - ridge),
+      );
     },
     surface: "plain",
   };
@@ -274,7 +279,10 @@ function readSubject(prompt: string, application: StudyApplication, knownText: s
   const has = (pattern: RegExp): boolean => pattern.test(text);
   const part = (name: string): boolean => new RegExp(`\\b${name}s?\\b`, "i").test(text);
   const countPattern = (name: string): RegExp =>
-    new RegExp(`\\b(one|two|three|four|five|six|seven|eight|nine|ten|twelve|\\d+)\\s+(?:[a-z-]+\\s+){0,2}${name}s?\\b`, "i");
+    // Keep the alternation inside the name group. Without it, a caller such as
+    // count("floor|storey|story") turned the whole pattern into alternatives; the first one
+    // matched without the number group and the building planner crashed on match[1].
+    new RegExp(`\\b(one|two|three|four|five|six|seven|eight|nine|ten|twelve|\\d+)\\s+(?:[a-z-]+\\s+){0,2}(?:${name})(?:s|es)?\\b`, "i");
   const count = (name: string, fallback: number): number => {
     const match = countPattern(name).exec(text);
     if (!match) return fallback;

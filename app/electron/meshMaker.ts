@@ -665,8 +665,16 @@ function roof(name: string, at: V3, width: number, height: number, depth: number
       const x = Math.abs(point[0] - at[0]);
       const y = point[1] - at[1];
       const z = Math.abs(point[2] - at[2]);
-      const slope = height * (1 - x / halfW) - y;
-      return Math.max(Math.max(slope, -y), Math.max(x - halfW, z - depth / 2));
+      // The prism is the region between its base (y = 0) and the sloping ridge
+      // (y = height * (1 - x / halfW)). Return a negative value inside that region and a
+      // positive one above, below or beside it. The previous expression used the slope with
+      // the opposite sign, so every point inside the roof read as outside and the voxeliser
+      // silently dropped the gable. That is why a house came out with a flat, body-height top.
+      const ridge = height * (1 - x / halfW);
+      return Math.max(
+        Math.max(x - halfW, z - depth / 2),
+        Math.max(-y, y - ridge),
+      );
     },
     surface: "plain",
   };
@@ -2565,10 +2573,17 @@ const building: Recipe = ({ look, subject }) => {
     box("Chimney", [0.20, height + 0.26, -0.14], [0.10, 0.26, 0.10], solid(scaleRgb(wall, 0.9))),
     box("Step", [0, 0.03, 0.33], [0.30, 0.06, 0.12], solid(scaleRgb(wall, 0.85))),
   ];
-  return surfacesFor(parts, [[/Wall|Floor|Lintel|Chimney|Step/, "stone"], [/^Roof$/, "roof"], [/^(Door|Stop)$/, "wood"]]);
+  return surfacesFor(parts, [
+    // FrontLeft/FrontRight are wall segments too. Leaving them as "plain" made the facade split
+    // between stone and the generic body finish, and the window insets never read as glazing.
+    [/Wall|Front|Floor|Lintel|Chimney|Step/, "stone"],
+    [/^Window/, "glass"],
+    [/^Roof$/, "roof"],
+    [/^(Door|Stop)$/, "wood"],
+  ]);
 };
 
-const tree: Recipe = ({ look, subject }) => {
+const tree: Recipe = ({ look, prompt }) => {
   const bark = belly(look.wood, scaleRgb(look.wood, 0.6), 0.0, 0.6);
   const leafPaint = speckle(look.leaf, scaleRgb(look.leaf, 1.25), 3, 7);
   const parts: Shape[] = [
@@ -2576,7 +2591,9 @@ const tree: Recipe = ({ look, subject }) => {
     limb("BranchL", [0, 0.40, 0], [-0.14, 0.58, 0.03], 0.035, bark),
     limb("BranchR", [0, 0.44, 0], [0.14, 0.62, -0.03], 0.035, bark),
   ];
-  if (/pine|fir|conifer/.test(subject.toLowerCase())) {
+  // "Pine" is the modifier, not the matched family word, so the subject is "Tree". Read the
+  // prompt for the species; otherwise every conifer became a broadleaf crown.
+  if (/pine|fir|conifer/.test(prompt.toLowerCase())) {
     for (let i = 0; i < 3; i += 1) {
       parts.push(cone(`Tier${i}`, [0, 0.62 + i * 0.13, 0], 0.24 - i * 0.06, 0.26, leafPaint));
     }
@@ -3682,7 +3699,11 @@ export function planShapes(
     // and the research fallback would route it to the much simpler generic biped builder. Keeping
     // it out of research is what makes a knight, a dragon, a pizza or a chair convert with the
     // same full anatomy instead of losing the head, hands, hips and knees on the way.
-    if (!options.study && !asksForHumanoid(text)
+    // A recognised head noun already has a deliberately authored recipe. Running the generic
+    // research decomposer first replaced that recipe with a box approximation: a house became a
+    // flat-roofed slab instead of the gable, chimney and recessed door below. Research is the
+    // fallback for subjects the word tables do not know, not a second opinion on known ones.
+    if (!options.study && !wordFamily.recognised && !asksForHumanoid(text)
       && wordFamily.family !== "humanoid"
       && wordFamily.family !== "quadruped"
       && wordFamily.family !== "vehicle") {

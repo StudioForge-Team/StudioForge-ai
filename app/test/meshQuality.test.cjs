@@ -390,7 +390,9 @@ test("a recognised prompt with a coherent reference still exports one continuous
   assert.ok(!shape.planGuided, "the planner supplied occupancy instead of the trained field");
   assert.equal(componentCount(shape.glb), 1, "the door exported more than one connected surface");
   assert.equal(shape.subject, "Door");
-  assert.equal(shape.family, "panel");
+  // The authored furniture recipe now owns a door, so its family is furniture;
+  // the point of this test is still one continuous trained surface.
+  assert.equal(shape.family, "furniture");
   assert.ok(shape.notes.some((note) => /One continuous door/.test(note)), `the note still reports parts: ${shape.notes.join(" | ")}`);
 });
 
@@ -410,7 +412,8 @@ test("a text-only hard-surface prompt stays one learned surface", () => {
   const { generateOwnModel } = require("../dist-electron/ownVoxelModel");
   const door = generateOwnModel("a wooden door", "Balanced", "smooth", undefined, undefined, undefined, undefined, undefined, null, 20260101, false);
   assert.ok(!door.planGuided, "the trained field was replaced by planner occupancy");
-  assert.equal(door.family, "panel");
+  // A door belongs to the authored furniture recipe now, not the generic panel fallback.
+  assert.equal(door.family, "furniture");
   assert.equal(door.parts, 1);
   assert.equal(componentCount(door.glb), 1, "the door has more than one connected surface");
   assert.ok(door.resolution > 64, `the door was still capped at ${door.resolution}³`);
@@ -516,6 +519,63 @@ test("a compound subject stays metadata while the surface stays continuous", () 
   assert.ok(made.notes.some((note) => /One continuous window frame/.test(note)), made.notes.join("\n"));
 });
 
+test("a researched building gets a real gable too, not a flat roof slab", () => {
+  const { planResearchShapes } = require("../dist-electron/researchPlan");
+  const study = {
+    study: {
+      query: "pagoda",
+      title: "Pagoda",
+      extract: "A pagoda is a tiered building with walls, a door and a curved roof over each storey.",
+      materials: [],
+      scales: [],
+      colours: [],
+      source: "Wikipedia",
+      studiedAt: 0,
+    },
+    lesson: { runs: 0, strength: 0.6, bestScore: 0, updatedAt: 0 },
+  };
+  const planned = planResearchShapes("a pagoda", study, "building roof walls door", {
+    pick: (items) => items[0],
+  });
+  assert.ok(planned, "the researched building produced no parts");
+  const roof = planned.shapes.find((shape) => shape.name === "Roof");
+  assert.ok(roof, `the researched building has no roof: ${planned.shapes.map((shape) => shape.name).join(", ")}`);
+  const ridgeY = roof.min[1] + (roof.max[1] - roof.min[1]) * 0.82;
+  assert.ok(roof.sdf([0, ridgeY, 0]) < 0, "the researched roof has no solid ridge volume");
+  assert.ok(roof.sdf([roof.max[0] - 1e-4, ridgeY, 0]) > 0, "the researched roof is a flat slab");
+});
+
+test("a recognised house keeps its authored gable, chimney and recessed openings", () => {
+  const plan = planShapes("a small house", "Balanced", { variationSeed: 20260101 });
+  assert.ok(plan, "the house has no plan");
+  assert.equal(plan.family, "building");
+  const names = plan.shapes.map((shape) => shape.name);
+  for (const part of ["BackWall", "FrontLeft", "FrontRight", "Lintel", "Roof", "Chimney", "Door", "WindowL", "WindowR"]) {
+    assert.ok(names.includes(part), `the authored house lost its ${part}: ${names.join(", ")}`);
+  }
+  const surfaceOf = (part) => plan.shapes.find((shape) => shape.name === part)?.surface;
+  // The front wall must be the same stone as the sides, and a window inset must carry glazing
+  // into the bake instead of the generic body finish.
+  assert.equal(surfaceOf("FrontLeft"), "stone");
+  assert.equal(surfaceOf("FrontRight"), "stone");
+  assert.equal(surfaceOf("WindowL"), "glass");
+  assert.equal(surfaceOf("WindowR"), "glass");
+  assert.equal(surfaceOf("Roof"), "roof");
+  assert.equal(surfaceOf("Door"), "wood");
+
+  // The gable is a triangular prism, not a box with the same footprint. Its centre must be
+  // solid at a height above the eaves, while the same height near its outer edge is outside.
+  const roof = plan.shapes.find((shape) => shape.name === "Roof");
+  assert.ok(roof, "the house has no roof shape");
+  const low = roof.min[1];
+  const high = roof.max[1];
+  const ridgeY = low + (high - low) * 0.82;
+  assert.ok(roof.sdf([0, ridgeY, 0]) < 0, "the roof has no solid ridge volume");
+  assert.ok(roof.sdf([roof.max[0] - 1e-4, ridgeY, 0]) > 0, "the roof is a flat box, not a pitched gable");
+  assert.ok(roof.sdf([0, high + 0.05, 0]) > 0, "the roof extends above its ridge");
+  assert.ok(roof.sdf([0, low - 0.05, 0]) > 0, "the roof extends below its eaves");
+});
+
 test("every furniture word has its own recipe instead of the crate or chair", () => {
   const plan = (prompt) => planShapes(prompt, "Balanced", { generic: true, variationSeed: 20260101 });
   const cases = [
@@ -564,7 +624,7 @@ test("every build varies its look without changing the requested object", () => 
   const expected = {
     "a wooden chair": [/^Seat$/, /^BackPost/, /^Leg/, /^Apron/, /^BackTopRail$/],
     "a wooden door": [/^DoorPanel$/, /^(PostL|PostR|Lintel|Sill)$/],
-    "a small house": [/^Walls$/, /^Roof$/, /^Door$/, /^Window/],
+    "a small house": [/^(BackWall|Walls)$/, /^Roof$/, /^Door$/, /^Window/],
     "window frame": [/^(StileL|StileR|RailTop|RailBottom)$/],
     "a wooden bench": [/^Seat$/, /^Leg/, /^Stretcher$/],
     "a wooden sofa": [/^Base$/, /^Back$/, /^Arm/, /^Cushion/],
