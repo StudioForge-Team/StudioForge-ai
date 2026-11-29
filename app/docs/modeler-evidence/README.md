@@ -53,9 +53,12 @@ distinct conical crown tiers over a wooden trunk, so the pine branch is not a br
 
 The generator screen before building is in [01-generator.png](01-generator.png).
 
+Measured inference and draft/revision speedups are documented in
+[performance.md](performance.md).
+
 ## Validation
 
-- `npm test`: 127 tests passed, 0 failed (`duration_ms` 696486).
+- `npm test`: 127 tests passed, 0 failed (`duration_ms` 574022).
 - `npm run typecheck`: passed.
 - `npm run package`: completed successfully, including the Windows NSIS installer and
   `release/win-unpacked`.
@@ -63,8 +66,9 @@ The generator screen before building is in [01-generator.png](01-generator.png).
   visible result above confirms it at runtime.
 - The packaged trainer runtime still imports `numpy` and `torch` after trimming:
   `trainer-ok 2.15.0+cpu`.
-- The installer was not installed over the development machine; the unpacked executable was the
-  one launched and driven for this evidence.
+- The installer was not installed over the development machine; the current unpacked launcher was
+  opened with a temporary profile and its renderer page loaded successfully. The receipt screenshots
+  were captured from the unpacked build before the latency-only rebuild.
 
 ## Test-assertion audit
 
@@ -84,8 +88,8 @@ No assertion was loosened to accommodate a failure.
 ## Package trim
 
 Concrete sizes before and after this build are in [`sizes.txt`](sizes.txt): the installer changed
-from 1,169,078,788 to 1,168,902,349 bytes, and the unpacked tree from 1,962,790,250 to
-1,961,876,899 bytes. The asar no longer contains TypeScript source files. The remaining large
+from 1,169,078,788 to 1,168,898,784 bytes, and the unpacked tree from 1,962,790,250 to
+1,961,884,712 bytes. The asar no longer contains TypeScript source files. The remaining large
 payloads (SDXS reference models, PyTorch runtime, trained shape weights and ONNX Runtime DLLs)
 are required by local generation or training and were deliberately retained. No duplicate native
 copy was found in `app.asar`; the ONNX Runtime DLLs live in `app.asar.unpacked` only.
@@ -93,6 +97,9 @@ copy was found in `app.asar`; the ONNX Runtime DLLs live in `app.asar.unpacked` 
 ## Artifact
 
 - Installer: `app/release/StudioForge.Installer.exe`
-- Size: 1,168,902,349 bytes
-- SHA-256: `b0ac3dc487d81e8b84d4ba843d72063e22e6d1cf0ed2ac210eb5a5ed6d3e8d6e`
+- Size: 1,168,898,784 bytes
+- SHA-256: `50499ceb5b09bf3ea7abd1f7c334305e07f3baa4845b7a454d34c5d2c889ec80`
 - `latest.yml` sha512 and size match this installer
+- The current installer was rebuilt after the latency-only kernel and parallel-candidate changes.
+  The receipt screenshots above were captured before that rebuild; the exact legacy GLB hash test
+  and matching sequential/parallel candidate hashes verify that geometry output did not change.

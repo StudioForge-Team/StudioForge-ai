@@ -6,6 +6,7 @@
  * weights only while the model key is unchanged.
  */
 import { app, utilityProcess, type UtilityProcess } from "electron";
+import os from "node:os";
 import path from "node:path";
 import type { OwnModel } from "./ownVoxelModel";
 import type { MakerResult } from "./meshMaker";
@@ -23,6 +24,8 @@ type Pending = {
 const REQUEST_TIMEOUT_MS = 180_000;
 const IDLE_SHUTDOWN_MS = 60_000;
 const SPAWN_TIMEOUT_MS = 20_000;
+/** A second shape process is useful only when it has a core of its own. */
+const PARALLEL_SHAPE_MIN_CORES = 4;
 
 let child: UtilityProcess | null = null;
 let spawning: Promise<UtilityProcess> | null = null;
@@ -30,6 +33,7 @@ let pending = new Map<number, Pending>();
 let nextId = 1;
 let idleTimer: NodeJS.Timeout | null = null;
 let diagnostics = "";
+const oneShotWorkers = new Set<UtilityProcess>();
 
 function clearIdle(): void {
   if (idleTimer) clearTimeout(idleTimer);
@@ -183,7 +187,7 @@ async function send(job: MeshCpuJob): Promise<MeshCpuResponse & { ok: true }> {
   });
 }
 
-export async function generateMeshShapeInWorker(options: {
+type ShapeWorkerOptions = {
   model: OwnModel;
   prompt: string;
   detail: string;
@@ -202,8 +206,10 @@ export async function generateMeshShapeInWorker(options: {
   preferPlan?: boolean;
   applyCoarse?: boolean;
   relief?: ArrayLike<number>;
-}): Promise<MakerResult> {
-  const job: MeshShapeJob = {
+};
+
+function shapeJob(options: ShapeWorkerOptions): MeshShapeJob {
+  return {
     type: "shape",
     model: options.model,
     prompt: options.prompt,
@@ -224,9 +230,102 @@ export async function generateMeshShapeInWorker(options: {
     applyCoarse: options.applyCoarse,
     relief: options.relief,
   };
-  const response = await send(job);
+}
+
+function shapeResult(response: MeshCpuResponse & { ok: true }): MakerResult {
   if (response.kind !== "shape") throw new Error("The local mesh worker returned the wrong result.");
   return { ...response.result, glb: Buffer.from(response.result.glb) };
+}
+
+export async function generateMeshShapeInWorker(options: ShapeWorkerOptions): Promise<MakerResult> {
+  return shapeResult(await send(shapeJob(options)));
+}
+
+/** A second shape build can run while the first one is still busy. */
+export function canRunShapePassesInParallel(): boolean {
+  return (os.availableParallelism?.() ?? os.cpus().length) >= PARALLEL_SHAPE_MIN_CORES;
+}
+
+/**
+ * Runs an independent shape candidate in a short-lived utility process. The draft/revision pairs
+ * share no mutable model state and their winners are still compared by the caller, so this only
+ * overlaps the two CPU-bound passes; it does not change their inputs or the selection rule.
+ */
+export async function generateMeshShapeInParallel(options: ShapeWorkerOptions): Promise<MakerResult> {
+  if (!canRunShapePassesInParallel()) return generateMeshShapeInWorker(options);
+  return new Promise<MakerResult>((resolve, reject) => {
+    let proc: UtilityProcess;
+    try {
+      proc = utilityProcess.fork(path.join(__dirname, "meshCpuWorker.js"), [], {
+        serviceName: "StudioForge Model CPU (parallel shape)",
+        env: process.env,
+        stdio: ["ignore", "ignore", "pipe"],
+      });
+    } catch (error) {
+      reject(error instanceof Error ? error : new Error(String(error)));
+      return;
+    }
+    oneShotWorkers.add(proc);
+    let settled = false;
+    let spawned = false;
+    let spawnTimer: NodeJS.Timeout;
+    let requestTimer: NodeJS.Timeout;
+    const cleanup = () => {
+      clearTimeout(spawnTimer);
+      clearTimeout(requestTimer);
+      oneShotWorkers.delete(proc);
+      try {
+        proc.kill();
+      } catch {
+        // Already gone.
+      }
+    };
+    const finish = (error: Error | null, result?: MakerResult) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (error) reject(error);
+      else if (result) resolve(result);
+      else reject(new Error("The parallel shape worker returned no result."));
+    };
+    proc.on("message", (message: unknown) => {
+      if (!message || typeof message !== "object") return;
+      const response = message as MeshCpuResponse;
+      if (response.id !== 0) return;
+      if (!response.ok) {
+        finish(new Error(response.message || "The parallel shape worker failed."));
+        return;
+      }
+      try {
+        finish(null, shapeResult(response));
+      } catch (error) {
+        finish(error instanceof Error ? error : new Error(String(error)));
+      }
+    });
+    proc.on("exit", (code) => {
+      if (!settled) finish(new Error(`The parallel shape worker stopped before returning a result (exit ${code ?? "unknown"}).`));
+    });
+    proc.on("error", (_type, location, report) => {
+      finish(new Error(`The parallel shape worker failed (${location ?? "worker"}: ${report ?? "unknown error"}).`));
+    });
+    proc.once("spawn", () => {
+      if (settled) return;
+      spawned = true;
+      clearTimeout(spawnTimer);
+      try {
+        const job = { ...shapeJob(options), id: 0 };
+        proc.postMessage(job);
+        requestTimer = setTimeout(() => {
+          finish(new Error("The parallel shape build took longer than 3 minutes and was stopped."));
+        }, REQUEST_TIMEOUT_MS);
+      } catch (error) {
+        finish(error instanceof Error ? error : new Error(String(error)));
+      }
+    });
+    spawnTimer = setTimeout(() => {
+      if (!spawned) finish(new Error("The parallel shape worker did not start. Try again."));
+    }, SPAWN_TIMEOUT_MS);
+  });
 }
 
 export async function generateMeshSurfaceInWorker(
@@ -283,6 +382,14 @@ export async function verifyMeshTextureInWorker(glb: Buffer, size = 512): Promis
 /** Stops the background process. Pending builds reject rather than waiting forever. */
 export function disposeMeshCpu(): void {
   clearIdle();
+  for (const worker of oneShotWorkers) {
+    try {
+      worker.kill();
+    } catch {
+      // Already gone.
+    }
+  }
+  oneShotWorkers.clear();
   const proc = child;
   child = null;
   spawning = null;

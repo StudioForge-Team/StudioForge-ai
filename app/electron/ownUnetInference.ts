@@ -217,25 +217,56 @@ function conv3d(
 ): Float32Array {
   const output = new Float32Array(outChannels * size * size * size);
   const plane = size * size;
+  const volume = plane * size;
+  const last = size - 1;
   for (let oc = 0; oc < outChannels; oc += 1) {
     const outBase = oc * plane * size;
+    const outKernelBase = oc * channels * 27;
     for (let z = 0; z < size; z += 1) {
+      // A 3×3×3 same-padding convolution has a valid contiguous interior plus one-cell
+      // boundary bands. Deriving the tap ranges once per axis keeps the hot loops free of
+      // nine per-tap bounds checks while preserving the exact tap order and arithmetic.
+      const zStart = z === 0 ? 1 : 0;
+      const zEnd = z === last ? 1 : 2;
+      const inputPlaneBase = (z - 1) * plane;
       for (let y = 0; y < size; y += 1) {
+        const yStart = y === 0 ? 1 : 0;
+        const yEnd = y === last ? 1 : 2;
+        const inputRowBase = inputPlaneBase + (y - 1) * size;
         for (let x = 0; x < size; x += 1) {
           let sum = bias[oc];
-          for (let ic = 0; ic < channels; ic += 1) {
-            const inBase = ic * plane * size;
-            const kernelBase = (oc * channels + ic) * 27;
-            for (let kz = 0; kz < 3; kz += 1) {
-              const zz = z + kz - 1;
-              if (zz < 0 || zz >= size) continue;
-              for (let ky = 0; ky < 3; ky += 1) {
-                const yy = y + ky - 1;
-                if (yy < 0 || yy >= size) continue;
-                for (let kx = 0; kx < 3; kx += 1) {
-                  const xx = x + kx - 1;
-                  if (xx < 0 || xx >= size) continue;
-                  sum += input[inBase + zz * plane + yy * size + xx] * weight[kernelBase + kz * 9 + ky * 3 + kx];
+          if (z > 0 && z < last && y > 0 && y < last && x > 0 && x < last) {
+            // Interior fast path: all 27 taps are in bounds. Keeping the tap order explicit
+            // removes the nine range checks and the loop-control overhead from the 91% of
+            // cells that do not touch a border.
+            for (let ic = 0; ic < channels; ic += 1) {
+              const b = ic * volume + (z - 1) * plane + (y - 1) * size + (x - 1);
+              const wb = outKernelBase + ic * 27;
+              sum += input[b] * weight[wb] + input[b + 1] * weight[wb + 1] + input[b + 2] * weight[wb + 2]
+                + input[b + size] * weight[wb + 3] + input[b + size + 1] * weight[wb + 4] + input[b + size + 2] * weight[wb + 5]
+                + input[b + size + size] * weight[wb + 6] + input[b + size + size + 1] * weight[wb + 7] + input[b + size + size + 2] * weight[wb + 8]
+                + input[b + plane] * weight[wb + 9] + input[b + plane + 1] * weight[wb + 10] + input[b + plane + 2] * weight[wb + 11]
+                + input[b + plane + size] * weight[wb + 12] + input[b + plane + size + 1] * weight[wb + 13] + input[b + plane + size + 2] * weight[wb + 14]
+                + input[b + plane + size + size] * weight[wb + 15] + input[b + plane + size + size + 1] * weight[wb + 16] + input[b + plane + size + size + 2] * weight[wb + 17]
+                + input[b + 2 * plane] * weight[wb + 18] + input[b + 2 * plane + 1] * weight[wb + 19] + input[b + 2 * plane + 2] * weight[wb + 20]
+                + input[b + 2 * plane + size] * weight[wb + 21] + input[b + 2 * plane + size + 1] * weight[wb + 22] + input[b + 2 * plane + size + 2] * weight[wb + 23]
+                + input[b + 2 * plane + size + size] * weight[wb + 24] + input[b + 2 * plane + size + size + 1] * weight[wb + 25] + input[b + 2 * plane + size + size + 2] * weight[wb + 26];
+            }
+          } else {
+            const xStart = x === 0 ? 1 : 0;
+            const xEnd = x === last ? 1 : 2;
+            for (let ic = 0; ic < channels; ic += 1) {
+              const inBase = ic * volume + inputRowBase + (x - 1);
+              const kernelBase = outKernelBase + ic * 27;
+              for (let kz = zStart; kz <= zEnd; kz += 1) {
+                const inputZ = inBase + kz * plane;
+                const weightZ = kernelBase + kz * 9;
+                for (let ky = yStart; ky <= yEnd; ky += 1) {
+                  const inputY = inputZ + ky * size;
+                  const weightY = weightZ + ky * 3;
+                  for (let kx = xStart; kx <= xEnd; kx += 1) {
+                    sum += input[inputY + kx] * weight[weightY + kx];
+                  }
                 }
               }
             }
@@ -295,31 +326,43 @@ function up3d(
   const outSize = size * 2;
   const output = new Float32Array(outChannels * outSize * outSize * outSize);
   const outPlane = outSize * outSize;
+  const outVolume = outPlane * outSize;
+  const lastOut = outSize - 1;
   for (let oc = 0; oc < outChannels; oc += 1) {
-    const base = oc * outPlane * outSize;
-    for (let i = 0; i < outPlane * outSize; i += 1) output[base + i] = bias[oc];
+    const base = oc * outVolume;
+    output.fill(bias[oc], base, base + outVolume);
   }
   const inPlane = size * size;
   for (let ic = 0; ic < inChannels; ic += 1) {
     const inBase = ic * inPlane * size;
     for (let iz = 0; iz < size; iz += 1) {
+      const ozBase = iz * 2 - 1;
+      const ozStart = Math.max(0, ozBase);
+      const ozEnd = Math.min(lastOut, ozBase + 3);
       for (let iy = 0; iy < size; iy += 1) {
+        const oyBase = iy * 2 - 1;
+        const oyStart = Math.max(0, oyBase);
+        const oyEnd = Math.min(lastOut, oyBase + 3);
         for (let ix = 0; ix < size; ix += 1) {
           const value = input[inBase + iz * inPlane + iy * size + ix];
           if (value === 0) continue;
+          const oxBase = ix * 2 - 1;
+          const oxStart = Math.max(0, oxBase);
+          const oxEnd = Math.min(lastOut, oxBase + 3);
           for (let oc = 0; oc < outChannels; oc += 1) {
             const kernelBase = (ic * outChannels + oc) * 64;
-            const outBase = oc * outPlane * outSize;
-            for (let kz = 0; kz < 4; kz += 1) {
-              const oz = iz * 2 - 1 + kz;
-              if (oz < 0 || oz >= outSize) continue;
-              for (let ky = 0; ky < 4; ky += 1) {
-                const oy = iy * 2 - 1 + ky;
-                if (oy < 0 || oy >= outSize) continue;
-                for (let kx = 0; kx < 4; kx += 1) {
-                  const ox = ix * 2 - 1 + kx;
-                  if (ox < 0 || ox >= outSize) continue;
-                  output[outBase + oz * outPlane + oy * outSize + ox] += value * weight[kernelBase + kz * 16 + ky * 4 + kx];
+            const outBase = oc * outVolume;
+            for (let oz = ozStart; oz <= ozEnd; oz += 1) {
+              const kz = oz - ozBase;
+              const outputZ = outBase + oz * outPlane;
+              const weightZ = kernelBase + kz * 16;
+              for (let oy = oyStart; oy <= oyEnd; oy += 1) {
+                const ky = oy - oyBase;
+                const outputY = outputZ + oy * outSize;
+                const weightY = weightZ + ky * 4;
+                for (let ox = oxStart; ox <= oxEnd; ox += 1) {
+                  const kx = ox - oxBase;
+                  output[outputY + ox] += value * weight[weightY + kx];
                 }
               }
             }

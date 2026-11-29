@@ -23,6 +23,7 @@ import { recordOutcome, studySubject, type StudyApplication } from "./subjectStu
 import { researchPending, warmCourse } from "./researchQueue";
 import { availableStyles, getActiveModel } from "./ownVoxelModel";
 import {
+  generateMeshShapeInParallel,
   generateMeshShapeInWorker,
   generateMeshSurfaceInWorker,
   generateMeshTextureModelInWorker,
@@ -576,31 +577,50 @@ export function registerMeshIpc(settings: MeshSettings, studio: MeshStudioBridge
       // Pass 1: every prompt starts from the trained field. The plan supplies colours and
       // materials only, never a shape. This is a draft, not the answer; every build then gets a
       // revision and a scored choice.
+      const shapeOptions: Parameters<typeof generateMeshShapeInWorker>[0] = {
+        model: getActiveModel(),
+        prompt,
+        detail,
+        style,
+        silhouette: referenceShapeUsable ? conditioning?.silhouette : undefined,
+        // A generated reference's average tint is not better evidence than the public corpus
+        // prior; an uploaded image is the user's own subject and keeps priority.
+        imageTint: uploaded.image ? conditioning?.tint : undefined,
+        textureInput: conditioning?.texture,
+        hull: conditioning?.hull,
+        imageInput: referenceShapeUsable ? conditioning?.imageInput : undefined,
+        study: studied,
+        variationSeed,
+        referencePriority: Boolean(uploaded.image),
+        shapeSilhouette: referenceShapeUsable ? shapeSilhouette : undefined,
+        shapeSilhouetteSize: referenceShapeUsable ? shapeSilhouetteSize : imageSize,
+        preferReferenceShape: referenceShapeUsable && Boolean(generatedReference),
+        preferPlan: Boolean(generatedReference),
+        // Generated references still get the measured prompt prior; the user's uploaded
+        // image is the authority and must keep the untouched reference path.
+        applyCoarse: !uploaded.image,
+        relief: depthRelief,
+      };
+      // The revision is independent of the draft: same model, same prompt and the same evidence,
+      // only the detailed extractor differs. Start it beside the draft so the two CPU-bound
+      // passes can use separate utility processes; the existing score still picks the winner.
+      const revisionOptions: Parameters<typeof generateMeshShapeInParallel>[0] = {
+        ...shapeOptions,
+        detail: "Detailed",
+        // The revision has always used the raw reference inputs rather than the draft's
+        // silhouette-usability gate; keep that candidate contract unchanged.
+        silhouette: conditioning?.silhouette,
+        imageInput: conditioning?.imageInput,
+        shapeSilhouette,
+        shapeSilhouetteSize,
+        preferReferenceShape: Boolean(generatedReference),
+        applyCoarse: undefined,
+      };
+      const revisionPromise = detail !== "Detailed"
+        ? generateMeshShapeInParallel(revisionOptions).catch(() => null)
+        : Promise.resolve(null);
       try {
-        made = await generateMeshShapeInWorker({
-          model: getActiveModel(),
-          prompt,
-          detail,
-          style,
-          silhouette: referenceShapeUsable ? conditioning?.silhouette : undefined,
-          // A generated reference's average tint is not better evidence than the public corpus
-          // prior; an uploaded image is the user's own subject and keeps priority.
-          imageTint: uploaded.image ? conditioning?.tint : undefined,
-          textureInput: conditioning?.texture,
-          hull: conditioning?.hull,
-          imageInput: referenceShapeUsable ? conditioning?.imageInput : undefined,
-          study: studied,
-          variationSeed,
-          referencePriority: Boolean(uploaded.image),
-          shapeSilhouette: referenceShapeUsable ? shapeSilhouette : undefined,
-          shapeSilhouetteSize: referenceShapeUsable ? shapeSilhouetteSize : imageSize,
-          preferReferenceShape: referenceShapeUsable && Boolean(generatedReference),
-          preferPlan: Boolean(generatedReference),
-          // Generated references still get the measured prompt prior; the user's uploaded
-          // image is the authority and must keep the untouched reference path.
-          applyCoarse: !uploaded.image,
-          relief: depthRelief,
-        });
+        made = await generateMeshShapeInWorker(shapeOptions);
         shapePasses = 1;
       } catch (error) {
         const reason = error instanceof Error ? error.message : String(error);
@@ -628,28 +648,10 @@ export function registerMeshIpc(settings: MeshSettings, studio: MeshStudioBridge
         // Offline revision: a second local build at the detailed field resolution. This still
         // gives every project a draft/revised comparison when both learned paths are busy.
         try {
-          const refined = await generateMeshShapeInWorker({
-            model: getActiveModel(),
-            prompt,
-            detail: "Detailed",
-            style,
-            silhouette: conditioning?.silhouette,
-            imageTint: uploaded.image ? conditioning?.tint : undefined,
-            textureInput: conditioning?.texture,
-            hull: conditioning?.hull,
-            imageInput: conditioning?.imageInput,
-            study: studied,
-            variationSeed,
-            referencePriority: Boolean(uploaded.image),
-            shapeSilhouette,
-            shapeSilhouetteSize,
-            preferReferenceShape: Boolean(generatedReference),
-            preferPlan: Boolean(generatedReference),
-            relief: depthRelief,
-          });
-          candidates.push({ made: refined, kind: "local" });
+          const refined = await revisionPromise;
+          if (refined) candidates.push({ made: refined, kind: "local" });
         } catch {
-          // The draft is still valid.
+          // The revision was started optimistically and failed; the draft is still valid.
         }
       }
       let selected = { ...draftScore, candidate: null as RevisionCandidate | null };
