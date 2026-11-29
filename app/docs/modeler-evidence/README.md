@@ -29,7 +29,7 @@ topology preset was selected before the builds.
 
 ![House with pitched gable, chimney, stone walls and glass windows](02-house.png)
 
-Prompt: `a small house`. The packaged result reports 19,000 triangles. The rendered model has a
+Prompt: `a small house`. The packaged build completed and rendered this model with a
 three-dimensional pitched gable roof (not a flat slab), a chimney above the ridge, stone wall
 surfaces, two blue glass windows with stone casing, a wood door, and a front step. The window
 geometry is on the front face; the previous build had the glazing buried inside the wall and
