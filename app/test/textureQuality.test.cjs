@@ -4,6 +4,7 @@ const zlib = require("node:zlib");
 
 const { generateOwnModel, planColourSampler } = require("../dist-electron/ownVoxelModel");
 const { makeVoxelModel, planPromptField, planShapes } = require("../dist-electron/meshMaker");
+const { buildSculptPlan } = require("../dist-electron/sculptPlan");
 const { generateSurfaceTexture, fillAtlasGutter, medianColourByCode, surfacePromptForFamily } = require("../dist-electron/surfaceTexture");
 const { deriveTriplanarTint } = require("../dist-electron/triplanarTint");
 const { meshBakeGeometry, meshSurfaceInfo, paintMeshFromViews, simplifyColoredGlbToBudget } = require("../dist-electron/meshTexture");
@@ -646,6 +647,50 @@ test("explicit material words reach the parts the prompt names", () => {
   assert.ok(surfaces("a walnut table").every((surface) => surface === "darkWood"), "walnut did not reach the tabletop and legs");
   assert.ok(surfaces("a pine table").every((surface) => surface === "paleWood"), "pine did not reach the tabletop and legs");
   assert.ok(surfaces("an oak chair").every((surface) => surface === "darkWood"), "oak did not reach the chair parts");
+});
+
+test("a metal subject reaches its whole construction, with metal-door detail", () => {
+  const door = planShapes("a metal door", "Balanced");
+  assert.ok(door, "the metal door produced no plan");
+  const byName = (pattern) => {
+    const part = door.shapes.find((shape) => pattern.test(shape.name));
+    assert.ok(part, `the metal door has no ${pattern} part`);
+    return part;
+  };
+  assert.equal(byName(/^DoorPanel$/).surface, "metal", "the metal door slab is not metal");
+  assert.equal(byName(/^PostL$/).surface, "metal", "the metal door frame is not metal");
+  assert.equal(byName(/^MetalBand/).surface, "metal", "the metal door has no metal reinforcement band");
+  assert.ok(door.shapes.some((shape) => /^Rivet/.test(shape.name)), "the metal door has no riveted construction detail");
+
+  const mixed = planShapes("a metal door with a wooden frame", "Balanced");
+  assert.ok(mixed, "the mixed-material door produced no plan");
+  const mixedByName = (pattern) => mixed.shapes.find((shape) => pattern.test(shape.name));
+  assert.equal(mixedByName(/^DoorPanel$/).surface, "metal", "the mixed door slab lost its metal finish");
+  assert.equal(mixedByName(/^PostL$/).surface, "wood", "the trailing wooden frame did not override the door metal");
+
+  assert.ok(
+    planShapes("a metal chair", "Balanced").shapes.every((shape) => shape.surface === "metal"),
+    "a metal chair kept non-metal construction parts",
+  );
+});
+
+test("the trained field and the sculpt planner carry the metal subject finish", () => {
+  const field = planPromptField("a metal door", "Balanced", 32, { variationSeed: 0 });
+  assert.ok(field, "the metal door produced no trained-field plan");
+  let solid = 0;
+  let metal = 0;
+  for (let index = 0; index < field.values.length; index += 1) {
+    if (field.values[index] <= 0.5) continue;
+    solid += 1;
+    if (field.materials?.[index] === 3 || field.materials?.[index] === 11) metal += 1;
+  }
+  assert.ok(solid > 0, "the metal door field is empty");
+  assert.equal(metal, solid, "the trained field kept non-metal cells on a metal door");
+
+  const sculpt = buildSculptPlan("a metal door", "Balanced");
+  assert.ok(sculpt.skins.length > 0, "the sculpt planner produced no material skins");
+  assert.ok(sculpt.skins.every((skin) => skin.material === "metal"), "the sculpt door kept a non-metal shell");
+  assert.ok(sculpt.parts.length > 8, "the sculpt door has no reinforcement detail");
 });
 
 test("lava bakes as a heat surface with an emissive fracture map", () => {

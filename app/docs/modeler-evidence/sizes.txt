@@ -2,16 +2,16 @@ Packaged payload, before and after this trim
 ===========================================
 
 before  installer  1,169,078,788 bytes
-after   installer  1,168,898,784 bytes
-delta                 -180,004 bytes
+after   installer  1,168,909,956 bytes
+delta                 -168,832 bytes
 
 before  unpacked   1,962,790,250 bytes
-after   unpacked   1,961,884,712 bytes
-delta                 -905,538 bytes
+after   unpacked   1,961,888,900 bytes
+delta                 -901,350 bytes
 
 before  app.asar      67,845,103 bytes
-after   app.asar      67,707,722 bytes
-delta                   -137,381 bytes
+after   app.asar      67,711,910 bytes
+delta                   -133,193 bytes
 
 before  trainer       559,011,877 bytes
 after   trainer       558,243,720 bytes
@@ -30,3 +30,8 @@ Retained because they are runtime assets:
 
 The optimized shape kernels and parallel draft/revision path change code size by only a few KiB;
 model resolution, weights, textures and exported geometry are unchanged.
+
+Material-intent regression: a metal door now builds 39 parts / 348 triangles at Balanced detail
+instead of the 27-part / 200-triangle wooden door, and the extra construction is metal bands and
+rivets. A `metal door with a wooden frame` keeps the wood frame override; the trained field and
+the separate sculpt planner report the same metal subject finish.

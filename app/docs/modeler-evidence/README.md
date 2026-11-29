@@ -58,7 +58,7 @@ Measured inference and draft/revision speedups are documented in
 
 ## Validation
 
-- `npm test`: 127 tests passed, 0 failed (`duration_ms` 574022).
+- `npm test`: 129 tests passed, 0 failed (`duration_ms` 427058).
 - `npm run typecheck`: passed.
 - `npm run package`: completed successfully, including the Windows NSIS installer and
   `release/win-unpacked`.
@@ -88,8 +88,8 @@ No assertion was loosened to accommodate a failure.
 ## Package trim
 
 Concrete sizes before and after this build are in [`sizes.txt`](sizes.txt): the installer changed
-from 1,169,078,788 to 1,168,898,784 bytes, and the unpacked tree from 1,962,790,250 to
-1,961,884,712 bytes. The asar no longer contains TypeScript source files. The remaining large
+from 1,169,078,788 to 1,168,909,956 bytes, and the unpacked tree from 1,962,790,250 to
+1,961,888,900 bytes. The asar no longer contains TypeScript source files. The remaining large
 payloads (SDXS reference models, PyTorch runtime, trained shape weights and ONNX Runtime DLLs)
 are required by local generation or training and were deliberately retained. No duplicate native
 copy was found in `app.asar`; the ONNX Runtime DLLs live in `app.asar.unpacked` only.
@@ -97,8 +97,8 @@ copy was found in `app.asar`; the ONNX Runtime DLLs live in `app.asar.unpacked` 
 ## Artifact
 
 - Installer: `app/release/StudioForge.Installer.exe`
-- Size: 1,168,898,784 bytes
-- SHA-256: `50499ceb5b09bf3ea7abd1f7c334305e07f3baa4845b7a454d34c5d2c889ec80`
+- Size: 1,168,909,956 bytes
+- SHA-256: `d8095bda2476fb563b7bc929ff3ad3f7fc4f286c025008f266b688a2284ea62c`
 - `latest.yml` sha512 and size match this installer
 - The current installer was rebuilt after the latency-only kernel and parallel-candidate changes.
   The receipt screenshots above were captured before that rebuild; the exact legacy GLB hash test

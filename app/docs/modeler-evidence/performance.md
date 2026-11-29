@@ -45,8 +45,24 @@ process is only used for the independent revision candidate.
 
 - `npm run build:electron`: passed.
 - Focused exact-output hash test: passed after the kernel changes.
-- Full suite: **127 passed, 0 failed** in 574,022 ms (down from 668,695 ms).
+- Full suite: **129 passed, 0 failed** in 427,058 ms (the extra tests cover the material-intent
+  regression; the earlier suite was 127 tests in 668,695 ms).
 - Typecheck: passed.
 - Package build: **PACKAGE_EXIT:0**, including the NSIS installer and unpacked app. The unpacked
   launcher was opened with a temporary profile and its renderer page loaded; release hashes are in
   the root `SHA256SUMS.txt`.
+
+## Material intent
+
+The same `metal door` regression covers three paths:
+
+- the authored door recipe, which now builds a riveted metal shell instead of a recoloured wooden
+  panel;
+- the occupancy field used by the trained model, where every occupied cell carries the metal
+  surface code;
+- the separate sculpt planner used by the rig tool, whose metal door skins and reinforcement
+  parts are all metal.
+
+The head-clause rule is generic: `a metal chair` covers every chair part, while a trailing
+`with a wooden frame` still overrides only the frame. A bare noun keeps its existing default
+material.

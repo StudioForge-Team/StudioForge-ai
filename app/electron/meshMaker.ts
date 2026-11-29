@@ -299,7 +299,7 @@ const surfacesFor = (parts: Shape[], rules: Array<[RegExp, Surface]>): Shape[] =
  * surfaces that are compatible with the prompt are remapped, so a steel hinge stays steel in a
  * wooden door and a stone wall stays stone in a brick prompt only if the user asked for brick.
  */
-function refinePromptSurfaces(parts: Shape[], prompt: string): Shape[] {
+function refinePromptSurfaces(parts: Shape[], prompt: string, subject?: string): Shape[] {
   const text = prompt.toLowerCase();
   const species: Surface | null = /\b(?:oak|walnut|mahogany|ebony|teak|dark\s+wood|rosewood)\b/.test(text)
     ? "darkWood"
@@ -335,7 +335,7 @@ function refinePromptSurfaces(parts: Shape[], prompt: string): Shape[] {
     }
     return surface === shape.surface ? shape : withSurface(shape, surface);
   });
-  return applyPromptRegions(refined, prompt);
+  return applyPromptRegions(refined, prompt, subject);
 }
 
 /* ------------------------------------------------------------------ */
@@ -409,6 +409,9 @@ const REGION_MATERIALS: Array<{ word: RegExp; surface: Surface; colour?: Rgb }> 
  */
 const REGION_DETAIL = /hinge|lock|keyhole|knob|latch|bolt|screw|nail|rivet|bracket|chain|wheel|tyre|tire|window|pane|glass|lens|mirror|light|lamp|bulb|blade|edge|handle|grip|eye|nose/i;
 
+/** A structural door or cabinet panel contains "pane", but is not a window detail. */
+const regionDetailPart = (name: string): boolean => REGION_DETAIL.test(name) && !/panel/i.test(name);
+
 const luminanceOf = (colour: Rgb): number => colour[0] * 0.2126 + colour[1] * 0.7152 + colour[2] * 0.0722;
 
 /**
@@ -465,30 +468,51 @@ export function hasPromptSurfaceHints(prompt: string): boolean {
  * a colour with a named part paints that part, a material word switches that part's finish, and
  * a colour with no part paints the body while leaving fittings and glass alone.
  */
-export function applyPromptRegions(parts: Shape[], prompt: string): Shape[] {
-  const hints: Array<{ colour: Rgb | null; material: (typeof REGION_MATERIALS)[number] | null; target: RegExp | null }> = [];
-  for (const clause of regionClauses(prompt)) {
+export function applyPromptRegions(parts: Shape[], prompt: string, subject?: string): Shape[] {
+  const clauses = regionClauses(prompt);
+  const subjectText = (subject ?? headClause(prompt)).toLowerCase();
+  const subjectIsDetail = REGION_DETAIL.test(subjectText);
+  const hints: Array<{
+    colour: Rgb | null;
+    material: (typeof REGION_MATERIALS)[number] | null;
+    target: RegExp | null;
+    subjectWide: boolean;
+  }> = [];
+  for (const [index, clause] of clauses.entries()) {
     const colour = COLOR_WORDS.find(([pattern]) => pattern.test(clause))?.[1] ?? null;
     const material = REGION_MATERIALS.find((rule) => rule.word.test(clause)) ?? null;
-    const target = REGION_TARGETS.find((rule) => rule.noun.test(clause))?.parts ?? null;
+    const targetRule = REGION_TARGETS.find((rule) => rule.noun.test(clause)) ?? null;
+    // A material or colour in the head clause describes the whole subject unless the same clause
+    // names a particular part. "A metal door" is a door made of metal, not only the slab called
+    // DoorPanel; "a metal door with a wooden frame" still lets the trailing frame clause override
+    // the finish. This is kept per clause so an accessory clause ("with brass hinges") stays local.
+    const subjectWide = index === 0 && (!targetRule || targetRule.noun.test(subjectText));
+    const target = subjectWide ? null : targetRule?.parts ?? null;
     if (!colour && !material) continue;
-    hints.push({ colour, material, target });
+    hints.push({ colour, material, target, subjectWide });
   }
   if (!hints.length) return parts;
   return parts.map((shape) => {
     let next = shape;
-    for (const hint of hints) {
+    for (const [hintIndex, hint] of hints.entries()) {
+      // A later explicit part clause owns that part. Do not tint its base first, or a black
+      // frame would inherit the body's red hue and read as dark red instead of black.
+      if (hint.subjectWide && hints.slice(hintIndex + 1).some((later) => later.target?.test(next.name))) continue;
       const named = hint.target ? hint.target.test(next.name) : false;
       if (hint.target && !named) continue;
       // No named area: a material word colours its own family, and a bare colour paints the body.
-      if (!hint.target && hint.material && surfaceFamilyOf(next.surface) !== surfaceFamilyOf(hint.material.surface)) continue;
+      if (!hint.target && hint.material && !hint.subjectWide
+        && surfaceFamilyOf(next.surface) !== surfaceFamilyOf(hint.material.surface)) continue;
       // A species/finish is more specific than the generic word that names its family. Do not let
       // the broad "wood" rule in REGION_MATERIALS repaint dark walnut (or generic "metal" repaint
       // brushed steel) just because both sit in the same family.
-      if (!hint.target && hint.material && !hint.colour
+      if (!hint.target && hint.material && !hint.colour && !hint.subjectWide
         && next.surface !== hint.material.surface
         && surfaceFamilyOf(next.surface) === surfaceFamilyOf(hint.material.surface)) continue;
-      if (!hint.target && !hint.material && REGION_DETAIL.test(next.name)) continue;
+      if (!hint.target && !hint.material && regionDetailPart(next.name)) continue;
+      // A named subject material covers its shell, but fittings and glass keep their own finish.
+      // This is what keeps a metal door from painting over its iron handle with the door metal.
+      if (hint.subjectWide && !subjectIsDetail && regionDetailPart(next.name)) continue;
       let paint = next.paint;
       let surface = next.surface;
       if (hint.material) {
@@ -2651,12 +2675,13 @@ const mushroom: Recipe = ({ look }) => {
 
 /* --- Cabinet and frame recipes ------------------------------------ */
 
-const furniture: Recipe = ({ look, subject }) => {
+const furniture: Recipe = ({ look, subject, prompt }) => {
   // A gradient clamped to model height put a hard horizontal colour seam through a chair's
   // back and a lighter patch across its seat. One plan colour is continuous; the build's
   // generated maps supply the grain, relief and tonal range.
   const woodTone = solid(scaleRgb(look.wood, 0.9));
   const lower = subject.toLowerCase();
+  const headText = headClause(prompt).toLowerCase();
   // A door is not a chair. It shares the furniture table because both are household joinery,
   // but the chair recipe at the bottom of this function is what a door fell through to. Build
   // the slab, stiles, rails, frame and hardware here, before the chair's default geometry.
@@ -2664,8 +2689,14 @@ const furniture: Recipe = ({ look, subject }) => {
     const width = 1.28;
     const height = 2.02;
     const thickness = 0.14;
-    const face = solid(scaleRgb(look.wood, 0.94));
-    const trim = solid(scaleRgb(look.wood, 0.72));
+    // A metal door is not a wooden door with a metal-coloured slab. Keep the same proportioned
+    // opening, but give the whole shell a metal finish and add visible bands and rivets so the
+    // material reads in the silhouette as well as the texture. Wood and the other finishes keep
+    // the existing panelled door unchanged.
+    const metalDoor = /\b(?:metal|metallic|steel|iron|brass|bronze|copper|chrome|silver|gold|golden|titanium|gunmetal)\b/i.test(headText);
+    const bodyMetal: Rgb = look.metal;
+    const face = metalDoor ? metalTone(bodyMetal) : solid(scaleRgb(look.wood, 0.94));
+    const trim = metalDoor ? metalTone(scaleRgb(bodyMetal, 0.82)) : solid(scaleRgb(look.wood, 0.72));
     // A house door's hardware is dark iron or aged brass, not the same pale steel a sword
     // uses. The stock metal tone baked into bright blue-white chips against the wood, which
     // read as missing texture rather than hinges and a lock. Keep the metal response but use
@@ -2695,6 +2726,17 @@ const furniture: Recipe = ({ look, subject }) => {
           parts.push(box(`Panel${x < 0 ? "L" : "R"}${y < height / 2 ? "Bottom" : "Top"}${side > 0 ? "F" : "B"}`, [x, y, side * (thickness / 2 + 0.017)], [width * 0.34, height * 0.25, 0.034], trim, { round: 0.01 }));
         }
       }
+      if (metalDoor) {
+        // Riveted reinforcement bands are the door's own construction detail, not a recolour.
+        for (const y of [height * 0.14, height * 0.86]) {
+          parts.push(box(`MetalBand${side > 0 ? "F" : "B"}${y < height / 2 ? "Low" : "High"}`, [0, y, side * (thickness / 2 + 0.052)], [width * 0.96, 0.055, 0.03], metal, { round: 0.008 }));
+        }
+        for (const x of [-width * 0.43, width * 0.43]) {
+          for (const y of [height * 0.14, height * 0.86]) {
+            parts.push(ball(`Rivet${side > 0 ? "F" : "B"}${x < 0 ? "L" : "R"}${y < height / 2 ? "Low" : "High"}`, [x, y, side * (thickness / 2 + 0.075)], [0.024, 0.024, 0.014], metal));
+          }
+        }
+      }
     }
     for (const y of [height * 0.30, height * 0.70]) {
       parts.push(box("Hinge", [-width / 2 - 0.055, y, thickness / 2 + 0.038], [0.11, 0.055, 0.045], metal, { round: 0.008 }));
@@ -2703,7 +2745,9 @@ const furniture: Recipe = ({ look, subject }) => {
     parts.push(box("Keyhole", [width * 0.33, height * 0.47, thickness / 2 + 0.059], [0.035, 0.075, 0.018], solid([30, 27, 25]), { round: 0.008 }));
     parts.push(ball("Knob", [width * 0.34, height * 0.48, thickness / 2 + 0.085], [0.07, 0.07, 0.07], metal));
     parts.push(limb("KnobStem", [width * 0.34, height * 0.48, thickness / 2 + 0.04], [width * 0.34, height * 0.48, thickness / 2 + 0.085], 0.024, metal));
-    return surfacesFor(parts, [[/Hinge|LockPlate|Keyhole|Knob|KnobStem/, "metal"], [/.*/, "wood"]]);
+    return metalDoor
+      ? surfacesFor(parts, [[/Hinge|LockPlate|Keyhole|Knob|KnobStem/, "metal"], [/.*/, "metal"]])
+      : surfacesFor(parts, [[/Hinge|LockPlate|Keyhole|Knob|KnobStem/, "metal"], [/.*/, "wood"]]);
   }
   if (/lamp/.test(lower)) {
     return [
@@ -3401,7 +3445,7 @@ export function makeVoxelModel(prompt: string, detail: MakerDetail = "Balanced")
   const bust = planned?.bust ?? (family === "humanoid" && readsAsBust(text));
   const shapes = planned
     ? planned.shapes
-    : refinePromptSurfaces(RECIPES[family]({ look, subject, prompt: text, detail, bust }), text);
+    : refinePromptSurfaces(RECIPES[family]({ look, subject, prompt: text, detail, bust }), text, subject);
 
   let resolution = RESOLUTION[detail];
   let built: VoxelBuild | null = null;
@@ -3689,7 +3733,7 @@ export function planShapes(
     if (options.study && !wordFamily.recognised) {
       const researched = planResearchShapes(text, options.study, knownText, design);
       if (researched) {
-        let shapes = refinePromptSurfaces(membraneParts(researched.shapes), text);
+        let shapes = refinePromptSurfaces(membraneParts(researched.shapes), text, researched.subject);
         const result = applyStudyToShapes(shapes, options.study);
         shapes = varyShapes(result.shapes, options.variationSeed ?? 0, variationModeFor(researched.family));
         return {
@@ -3733,7 +3777,7 @@ export function planShapes(
       }, knownText, design);
       if (fallback && (fallback.family !== "object" || knownText.trim())) {
         const shapes = varyShapes(
-          refinePromptSurfaces(membraneParts(fallback.shapes), text),
+          refinePromptSurfaces(membraneParts(fallback.shapes), text, fallback.subject),
           options.variationSeed ?? 0,
           variationModeFor(fallback.family),
         );
@@ -3756,7 +3800,7 @@ export function planShapes(
     // could not name the subject's parts, the caller builds without a plan instead.
     if (!recognised) return null;
     const bust = family === "humanoid" && readsAsBust(text);
-    let shapes = refinePromptSurfaces(membraneParts(RECIPES[family]({ look, subject, prompt: text, detail, bust })), text);
+    let shapes = refinePromptSurfaces(membraneParts(RECIPES[family]({ look, subject, prompt: text, detail, bust })), text, subject);
     if (!shapes.length) return null;
     let studied: string[] = [];
     if (options.study) {

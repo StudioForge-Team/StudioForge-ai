@@ -1851,11 +1851,24 @@ function buildFurniture(d: DesignContext): PlanPart[] {
     return parts;
   }
   if (door) {
-    parts.push(...k.mirror([k.box("FrameSide", [0.46, 0.8, 0], [0.06, 0.82, 0.08], 0.02, "wood", shade(p.wood, 0.9), { blend: 0.02 })]));
-    parts.push(k.box("FrameTop", [0, 1.6, 0], [0.52, 0.07, 0.08], 0.02, "wood", shade(p.wood, 0.9), { blend: 0.02 }));
-    parts.push(k.box("Door", [0, 0.78, 0], [0.4, 0.76, 0.045], 0.02, "wood", p.wood, { blend: 0.02 }));
-    parts.push(k.box("PanelTop", [0, 1.1, 0.05], [0.28, 0.22, 0.015], 0.02, "wood", shade(p.wood, 1.06), { extra: true }));
-    parts.push(k.box("PanelBottom", [0, 0.5, 0.05], [0.28, 0.28, 0.015], 0.02, "wood", shade(p.wood, 1.06), { extra: true }));
+    const metalDoor = hasAny(words, ["metal", "metallic", "steel", "iron", "brass", "bronze", "copper", "chrome", "silver", "gold", "golden", "titanium"]);
+    const shell: SculptMaterial = metalDoor ? "metal" : "wood";
+    const shellColour = metalDoor ? p.metal : p.wood;
+    parts.push(...k.mirror([k.box("FrameSide", [0.46, 0.8, 0], [0.06, 0.82, 0.08], 0.02, shell, shade(shellColour, 0.9), { blend: 0.02 })]));
+    parts.push(k.box("FrameTop", [0, 1.6, 0], [0.52, 0.07, 0.08], 0.02, shell, shade(shellColour, 0.9), { blend: 0.02 }));
+    parts.push(k.box("Door", [0, 0.78, 0], [0.4, 0.76, 0.045], 0.02, shell, shellColour, { blend: 0.02 }));
+    parts.push(k.box("PanelTop", [0, 1.1, 0.05], [0.28, 0.22, 0.015], 0.02, shell, shade(shellColour, 1.06), { extra: true }));
+    parts.push(k.box("PanelBottom", [0, 0.5, 0.05], [0.28, 0.28, 0.015], 0.02, shell, shade(shellColour, 1.06), { extra: true }));
+    if (metalDoor) {
+      for (const y of [0.28, 1.28]) {
+        parts.push(k.box(`MetalBand${y < 0.7 ? "Low" : "High"}`, [0, y, 0.052], [0.37, 0.022, 0.012], 0.005, "metal", shade(p.metal, 0.86), { extra: true }));
+      }
+      for (const x of [-0.34, 0.34]) {
+        for (const y of [0.28, 1.28]) {
+          parts.push(k.ball(`Rivet${x < 0 ? "L" : "R"}${y < 0.7 ? "Low" : "High"}`, [x, y, 0.062], 0.018, "metal", p.metal, { extra: true }));
+        }
+      }
+    }
     parts.push(k.ball("Handle", [0.3, 0.78, 0.09], 0.04, "metal", p.metal, { blend: 0.01 }));
     parts.push(k.ring("HandleRing", [0.3, 0.7, 0.09], 0.055, 0.012, [Math.PI / 2, 0, 0], "metal", p.metal, { extra: true }));
     return parts;
