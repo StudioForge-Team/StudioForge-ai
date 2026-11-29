@@ -2,16 +2,16 @@ Packaged payload, before and after this trim
 ===========================================
 
 before  installer  1,169,078,788 bytes
-after   installer  1,168,909,956 bytes
-delta                 -168,832 bytes
+after   installer  1,168,908,344 bytes
+delta                 -170,444 bytes
 
 before  unpacked   1,962,790,250 bytes
-after   unpacked   1,961,888,900 bytes
-delta                 -901,350 bytes
+after   unpacked   1,961,781,636 bytes
+delta                 -1,008,614 bytes
 
 before  app.asar      67,845,103 bytes
-after   app.asar      67,711,910 bytes
-delta                   -133,193 bytes
+after   app.asar      67,712,166 bytes
+delta                   -132,937 bytes
 
 before  trainer       559,011,877 bytes
 after   trainer       558,243,720 bytes

@@ -1851,7 +1851,10 @@ function buildFurniture(d: DesignContext): PlanPart[] {
     return parts;
   }
   if (door) {
-    const metalDoor = hasAny(words, ["metal", "metallic", "steel", "iron", "brass", "bronze", "copper", "chrome", "silver", "gold", "golden", "titanium"]);
+    // A material named after the door belongs to an accessory, not the door body. Keep the
+    // subject clause authoritative so "a wooden door with metal hinges" stays wooden.
+    const headWords = new Set(tokenize(headClause(d.text)));
+    const metalDoor = hasAny(headWords, ["metal", "metallic", "steel", "iron", "brass", "bronze", "copper", "chrome", "silver", "gold", "golden", "titanium"]);
     const shell: SculptMaterial = metalDoor ? "metal" : "wood";
     const shellColour = metalDoor ? p.metal : p.wood;
     parts.push(...k.mirror([k.box("FrameSide", [0.46, 0.8, 0], [0.06, 0.82, 0.08], 0.02, shell, shade(shellColour, 0.9), { blend: 0.02 })]));

@@ -691,6 +691,14 @@ test("the trained field and the sculpt planner carry the metal subject finish", 
   assert.ok(sculpt.skins.length > 0, "the sculpt planner produced no material skins");
   assert.ok(sculpt.skins.every((skin) => skin.material === "metal"), "the sculpt door kept a non-metal shell");
   assert.ok(sculpt.parts.length > 8, "the sculpt door has no reinforcement detail");
+
+  const woodenSculpt = buildSculptPlan("a wooden door with metal hinges", "Balanced");
+  const shellSkins = woodenSculpt.skins.filter((_skin, index) => /^(FrameSide|FrameTop|Door|Panel)/.test(woodenSculpt.labels[index]));
+  assert.ok(shellSkins.length > 0, "the wooden sculpt door has no shell parts");
+  assert.ok(
+    shellSkins.every((skin) => skin.material === "wood"),
+    "a trailing metal hinge clause turned the wooden sculpt door metal",
+  );
 });
 
 test("lava bakes as a heat surface with an emissive fracture map", () => {
