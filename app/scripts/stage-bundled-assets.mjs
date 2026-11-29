@@ -45,6 +45,7 @@ const CORPUS_FILES = [
   ["scenes_cache.npz", 1],
   ["scenes_cache.sqlite", 1],
   ["own-unet.pt", 1],
+  ["own-model.json", 1],
 ];
 
 function bytes(file) {
@@ -98,6 +99,7 @@ if (sdxsSourceReady) {
 } else if (sameFiles(sdxsSource, sdxsDest, SDXS_FILES)) {
   console.log("  reusing verified SDXS copy in build/bundle");
 } else if (sdxsFallbackReady) {
+  console.log(`  staging SDXS from ${path.relative(root, sdxsFallback)}`);
   copyDir(sdxsFallback, sdxsDest, SDXS_FILES);
 } else {
   fail(`SDXS source missing at ${sdxsSource}, and no verified copy in build/bundle or release/win-unpacked`);
@@ -109,6 +111,7 @@ if (bytes(matteDest) > 1_000_000) {
 } else if (bytes(matteSource) > 1_000_000) {
   copyFile(matteSource, matteDest);
 } else if (bytes(matteFallback) > 1_000_000) {
+  console.log(`  staging u2netp from ${path.relative(root, matteFallback)}`);
   copyFile(matteFallback, matteDest);
 } else {
   fail(`u2netp source missing at ${matteSource}, and no copy exists in build/bundle or release/win-unpacked`);
@@ -122,6 +125,7 @@ for (const [name] of CORPUS_FILES) {
   } else if (bytes(path.join(trainerSource, name)) > 0) {
     copyFile(path.join(trainerSource, name), destination);
   } else if (bytes(path.join(trainerFallback, name)) > 0) {
+    console.log(`  staging ${name} from ${path.relative(root, path.join(trainerFallback, name))}`);
     copyFile(path.join(trainerFallback, name), destination);
   } else {
     fail(`training asset missing: ${path.join(trainerSource, name)} and no copy exists in release/win-unpacked`);
