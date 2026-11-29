@@ -193,7 +193,9 @@ export function applyStudyToShapes(
     if (!surface) continue;
     let changed = 0;
     next = next.map((shape) => {
-      if (shape.surface === surface || !studyPartMatches(shape.name, part)) return shape;
+      // A surface the user named is an instruction, not a research placeholder. Even when a
+      // caller applies a study after prompt intent, the description must not overrule it.
+      if (shape.explicitSurface || shape.surface === surface || !studyPartMatches(shape.name, part)) return shape;
       claimed.add(shape.name);
       changed += 1;
       return withSurface(shape, surface);
@@ -358,6 +360,13 @@ const REGION_TARGETS: Array<{ noun: RegExp; parts: RegExp }> = [
   { noun: /\bpanels?\b/, parts: /panel/i },
   { noun: /\b(?:planks?|boards?|slabs?)\b/, parts: /plank|board|panel|slab/i },
   { noun: /\bdoors?\b/, parts: /door/i },
+  // Generic anatomy used by research-built objects. A research plan names parts such as Tube,
+  // Body, Base and Handle, so a prompt can finish one of them even when the subject is unknown.
+  { noun: /\b(?:shells?|bodies|body|hulls?|torsos?|trunks?)\b/, parts: /shell|body|hull|torso|trunk|carapace|case/i },
+  { noun: /\b(?:tubes?|pipes?|barrels?|drums?|shafts?|poles?|stems?|masts?)\b/, parts: /tube|pipe|barrel|drum|shaft|pole|stem|mast/i },
+  { noun: /\b(?:covers?|domes?|hoods?)\b/, parts: /cover|dome|hood|top/i },
+  { noun: /\b(?:screens?|displays?|monitors?|lenses?|lens)\b/, parts: /screen|display|monitor|lens|glass/i },
+  { noun: /\b(?:guards?|hilts?|pommels?)\b/, parts: /guard|hilt|pommel/i },
   { noun: /\b(?:roofs?|shingles?)\b/, parts: /roof|shingle/i },
   { noun: /\bwalls?\b/, parts: /wall/i },
   { noun: /\b(?:floors?|floorboards?)\b/, parts: /floor/i },
@@ -411,6 +420,39 @@ const REGION_DETAIL = /hinge|lock|keyhole|knob|latch|bolt|screw|nail|rivet|brack
 
 /** A structural door or cabinet panel contains "pane", but is not a window detail. */
 const regionDetailPart = (name: string): boolean => REGION_DETAIL.test(name) && !/panel/i.test(name);
+
+/**
+ * Words that describe the request rather than a part. The target fallback is intentionally
+ * conservative: a clause only owns a part by name when the part name contains the noun, so an
+ * unknown noun cannot repaint a whole model.
+ */
+const REGION_TARGET_STOP = new Set([
+  "with", "and", "the", "a", "an", "of", "made", "from", "in", "on", "for", "to", "its",
+  "their", "this", "that", "which", "who", "is", "are", "was", "were", "has", "have",
+  "like", "all", "whole", "very", "more", "trimmed", "covered", "filled", "surrounded",
+  "standing", "sitting", "featuring", "holding", "carrying", "wearing", "plus",
+]);
+
+function singularRegionWord(word: string): string {
+  if (word.length <= 3) return word;
+  if (word.endsWith("ies")) return `${word.slice(0, -3)}y`;
+  if (word.endsWith("ves")) return `${word.slice(0, -3)}f`;
+  if (word.endsWith("ss") || word.endsWith("us")) return word;
+  return word.endsWith("s") ? word.slice(0, -1) : word;
+}
+
+/** Nouns a part clause can aim at, for parts RESEARCH names in its own vocabulary. */
+function regionTargetWords(clause: string): string[] {
+  const words: string[] = [];
+  for (const raw of clause.toLowerCase().split(/[^a-z]+/)) {
+    if (raw.length < 3 || REGION_TARGET_STOP.has(raw)) continue;
+    if (REGION_MATERIALS.some((rule) => rule.word.test(raw))) continue;
+    if (COLOR_WORDS.some(([pattern]) => pattern.test(raw))) continue;
+    const word = singularRegionWord(raw);
+    if (word.length >= 3 && !words.includes(word)) words.push(word);
+  }
+  return words;
+}
 
 const luminanceOf = (colour: Rgb): number => colour[0] * 0.2126 + colour[1] * 0.7152 + colour[2] * 0.0722;
 
@@ -476,6 +518,7 @@ export function applyPromptRegions(parts: Shape[], prompt: string, subject?: str
     colour: Rgb | null;
     material: (typeof REGION_MATERIALS)[number] | null;
     target: RegExp | null;
+    targetWords: string[];
     subjectWide: boolean;
   }> = [];
   for (const [index, clause] of clauses.entries()) {
@@ -488,8 +531,9 @@ export function applyPromptRegions(parts: Shape[], prompt: string, subject?: str
     // the finish. This is kept per clause so an accessory clause ("with brass hinges") stays local.
     const subjectWide = index === 0 && (!targetRule || targetRule.noun.test(subjectText));
     const target = subjectWide ? null : targetRule?.parts ?? null;
+    const targetWords = subjectWide ? [] : regionTargetWords(clause);
     if (!colour && !material) continue;
-    hints.push({ colour, material, target, subjectWide });
+    hints.push({ colour, material, target, targetWords, subjectWide });
   }
   if (!hints.length) return parts;
   return parts.map((shape) => {
@@ -498,15 +542,18 @@ export function applyPromptRegions(parts: Shape[], prompt: string, subject?: str
       // A later explicit part clause owns that part. Do not tint its base first, or a black
       // frame would inherit the body's red hue and read as dark red instead of black.
       if (hint.subjectWide && hints.slice(hintIndex + 1).some((later) => later.target?.test(next.name))) continue;
-      const named = hint.target ? hint.target.test(next.name) : false;
+      const nameKey = next.name.toLowerCase().replace(/[^a-z]/g, "");
+      const named = hint.target
+        ? hint.target.test(next.name)
+        : hint.targetWords.some((word) => nameKey.includes(word));
       if (hint.target && !named) continue;
       // No named area: a material word colours its own family, and a bare colour paints the body.
-      if (!hint.target && hint.material && !hint.subjectWide
+      if (!hint.target && !named && hint.material && !hint.subjectWide
         && surfaceFamilyOf(next.surface) !== surfaceFamilyOf(hint.material.surface)) continue;
       // A species/finish is more specific than the generic word that names its family. Do not let
       // the broad "wood" rule in REGION_MATERIALS repaint dark walnut (or generic "metal" repaint
       // brushed steel) just because both sit in the same family.
-      if (!hint.target && hint.material && !hint.colour && !hint.subjectWide
+      if (!hint.target && !named && hint.material && !hint.colour && !hint.subjectWide
         && next.surface !== hint.material.surface
         && surfaceFamilyOf(next.surface) === surfaceFamilyOf(hint.material.surface)) continue;
       if (!hint.target && !hint.material && regionDetailPart(next.name)) continue;
@@ -3733,16 +3780,19 @@ export function planShapes(
     if (options.study && !wordFamily.recognised) {
       const researched = planResearchShapes(text, options.study, knownText, design);
       if (researched) {
-        let shapes = refinePromptSurfaces(membraneParts(researched.shapes), text, researched.subject);
-        const result = applyStudyToShapes(shapes, options.study);
-        shapes = varyShapes(result.shapes, options.variationSeed ?? 0, variationModeFor(researched.family));
+        // Research supplies the structure and its material facts first. The prompt is the
+        // authority after that: a researched "wooden door" must not turn a requested metal door
+        // back to wood, and a later "wooden frame" must still own only the frame.
+        const studiedShapes = applyStudyToShapes(membraneParts(researched.shapes), options.study);
+        let shapes = varyShapes(studiedShapes.shapes, options.variationSeed ?? 0, variationModeFor(researched.family));
+        shapes = refinePromptSurfaces(shapes, text, researched.subject);
         return {
           family: researched.family,
           subject: researched.subject,
           recognised: true,
           bust: researched.bust,
           shapes,
-          studied: result.applied,
+          studied: studiedShapes.applied,
         };
       }
     }
@@ -3776,11 +3826,8 @@ export function planShapes(
         lesson: { runs: 0, strength: STARTING_STRENGTH, bestScore: 0, updatedAt: 0 },
       }, knownText, design);
       if (fallback && (fallback.family !== "object" || knownText.trim())) {
-        const shapes = varyShapes(
-          refinePromptSurfaces(membraneParts(fallback.shapes), text, fallback.subject),
-          options.variationSeed ?? 0,
-          variationModeFor(fallback.family),
-        );
+        let shapes = varyShapes(membraneParts(fallback.shapes), options.variationSeed ?? 0, variationModeFor(fallback.family));
+        shapes = refinePromptSurfaces(shapes, text, fallback.subject);
         return {
           family: fallback.family,
           subject: fallback.subject,
@@ -3800,7 +3847,7 @@ export function planShapes(
     // could not name the subject's parts, the caller builds without a plan instead.
     if (!recognised) return null;
     const bust = family === "humanoid" && readsAsBust(text);
-    let shapes = refinePromptSurfaces(membraneParts(RECIPES[family]({ look, subject, prompt: text, detail, bust })), text, subject);
+    let shapes = membraneParts(RECIPES[family]({ look, subject, prompt: text, detail, bust }));
     if (!shapes.length) return null;
     let studied: string[] = [];
     if (options.study) {
@@ -3811,6 +3858,9 @@ export function planShapes(
     // Every build gets a different body from the same words. Without this, a recognised recipe
     // returned byte-identical geometry on every press, which made the generator look stuck.
     shapes = varyShapes(shapes, options.variationSeed ?? 0, variationModeFor(family));
+    // Prompt colour/material intent is applied last, after the recipe and any research facts, so
+    // it cannot be silently replaced by a category default or a page about the subject.
+    shapes = refinePromptSurfaces(shapes, text, subject);
     return {
       family,
       subject: bust ? `${subject} bust` : subject,

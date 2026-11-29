@@ -45,8 +45,8 @@ process is only used for the independent revision candidate.
 
 - `npm run build:electron`: passed.
 - Focused exact-output hash test: passed after the kernel changes.
-- Full suite: **129 passed, 0 failed** in 427,058 ms (the extra tests cover the material-intent
-  regression; the earlier suite was 127 tests in 668,695 ms).
+- Full suite: **132 passed, 0 failed** in 450,232 ms (the extra tests cover the material-intent
+  and research-order regressions; the earlier suite was 127 tests in 668,695 ms).
 - Typecheck: passed.
 - Package build: **PACKAGE_EXIT:0**, including the NSIS installer and unpacked app. The unpacked
   launcher was opened with a temporary profile and its renderer page loaded; release hashes are in

@@ -674,6 +674,80 @@ test("a metal subject reaches its whole construction, with metal-door detail", (
   );
 });
 
+test("a researched description cannot replace the prompt's requested finish", () => {
+  const woodenResearch = {
+    study: {
+      query: "metal door",
+      title: "Door",
+      extract: "A door is a hinged barrier commonly made of wood.",
+      materials: [{ part: "door", surface: "wood", evidence: "wood" }],
+      scales: [],
+      colours: [],
+      source: "Wikipedia",
+      studiedAt: 0,
+    },
+    lesson: { runs: 0, strength: 0.6, bestScore: 0, updatedAt: 0 },
+  };
+  const metal = planShapes("a metal door", "Balanced", { study: woodenResearch, variationSeed: 20260101 });
+  assert.ok(metal, "the researched metal door produced no plan");
+  const panel = metal.shapes.find((shape) => shape.name === "DoorPanel");
+  assert.ok(panel, "the researched metal door has no slab");
+  assert.equal(panel.surface, "metal", "research turned the requested metal slab back to wood");
+  assert.ok(
+    metal.shapes.filter((shape) => /^(PostL|PostR|Lintel|Sill|Stile|Rail)/.test(shape.name)).every((shape) => shape.surface === "metal"),
+    "research left non-metal construction on a requested metal door",
+  );
+
+  const mixed = planShapes("a metal door with a wooden frame", "Balanced", { study: woodenResearch, variationSeed: 20260101 });
+  assert.ok(mixed, "the mixed researched door produced no plan");
+  assert.equal(mixed.shapes.find((shape) => shape.name === "DoorPanel")?.surface, "metal", "the mixed door slab lost its metal finish");
+  assert.equal(mixed.shapes.find((shape) => shape.name === "PostL")?.surface, "wood", "the named wooden frame was not kept wooden");
+});
+
+test("a research-built object keeps the prompt's material too", () => {
+  const study = {
+    study: {
+      query: "metal telescope",
+      title: "Telescope",
+      extract: "A telescope is an optical instrument with a long tube mounted on a tripod, with a lens at the front of the tube.",
+      materials: [{ part: "tube", surface: "wood", evidence: "wood" }],
+      scales: [],
+      colours: [],
+      source: "Wikipedia",
+      studiedAt: 0,
+    },
+    lesson: { runs: 0, strength: 0.6, bestScore: 0, updatedAt: 0 },
+  };
+  const planned = planShapes("a metal telescope", "Balanced", { study, variationSeed: 20260101 });
+  assert.ok(planned, "the researched telescope produced no plan");
+  assert.equal(planned.family, "object", "the telescope lost its research structure");
+  assert.equal(planned.shapes.find((shape) => shape.name === "Tube")?.surface, "metal", "research turned the metal tube back to wood");
+  assert.ok(
+    planned.shapes.filter((shape) => /^TripodLeg/.test(shape.name)).every((shape) => shape.surface === "metal"),
+    "the prompt's metal finish did not reach the researched tripod",
+  );
+});
+
+test("a named research part takes its own material even when the subject material differs", () => {
+  const study = {
+    study: {
+      query: "flibbertigibbet",
+      title: "Flibbertigibbet",
+      extract: "A flibbertigibbet is a metal shell on a stone base.",
+      materials: [],
+      scales: [],
+      colours: [],
+      source: "Wikipedia",
+      studiedAt: 0,
+    },
+    lesson: { runs: 0, strength: 0.6, bestScore: 0, updatedAt: 0 },
+  };
+  const planned = planShapes("a wooden flibbertigibbet with a metal shell", "Balanced", { study, variationSeed: 20260101 });
+  assert.ok(planned, "the researched flibbertigibbet produced no plan");
+  assert.equal(planned.shapes.find((shape) => shape.name === "Body")?.surface, "metal", "the named metal shell was lost to the wooden subject");
+  assert.equal(planned.shapes.find((shape) => shape.name === "Base")?.surface, "wood", "the unnamed base did not keep the subject's wood");
+});
+
 test("the trained field and the sculpt planner carry the metal subject finish", () => {
   const field = planPromptField("a metal door", "Balanced", 32, { variationSeed: 0 });
   assert.ok(field, "the metal door produced no trained-field plan");
