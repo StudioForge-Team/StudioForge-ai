@@ -23,6 +23,13 @@ const localAppData = process.env.LOCALAPPDATA ?? "";
 const sdxsSource = path.join(appData, "StudioForge AI", "addons", "local-3d", "models", "sdxs-texture");
 const matteSource = path.join(appData, "StudioForge AI", "addons", "local-3d", "models", "u2netp.onnx");
 const trainerSource = path.join(localAppData, "StudioForge", "trainer");
+// The previous unpacked build is a verified copy of the same assets. Falling back to it
+// lets packaging reuse the app already on disk instead of keeping a second 955 MB staging
+// bundle in build/bundle between builds.
+const unpackedResources = path.join(root, "release", "win-unpacked", "resources");
+const sdxsFallback = path.join(unpackedResources, "addons", "local-3d", "models", "sdxs-texture");
+const matteFallback = path.join(unpackedResources, "addons", "local-3d", "models", "u2netp.onnx");
+const trainerFallback = path.join(unpackedResources, "trainer");
 
 const SDXS_FILES = [
   ["text_encoder/model.fp16.onnx", 246_280_550],
@@ -85,12 +92,15 @@ function sha256(file) {
 const addonsDest = path.join(bundle, "addons", "local-3d", "models");
 const sdxsDest = path.join(addonsDest, "sdxs-texture");
 const sdxsSourceReady = SDXS_FILES.every(([relative, expected]) => bytes(path.join(sdxsSource, relative)) === expected);
+const sdxsFallbackReady = SDXS_FILES.every(([relative, expected]) => bytes(path.join(sdxsFallback, relative)) === expected);
 if (sdxsSourceReady) {
   copyDir(sdxsSource, sdxsDest, SDXS_FILES);
 } else if (sameFiles(sdxsSource, sdxsDest, SDXS_FILES)) {
   console.log("  reusing verified SDXS copy in build/bundle");
+} else if (sdxsFallbackReady) {
+  copyDir(sdxsFallback, sdxsDest, SDXS_FILES);
 } else {
-  fail(`SDXS source missing at ${sdxsSource} and the staged copy is incomplete`);
+  fail(`SDXS source missing at ${sdxsSource}, and no verified copy in build/bundle or release/win-unpacked`);
 }
 
 const matteDest = path.join(addonsDest, "u2netp.onnx");
@@ -98,8 +108,10 @@ if (bytes(matteDest) > 1_000_000) {
   console.log("  reusing verified u2netp copy in build/bundle");
 } else if (bytes(matteSource) > 1_000_000) {
   copyFile(matteSource, matteDest);
+} else if (bytes(matteFallback) > 1_000_000) {
+  copyFile(matteFallback, matteDest);
 } else {
-  fail(`u2netp source missing at ${matteSource} and no staged copy exists`);
+  fail(`u2netp source missing at ${matteSource}, and no copy exists in build/bundle or release/win-unpacked`);
 }
 
 const trainerDest = path.join(bundle, "trainer");
@@ -109,8 +121,10 @@ for (const [name] of CORPUS_FILES) {
     console.log(`  reusing ${name} in build/bundle`);
   } else if (bytes(path.join(trainerSource, name)) > 0) {
     copyFile(path.join(trainerSource, name), destination);
+  } else if (bytes(path.join(trainerFallback, name)) > 0) {
+    copyFile(path.join(trainerFallback, name), destination);
   } else {
-    fail(`training asset missing: ${path.join(trainerSource, name)}`);
+    fail(`training asset missing: ${path.join(trainerSource, name)} and no copy exists in release/win-unpacked`);
   }
 }
 
