@@ -1099,6 +1099,23 @@ function planShapeAgreement(learned: Field, plan: PromptPlan): number {
 }
 
 
+/**
+ * Brick meshing has a hard 19k-triangle budget and no resolution ladder of its own. A detailed
+ * field on a large grid can exceed it, so step the field down until the block surface fits rather
+ * than failing the whole build with "too detailed".
+ */
+function blockSurfaceWithinBudget(field: Field, sampler: ColourSampler, label: string): MakerResult {
+  let blocks = field;
+  for (;;) {
+    try {
+      return meshFromBlocks(blocks, sampler, label);
+    } catch (error) {
+      if ((error as Error).message !== "too detailed" || blocks.size <= 16) throw error;
+      blocks = upsample(blocks, Math.max(16, Math.round(blocks.size / 2)));
+    }
+  }
+}
+
 export function generateOwnModel(
   prompt: string,
   detail: string = "Balanced",
@@ -1219,7 +1236,7 @@ export function generateOwnModel(
   // volume sampled above the 64³ training grid. There are no separate parts in the output: the
   // union is meshed as a single surface, and the worker keeps only its dominant connected shell.
   const planGrid = style === "smooth"
-    ? (detail === "Detailed" ? 144 : detail === "Balanced" ? 128 : 104)
+    ? (detail === "Detailed" ? 176 : detail === "Balanced" ? 160 : 120)
     : neuralGrid;
   const plan = style === "smooth"
     ? planPromptField(prompt, detail as MakerDetail, planGrid, {
@@ -1351,7 +1368,7 @@ export function generateOwnModel(
 
   let made: MakerResult;
   if (style === "block") {
-    made = meshFromBlocks(field, sampler, prompt);
+    made = blockSurfaceWithinBudget(field, sampler, prompt);
   } else {
     // Every build extracts above the checkpoint's own 64³ grid so its smooth interpolation no
     // longer caps the silhouette. The temporary triangle budget is deliberately higher than

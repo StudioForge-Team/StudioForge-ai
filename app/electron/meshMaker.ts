@@ -559,7 +559,10 @@ export function applyPromptRegions(parts: Shape[], prompt: string, subject?: str
       if (!hint.target && !hint.material && regionDetailPart(next.name)) continue;
       // A named subject material covers its shell, but fittings and glass keep their own finish.
       // This is what keeps a metal door from painting over its iron handle with the door metal.
-      if (hint.subjectWide && !subjectIsDetail && regionDetailPart(next.name)) continue;
+      // A roof is construction, not a finish: "a stone tower" is masonry with a shingled cap, and
+      // repainting the cap as stone baked the masonry courses across a cone as a woven lattice.
+      if (hint.subjectWide && !subjectIsDetail
+        && (regionDetailPart(next.name) || next.surface === "roof")) continue;
       let paint = next.paint;
       let surface = next.surface;
       if (hint.material) {
@@ -719,6 +722,77 @@ function cone(name: string, at: V3, radius: number, height: number, paint: Paint
       const t = clamp01((local[1] + height / 2) / height);
       const ring = Math.hypot(local[0], local[2]) - radius * (1 - t);
       return Math.max(ring, Math.abs(local[1]) - height / 2);
+    },
+    surface: "plain",
+  };
+}
+
+/**
+ * A ring around the local Y axis: barrel hoops, wheel rims, column collars.
+ *
+ * The barrel recipe used solid ellipsoids for its hoops. At the lower and upper bands the body's
+ * ellipsoid has already tapered inward, so the disc stood off the staves and rendered as a plate
+ * skewered through the barrel. A torus keeps the band on the surface at every height.
+ */
+function band(name: string, at: V3, radius: number, thickness: number, paint: Paint, rot: V3 = [0, 0, 0]): Shape {
+  const bounds = rotatedBounds(at, [radius + thickness, thickness, radius + thickness], rot);
+  return {
+    name,
+    paint,
+    min: bounds.min,
+    max: bounds.max,
+    sdf: (point) => {
+      const local = unrotate([point[0] - at[0], point[1] - at[1], point[2] - at[2]], rot);
+      const radial = Math.hypot(local[0], local[2]) - radius;
+      return Math.hypot(radial, local[1]) - thickness;
+    },
+    surface: "plain",
+  };
+}
+
+/** A capped cylinder along the local Y axis, after `rot`. Wheels, shafts, rims, posts. */
+function cylinder(name: string, at: V3, radius: number, height: number, paint: Paint, rot: V3 = [0, 0, 0]): Shape {
+  const bounds = rotatedBounds(at, [radius, height / 2, radius], rot);
+  return {
+    name,
+    paint,
+    min: bounds.min,
+    max: bounds.max,
+    sdf: (point) => {
+      const local = unrotate([point[0] - at[0], point[1] - at[1], point[2] - at[2]], rot);
+      const radial = Math.hypot(local[0], local[2]) - radius;
+      const axial = Math.abs(local[1]) - height / 2;
+      const outside = Math.hypot(Math.max(radial, 0), Math.max(axial, 0));
+      return outside + Math.min(Math.max(radial, axial), 0);
+    },
+    surface: "plain",
+  };
+}
+
+/**
+ * A surface of revolution around Y, from a radius profile, for turned forms: a barrel's bulge, a
+ * column's taper, a vase's belly. `radiusAt` takes 0 at the base and 1 at the top.
+ */
+function lathe(
+  name: string,
+  at: V3,
+  height: number,
+  maxRadius: number,
+  radiusAt: (t: number) => number,
+  paint: Paint,
+): Shape {
+  return {
+    name,
+    paint,
+    min: [at[0] - maxRadius, at[1] - height / 2, at[2] - maxRadius],
+    max: [at[0] + maxRadius, at[1] + height / 2, at[2] + maxRadius],
+    sdf: (point) => {
+      const dy = point[1] - at[1];
+      const t = clamp01((dy + height / 2) / height);
+      const radial = Math.hypot(point[0] - at[0], point[2] - at[2]) - radiusAt(t);
+      const axial = Math.abs(dy) - height / 2;
+      const outside = Math.hypot(Math.max(radial, 0), Math.max(axial, 0));
+      return outside + Math.min(Math.max(radial, axial), 0);
     },
     surface: "plain",
   };
@@ -979,10 +1053,10 @@ type Family =
 const FAMILY_WORDS: Array<{ family: Family; pattern: RegExp }> = [
   // A boat has a hull, a deck and a mast; the car recipe built it as a chassis with wheels.
   { family: "boat", pattern: /\b(boat|ship|sailboat|yacht|canoe|kayak|raft|galleon|frigate|dinghy|ferry|tugboat|schooner|rowboat|gondola|catamaran|barge|freighter|destroyer|clipper|steamboat|jetski)\b/ },
-  { family: "vehicle", pattern: /\b(car|truck|bus|van|jeep|plane|jet|aircraft|helicopter|tank|train|kart|bike|motorcycle|scooter|rocket)\b/ },
+  { family: "vehicle", pattern: /\b(car|truck|bus|van|jeep|plane|jet|aircraft|helicopter|tank|train|kart|cart|wagon|wheelbarrow|handcart|bike|motorcycle|scooter|rocket)\b/ },
   // A Roblox avatar is a blocky person, not a knight: the armour recipe gave a noob a helmet.
   { family: "avatar", pattern: /\b(noob|roblox|robloxian|avatar|blocky|baconhair|minifig|minifigure|guest)\b/ },
-  { family: "building", pattern: /\b(house|home|hut|cabin|tower|castle|shop|store|temple|shrine|church|barn|lighthouse|factory|fort|base|tent|windmill|well|mill|forge|gazebo|pavilion|monument|gate)\b/ },
+  { family: "building", pattern: /\b(house|home|hut|cabin|tower|castle|shop|store|temple|shrine|church|barn|lighthouse|factory|fort|base|tent|windmill|well|mill|forge|gazebo|pavilion|monument|gate|arch|archway|gateway|column|pillar|colonnade)\b/ },
   // Bugs are their own body plan: an oval abdomen, six legs, wings and antennae. Routing them to
   // the quadruped recipe is what built a four-legged dog for a bumblebee.
   { family: "insect", pattern: /\b(bee|bumblebee|honeybee|wasp|hornet|ant|beetle|ladybug|ladybird|butterfly|moth|dragonfly|firefly|grasshopper|cricket|mantis|praying|spider|scorpion|insect|bug|termite|flea|mosquito|centipede)\b/ },
@@ -993,7 +1067,7 @@ const FAMILY_WORDS: Array<{ family: Family; pattern: RegExp }> = [
   { family: "tree", pattern: /\b(tree|pine|oak|palm|forest|bush|cactus|flower|blossom|cherry|plant|vine|sapling|log)\b/ },
   { family: "mushroom", pattern: /\b(mushroom|toadstool|fungus|shroom)\b/ },
   { family: "rock", pattern: /\b(rock|stone|boulder|crystal|gem|asteroid|meteor|island|cliff|pebble)\b/ },
-  { family: "furniture", pattern: /\b(chair|table|desk|bed|sofa|couch|lamp|shelf|bookcase|bookshelf|chest|throne|bench|stool|door|fence|sign|barrel|crate|box|cabinet|dresser|wardrobe|drawer|cupboard|sideboard)\b/ },
+  { family: "furniture", pattern: /\b(chair|table|desk|bed|sofa|couch|lamp|shelf|bookcase|bookshelf|chest|throne|bench|stool|door|fence|sign|barrel|crate|box|anvil|cabinet|dresser|wardrobe|drawer|cupboard|sideboard)\b/ },
   // A frame is a container-like structure, not a chair. The compound check in readFamily
   // keeps its modifier, so "window frame" does not become a picture frame or a furniture slab.
   { family: "frame", pattern: /\b(frames?)\b/ },
@@ -2492,6 +2566,45 @@ const vehicle: Recipe = ({ look, subject, prompt }) => {
     parts.push(box("Cockpit", [0, 0.53, 0.22], [0.16, 0.09, 0.18], solid(glass)));
     return parts;
   }
+  // A cart is not a car. "Cart" used to fall through to the road-car branch, so a wooden cart
+  // came back with a cabin, a bonnet and headlights. Build the flat bed, the rails, the two
+  // large side wheels and the draw shafts that make the silhouette a cart.
+  if (/cart|wagon|wheelbarrow|handcart/.test(lower)) {
+    const wood = solid(look.wood);
+    const darkWood = solid(scaleRgb(look.wood, 0.8));
+    const iron = metalTone(look.metal);
+    const parts: Shape[] = [
+      box("Bed", [0, 0.42, 0], [0.62, 0.06, 0.46], darkWood, { round: 0.01 }),
+      box("AxleBeam", [0, 0.32, -0.03], [0.78, 0.05, 0.08], darkWood, { round: 0.006 }),
+      cylinder("Axle", [0, 0.235, -0.03], 0.024, 0.78, iron, [0, 0, Math.PI / 2]),
+    ];
+    for (const [index, z] of [-0.15, 0, 0.15].entries()) {
+      parts.push(box(`Plank${index}`, [0, 0.458, z], [0.62, 0.022, 0.115], wood, { round: 0.004 }));
+    }
+    for (const side of [-1, 1]) {
+      parts.push(box(`SideRail${side < 0 ? "L" : "R"}`, [side * 0.315, 0.53, 0], [0.045, 0.16, 0.46], wood, { round: 0.006 }));
+      parts.push(box(`EndRail${side < 0 ? "L" : "R"}`, [0, 0.52, side * 0.238], [0.62, 0.12, 0.04], wood, { round: 0.006 }));
+      const x = side * 0.355;
+      parts.push(cylinder(`Wheel${side < 0 ? "L" : "R"}`, [x, 0.235, -0.03], 0.225, 0.05, wood, [0, 0, Math.PI / 2]));
+      parts.push(band(`Rim${side < 0 ? "L" : "R"}`, [x, 0.235, -0.03], 0.225, 0.012, iron, [0, 0, Math.PI / 2]));
+      parts.push(cylinder(`Hub${side < 0 ? "L" : "R"}`, [side * 0.385, 0.235, -0.03], 0.038, 0.06, iron, [0, 0, Math.PI / 2]));
+      for (let spoke = 0; spoke < 4; spoke += 1) {
+        const angle = (spoke / 4) * Math.PI * 2 + Math.PI / 4;
+        parts.push(limb(
+          `Spoke${side < 0 ? "L" : "R"}${spoke}`,
+          [side * 0.383, 0.235, -0.03],
+          [side * 0.383, 0.235 + Math.sin(angle) * 0.19, -0.03 + Math.cos(angle) * 0.19],
+          0.013,
+          darkWood,
+        ));
+      }
+      // Front prop and draw shaft: a two-wheel cart rests on its legs and is pulled by the shafts.
+      parts.push(box(`Leg${side < 0 ? "L" : "R"}`, [side * 0.22, 0.22, 0.16], [0.05, 0.38, 0.05], wood, { round: 0.004 }));
+      parts.push(limb(`Shaft${side < 0 ? "L" : "R"}`, [side * 0.18, 0.36, 0.22], [side * 0.18, 0.33, 0.66], 0.022, wood));
+    }
+    parts.push(box("CrossBar", [0, 0.335, 0.60], [0.42, 0.04, 0.04], wood, { round: 0.006 }));
+    return surfacesFor(parts, [[/Rim|Hub|Axle/, "metal"], [/Wheel|Spoke|Shaft|CrossBar/, "wood"], [/./, "wood"]]);
+  }
   // A car reads by its proportions before any detail: long, low and wide. The old body was 0.56
   // long and 0.47 tall, which the normaliser turned into a cube with fenders.
   const van = /bus|truck|van|train/.test(lower);
@@ -2563,6 +2676,7 @@ const vehicle: Recipe = ({ look, subject, prompt }) => {
 
 const building: Recipe = ({ look, subject }) => {
   const wall = look.stone;
+  const lower = subject.toLowerCase();
   // A well is a structure with its own silhouette: a ring of stone, two posts and a small roof.
   // Built from the house recipe it was a doorway with a bucket-sized porch.
   // A lighthouse, tower or windmill is a tapered shaft with a room on top; the house recipe built
@@ -2596,6 +2710,50 @@ const building: Recipe = ({ look, subject }) => {
     parts.push(cone("Crown", [0, 0.975, 0], 0.145, 0.12, solid(crownTone), [0, 0, 0]));
     return surfacesFor(parts, [[/Shaft|Base|Gallery/, "stone"], [/Door|Blade/, "wood"], [/Crown/, "roof"]]);
   }
+  // An arch is a hole with a ring of stones over it: two piers, a semicircle of voussoirs and a
+  // keystone. Without this branch "a stone arch" was planned as a rock, because the only noun the
+  // word tables knew was the material.
+  if (/arch|archway|gateway/.test(lower)) {
+    const stone = solid(wall);
+    const trim = solid(scaleRgb(wall, 1.08));
+    const spring = 0.62;
+    const radius = 0.315;
+    const parts: Shape[] = [
+      box("Base", [0, 0.012, 0], [0.94, 0.024, 0.36], solid(scaleRgb(wall, 0.85)), { round: 0.006 }),
+    ];
+    for (const side of [-1, 1]) {
+      const name = side < 0 ? "L" : "R";
+      parts.push(box(`Pier${name}`, [side * 0.40, spring / 2 + 0.02, 0], [0.22, spring - 0.04, 0.30], stone, { round: 0.012 }));
+      parts.push(box(`Plinth${name}`, [side * 0.40, 0.06, 0], [0.28, 0.08, 0.36], trim, { round: 0.01 }));
+      parts.push(box(`Capital${name}`, [side * 0.40, spring - 0.055, 0], [0.26, 0.07, 0.34], trim, { round: 0.01 }));
+    }
+    const blocks = 9;
+    for (let i = 0; i < blocks; i += 1) {
+      const angle = (Math.PI * (i + 0.5)) / blocks;
+      parts.push(box(
+        `Voussoir${i}`,
+        [Math.cos(angle) * radius, spring + Math.sin(angle) * radius, 0],
+        [0.115, 0.155, 0.30],
+        stone,
+        { rot: [0, 0, angle - Math.PI / 2], round: 0.008 },
+      ));
+    }
+    parts.push(box("Keystone", [0, spring + radius + 0.035, 0], [0.135, 0.19, 0.34], trim, { round: 0.008 }));
+    return surfacesFor(parts, [[/./, "stone"]]);
+  }
+  // A column is a turned shaft on a plinth with a capital, not a house wall.
+  if (/column|pillar|colonnade/.test(lower)) {
+    const stone = solid(wall);
+    const trim = solid(scaleRgb(wall, 1.06));
+    return surfacesFor([
+      box("Plinth", [0, 0.05, 0], [0.38, 0.10, 0.38], solid(scaleRgb(wall, 0.85)), { round: 0.01 }),
+      box("Base", [0, 0.13, 0], [0.32, 0.06, 0.32], trim, { round: 0.008 }),
+      lathe("Shaft", [0, 0.63, 0], 0.94, 0.145, (t) => 0.128 - 0.020 * t, stone),
+      band("Collar", [0, 1.03, 0], 0.112, 0.016, trim),
+      box("Neck", [0, 1.11, 0], [0.26, 0.06, 0.26], trim, { round: 0.008 }),
+      box("Abacus", [0, 1.17, 0], [0.36, 0.06, 0.36], solid(scaleRgb(wall, 1.1)), { round: 0.008 }),
+    ], [[/./, "stone"]]);
+  }
   if (/^(well|mill|forge|gazebo|pavilion|gate)$/i.test(subject)) {
     const stone = solid(wall);
     const roofTone: Rgb = look.hasAccent ? look.accent : [148, 88, 62];
@@ -2624,7 +2782,9 @@ const building: Recipe = ({ look, subject }) => {
     parts.push(box("BucketHandle", [0, 0.405, 0], [0.13, 0.011, 0.011], metalTone(scaleRgb(look.metal, 0.8))));
     parts.push(limb("Crank", [0.29, 0.70, 0.02], [0.38, 0.63, 0.10], 0.015, metalTone(look.metal)));
     parts.push(ball("CrankKnob", [0.38, 0.63, 0.10], [0.03, 0.03, 0.03], solid(look.wood)));
-    return surfacesFor(parts, [[/^(Ring|Rim)/, "stone"], [/^(Post|Brace|Beam|Roof|CrankKnob)/, "wood"], [/Bucket|Crank/, "metal"]]);
+    // The cap is a shingled roof, not a wooden beam: the wood stencil crossed its rings with its
+    // pores on a cone and baked as wickerwork, while the roof stencil lays real courses.
+    return surfacesFor(parts, [[/^(Ring|Rim)/, "stone"], [/^(Post|Brace|Beam|CrankKnob)/, "wood"], [/^Roof/, "roof"], [/Bucket|Crank/, "metal"]]);
   }
   const roofTone: Rgb = look.hasAccent ? look.accent : [150, 66, 54];
   const height = 0.52;
@@ -2757,7 +2917,9 @@ const furniture: Recipe = ({ look, subject, prompt }) => {
       // unmistakable vertical opening a chair's ladder back does not have.
       box("PostL", [-(width / 2 + 0.09), height / 2 + 0.06, 0], [0.12, height + 0.24, 0.18], trim, { round: 0.018 }),
       box("PostR", [width / 2 + 0.09, height / 2 + 0.06, 0], [0.12, height + 0.24, 0.18], trim, { round: 0.018 }),
-      box("Lintel", [0, height + 0.18, 0], [width + 0.30, 0.14, 0.18], trim, { round: 0.018 }),
+      // Seat the lintel on the leaf instead of leaving an open transom slot above it. The old
+      // 0.11-unit gap read as a missing header on every door, metal or wood.
+      box("Lintel", [0, height + 0.075, 0], [width + 0.30, 0.16, 0.18], trim, { round: 0.018 }),
       box("Sill", [0, 0.035, 0], [width + 0.30, 0.07, 0.24], trim, { round: 0.01 }),
     ];
     // Raised stiles and rails on both faces. A plain slab reads as a cupboard door; the
@@ -2778,23 +2940,57 @@ const furniture: Recipe = ({ look, subject, prompt }) => {
         for (const y of [height * 0.14, height * 0.86]) {
           parts.push(box(`MetalBand${side > 0 ? "F" : "B"}${y < height / 2 ? "Low" : "High"}`, [0, y, side * (thickness / 2 + 0.052)], [width * 0.96, 0.055, 0.03], metal, { round: 0.008 }));
         }
+        // Bolted corner plates and their studs. The old studs were 0.024 units across, smaller
+        // than one voxel of the trained field, so the metal door's rivets vanished on the way to
+        // the mesh and it read as a plain slab. These are sized to survive the field and the
+        // smoothing pass.
+        for (const sx of [-1, 1]) {
+          for (const sy of [0, 1]) {
+            const x = sx * (width / 2 - 0.13);
+            const y = sy ? height - 0.15 : 0.15;
+            const corner = `${sx < 0 ? "L" : "R"}${sy ? "High" : "Low"}`;
+            const sideName = side > 0 ? "F" : "B";
+            parts.push(box(`CornerPlate${sideName}${corner}`, [x, y, side * (thickness / 2 + 0.045)], [0.24, 0.24, 0.03], metal, { round: 0.012 }));
+          }
+        }
+        // Bolted stud rows down both stiles: the frame reads as a riveted steel assembly
+        // rather than four boards around a slab.
+        for (const sx of [-1, 1]) {
+          for (const [index, y] of [height * 0.34, height * 0.5, height * 0.66].entries()) {
+            parts.push(ball(
+              `RivetStile${side > 0 ? "F" : "B"}${sx < 0 ? "L" : "R"}${["Low", "Mid", "High"][index]}`,
+              [sx * (width / 2 - 0.08), y, side * (thickness / 2 + 0.045)],
+              [0.05, 0.05, 0.04],
+              metal,
+            ));
+          }
+        }
         for (const x of [-width * 0.43, width * 0.43]) {
           for (const y of [height * 0.14, height * 0.86]) {
-            parts.push(ball(`Rivet${side > 0 ? "F" : "B"}${x < 0 ? "L" : "R"}${y < height / 2 ? "Low" : "High"}`, [x, y, side * (thickness / 2 + 0.075)], [0.024, 0.024, 0.014], metal));
+            parts.push(ball(`Rivet${side > 0 ? "F" : "B"}${x < 0 ? "L" : "R"}${y < height / 2 ? "Low" : "High"}`, [x, y, side * (thickness / 2 + 0.085)], [0.055, 0.055, 0.04], metal));
           }
         }
       }
     }
+    // Hinge straps, not hinge nubs: a plate on the leaf plus the knuckle that turns on the
+    // frame is what makes a door read as hung rather than glued shut.
     for (const y of [height * 0.30, height * 0.70]) {
-      parts.push(box("Hinge", [-width / 2 - 0.055, y, thickness / 2 + 0.038], [0.11, 0.055, 0.045], metal, { round: 0.008 }));
+      parts.push(box("HingeStrap", [-width / 2 + 0.10, y, thickness / 2 + 0.040], [0.22, 0.060, 0.030], metal, { round: 0.008 }));
+      parts.push(box("Hinge", [-width / 2 - 0.055, y, thickness / 2 + 0.038], [0.11, 0.075, 0.045], metal, { round: 0.008 }));
+      parts.push(limb("HingeKnuckle", [-width / 2 - 0.085, y - 0.05, thickness / 2 + 0.038], [-width / 2 - 0.085, y + 0.05, thickness / 2 + 0.038], 0.026, metal));
     }
     parts.push(box("LockPlate", [width * 0.33, height * 0.48, thickness / 2 + 0.038], [0.12, 0.15, 0.035], metal, { round: 0.01 }));
     parts.push(box("Keyhole", [width * 0.33, height * 0.47, thickness / 2 + 0.059], [0.035, 0.075, 0.018], solid([30, 27, 25]), { round: 0.008 }));
-    parts.push(ball("Knob", [width * 0.34, height * 0.48, thickness / 2 + 0.085], [0.07, 0.07, 0.07], metal));
-    parts.push(limb("KnobStem", [width * 0.34, height * 0.48, thickness / 2 + 0.04], [width * 0.34, height * 0.48, thickness / 2 + 0.085], 0.024, metal));
+    // Lever handle: rosette, spindle, bar and grip. A ball on a stick read as a marble; the
+    // lever is the fitting a metal or a panelled door actually carries, and its horizontal
+    // silhouette tells the viewer which face opens.
+    parts.push(limb("HandleRosette", [width * 0.33, height * 0.48, thickness / 2 + 0.02], [width * 0.33, height * 0.48, thickness / 2 + 0.055], 0.052, metal));
+    parts.push(limb("HandleSpindle", [width * 0.33, height * 0.48, thickness / 2 + 0.05], [width * 0.33, height * 0.48, thickness / 2 + 0.088], 0.022, metal));
+    parts.push(box("HandleLever", [width * 0.33 - 0.075, height * 0.48, thickness / 2 + 0.092], [0.20, 0.030, 0.034], metal, { round: 0.012 }));
+    parts.push(box("HandleGrip", [width * 0.33 - 0.165, height * 0.465, thickness / 2 + 0.092], [0.055, 0.055, 0.038], metal, { round: 0.016 }));
     return metalDoor
-      ? surfacesFor(parts, [[/Hinge|LockPlate|Keyhole|Knob|KnobStem/, "metal"], [/.*/, "metal"]])
-      : surfacesFor(parts, [[/Hinge|LockPlate|Keyhole|Knob|KnobStem/, "metal"], [/.*/, "wood"]]);
+      ? surfacesFor(parts, [[/Hinge|LockPlate|Keyhole|Handle/, "metal"], [/.*/, "metal"]])
+      : surfacesFor(parts, [[/Hinge|LockPlate|Keyhole|Handle/, "metal"], [/.*/, "wood"]]);
   }
   if (/lamp/.test(lower)) {
     return [
@@ -2810,6 +3006,14 @@ const furniture: Recipe = ({ look, subject, prompt }) => {
       for (const z of [-0.13, 0.13]) {
         parts.push(box(`Leg${x < 0 ? "L" : "R"}${z < 0 ? "B" : "F"}`, [x, 0.23, z], [0.055, 0.46, 0.055], woodTone));
       }
+    }
+    // Aprons tie the legs to the top. Four legs under a slab read as a bench; the rails are
+    // what make the silhouette a table, and they catch a shadow line under the top.
+    for (const z of [-0.115, 0.115]) {
+      parts.push(box(`Apron${z > 0 ? "F" : "B"}`, [0, 0.395, z], [0.42, 0.085, 0.028], woodTone, { round: 0.006 }));
+    }
+    for (const x of [-0.185, 0.185]) {
+      parts.push(box(`Apron${x < 0 ? "L" : "R"}`, [x, 0.395, 0], [0.028, 0.085, 0.23], woodTone, { round: 0.006 }));
     }
     return parts;
   }
@@ -2866,6 +3070,39 @@ const furniture: Recipe = ({ look, subject, prompt }) => {
     ];
     for (const y of [0.06, 0.32, 0.58, 0.84, 1.08]) {
       parts.push(box(`Shelf${parts.length}`, [0, y, 0], [width - 0.10, 0.04, depth - 0.03], woodTone, { round: 0.004 }));
+    }
+    // An empty case is a cabinet. Prompts that ask for books get them: four bays of upright
+    // volumes of varied height and muted colour, plus one flat stack, so the silhouette breaks
+    // into rows instead of reading as a ladder of bare boards.
+    if (/book/.test(lower)) {
+      const spines: Rgb[] = [
+        [122, 58, 52], [60, 84, 66], [58, 66, 96], [150, 120, 70],
+        [92, 70, 52], [104, 52, 60], [70, 92, 86], [138, 132, 112],
+      ];
+      const bays = [0.08, 0.34, 0.60, 0.86];
+      for (const [row, base] of bays.entries()) {
+        let x = -0.37;
+        let index = 0;
+        while (x < 0.33) {
+          const thickness = 0.045 + ((row * 7 + index * 13) % 5) * 0.008;
+          const tall = 0.15 + ((row * 5 + index * 11) % 4) * 0.022;
+          const tone = spines[(row * 3 + index) % spines.length];
+          parts.push(box(
+            `Book${row}_${index}`,
+            [x + thickness / 2, base + 0.02 + tall / 2, -0.035],
+            [thickness, tall, 0.17],
+            solid(tone),
+            { round: 0.003 },
+          ));
+          x += thickness + 0.012;
+          index += 1;
+        }
+        if (row % 2 === 0) {
+          parts.push(box(`BookStack${row}`, [0.10, base + 0.045, 0.02], [0.22, 0.035, 0.14], solid(spines[(row + 3) % spines.length]), { round: 0.003 }));
+          parts.push(box(`BookStackTop${row}`, [0.10, base + 0.073, 0.02], [0.19, 0.025, 0.12], solid(spines[(row + 5) % spines.length]), { round: 0.003 }));
+        }
+      }
+      return surfacesFor(parts, [[/Book/, "plain"], [/./, "wood"]]);
     }
     return parts;
   }
@@ -2956,30 +3193,67 @@ const furniture: Recipe = ({ look, subject, prompt }) => {
     return parts;
   }
   if (/barrel|keg/.test(lower)) {
-    const radius = 0.32;
-    const height = 0.84;
+    // A real barrel is a turned form: flat ends, a bulged middle. The old body was an ellipsoid
+    // whose ends tapered to a point while a separate disc floated above it, and its three hoops
+    // were solid ellipsoids of one radius, so the lower and upper bands stood off the staves as
+    // plates. The profile below gives the staves a bulge, the lids a flat seat, and each hoop the
+    // radius the body actually has at that height.
+    const height = 0.88;
+    const base = 0.225;
+    const bulge = 0.315;
+    const radiusAt = (t: number): number => base + (bulge - base) * Math.sin(Math.PI * clamp01(t));
     const stave = solid(scaleRgb(look.wood, 0.92));
+    const lidTone = solid(scaleRgb(look.wood, 0.8));
     const hoop = metalTone(look.metal);
-    return surfacesFor([
-      ball("Body", [0, height / 2 + 0.05, 0], [radius, height / 2, radius], stave),
-      ball("Top", [0, height + 0.06, 0], [radius * 0.92, 0.025, radius * 0.92], solid(scaleRgb(look.wood, 0.8))),
-      ...([0.18, 0.46, 0.74].map((y, index) => ball(`Hoop${index + 1}`, [0, y, 0], [radius + 0.012, 0.035, radius + 0.012], hoop))),
-    ], [[/Hoop/, "metal"], [/./, "wood"]]);
+    const centre = height / 2 + 0.02;
+    const parts: Shape[] = [
+      lathe("Body", [0, centre, 0], height, bulge, radiusAt, stave),
+      cylinder("LidTop", [0, height + 0.032, 0], radiusAt(1) * 0.94, 0.028, lidTone),
+      cylinder("LidBottom", [0, 0.046, 0], radiusAt(0) * 0.94, 0.028, lidTone),
+    ];
+    for (const [index, t] of [0.16, 0.5, 0.84].entries()) {
+      parts.push(band(`Hoop${index + 1}`, [0, 0.02 + height * t, 0], radiusAt(t) + 0.002, 0.014, hoop));
+    }
+    return surfacesFor(parts, [[/Hoop/, "metal"], [/./, "wood"]]);
   }
   if (/crate|box/.test(lower)) {
     const width = 0.82;
     const height = 0.72;
     const depth = 0.82;
+    const batten = solid(scaleRgb(look.wood, 0.82));
     const parts: Shape[] = [
       box("Body", [0, height / 2 + 0.03, 0], [width, height, depth], woodTone, { round: 0.012 }),
       box("Lid", [0, height + 0.07, 0], [width + 0.05, 0.05, depth + 0.05], solid(scaleRgb(look.wood, 1.10)), { round: 0.008 }),
     ];
+    // A crate is a box braced with battens: proud corner posts and two rails per face. Without
+    // them the render was a plain cube with wood grain, which reads as a blank block rather than
+    // a shipping crate.
+    for (const sx of [-1, 1]) {
+      for (const sz of [-1, 1]) {
+        parts.push(box(
+          `Post${sx < 0 ? "L" : "R"}${sz < 0 ? "B" : "F"}`,
+          [sx * width / 2, height / 2 + 0.03, sz * depth / 2],
+          [0.075, height + 0.01, 0.075],
+          batten,
+          { round: 0.006 },
+        ));
+      }
+    }
+    for (const y of [height * 0.24, height * 0.76]) {
+      parts.push(box(`RailFront${Math.round(y * 100)}`, [0, y + 0.03, depth / 2 + 0.012], [width + 0.02, 0.075, 0.028], batten, { round: 0.005 }));
+      parts.push(box(`RailBack${Math.round(y * 100)}`, [0, y + 0.03, -depth / 2 - 0.012], [width + 0.02, 0.075, 0.028], batten, { round: 0.005 }));
+      parts.push(box(`RailL${Math.round(y * 100)}`, [-width / 2 - 0.012, y + 0.03, 0], [0.028, 0.075, depth + 0.02], batten, { round: 0.005 }));
+      parts.push(box(`RailR${Math.round(y * 100)}`, [width / 2 + 0.012, y + 0.03, 0], [0.028, 0.075, depth + 0.02], batten, { round: 0.005 }));
+    }
+    // One diagonal brace per face, the way a flat-pack crate is braced.
+    parts.push(box("BraceFront", [0, height / 2 + 0.03, depth / 2 + 0.014], [0.055, height * 0.86, 0.022], batten, { rot: [0, 0, 0.66], round: 0.004 }));
+    parts.push(box("BraceSide", [width / 2 + 0.014, height / 2 + 0.03, 0], [0.022, height * 0.86, 0.055], batten, { rot: [0.66, 0, 0], round: 0.004 }));
     for (const x of [-width * 0.42, width * 0.42]) {
       for (const z of [-depth * 0.38, depth * 0.38]) {
         parts.push(box(`Foot${x < 0 ? "L" : "R"}${z < 0 ? "B" : "F"}`, [x, 0.035, z], [0.07, 0.07, 0.07], solid(scaleRgb(look.wood, 0.78))));
       }
     }
-    return parts;
+    return surfacesFor(parts, [[/Post|Rail|Brace/, "wood"], [/./, "wood"]]);
   }
   if (/chest/.test(lower)) {
     // A treasure chest reads from a domed lid, a band around the seam, corner straps that continue
@@ -3005,6 +3279,22 @@ const furniture: Recipe = ({ look, subject, prompt }) => {
       parts.push(box(`FootBack${side}`, [x * 0.72, 0.025, -0.115], [0.06, 0.05, 0.05], metal));
     }
     return surfacesFor(parts, [[/Trim|Lock|Keyhole|Hinge|Foot|LidRim/, "brushedMetal"], [/./, "wood"]]);
+  }
+  // An anvil: a waisted iron block with a flat face and a horn. This had no plan at all, so the
+  // trained field answered "an iron anvil" with a melted lump.
+  if (/anvil/.test(lower)) {
+    const iron = metalTone(look.metal);
+    const dark = metalTone(scaleRgb(look.metal, 0.78));
+    return surfacesFor([
+      box("Base", [0, 0.05, 0], [0.36, 0.10, 0.24], dark, { round: 0.01 }),
+      box("Step", [0, 0.115, 0], [0.24, 0.06, 0.18], dark, { round: 0.008 }),
+      box("Waist", [0, 0.235, 0], [0.15, 0.18, 0.13], iron, { round: 0.01 }),
+      box("Body", [0, 0.385, 0], [0.40, 0.13, 0.21], iron, { round: 0.015 }),
+      box("Face", [0, 0.46, 0], [0.42, 0.03, 0.23], solid(scaleRgb(look.metal, 1.15)), { round: 0.006 }),
+      cone("Horn", [0.27, 0.40, 0], 0.085, 0.24, iron, [0, 0, -Math.PI / 2]),
+      box("Heel", [-0.24, 0.40, 0], [0.12, 0.10, 0.18], iron, { rot: [0, 0, -0.15], round: 0.006 }),
+      box("Hardy", [0.03, 0.478, 0], [0.04, 0.04, 0.04], dark),
+    ], [[/./, "metal"]]);
   }
   // Chair only. Every other furniture noun above has its own construction; an unlisted noun
   // returns no plan instead of silently becoming a chair (or a crate).
@@ -3861,6 +4151,37 @@ export function planShapes(
     // Prompt colour/material intent is applied last, after the recipe and any research facts, so
     // it cannot be silently replaced by a category default or a page about the subject.
     shapes = refinePromptSurfaces(shapes, text, subject);
+    // A statue is the subject on a plinth, not the subject standing on the floor. "A stone statue
+    // of a lion" was planned as a plain lion, which reads as a pet rather than a monument. The
+    // plinth is added here, and the animal is scaled and lifted onto it, for every statue prompt
+    // that resolves to a body plan rather than a building.
+    if (/statue|sculpture|idol|monument/.test(text.toLowerCase())) {
+      // A stone statue has to be stone all over. The animal recipe carries fur/wood tones, so the
+      // lion baked brown on a grey plinth; the prompt's material now owns every part of the piece.
+      const statueSurface: Surface = /\b(?:wood|wooden|timber|oak)\b/.test(text.toLowerCase())
+        ? "wood"
+        : /\b(?:metal|metallic|bronze|brass|iron|steel|copper|gold|golden)\b/.test(text.toLowerCase())
+          ? "metal"
+          : "stone";
+      const statueTone: Rgb = statueSurface === "metal" ? look.metal : statueSurface === "wood" ? look.wood : look.stone;
+      const lift = 0.14;
+      const plinth = withSurface(box("Plinth", [0, 0.06, 0], [0.66, 0.12, 0.66], solid(look.stone), { round: 0.012 }), "stone");
+      const plinthTop = withSurface(box("PlinthTop", [0, 0.135, 0], [0.56, 0.03, 0.56], solid(scaleRgb(look.stone, 1.08)), { round: 0.008 }), "stone");
+      shapes = [
+        plinth,
+        plinthTop,
+        ...shapes.map((shape) => {
+          let scaled = shape;
+          for (const axis of ["x", "y", "z"] as const) scaled = scaleShape(scaled, 0.82, axis, 0);
+          return {
+            ...scaled,
+            min: [scaled.min[0], scaled.min[1] + lift, scaled.min[2]] as V3,
+            max: [scaled.max[0], scaled.max[1] + lift, scaled.max[2]] as V3,
+            sdf: (point: V3): number => scaled.sdf([point[0], point[1] - lift, point[2]]),
+          };
+        }),
+      ].map((shape) => withSurface({ ...shape, paint: solid(statueTone) }, statueSurface));
+    }
     return {
       family,
       subject: bust ? `${subject} bust` : subject,
@@ -3972,6 +4293,17 @@ export function planPromptField(
     // post's brown paints the rim. A window sill proud of a car body is more than half a cell
     // nearer, so trim still keeps its own material.
     const ownershipTie = cell * 0.6;
+    // Every cell used to evaluate every part's signed distance: a 128³ plan with 56 parts is
+    // 117 million SDF calls, and it dominated the whole build. A part can only move a cell that
+    // lies inside its bounds grown by the distance the field can still read (inflation, contour
+    // width, blend radius and one cell of slack). Cells outside that envelope are already zero
+    // and paint nothing, so the sum below is unchanged while most of the calls disappear.
+    const reach = inflate + fieldWidth + blend + ownershipTie + cell;
+    const bounds = shapes.map((shape) => [
+      shape.min[0] - reach, shape.max[0] + reach,
+      shape.min[1] - reach, shape.max[1] + reach,
+      shape.min[2] - reach, shape.max[2] + reach,
+    ]);
     for (let k = 0; k < grid; k += 1) {
       for (let j = 0; j < grid; j += 1) {
         for (let i = 0; i < grid; i += 1) {
@@ -3992,6 +4324,10 @@ export function planPromptField(
           let ownerDistance = Infinity;
           let ownerVolume = 0;
           for (let s = 0; s < shapes.length; s += 1) {
+            const box = bounds[s];
+            if (point[0] < box[0] || point[0] > box[1]
+              || point[1] < box[2] || point[1] > box[3]
+              || point[2] < box[4] || point[2] > box[5]) continue;
             const shape = shapes[s];
             const distance = shape.sdf(point);
             if (!Number.isFinite(distance)) continue;

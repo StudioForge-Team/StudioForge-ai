@@ -2,7 +2,7 @@ Packaged payload, before and after this trim
 ===========================================
 
 before  installer  1,169,078,788 bytes
-after   installer  1,168,907,181 bytes
+after   installer  1,168,909,556 bytes
 delta                 -171,607 bytes
 
 before  unpacked   1,962,790,250 bytes

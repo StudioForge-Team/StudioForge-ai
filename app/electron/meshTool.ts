@@ -269,7 +269,7 @@ export async function runAiMeshTool(
     });
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
-    throw new Error(`The trained 3D model could not build this one: ${reason} Open Settings → 3D model to install or import a model.`);
+    throw new Error(`The trained 3D model could not build this one: ${reason}`);
   }
   if (options.signal?.aborted) throw new Error("Stopped by the user.");
 

@@ -66,3 +66,35 @@ The same `metal door` regression covers three paths:
 The head-clause rule is generic: `a metal chair` covers every chair part, while a trailing
 `with a wooden frame` still overrides only the frame. A bare noun keeps its existing default
 material.
+
+## Plan field and atlas packing
+
+Two more stages were spending most of a build on work that could not change the result.
+
+**Plan occupancy field.** Every cell evaluated every part's signed distance, so a 128³ plan with
+56 parts made 117 million SDF calls. A part can only influence cells inside its bounds grown by
+the distance the field can still read (inflation + contour width + blend radius + one cell), so
+the loop now skips parts whose envelope does not contain the cell. The values, colours and
+materials are unchanged: SHA-256 of the three field arrays matched the old build exactly on all
+three prompts tested (`f394cd47a4807d21`, `02f732b170761880`, `5c34f4d3c16c94e1`).
+
+| Plan field | Before | After |
+|---|---:|---:|
+| `a metal door`, 128³, 56 parts | 20,631 ms | **764 ms** |
+| `a wooden door`, 128³ | 10,075 ms | **383 ms** |
+| `a wooden chair`, 128³ | 7,102 ms | **276 ms** |
+| `a metal door`, 144³ (Detailed) | — | **940 ms** |
+
+**Atlas packing.** xatlas packs into a normalised 0–1 UV square, so its resolution sets chart
+rasterisation, not the texels in the finished map. Packing at the output size cost 12.6 s for a
+1024 bake; packing at 512 cost 6.0 s, packed tighter (89.1% vs 81.7% utilisation) and changed the
+rendered image by 0.47/255 RMS (max channel difference 19, on texel edges). A 2048 packing for the
+2K tier measured 9.9 s against 1.1 s at 1024 packing on the same mesh. The gutter is scaled with
+the packing grid, so its fraction of UV space is unchanged.
+
+**End-to-end, `a metal door`, Balanced, trained field → 19k budget → unwrap → bake:**
+**49.1 s before, 22.9 s after** (2.1×). Stages after the change: field 10.2 s, budget 0.07 s,
+unwrap 6.5 s, bake 6.0 s.
+
+Validation: `npm run build:electron` passed; full suite **132 passed, 0 failed** in
+**229,009 ms**; installer rebuilt from the same source with regenerated hashes.

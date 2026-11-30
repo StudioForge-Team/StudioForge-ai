@@ -290,6 +290,17 @@ function hash2(a: number, b: number): number {
   return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
 }
 
+/**
+ * Whether a face reads as horizontal for grain purposes.
+ *
+ * The old test was `|ny| > 0.55`. A voxel-built tabletop is terraced, so its slopes sit right on
+ * that threshold and the grain axis flipped every few texels; once a renderer read the normal map
+ * the tabletop baked as a waffle grid. The dominant axis is stable on a slope and still turns the
+ * corner on a leg.
+ */
+const upwardFace = (normal: [number, number, number] | null | undefined): boolean =>
+  !normal || Math.abs(normal[1]) >= Math.max(Math.abs(normal[0]), Math.abs(normal[2]));
+
 const fract = (value: number): number => value - Math.floor(value);
 
 /**
@@ -317,7 +328,7 @@ function structuredField(
   // straight onto a horizontal face and every course collapses into one row — that is why the
   // well's rim and the car's roof baked as blank bands. A flat face instead uses its two in-plane
   // axes, which reads as the tops of the blocks rather than their fronts.
-  const horizontal = normal ? Math.abs(normal[1]) > 0.55 : false;
+  const horizontal = upwardFace(normal);
   switch (kind) {
     case "rock": {
       // Coursed rubble: rows of blocks, each course offset from the one below, with a recessed
@@ -339,10 +350,13 @@ function structuredField(
       // A joint thinner than a texel disappears at bake resolution, which is most of what made
       // distant masonry read as flat paint.
       const face = smoothstep(0.004, 0.022, mortar);
-      const block = 0.58 + hash2(row, col) * 0.42;
-      const pit = (detail - 0.5) * 0.1;
-      const tone = block * (0.32 + 0.68 * face) + pit * 0.7;
-      const relief = 0.22 + 0.78 * face * block + pit;
+      // Geometry already carries the block structure on a wall, a plinth and every stone in a
+      // well. Painting another full-contrast brick grid on top of it turned those stones into
+      // striped candy; the stencil now only shades the joints and breaks the block value.
+      const block = 0.74 + hash2(row, col) * 0.26;
+      const pit = (detail - 0.5) * 0.08;
+      const tone = block * (0.62 + 0.38 * face) + pit * 0.6;
+      const relief = 0.42 + 0.58 * face * block + pit;
       return { tone: clamp01(tone), relief: clamp01(relief) };
     }
     case "wood": {
@@ -375,9 +389,9 @@ function structuredField(
       // is what survives a 512 px bake without aliasing into stripes.
       const ringWarp = (detail - 0.5) * 1.7
         + (noise3(acrossAxis * 2.3 + 5.1, along * 0.42 + 2.7, 0.9) - 0.5) * 2.4;
-      const ringPhase = acrossAxis * 46 + ringWarp + hash2(index, 5) * 6.2;
+      const ringPhase = acrossAxis * 72 + ringWarp + hash2(index, 5) * 6.2;
       const ring = 0.5 + 0.5 * Math.sin(ringPhase);
-      const latewood = Math.pow(ring, 4);
+      const latewood = Math.pow(ring, 5);
       // Long, low-frequency fibres follow the grain and break up the ring spacing without
       // becoming one-pixel grit. A second, much weaker fibre adds the fine pore direction.
       const fibre = grainRunsUp
@@ -413,14 +427,19 @@ function structuredField(
       // Brushed plate: long streaks, a subtle panel seam and a bright bevel along it. On a
       // horizontal panel the streaks run across the face; on a body side they run vertically,
       // which is how brushed and rolled sheet actually reads.
-      const plate = 0.28;
-      const along = (x + z) * 0.5;
-      const seam = Math.min(fract(along / plate), 1 - fract(along / plate)) * plate;
-      const edge = smoothstep(0.003, 0.016, seam);
+      // Panel seams run vertically on a face, not diagonally; the old (x + z) / 2 axis turned
+      // every door into a herringbone of joints that do not match its own frame.
+      const plate = 0.34;
+      const seamAxis = horizontal ? z : x;
+      const seam = Math.min(fract(seamAxis / plate), 1 - fract(seamAxis / plate)) * plate;
+      const edge = smoothstep(0.004, 0.018, seam);
+      // Rolled sheet is read by its brush: thousands of thin lines along the roll direction,
+      // not soft clouds. Squash the noise across the streak so each line is a texel or two wide
+      // and centimetres long; the old 7/30 Hz field baked as denim.
       const brush = horizontal
-        ? 0.9 + (noise3(x * 26, 3.7, z * 7) - 0.5) * 0.22
-        : 0.9 + (noise3(x * 7, y * 30, z * 7) - 0.5) * 0.22;
-      const tone = brush * (0.66 + 0.34 * edge);
+        ? 0.9 + (noise3(x * 4, y * 320, z * 320) - 0.5) * 0.13
+        : 0.9 + (noise3(x * 320, y * 4, z * 320) - 0.5) * 0.13;
+      const tone = brush * (0.78 + 0.22 * edge);
       const relief = 0.4 + 0.6 * edge + (brush - 0.9) * 0.8;
       return { tone: clamp01(tone), relief: clamp01(relief) };
     }
@@ -528,6 +547,43 @@ function structuralStencil(code: number, family: SurfaceFamily): MeshTextureKind
 }
 
 /**
+ * Overlapping roof courses.
+ *
+ * The generated material carries a `weave` term that is a product of two perpendicular sine
+ * stripes - exactly a lattice - and on a roof it baked as woven basketwork instead of shingles.
+ * This field replaces it for the roof family: staggered rows, a shadow under each course lip and
+ * a narrow joint between neighbouring shingles. Rows follow world Y, which is how courses stack
+ * on a pitched or conical roof, and the column axis runs around the roof.
+ */
+function roofCourseField(
+  px: number, py: number, pz: number,
+  detail: number,
+): { tone: number; relief: number } {
+  const rowHeight = 0.075;
+  const shingleWidth = 0.15;
+  // Slight wobble keeps the courses from reading as a ruler.
+  const rowCoord = py / rowHeight + (noise3(px * 3.1 + 2.3, pz * 3.1 + 7.1, 1.7) - 0.5) * 0.22;
+  const row = Math.floor(rowCoord);
+  const inRow = rowCoord - row;
+  // Columns run around the roof, so a cone's shingles fan like real courses instead of running
+  // parallel to the view. Arc length at the mean radius keeps the width roughly even.
+  const angle = Math.atan2(pz, px);
+  const columnCoord = angle * 0.34 / shingleWidth + (row % 2) * 0.5
+    + (noise3(px * 2.3 + 4.1, py * 1.7, pz * 2.3 + 5.9) - 0.5) * 0.18;
+  const column = Math.floor(columnCoord);
+  const inColumn = columnCoord - column;
+  const slab = hash2(row, column);
+  // The lip is the shadow line where the course above overlaps this one.
+  const lip = smoothstep(0.0, 0.3, inRow);
+  const joint = smoothstep(0.0, 0.12, Math.min(inColumn, 1 - inColumn));
+  // The shadow line belongs mostly in albedo; the height field only needs enough slope to catch
+  // a highlight on the lip, or every course reads as a barrel stave once a renderer reads the map.
+  const tone = 0.56 + 0.24 * lip + 0.12 * (slab - 0.5) + 0.14 * joint + (detail - 0.5) * 0.05;
+  const relief = clamp01(0.32 + 0.38 * lip + 0.1 * joint + (slab - 0.5) * 0.04);
+  return { tone: clamp01(tone), relief };
+}
+
+/**
  * Texel-scale surface detail sampled in object space.
  *
  * Pixel-space noise changes direction at every UV island and cannot follow a grain: at 2K it
@@ -542,7 +598,7 @@ function surfaceDetail(
   px: number, py: number, pz: number,
   nx: number, ny: number, nz: number,
 ): number {
-  const horizontal = Math.abs(ny) > 0.55;
+  const horizontal = upwardFace([nx, ny, nz]);
   switch (stencil) {
     case "wood": {
       // Fine latewood rings across the grain plus long pores along it. The coarse stencil above
@@ -629,7 +685,7 @@ function surfaceMeso(
   px: number, py: number, pz: number,
   nx: number, ny: number, nz: number,
 ): number {
-  const horizontal = Math.abs(ny) > 0.55;
+  const horizontal = upwardFace([nx, ny, nz]);
   const along = horizontal ? px : py;
   const across = horizontal ? pz : Math.abs(nx) > Math.abs(nz) ? pz : px;
   switch (stencil) {
@@ -925,6 +981,62 @@ function boxBlur(source: Float32Array, width: number, height: number, radius: nu
     for (let y = 0; y < height; y += 1) {
       output[y * width + x] = sum / span;
       sum += horizontal[rowAt(y + r + 1) + x] - horizontal[rowAt(y - r) + x];
+    }
+  }
+  return output;
+}
+
+/**
+ * Box blur that never averages across a UV island boundary.
+ *
+ * The plain blur treats every texel as if it belonged to one surface, so a texel at the edge of
+ * one chart averages the neutral gutter and the unrelated chart next to it. That step is what
+ * baked a dark line around every chart and a plaid grid across a tabletop once the map was read
+ * by the ORM occlusion channel. This normalised convolution divides by the covered weight, so a
+ * border texel sees only its own island.
+ */
+function boxBlurCovered(
+  source: Float32Array,
+  coverage: Uint8Array | null,
+  width: number,
+  height: number,
+  radius: number,
+): Float32Array {
+  if (!coverage) return boxBlur(source, width, height, radius);
+  const r = Math.max(1, Math.round(radius));
+  const span = r * 2 + 1;
+  const horizontal = new Float32Array(source.length);
+  for (let y = 0; y < height; y += 1) {
+    const row = y * width;
+    let sum = 0;
+    let count = 0;
+    for (let dx = -r; dx <= r; dx += 1) {
+      const at = row + ((dx % width) + width) % width;
+      if (coverage[at]) { sum += source[at]; count += 1; }
+    }
+    for (let x = 0; x < width; x += 1) {
+      horizontal[row + x] = count ? sum / count : source[row + x];
+      const leave = row + ((x - r + width) % width);
+      const enter = row + ((x + r + 1) % width);
+      if (coverage[leave]) { sum -= source[leave]; count -= 1; }
+      if (coverage[enter]) { sum += source[enter]; count += 1; }
+    }
+  }
+  const output = new Float32Array(source.length);
+  const rowAt = (y: number) => Math.min(height - 1, Math.max(0, y)) * width;
+  for (let x = 0; x < width; x += 1) {
+    let sum = 0;
+    let count = 0;
+    for (let dy = -r; dy <= r; dy += 1) {
+      const at = rowAt(dy) + x;
+      if (coverage[at]) { sum += horizontal[at]; count += 1; }
+    }
+    for (let y = 0; y < height; y += 1) {
+      output[y * width + x] = count ? sum / count : horizontal[y * width + x];
+      const leave = rowAt(y - r) + x;
+      const enter = rowAt(y + r + 1) + x;
+      if (coverage[leave]) { sum -= horizontal[leave]; count -= 1; }
+      if (coverage[enter]) { sum += horizontal[enter]; count += 1; }
     }
   }
   return output;
@@ -1503,14 +1615,20 @@ export function generateSurfaceTexture(
         // the learned finish remains authoritative; it is the visible grain/course/brush layer
         // that a tiling noise field cannot provide.
         const structuralKind = family === "lava" || family === "marble" ? null : structuralStencil(code, family);
+        // The roof family has no stencil of its own: it used to fall through to the generated
+        // material, whose weave is a lattice. Give it real staggered courses instead.
+        const roofCourse = !structuralKind && family === "roof"
+          ? roofCourseField(px, py, pz, 0.5 + (surfaceField.tone - 0.5) * 0.7)
+          : null;
         const structural = structuralKind
           ? structuredField(structuralKind, px, py, pz, 0.5 + (surfaceField.tone - 0.5) * 0.7, texelNormal)
-          : null;
+          : roofCourse;
         const structuralMix = structural
-          ? (structuralKind === "wood" ? 0.76
-            : structuralKind === "rock" ? 0.48
+          ? (roofCourse ? 0.8
+            : structuralKind === "wood" ? 0.76
+            : structuralKind === "rock" ? 0.34
               : structuralKind === "fabric" ? 0.2
-                : structuralKind === "metal" ? 0.34
+                : structuralKind === "metal" ? 0.44
                   : structuralKind === "hide" ? 0.34
                     : structuralKind === "bark" ? 0.46
                       : structuralKind === "scale" ? 0.4
@@ -1543,7 +1661,7 @@ export function generateSurfaceTexture(
   if (atlas) {
     // A painted reference is a lit photograph: only its high-frequency detail is height. Using
     // raw luminance as height turned the studio key light into a ridge across the whole model.
-    const broad = boxBlur(field, width, height, Math.max(2, Math.round(Math.min(width, height) * 0.02)));
+    const broad = boxBlurCovered(field, samples?.coverage ?? null, width, height, Math.max(2, Math.round(Math.min(width, height) * 0.02)));
     for (let index = 0; index < pixels; index += 1) relief[index] = clamp01(0.5 + (field[index] - broad[index]) * 2.6);
   } else {
     // Normalise to the pattern's own range. Metal's noise sits near 0.79 and bark's near 0.65,
@@ -1591,14 +1709,20 @@ export function generateSurfaceTexture(
       // than cloth, because their structural layer already carries the larger form.
       const microWeight = structuralKind === "wood" ? 0.55
         : structuralKind === "metal" ? 0.5
-          : structuralKind === "rock" ? 0.8
+          : structuralKind === "rock" ? 0.5
             : structuralKind ? 0.85 : 1;
       const gritWeight = structuralKind ? 0.12 : 1;
-      const micro = (generatedMicro(texMaterial, x, y, scale) - 0.5) * grain * 1.3 * (0.45 + detailAmount * 0.9) * (0.7 + variation * 0.8) * microWeight;
+      // Pixel-space micro noise is a UV-space lattice: on a flat chart it baked as a regular grid
+      // of bumps that nobody saw until the renderer read the normal map (a tabletop came back
+      // dimpled like a waffle). A surface with real geometry already gets world-space tooth from
+      // `surfaceDetail`, so this layer is only for the rare UV-only bake.
+      const micro = samples ? 0
+        : (generatedMicro(texMaterial, x, y, scale) - 0.5) * grain * 1.3 * (0.45 + detailAmount * 0.9) * (0.7 + variation * 0.8) * microWeight;
       // Fine tooth used to be raw per-texel hash noise, which is the one signal guaranteed to
       // alias at every mip level. A smooth field at the same scale gives the highlight a grain
       // without the one-pixel sawtooth.
-      const grit = (noise3(x * 0.62 + 0.3, y * 0.62 + 0.7, 3.1) - 0.5) * grain * 0.55 * (0.5 + variation) * gritWeight;
+      const grit = samples ? 0
+        : (noise3(x * 0.62 + 0.3, y * 0.62 + 0.7, 3.1) - 0.5) * grain * 0.55 * (0.5 + variation) * gritWeight;
       relief[index] = clamp01(relief[index] + micro + grit);
     }
   }
@@ -1683,24 +1807,24 @@ export function generateSurfaceTexture(
   }
   // A lightly blurred copy of the fine field feeds the albedo tooth, so the fibre scale and the
   // latewood scale agree instead of fighting each other.
-  const softenedMicro = boxBlur(microHeight, width, height, Math.max(1, Math.round(0.7 * filterScale)));
+  const softenedMicro = boxBlurCovered(microHeight, samples?.coverage ?? null, width, height, Math.max(1, Math.round(0.7 * filterScale)));
   // A normal map should describe local slope, not every texel of noise. A sub-texel blur keeps
   // the fine relief without the one-texel sawtooth a renderer reads as chipped paint.
-  const softened = boxBlur(relief, width, height, Math.max(2, Math.round(0.8 * filterScale)));
+  const softened = boxBlurCovered(relief, samples?.coverage ?? null, width, height, Math.max(2, Math.round(0.8 * filterScale)));
   // A normal map describes local slope, not the object's broad tonal drift. Baking the full
   // height field into the normal gave every plank and masonry course a large saturated gradient
   // that read as a melted smear under a highlight. High-passing at a few centimetres keeps the
   // joints, pores and grain edges (which is what a real surface normal encodes) while the broad
   // shape stays in the albedo and geometry. A small share of the low frequency is kept so the
   // surface does not look like a flat sticker.
-  const broadRelief = boxBlur(softened, width, height, Math.max(4, Math.round(12 * filterScale)));
+  const broadRelief = boxBlurCovered(softened, samples?.coverage ?? null, width, height, Math.max(4, Math.round(12 * filterScale)));
+  const midBlur = boxBlurCovered(relief, samples?.coverage ?? null, width, height, Math.max(2, Math.round(7 * filterScale)));
   const normalField = new Float32Array(pixels);
   for (let index = 0; index < pixels; index += 1) {
     normalField[index] = (softened[index] - 0.5) * 0.24 + (softened[index] - broadRelief[index]) * 0.76;
   }
   // Two radii of cavity: fine pits, plus the broad grooves a hand could actually feel.
-  const fineBlur = boxBlur(relief, width, height, Math.max(1, Math.round(1.6 * filterScale)));
-  const midBlur = boxBlur(relief, width, height, Math.max(2, Math.round(7 * filterScale)));
+  const fineBlur = boxBlurCovered(relief, samples?.coverage ?? null, width, height, Math.max(1, Math.round(1.6 * filterScale)));
   const cavity = new Float32Array(pixels);
   for (let index = 0; index < pixels; index += 1) {
     cavity[index] = clamp01(0.5 + (relief[index] - fineBlur[index]) * 2.4 + (relief[index] - midBlur[index]) * 1.8);
@@ -1759,9 +1883,14 @@ export function generateSurfaceTexture(
       let edge = 0;
       let grime = 0;
       let geometryAo = 1;
+      // How sharply the mesh bends at this texel. A quoin's corner is a few texels wide, so the
+      // per-texel tooth aliases there into speckle; damping it by bend keeps the block faces
+      // grainy and the corners clean.
+      let geometryBend = 0;
       if (!atlas && samples) {
         geometryAo = samples.ao?.[pixel] ?? 1;
         const signed = samples.curvature?.[pixel] ?? 0;
+        geometryBend = smoothstep(0.04, 0.4, Math.abs(signed));
         const shapeEdge = smoothstep(0.06, 0.5, Math.max(0, signed));
         const shapeCrevice = smoothstep(0.06, 0.5, Math.max(0, -signed));
         const upward = clamp01(samples.normals[pixel * 3 + 1]);
@@ -1840,8 +1969,9 @@ export function generateSurfaceTexture(
         const toothScale = (structuralKind === "wood" ? 0.85 + texMaterial.grain * 4.4
           : 0.3 + texMaterial.grain * 2)
           * (0.55 + variation * 0.6);
-        const tooth = (microHeight[pixel] - 0.5) * toothScale
-          + (softenedMicro[pixel] - 0.5) * 0.14;
+        const cornerDamp = 1 - geometryBend * 0.62;
+        const tooth = ((microHeight[pixel] - 0.5) * toothScale
+          + (softenedMicro[pixel] - 0.5) * 0.14) * cornerDamp;
         // Long, soft vertical staining: damp runs on stone, oxidation on steel, water marks on
         // timber. One extra world-space sample is cheap next to the structural field and it is
         // the layer that makes a surface look used rather than newly manufactured.
@@ -1857,29 +1987,34 @@ export function generateSurfaceTexture(
         // No upper clamp here: a texture needs both brighter and darker grain. Clamping the
         // patina at 1 silently threw away every positive half of the detail field, which is why
         // the stronger tooth settings still baked a flat wash.
-        const patina = Math.max(0.4, Math.min(1.4, 1 + tooth - stain + mesoTone * 0.24));
+        // Timber value comes from the latewood tone above; the generic tooth, stain and meso
+        // terms were stacking another +/-40% on top of it, which is what striped panels and
+        // smudged legs looked like. Wood keeps a narrow, mostly-smooth patina.
+        const patina = structuralKind === "wood"
+          ? Math.max(0.72, Math.min(1.28, 1 + tooth * 1.05 + mesoTone * 0.12 - stain * 0.5))
+          : Math.max(0.4, Math.min(1.4, 1 + tooth - stain + mesoTone * 0.24));
         // The stencil's block/plank/scale tone is the material's own large colour variation.
         // Without it every stencil lived only in the normal map, which is why a stone ring and
         // a steel plate could share one flat albedo wash.
         const materialTone = stencilTone[pixel] - 0.5;
         const toneWeight = structuralKind === "wood" ? 0
-          : structuralKind === "rock" ? 0.8
+          : structuralKind === "rock" ? 0.5
             : structuralKind === "metal" ? 0.5
               : structuralKind === "fabric" ? 0.35
                 : structuralKind ? 0.6
                   : 0.1;
         const detail = structuralKind === "wood"
-          ? Math.max(0.35, Math.min(1.4, (0.98 + (woodTone[pixel] - 0.86) * 1.6 + (patternTone - 0.5) * 0.1) * patina))
+          ? Math.max(0.62, Math.min(1.28, (0.98 + (woodTone[pixel] - 0.86) * 0.55 + (patternTone - 0.5) * 0.1) * patina))
           : Math.max(0.35, Math.min(1.4, (0.98
             + (relief[pixel] - 0.5) * (0.16 + texMaterial.albedoRange * 0.18) * (texMaterial.toneDepth ?? 1)
             + (patternTone - 0.5) * 0.08
-            + materialTone * toneWeight) * patina));
+            + materialTone * toneWeight * cornerDamp) * patina));
         const carve = 1 - crack[pixel] * 0.2;
         // Baked ambient occlusion belongs in the albedo, not only in the ORM map. A corner that
         // is geometrically occluded reads darker even in flat light; leaving the base colour
         // untouched made every joint look painted on. Keep most of the colour at full AO so the
         // texture does not turn into a dirty smear.
-        const occlusionShade = (0.98 + exposure * 0.02) * (0.84 + geometryAo * 0.16);
+        const occlusionShade = (0.98 + exposure * 0.02) * (0.72 + geometryAo * 0.28);
         const tintMean = (tint(0) + tint(1) + tint(2)) / 3 || 1;
         const authoredChroma = Math.max(authoredColour[0], authoredColour[1], authoredColour[2])
           - Math.min(authoredColour[0], authoredColour[1], authoredColour[2]);
@@ -1888,8 +2023,11 @@ export function generateSurfaceTexture(
         // a strongly chromatic authored colour (red paint, brass, blue cloth) is an explicit
         // user choice and wins instead. Lava always owns its palette because its emission ramp
         // cannot be layered over a grey rock body.
+        // A roof palette is host-derived (see ROOF_HOST_PALETTES), so a merely warm authored
+        // grey must not multiply slate back into plum. A strongly coloured recipe roof - a
+        // terracotta well cap, a red tiled house - is still an explicit choice and wins.
         const familyPalette = family === "lava"
-          || (family !== "plain" && family === promptFamily && authoredChroma < 0.16);
+          || (family !== "plain" && (family === promptFamily || family === "roof") && authoredChroma < 0.16);
         for (let channel = 0; channel < 3; channel += 1) {
           // The hue term is a saturation boost, not a neutral hue rotation: at 0.85 it turned
           // the already-warm wood tint into orange plastic. Timber keeps its brown ratio, with
@@ -1998,7 +2136,11 @@ export function generateSurfaceTexture(
         * (structuralKind === "wood" ? 1.0 : structuralKind === "metal" ? 0.72 : 1)
         // Worn edges are smoother than the surrounding finish, so their normal loses a little
         // of its tooth instead of staying uniformly sharp.
-        * (1 - edge * 0.3);
+        * (1 - edge * 0.3)
+        // A quoin corner is a few texels wide, so the per-texel tooth aliased there as soon as
+        // a renderer actually read the map. The same bend mask that calms the albedo calms the
+        // slope; flats keep their full grain.
+        * (1 - geometryBend * 0.55);
       // A normal map is read by the highlight, not by its own contrast. The old gain made every
       // board-scale blob a 40° slope, which is what looked like melted plastic; the macro layer
       // now supplies the readable joints and the fine layer below supplies the tooth.
@@ -2265,7 +2407,9 @@ export function generateSurfaceTexture(
     normalPng,
     ormPng,
     emissivePng,
-    normalScale: Math.min(1.05, baseMaterial.normalScale * 0.9 + 0.06),
+    // The bake's height field carries a lot of fine structure; at full strength the normal map
+    // turned planks and panels into corrugated plastic under a highlight. Keep the form, calm it.
+    normalScale: Math.min(1.05, baseMaterial.normalScale * 0.9 + 0.06) * 0.68,
     transparent: hasGlass,
     // A painted 360 atlas is laid out for the cylindrical wrap it was built for. The procedural
     // bake uses the box unwrap, which is what keeps flat tops from collapsing to a texel row.

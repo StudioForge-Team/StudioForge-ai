@@ -441,7 +441,7 @@ const FAMILY_LOOKS: Record<Exclude<SurfaceFamily, "plain">, FamilyLook> = {
   wood: {
     shadow: [0.42, 0.30, 0.20], light: [0.98, 0.78, 0.55], frequency: [18, 3.2, 18],
     flow: 0.58, plate: 0.03, vein: 0.1, weave: 0.01, cloud: 0.12,
-    slope: 1.95, grain: 0.07, normalScale: 1.15, albedoRange: 0.2, contrast: 0.9, relief: 0.9,
+    slope: 1.95, grain: 0.07, normalScale: 0.92, albedoRange: 0.2, contrast: 0.9, relief: 0.9,
     metalness: 0.02, roughness: 0.72, porosity: 0.1, occlusion: 0.34,
     toneDepth: 0.65, cell: 0.12, micro: 0.35, patternDepth: 0.55,
   },
@@ -529,6 +529,41 @@ const FAMILY_LOOKS: Record<Exclude<SurfaceFamily, "plain">, FamilyLook> = {
     toneDepth: 0.78, cell: 0.055, micro: 0.95, patternDepth: 0.95,
   },
 };
+
+/**
+ * A roof's colour belongs to the building under it, not to a single global roof palette.
+ *
+ * The trained roof family settles on a warm copper-brown, which is right for a timber or clay
+ * roof and wrong for a stone tower: a masonry shaft came back with a copper cap. These are the
+ * roof palettes per host material - slate over stone, tin over metal, thatch over foliage,
+ * timber over wood - and `materialForSurface` picks one from the host the part sits on. The
+ * recipe's own strongly coloured roof tone still wins in the bake (a terracotta well cap, a red
+ * tiled house), so this only decides the cases the prompt never coloured on purpose.
+ */
+const ROOF_HOST_PALETTES: Record<Exclude<SurfaceFamily, "plain">, { shadow: [number, number, number]; light: [number, number, number] }> = {
+  // Blue-grey slate, darker than the wall it covers.
+  stone: { shadow: [0.30, 0.32, 0.34], light: [0.58, 0.62, 0.66] },
+  marble: { shadow: [0.32, 0.34, 0.37], light: [0.62, 0.66, 0.70] },
+  // Weathered tin, cool and a little darker than brushed panels.
+  metal: { shadow: [0.26, 0.29, 0.33], light: [0.56, 0.60, 0.66] },
+  // Timber shingles keep the warm brown the trained roof family already had.
+  wood: { shadow: [0.45, 0.35, 0.28], light: [0.85, 0.72, 0.60] },
+  // Reed thatch: yellow-brown, low contrast.
+  leaf: { shadow: [0.52, 0.44, 0.30], light: [0.88, 0.79, 0.57] },
+  // Painted canvas awnings.
+  cloth: { shadow: [0.48, 0.45, 0.41], light: [0.86, 0.82, 0.75] },
+  fur: { shadow: [0.42, 0.36, 0.30], light: [0.78, 0.70, 0.60] },
+  scale: { shadow: [0.34, 0.39, 0.36], light: [0.70, 0.76, 0.71] },
+  membrane: { shadow: [0.34, 0.37, 0.40], light: [0.70, 0.73, 0.77] },
+  lava: { shadow: [0.20, 0.16, 0.14], light: [0.52, 0.40, 0.32] },
+  roof: { shadow: [0.36, 0.33, 0.30], light: [0.76, 0.70, 0.63] },
+};
+
+/** Roof palette for the material a roof actually sits on. */
+export function roofPaletteForHost(host: SurfaceFamily): { shadow: [number, number, number]; light: [number, number, number] } {
+  return ROOF_HOST_PALETTES[host === "plain" ? "stone" : host] ?? ROOF_HOST_PALETTES.stone;
+}
+
 
 /**
  * Modern finish layers learned alongside the palette: fine normal tooth, worn convex edges,
@@ -794,6 +829,16 @@ export function materialForSurface(
   // code must not repaint lava as masonry or marble as construction stone, and view-preserving
   // class corrections would undo their palette and emissive ramp.
   const finished = family === "lava" || family === "marble" ? synthesized : applySurfaceClass(code, synthesized);
+  // A roof takes the palette of the material it covers; see ROOF_HOST_PALETTES.
+  const hostFamily = promptFamily !== "plain" ? promptFamily : bodyFamily ?? "stone";
+  const hostPitched = family === "roof" ? roofPaletteForHost(hostFamily) : null;
+  if (hostPitched) {
+    return {
+      ...finished,
+      shadow: hostPitched.shadow,
+      light: hostPitched.light,
+    };
+  }
   // Code 0 is the body cell the planner could not classify. On a character that is skin, hair,
   // scales or cloth rather than an unknown manufactured surface, so the random plate/weave mix
   // of the generic fallback reads as dirt on a face. Keep the generated palette and soft cloud,
