@@ -2436,6 +2436,24 @@ const wearable: Recipe = ({ look, subject }) => {
     return surfacesFor(parts, [[/Sole|Heel/, "cloth"], [/.*/, "cloth"]]);
   }
   if (head) {
+    if (/helmet|visor|goggles|mask/.test(lower)) {
+      // A helmet is not a hat. The shared headwear branch gave every helmet a soft crown and a
+      // wide brim, so "a knight helmet" built as a bowler hat — a shape no visor slit could save.
+      // A full helm is a shell with a face plate, a dark sight slit, cheek guards, a neck guard and
+      // a crest; those are the parts that make the silhouette read as armour at brick scale.
+      const steel = solid(look.hasAccent ? look.accent : [148, 154, 164]);
+      const sight = solid([34, 36, 42]);
+      parts.push(ball("HelmetShell", [0, 0.30, -0.01], [0.205, 0.225, 0.20], steel));
+      parts.push(block("FacePlate", [0, 0.275, 0.145], [0.155, 0.145, 0.05], steel, { round: 0.02 }));
+      parts.push(block("VisorSlit", [0, 0.305, 0.20], [0.125, 0.024, 0.022], sight));
+      parts.push(block("NasalGuard", [0, 0.235, 0.198], [0.022, 0.08, 0.024], steel));
+      parts.push(block("CheekL", [-0.165, 0.20, 0.125], [0.035, 0.09, 0.065], steel, { round: 0.01 }));
+      parts.push(block("CheekR", [0.165, 0.20, 0.125], [0.035, 0.09, 0.065], steel, { round: 0.01 }));
+      parts.push(ball("Gorget", [0, 0.085, 0], [0.20, 0.055, 0.18], solid(look.hasAccent ? scaleRgb(look.accent, 0.82) : [121, 127, 137])));
+      parts.push(block("CrestBase", [0, 0.50, -0.03], [0.05, 0.018, 0.18], trim));
+      parts.push(block("Crest", [0, 0.555, -0.03], [0.032, 0.055, 0.155], steel, { round: 0.01 }));
+      return surfacesFor(parts, [[/VisorSlit/, "leather"], [/CrestBase/, "goldMetal"], [/.*/, "metal"]]);
+    }
     parts.push(ball("Crown", [0, 0.26, 0], [0.22, 0.16, 0.22], cloth));
     parts.push(ball("Brim", [0, 0.12, 0], /sombrero|fedora/.test(lower) ? [0.42, 0.022, 0.42] : [0.30, 0.02, 0.30], solid(scaleRgb(tone, 0.92))));
     parts.push(block("Band", [0, 0.17, 0], [0.215, 0.03, 0.215], trim, { round: 0.005 }));
@@ -3208,11 +3226,13 @@ const furniture: Recipe = ({ look, subject, prompt }) => {
     const centre = height / 2 + 0.02;
     const parts: Shape[] = [
       lathe("Body", [0, centre, 0], height, bulge, radiusAt, stave),
-      cylinder("LidTop", [0, height + 0.032, 0], radiusAt(1) * 0.94, 0.028, lidTone),
-      cylinder("LidBottom", [0, 0.046, 0], radiusAt(0) * 0.94, 0.028, lidTone),
+      // The lids and hoops are at least one brick tall: a thinner plate disappears in a block
+      // build, where a 24-cube barrel gives each brick only ~0.04 of the model's height.
+      cylinder("LidTop", [0, height + 0.038, 0], radiusAt(1) * 0.94, 0.048, lidTone),
+      cylinder("LidBottom", [0, 0.05, 0], radiusAt(0) * 0.94, 0.048, lidTone),
     ];
     for (const [index, t] of [0.16, 0.5, 0.84].entries()) {
-      parts.push(band(`Hoop${index + 1}`, [0, 0.02 + height * t, 0], radiusAt(t) + 0.002, 0.014, hoop));
+      parts.push(band(`Hoop${index + 1}`, [0, 0.02 + height * t, 0], radiusAt(t) + 0.006, 0.03, hoop));
     }
     return surfacesFor(parts, [[/Hoop/, "metal"], [/./, "wood"]]);
   }

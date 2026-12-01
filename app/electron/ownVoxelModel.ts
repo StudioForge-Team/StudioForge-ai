@@ -1,4 +1,4 @@
-import { meshFromBlocks } from "./blockMesh";
+import { blockOccupancy, meshFromBlocks } from "./blockMesh";
 import { CORPUS_COLOURS } from "./corpusColours";
 import { headsOf, outputSize } from "./modelFile";
 import { planPromptField, type MakerDetail, type MakerResult, type PromptPlan } from "./meshMaker";
@@ -1100,18 +1100,31 @@ function planShapeAgreement(learned: Field, plan: PromptPlan): number {
 
 
 /**
- * Brick meshing has a hard 19k-triangle budget and no resolution ladder of its own. A detailed
- * field on a large grid can exceed it, so step the field down until the block surface fits rather
- * than failing the whole build with "too detailed".
+ * The brick look is a deliberate block size, not whatever grid the field happens to use.
+ *
+ * The installed checkpoint may have a 16³ block head, or only the 64³ smooth head, and an image
+ * or plan always arrives at 96–128³. Meshing any of those directly either wastes the budget on
+ * 1/64-unit voxels or loses the whole silhouette when nearest-neighbour stepping drops it to 16.
+ * Average the field down to the detail's block count first, then spend the 19k budget on that.
  */
-function blockSurfaceWithinBudget(field: Field, sampler: ColourSampler, label: string): MakerResult {
-  let blocks = field;
+function brickGridFor(detail: MakerDetail): number {
+  return detail === "Detailed" ? 32 : detail === "Game-ready" ? 16 : 24;
+}
+
+function blockSurfaceWithinBudget(
+  field: Field,
+  sampler: ColourSampler,
+  label: string,
+  detail: MakerDetail,
+  materialAt?: (x: number, y: number, z: number) => number,
+): MakerResult {
+  let blocks = blockOccupancy(field, brickGridFor(detail));
   for (;;) {
     try {
-      return meshFromBlocks(blocks, sampler, label);
+      return meshFromBlocks(blocks, sampler, label, materialAt ? { materialAt } : {});
     } catch (error) {
-      if ((error as Error).message !== "too detailed" || blocks.size <= 16) throw error;
-      blocks = upsample(blocks, Math.max(16, Math.round(blocks.size / 2)));
+      if ((error as Error).message !== "too detailed" || blocks.size <= 12) throw error;
+      blocks = blockOccupancy(blocks, Math.max(12, Math.round(blocks.size * 0.85)));
     }
   }
 }
@@ -1145,10 +1158,9 @@ export function generateOwnModel(
   const buildSeed = variationSeed && Number.isFinite(variationSeed)
     ? Math.abs(Math.trunc(variationSeed)) >>> 0
     : 0;
-  // The installed checkpoint is the only shape authority. The prompt plan is still built, but
-  // only as a colour, material, name and part-count guide: no category recipe may replace the
-  // learned field. A block build without its own trained head reuses the smooth head's field and
-  // voxelises that, rather than falling back to a hand-authored shape.
+  // A recognised subject is built from the plan's parts, the same composition the smooth path
+  // uses; an unread prompt keeps the installed checkpoint's field. Both styles end in one
+  // continuous surface, and the checkpoint still supplies every finish.
   const trained = isOwnModelTrained();
   if (!trained) throw new ModelNotTrainedError();
   const head = headFor(style) ?? (style === "block" ? headFor("smooth") : null);
@@ -1235,16 +1247,18 @@ export function generateOwnModel(
   // The planner still supplies anatomy for a recognised subject, but it now feeds one occupancy
   // volume sampled above the 64³ training grid. There are no separate parts in the output: the
   // union is meshed as a single surface, and the worker keeps only its dominant connected shell.
+  // Both styles read the same plan. Brick used to skip it and voxelise the raw 64³ head, which
+  // is why a chest arrived as floating chunks and a helmet as a noisy slab: the plan is what
+  // knows the subject's parts and painted materials, and its high-resolution volume averages down
+  // into clean bricks far better than a thresholded smooth field does.
   const planGrid = style === "smooth"
     ? (detail === "Detailed" ? 176 : detail === "Balanced" ? 160 : 120)
-    : neuralGrid;
-  const plan = style === "smooth"
-    ? planPromptField(prompt, detail as MakerDetail, planGrid, {
-      gridOnly: true,
-      variationSeed: buildSeed,
-      ...(study ? { study, description: study.study.extract } : {}),
-    })
-    : null;
+    : (detail === "Detailed" ? 128 : detail === "Balanced" ? 112 : 96);
+  const plan = planPromptField(prompt, detail as MakerDetail, planGrid, {
+    gridOnly: true,
+    variationSeed: buildSeed,
+    ...(study ? { study, description: study.study.extract } : {}),
+  });
   const planMeta = plan
     ? { family: plan.family, subject: plan.subject, studied: plan.studied ?? [] }
     : null;
@@ -1368,7 +1382,7 @@ export function generateOwnModel(
 
   let made: MakerResult;
   if (style === "block") {
-    made = blockSurfaceWithinBudget(field, sampler, prompt);
+    made = blockSurfaceWithinBudget(field, sampler, prompt, detail as MakerDetail, materialAt);
   } else {
     // Every build extracts above the checkpoint's own 64³ grid so its smooth interpolation no
     // longer caps the silhouette. The temporary triangle budget is deliberately higher than
