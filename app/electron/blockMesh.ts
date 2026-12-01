@@ -2,39 +2,22 @@ import { encodeGlb, type MakerResult } from "./meshMaker";
 import type { ColourSampler, Field } from "./surfaceNets";
 
 /**
- * Brick Maker meshing: one tile per exposed face of every cube.
+ * Brick Maker meshing: a blocky occupancy grid, with runs of coplanar faces merged into large
+ * quads.
  *
- * The old mesher merged runs of coplanar faces into large quads. That kept the triangle count
- * tiny, but it also erased the block grid: a wall, a seat or a chest lid became one flat panel,
- * which is not what a brick build is supposed to look like. Every face is now its own inset tile
- * with a recessed, darker joint behind it, so the finished surface reads as rows of cubes.
- *
- * The joint is two extra triangles per face. A face tile is 2 triangles, so a 24³ house of ~3,300
- * exposed faces lands near 13k triangles, inside the 19k budget; a finer build that does not fit
- * steps down a grid instead of dropping the block look.
+ * Merging is keyed by the face's material and quantised colour, not occupancy alone. A plain
+ * greedy merge across a whole plane painted a chest's steel bands, lock and hinges as one sheet of
+ * wood; keeping unlike faces apart preserves the parts while a wall still becomes one quad instead
+ * of hundreds.
  */
 
 const MAX_TRIANGLES = 19_000;
 const clamp01 = (value: number): number => Math.max(0, Math.min(1, value));
 
-/** Face brightness by direction. Top brightest, underside darkest, the two side axes unequal. */
+/** Directional light for a flat panel: top brightest, bottom darkest, sides in between. */
 function faceShade(axis: number, dir: number): number {
-  if (axis === 1) return dir > 0 ? 1 : 0.5;
-  if (axis === 0) return dir > 0 ? 0.84 : 0.68;
-  return dir > 0 ? 0.92 : 0.72;
-}
-
-/** Corner occlusion by neighbour count: 3 = open corner, 0 = wedged into a notch. */
-const AO_SHADE = [0.55, 0.71, 0.86, 1];
-
-/** Width of the groove between two tiles, as a fraction of one cube. */
-const JOINT = 0.012;
-
-/** Per-cube brightness so two neighbouring blocks never share exactly the same tone. */
-function cubeTint(x: number, y: number, z: number): number {
-  let hash = Math.imul(x, 374761393) ^ Math.imul(y, 668265263) ^ Math.imul(z, 2147483647);
-  hash = Math.imul(hash ^ (hash >>> 13), 1274126177);
-  return 0.95 + 0.1 * (((hash ^ (hash >>> 16)) >>> 0) / 4294967296);
+  if (axis === 1) return dir > 0 ? 1 : 0.62;
+  return dir > 0 ? 0.86 : 0.78;
 }
 
 type Weight = { index: number; weight: number };
@@ -59,9 +42,8 @@ function axisWeights(from: number, to: number): Weight[][] {
 /**
  * Area-average a volume onto a coarser grid.
  *
- * The old Brick ladder stepped a 128³ image volume down with nearest-neighbour `upsample`, which
- * point-samples one cell in eight and throws the rest of the silhouette away. Averaging keeps the
- * outline (a one-cell hole is out-voted, a thin bar keeps its share) before thresholding.
+ * Point-sampling one cell in eight threw away most of the silhouette. Averaging keeps the outline
+ * (a one-cell hole is out-voted, a thin bar keeps its share) before thresholding.
  */
 function averageVolume(values: Float32Array, from: number, to: number): Float32Array {
   const wx = axisWeights(from, to);
@@ -94,11 +76,10 @@ function averageVolume(values: Float32Array, from: number, to: number): Float32A
 
   const out = new Float32Array(to * to * to);
   for (let z = 0; z < to; z += 1) {
-    const entries = wz[z];
     for (let y = 0; y < to; y += 1) {
       for (let x = 0; x < to; x += 1) {
         let sum = 0;
-        for (const entry of entries) sum += yPass[x + y * to + entry.index * to * to] * entry.weight;
+        for (const entry of wz[z]) sum += yPass[x + y * to + entry.index * to * to] * entry.weight;
         out[x + y * to + z * to * to] = sum;
       }
     }
@@ -128,23 +109,13 @@ export function meshFromBlocks(
   field: Field,
   sampler: ColourSampler,
   label: string,
-  options: { materialAt?: (x: number, y: number, z: number) => number; joint?: number } = {},
+  options: { materialAt?: (x: number, y: number, z: number) => number } = {},
 ): MakerResult {
   const size = field.size;
   const values = field.values;
-  const pad = 1;
-  const side = size + pad * 2;
-  const occupancy = new Uint8Array(side ** 3);
-  for (let z = 0; z < size; z += 1) {
-    for (let y = 0; y < size; y += 1) {
-      for (let x = 0; x < size; x += 1) {
-        if (values[x + y * size + z * size * size] > 0.5) occupancy[(x + pad) + (y + pad) * side + (z + pad) * side * side] = 1;
-      }
-    }
-  }
   const solid = (x: number, y: number, z: number): boolean => {
-    if (x < -pad || y < -pad || z < -pad || x >= size + pad || y >= size + pad || z >= size + pad) return false;
-    return occupancy[(x + pad) + (y + pad) * side + (z + pad) * side * side] === 1;
+    if (x < 0 || y < 0 || z < 0 || x >= size || y >= size || z >= size) return false;
+    return values[x + y * size + z * size * size] > 0.5;
   };
 
   const positions: number[] = [];
@@ -154,41 +125,19 @@ export function meshFromBlocks(
   const materials: number[] = [];
   const dim = 1 / size;
   const palette = new Set<string>();
+  const point: [number, number, number] = [0, 0, 0];
   const cell: [number, number, number] = [0, 0, 0];
   const neighbour: [number, number, number] = [0, 0, 0];
-  const point: [number, number, number] = [0, 0, 0];
   let faceCount = 0;
-
-  /** Four corners, wound outward, with one colour per corner. */
-  const emitQuad = (
-    corners: Array<[number, number, number]>,
-    quadColours: Array<[number, number, number]>,
-    normal: [number, number, number],
-    material: number,
-  ): void => {
-    const base = positions.length / 3;
-    for (let corner = 0; corner < 4; corner += 1) {
-      const position = corners[corner];
-      positions.push(position[0], position[1], position[2]);
-      normals.push(normal[0], normal[1], normal[2]);
-      const colour = quadColours[corner];
-      colours.push(colour[0], colour[1], colour[2]);
-      materials.push(material);
-    }
-    const [p0, p1, , p3] = corners;
-    const ax = p1[0] - p0[0], ay = p1[1] - p0[1], az = p1[2] - p0[2];
-    const bx = p3[0] - p0[0], by = p3[1] - p0[1], bz = p3[2] - p0[2];
-    const nx = ay * bz - az * by, ny = az * bx - ax * bz, nz = ax * by - ay * bx;
-    const outward = nx * normal[0] + ny * normal[1] + nz * normal[2] >= 0;
-    if (outward) indices.push(base, base + 1, base + 2, base, base + 2, base + 3);
-    else indices.push(base, base + 2, base + 1, base, base + 3, base + 2);
-  };
 
   for (let axis = 0; axis < 3; axis += 1) {
     const u = (axis + 1) % 3;
     const v = (axis + 2) % 3;
     for (const dir of [1, -1]) {
       for (let slice = 0; slice < size; slice += 1) {
+        // A key identifies every property a face must share before it can join a panel:
+        // material code plus its quantised albedo. -1 means no face here.
+        const keys = new Float64Array(size * size).fill(-1);
         for (let a = 0; a < size; a += 1) {
           for (let b = 0; b < size; b += 1) {
             cell[axis] = slice; cell[u] = a; cell[v] = b;
@@ -197,90 +146,84 @@ export function meshFromBlocks(
             neighbour[axis] += dir;
             if (solid(neighbour[0], neighbour[1], neighbour[2])) continue;
 
-            // Occlusion of this face's four corners. The cell in front is empty (that is why the
-            // face exists), so only its diagonal neighbours decide how dark the corner is.
-            const corners: number[] = [];
-            for (const [du, dv] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) {
-              const probe = (cu: number, cv: number): boolean => {
-                point[0] = neighbour[0]; point[1] = neighbour[1]; point[2] = neighbour[2];
-                point[u] += cu; point[v] += cv;
-                return solid(point[0], point[1], point[2]);
-              };
-              const sideU = probe(du, 0);
-              const sideV = probe(0, dv);
-              const corner = probe(du, dv);
-              corners.push(sideU && sideV ? 0 : 3 - (sideU ? 1 : 0) - (sideV ? 1 : 0) - (corner ? 1 : 0));
-            }
-
             // Face centre in the sampler's 0..1 frame.
             point[axis] = (slice + (dir > 0 ? 1 : 0)) * dim;
             point[u] = (a + 0.5) * dim;
             point[v] = (b + 0.5) * dim;
             const rgb = sampler(point[0], point[1], point[2]);
-            // The recipe's own surface code for this part. Without it the bake sees one material
-            // for the whole build and paints a chest's steel bands and lock as more wood.
             const material = options.materialAt
               ? Math.max(0, Math.min(255, Math.round(options.materialAt(point[0], point[1], point[2]))))
               : 0;
-            const tint = cubeTint(slice, a, b);
-            palette.add(`${Math.round(rgb[0] / 8)},${Math.round(rgb[1] / 8)},${Math.round(rgb[2] / 8)}`);
+            const qr = Math.round(rgb[0] / 8);
+            const qg = Math.round(rgb[1] / 8);
+            const qb = Math.round(rgb[2] / 8);
+            keys[a * size + b] = material * 16_777_216 + qr * 65_536 + qg * 256 + qb;
+            palette.add(`${qr},${qg},${qb}`);
+          }
+        }
 
-            const normal: [number, number, number] = [0, 0, 0];
-            normal[axis] = dir;
-            const shade = faceShade(axis, dir) * tint;
-            const baseColour: [number, number, number] = [
+        // Greedy rectangles over equal keys. Width first, then as many whole rows as match.
+        for (let a = 0; a < size; a += 1) {
+          for (let b = 0; b < size; b += 1) {
+            const key = keys[a * size + b];
+            if (key < 0) continue;
+            let width = 1;
+            while (b + width < size && keys[a * size + b + width] === key) width += 1;
+            let height = 1;
+            outer: while (a + height < size) {
+              for (let step = 0; step < width; step += 1) {
+                if (keys[(a + height) * size + b + step] !== key) break outer;
+              }
+              height += 1;
+            }
+            for (let ha = 0; ha < height; ha += 1) {
+              for (let wb = 0; wb < width; wb += 1) keys[(a + ha) * size + b + wb] = -1;
+            }
+
+            const plane = (slice + (dir > 0 ? 1 : 0)) * dim;
+            const u0 = a * dim, u1 = (a + height) * dim;
+            const v0 = b * dim, v1 = (b + width) * dim;
+            const corner = (uu: number, vv: number): [number, number, number] => {
+              const out: [number, number, number] = [0, 0, 0];
+              out[axis] = plane; out[u] = uu; out[v] = vv;
+              return [out[0] - 0.5, out[1], out[2] - 0.5];
+            };
+
+            // Sample once at the centre: a merged panel is one flat colour, as before.
+            point[axis] = plane;
+            point[u] = (u0 + u1) / 2;
+            point[v] = (v0 + v1) / 2;
+            const rgb = sampler(point[0], point[1], point[2]);
+            const material = options.materialAt
+              ? Math.max(0, Math.min(255, Math.round(options.materialAt(point[0], point[1], point[2]))))
+              : 0;
+            const shade = faceShade(axis, dir);
+            const colour: [number, number, number] = [
               clamp01((rgb[0] / 255) * shade),
               clamp01((rgb[1] / 255) * shade),
               clamp01((rgb[2] / 255) * shade),
             ];
-            const tile = corners.map((ao) => {
-              const light = AO_SHADE[ao];
-              return [
-                clamp01(baseColour[0] * light),
-                clamp01(baseColour[1] * light),
-                clamp01(baseColour[2] * light),
-              ] as [number, number, number];
-            });
 
-            const plane = (slice + (dir > 0 ? 1 : 0)) * dim;
-            const u0 = a * dim, u1 = (a + 1) * dim;
-            const v0 = b * dim, v1 = (b + 1) * dim;
-            const gap = dim * Math.max(0, Math.min(0.2, options.joint ?? JOINT));
-            const at = (uu: number, vv: number, depth: number): [number, number, number] => {
-              const out: [number, number, number] = [0, 0, 0];
-              out[axis] = plane - dir * depth;
-              out[u] = uu; out[v] = vv;
-              return [out[0] - 0.5, out[1], out[2] - 0.5];
-            };
-
-            // The raised tile, inset on every side so the joint is visible between cubes.
-            emitQuad(
-              [
-                at(u0 + gap, v0 + gap, 0),
-                at(u1 - gap, v0 + gap, 0),
-                at(u1 - gap, v1 - gap, 0),
-                at(u0 + gap, v1 - gap, 0),
-              ],
-              tile,
-              normal,
-              material,
-            );
-            if (gap > 0) {
-              // The recessed joint floor: dark, full cell size, one joint deep. Neighbouring floors
-              // meet at the cell edge, so the gaps between four tiles read as one continuous grid.
-              const jointColour: [number, number, number] = [
-                clamp01(baseColour[0] * 0.42),
-                clamp01(baseColour[1] * 0.42),
-                clamp01(baseColour[2] * 0.42),
-              ];
-              emitQuad(
-                [at(u0, v0, gap), at(u1, v0, gap), at(u1, v1, gap), at(u0, v1, gap)],
-                [jointColour, jointColour, jointColour, jointColour],
-                normal,
-                material,
-              );
+            const normal: [number, number, number] = [0, 0, 0];
+            normal[axis] = dir;
+            const p0 = corner(u0, v0);
+            const p1 = corner(u1, v0);
+            const p2 = corner(u1, v1);
+            const p3 = corner(u0, v1);
+            const base = positions.length / 3;
+            for (const position of [p0, p1, p2, p3]) {
+              positions.push(position[0], position[1], position[2]);
+              normals.push(normal[0], normal[1], normal[2]);
+              colours.push(colour[0], colour[1], colour[2]);
+              materials.push(material);
             }
-            faceCount += 1;
+            const ax = p1[0] - p0[0], ay = p1[1] - p0[1], az = p1[2] - p0[2];
+            const bx = p3[0] - p0[0], by = p3[1] - p0[1], bz = p3[2] - p0[2];
+            const nx = ay * bz - az * by, ny = az * bx - ax * bz, nz = ax * by - ay * bx;
+            const outward = nx * normal[0] + ny * normal[1] + nz * normal[2] >= 0;
+            if (outward) indices.push(base, base + 1, base + 2, base, base + 2, base + 3);
+            else indices.push(base, base + 2, base + 1, base, base + 3, base + 2);
+            faceCount += height * width;
           }
         }
       }
@@ -312,6 +255,7 @@ export function meshFromBlocks(
     positions[index + 2] = (positions[index + 2] - centreZ) * scale;
   }
   const round = (value: number): number => Math.round(value * 1000) / 1000;
+  const quads = triangles / 2;
   return {
     glb: encodeGlb(
       new Float32Array(positions),
@@ -321,7 +265,7 @@ export function meshFromBlocks(
       options.materialAt ? Uint8Array.from(materials) : undefined,
     ),
     triangles,
-    quads: triangles / 2,
+    quads,
     vertices: positions.length / 3,
     size: { x: round(spanX * scale), y: round(spanY * scale), z: round(spanZ * scale) },
     subject: label,
@@ -329,6 +273,6 @@ export function meshFromBlocks(
     palette: [...palette].slice(0, 8),
     resolution: size,
     parts: 0,
-    notes: [`Brick build: ${size}³ cubes, every one of ${faceCount.toLocaleString()} exposed faces a tile with a recessed joint, ${triangles.toLocaleString()} triangles.`],
+    notes: [`Brick build: ${size}³ cubes, ${faceCount.toLocaleString()} exposed faces merged into ${quads.toLocaleString()} flat panels.`],
   };
 }
