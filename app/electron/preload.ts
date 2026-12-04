@@ -45,6 +45,24 @@ const api = {
   },
   trained: {
     status: () => ipcRenderer.invoke("model:status") as Promise<import("./modelStore").ModelStatus>,
+    list: () => ipcRenderer.invoke("model:list") as Promise<import("./modelStore").ModelList>,
+    select: (id: string) =>
+      ipcRenderer.invoke("model:select", id) as Promise<{
+        ok: boolean;
+        message?: string;
+        status: import("./modelStore").ModelStatus;
+      }>,
+    useAuto: () =>
+      ipcRenderer.invoke("model:auto") as Promise<{
+        ok: boolean;
+        message?: string;
+        status: import("./modelStore").ModelStatus;
+      }>,
+    onChange: (fn: (status: import("./modelStore").ModelStatus) => void) => {
+      const handler = (_event: unknown, status: import("./modelStore").ModelStatus) => fn(status);
+      ipcRenderer.on("model:changed", handler);
+      return () => ipcRenderer.removeListener("model:changed", handler);
+    },
     import: () =>
       ipcRenderer.invoke("model:import") as Promise<{
         ok: boolean;

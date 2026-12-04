@@ -49,7 +49,7 @@ export type OwnModel = {
   textVolume?: boolean;
   /** v7 spatial models also add a supervised prompt-to-8³ occupancy residual. */
   textCoarse?: boolean;
-  meta?: { steps?: number; loss?: number; scenes?: number; trainedAt?: string; source?: string; styles?: string; image?: string; texture?: string; valLoss?: number; bestStep?: number; imageIou?: number; textIou?: number; focusPrompt?: string; focusIou?: number; frame?: string; modelRevision?: number };
+  meta?: { name?: string; steps?: number; loss?: number; scenes?: number; trainedAt?: string; source?: string; styles?: string; image?: string; texture?: string; valLoss?: number; bestStep?: number; imageIou?: number; textIou?: number; focusPrompt?: string; focusIou?: number; frame?: string; modelRevision?: number };
 };
 
 export class ModelNotTrainedError extends Error {

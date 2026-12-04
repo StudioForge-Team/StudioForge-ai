@@ -1,15 +1,15 @@
 # High-detail 64³ model
 
-The shipped model is a 32³ spatial U-Net (`1,077,237` weights, 16³ colour). It is fast and
-works offline, but 32 cells across a character cannot hold hair strands, cloth folds or faces.
-The high-detail path trains the same architecture at **64³ occupancy and 32³ colour**
-(`3,116,565` weights). It is the same family, so a 32³ checkpoint initializes it: every 3D
-convolution transfers, the constant is interpolated, and the two prompt heads are rebuilt at
-the new resolution.
+The app ships a **64³** spatial U-Net (`3,116,565` weights, 32³ colour) as its built-in
+high-detail model. A 32³ scene-library checkpoint (`1,077,237` weights, 16³ colour) trained
+on local scenes can be installed alongside it; 32 cells across a character cannot hold hair
+strands, cloth folds or faces, which is why the 64³ path exists. It is the same family, so a
+32³ checkpoint initializes the 64³ trainer: every 3D convolution transfers, the constant is
+interpolated, and the two prompt heads are rebuilt at the new resolution.
 
 ## What changes at 64³
 
-| | Shipped 32³ | High-detail 64³ |
+| | Scene-library 32³ | Shipped high-detail 64³ |
 |---|---:|---:|
 | Occupancy | 32³ = 32,768 cells | 64³ = 262,144 cells |
 | Colour | 16³ | 32³ |
@@ -18,8 +18,9 @@ the new resolution.
 | App output | 44,032 values | 360,448 values |
 
 The app's TypeScript inference reads `grid` and `colourGrid` from the installed checkpoint, so
-both models coexist: install a 64³ model to use it, and import/remove it to return to the
-bundled 32³ model. No build-time switch is required.
+both models coexist: choose either in **Settings → 3D model** and the next build uses it, with
+no restart. Removing the installed copy returns to the built-in 64³ model; the automatic mode
+follows the newest export that passes its quality checks.
 
 ## Train it
 
@@ -54,8 +55,8 @@ The runner writes:
 ## Install it
 
 In the app: **Settings → 3D model → Import model file**, choose `own-model-64.json`. The next
-build uses 64³. The model card reports the installed checkpoint; remove it to fall back to the
-bundled 32³ model.
+build uses 64³ and pins that file. The model card reports the installed checkpoint; remove it
+to fall back to the built-in 64³ model.
 
 ## Corpus and quality
 

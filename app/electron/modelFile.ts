@@ -97,12 +97,34 @@ export function parseModelFile(text: string): OwnModel {
     } catch {
       throw new ModelFileError("The vocabulary in that file could not be read.");
     }
+    const image = body.match(/\bimage\s*:\s*\{\s*["']?size["']?\s*:\s*(\d+)(?:\s*,\s*["']?channels["']?\s*:\s*(\d+))?/);
+    const weightCount = numberField(body, "weightCount");
+    const meta: NonNullable<OwnModel["meta"]> = {};
+    const steps = numberField(body, "steps");
+    const scenes = numberField(body, "scenes");
+    const valLoss = numberField(body, "valLoss");
+    const imageIou = numberField(body, "imageIou");
+    const textIou = numberField(body, "textIou");
+    const modelRevision = numberField(body, "modelRevision");
+    if (steps !== null) meta.steps = steps;
+    if (scenes !== null) meta.scenes = scenes;
+    if (valLoss !== null) meta.valLoss = valLoss;
+    if (imageIou !== null) meta.imageIou = imageIou;
+    if (textIou !== null) meta.textIou = textIou;
+    if (modelRevision !== null) meta.modelRevision = modelRevision;
     parsed = {
       trained: !/\btrained\s*:\s*false/.test(body),
+      version: numberField(body, "version") ?? 6,
       grid: numberField(body, "grid") ?? 0,
       colourGrid: numberField(body, "colourGrid") ?? 0,
       hidden: numberField(body, "hidden") ?? 0,
       embed: numberField(body, "embed") ?? 0,
+      subwords: numberField(body, "subwords") ?? 0,
+      textVolume: /\btextVolume\s*:\s*true/.test(body),
+      textCoarse: /\btextCoarse\s*:\s*true/.test(body),
+      ...(weightCount !== null ? { weightCount } : {}),
+      ...(image ? { image: { size: Number(image[1]), channels: image[2] ? Number(image[2]) : 1 } } : {}),
+      ...(Object.keys(meta).length ? { meta } : {}),
       vocab,
       weights: weightsText[1],
       ...(arch ? { arch } : {}),
@@ -119,6 +141,115 @@ export function parseModelFile(text: string): OwnModel {
 export function headsOf(model: OwnModel): OwnHead[] {
   if (Array.isArray(model.heads) && model.heads.length) return model.heads;
   return [{ style: "smooth", grid: model.grid, colourGrid: model.colourGrid }];
+}
+
+/** The spatial U-Net's token and weight contract, shared with ownUnetInference.ts. */
+export const SPATIAL_VOCAB_SIZE = 606;
+export const SPATIAL_EMBED = 64;
+export const SPATIAL_HIDDEN = 256;
+
+/**
+ * Exact float count of one spatial checkpoint. This mirrors readTensors in ownUnetInference.ts;
+ * a file whose declared count differs would decode shifted garbage at build time, so it must be
+ * rejected before it can be installed. Both shipped layouts are 32³/16³ and 64³/32³.
+ */
+export function expectedSpatialWeightCount(grid: number, textVolume: boolean, textCoarse: boolean): number {
+  const side = Math.floor(grid / 8);
+  const coarse = Math.floor(grid / 4);
+  const block = (channels: number): number => channels * 2
+    + (channels * channels * 27 + channels)
+    + channels * 2
+    + (channels * channels * 27 + channels)
+    + (channels * 2 * SPATIAL_HIDDEN + channels * 2);
+  let count = 0;
+  count += SPATIAL_VOCAB_SIZE * SPATIAL_EMBED;
+  count += SPATIAL_EMBED + 1;
+  count += SPATIAL_HIDDEN * SPATIAL_EMBED + SPATIAL_HIDDEN;
+  count += SPATIAL_HIDDEN * SPATIAL_HIDDEN + SPATIAL_HIDDEN;
+  if (textVolume) {
+    count += 32 * SPATIAL_HIDDEN + 32;
+    count += 64 * side ** 3 * 32 + 64 * side ** 3;
+  }
+  if (textCoarse) {
+    count += SPATIAL_HIDDEN * SPATIAL_HIDDEN + SPATIAL_HIDDEN;
+    count += coarse ** 3 * SPATIAL_HIDDEN + coarse ** 3;
+  }
+  count += 32 * 3 * 9 + 32;
+  count += 32 + 32;
+  count += 64 * 32 * 9 + 64;
+  count += 64 + 64;
+  count += 128 * 64 * 9 + 128;
+  count += 128 + 128;
+  count += SPATIAL_HIDDEN * 128 + SPATIAL_HIDDEN;
+  count += 64 * 128 + 64;
+  count += 32 * 64 + 32;
+  count += 16 * 32 + 16;
+  count += 16 * 3 + 16;
+  count += SPATIAL_HIDDEN * SPATIAL_HIDDEN + SPATIAL_HIDDEN;
+  count += 64 * side ** 3;
+  count += block(64);
+  count += 64 * 32 * 64 + 32;
+  count += block(32);
+  count += 32 * 16 * 64 + 16;
+  count += block(16);
+  count += 16 * 16 * 64 + 16;
+  count += block(16);
+  count += 16 + 1;
+  count += 3 * 16 + 3;
+  return count;
+}
+
+type SpatialLayout = {
+  arch?: string;
+  grid: unknown;
+  colourGrid: unknown;
+  hidden?: unknown;
+  embed?: unknown;
+  subwords?: unknown;
+  weightCount?: unknown;
+  vocab?: unknown[];
+  vocabLength?: unknown;
+  image?: { size?: unknown; channels?: unknown };
+  textVolume?: boolean;
+  textCoarse?: boolean;
+};
+
+/**
+ * The spatial U-Net ships at two resolutions: 32³ (the scene-library checkpoint) and 64³ (the
+ * high-detail checkpoint). The tensor layout is fixed by the inference, so only these exact
+ * layouts are installable; a 24³ or mismatched file would fail inside spatialForward instead.
+ */
+export function supportsSpatialLayout(model: SpatialLayout): boolean {
+  const grid = Number(model.grid);
+  const colour = Number(model.colourGrid);
+  const weights = Number(model.weightCount);
+  if (model.arch !== "spatial-unet") return false;
+  if (grid !== 32 && grid !== 64) return false;
+  if (colour !== (grid === 32 ? 16 : 32)) return false;
+  if (Number(model.hidden) !== SPATIAL_HIDDEN || Number(model.embed) !== SPATIAL_EMBED) return false;
+  if (Number(model.subwords) !== 512) return false;
+  const vocabLength = Array.isArray(model.vocab) ? model.vocab.length : Number(model.vocabLength);
+  if (vocabLength !== SPATIAL_VOCAB_SIZE) return false;
+  if (!model.image || Number(model.image.size) !== grid || Number(model.image.channels ?? 1) !== 3) return false;
+  if (!Number.isFinite(weights) || weights !== expectedSpatialWeightCount(grid, model.textVolume === true, model.textCoarse === true)) return false;
+  return true;
+}
+
+export function isSupportedSpatial(model: OwnModel | null): boolean {
+  return Boolean(model && supportsSpatialLayout(model));
+}
+
+/** Identifies a checkpoint's layout and training state without comparing the weight payload. */
+export function modelLayoutKey(model: OwnModel | null): string {
+  if (!model) return "";
+  return [
+    model.arch ?? "mlp",
+    model.grid,
+    model.colourGrid,
+    model.weightCount ?? 0,
+    model.image?.size ?? 0,
+    model.image?.channels ?? 0,
+  ].join(":");
 }
 
 export function outputSize(head: OwnHead): number {
@@ -144,6 +275,9 @@ export function validateModel(model: OwnModel): OwnModel {
   if (spatial && (!Number.isInteger(model.weightCount) || (model.weightCount ?? 0) <= 0)) {
     throw new ModelFileError("The spatial model is missing its weight count.");
   }
+  if (spatial && (model.vocab.length !== SPATIAL_VOCAB_SIZE || model.hidden !== SPATIAL_HIDDEN || model.embed !== SPATIAL_EMBED || model.subwords !== 512)) {
+    throw new ModelFileError("The spatial model uses a different vocabulary, subword or hidden layout than this build can run.");
+  }
   const expected = spatial ? (model.weightCount as number) : model.vocab.length * embed
     + (attentionResidual ? embed + 1 + hidden * hidden + hidden : 0)
     + embed * hidden + hidden
@@ -158,9 +292,14 @@ export function validateModel(model: OwnModel): OwnModel {
     throw new ModelFileError("The model weights are damaged (invalid base64 length). Import a freshly trained export.");
   }
   const floats = Math.floor((base64.length * 3) / 4 / 4);
-  if (Math.abs(floats - expected) > 2) {
+  // The spatial decoder reads a fixed tensor sequence and rejects any extra value at build time,
+  // so a ±2 float tolerance would install a model that cannot generate. Keep the tolerance only
+  // for the legacy MLP layouts, whose old exports can carry trailing alignment padding.
+  if ((spatial && floats !== expected) || (!spatial && Math.abs(floats - expected) > 2)) {
     throw new ModelFileError(
-      `The weights do not match the layout (${floats.toLocaleString()} values, expected about ${expected.toLocaleString()}).`,
+      spatial
+        ? `The spatial weights do not match the layout (${floats.toLocaleString()} values, expected exactly ${expected.toLocaleString()}).`
+        : `The weights do not match the layout (${floats.toLocaleString()} values, expected about ${expected.toLocaleString()}).`,
     );
   }
   const bytes = Buffer.from(base64, "base64");

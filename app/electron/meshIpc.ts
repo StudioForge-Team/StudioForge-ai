@@ -33,7 +33,7 @@ import {
 import { generateReferenceInWorker } from "./sdxsClient";
 import { stepsOf } from "./modelFile";
 import { trainingRuns } from "./runStatus";
-import { contributeDir, ensureImportsFolder, importModelFileAsync, importsDir, installedPath, modelStatus, removeInstalledModel, trainerPaths } from "./modelStore";
+import { contributeDir, ensureImportsFolder, importModelFileAsync, importsDir, installedPath, listModels, modelStatus, removeInstalledModel, selectModel, trainerPaths, useAutoModel } from "./modelStore";
 import { downloadsDir } from "./storagePaths";
 import { isPathWithin } from "./pathSafety";
 
@@ -265,6 +265,22 @@ export function registerMeshIpc(settings: MeshSettings, studio: MeshStudioBridge
 
   // The trained model is imported at runtime, so a fresh export takes effect without a rebuild.
   ipcMain.handle("model:status", () => modelStatus());
+  ipcMain.handle("model:list", () => listModels());
+  ipcMain.handle("model:select", (_event, id: unknown) => {
+    if (typeof id !== "string" || !id.trim()) return { ok: false as const, message: "Pick a model to use.", status: modelStatus() };
+    try {
+      return { ok: true as const, status: selectModel(id) };
+    } catch (error) {
+      return { ok: false as const, message: error instanceof Error ? error.message : String(error), status: modelStatus() };
+    }
+  });
+  ipcMain.handle("model:auto", () => {
+    try {
+      return { ok: true as const, status: useAutoModel() };
+    } catch (error) {
+      return { ok: false as const, message: error instanceof Error ? error.message : String(error), status: modelStatus() };
+    }
+  });
   ipcMain.handle("model:import", async (event) => {
     const window = BrowserWindow.fromWebContents(event.sender);
     const paths = trainerPaths();
@@ -286,7 +302,7 @@ export function registerMeshIpc(settings: MeshSettings, studio: MeshStudioBridge
   ipcMain.handle("model:remove", () => ({ ok: true as const, status: removeInstalledModel() }));
   ipcMain.handle("model:styles", () => ({ styles: availableStyles() }));
   ipcMain.handle("model:importPath", async (_event, file: unknown) => {
-    if (typeof file !== "string" || !/\.json$/i.test(file)) return { ok: false as const, message: "Pick a model .json file." };
+    if (typeof file !== "string" || !/\.(json|ts)$/i.test(file)) return { ok: false as const, message: "Pick a model .json or .ts file." };
     try {
       const canonical = canonicalPath(file);
       if (!fs.existsSync(canonical) || !fs.statSync(canonical).isFile() || !isAllowedModelPath(canonical)) {

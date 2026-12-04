@@ -1,9 +1,21 @@
 import { app } from "electron";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { headsOf, modelSummary, parseModelFile, shouldUpgrade, stepsOf, validateModel, validationAllows, ModelFileError } from "./modelFile";
+import {
+  ModelFileError,
+  headsOf,
+  isSupportedSpatial,
+  modelLayoutKey,
+  modelSummary,
+  parseModelFile,
+  shouldUpgrade,
+  stepsOf,
+  supportsSpatialLayout,
+  validateModel,
+  validationAllows,
+} from "./modelFile";
 import { getActiveModel, setActiveModel, type OwnModel } from "./ownVoxelModel";
-import { getTextModel } from "./ownTextModelRuntime";
 import { SPATIAL_UNET } from "./ownUnetWeights";
 import { contributeDir, downloadsDir, importsDir, trainerDir } from "./storagePaths";
 
@@ -27,11 +39,19 @@ export function installedPath(): string {
   return path.join(app.getPath("userData"), "own-model", "model.json");
 }
 
+/** Remembers which checkpoint the owner picked, so auto-upgrade cannot silently undo it. */
+function selectionPath(): string {
+  return path.join(path.dirname(installedPath()), "selection.json");
+}
+
 const IMPORTS_README = `StudioForge AI - model imports
 
-Drop a trained model file here (own-model.json) and the app installs it live; no restart.
+Drop a trained model file here (own-model.json, or a legacy own-model.ts) and the app installs it live; no restart.
 The newest valid local export wins. A model from another PC is installed when it is at
 least 500 steps newer, so a half-finished run cannot replace a better one.
+
+Both the 32³ scene-library model and the 64³ high-detail model are supported. Switch
+between every model in Settings -> 3D model; the choice is remembered across restarts.
 
 Contribution exports and the trainer's own folder are watched too.
 
@@ -54,167 +74,65 @@ export function ensureImportsFolder(): string {
 }
 
 type FoundModel = { file: string; model: OwnModel; local: boolean };
+type Candidate = { model: OwnModel; file?: string; local?: boolean };
 
 /** A corrupt installed checkpoint is surfaced instead of silently pretending it loaded. */
 let installedModelError = "";
 
 /**
- * A model is ~55 MB, so parsing one is expensive. The import watcher sees every training status
- * write and polls every 20 seconds; without this signature check it re-reads every model in the
- * staging folders each time, which balloons the main process and eventually stalls the app.
+ * A model is up to ~55 MB, so parsing one is expensive. The import watcher sees every training
+ * status write and polls every 20 seconds; without this signature check it re-reads every model in
+ * the staging folders each time, which balloons the main process and eventually stalls the app.
  */
 const seenModelFiles = new Map<string, string>();
 
-function modelFileStamp(file: string): string | null {
-  const stat = safeStat(file);
-  return stat ? `${stat.mtimeMs}:${stat.size}` : null;
-}
+/** Header reads are cheap; the cache keeps a 5-second Settings refresh from touching every file. */
+const headCache = new Map<string, { stamp: string; head: ModelHead | null }>();
 
-function alreadyHandled(file: string, stamp: string): boolean {
-  const key = path.resolve(file).toLowerCase();
-  if (seenModelFiles.get(key) === stamp) return true;
-  seenModelFiles.set(key, stamp);
-  return false;
-}
+export type ModelKind = "bundled" | "trainer" | "contribution" | "import" | "installed";
 
-/** The model JSON puts metadata at the end, so a few KB is enough to avoid parsing 55 MB. */
-function stepsFromMeta(file: string): number | null {
-  try {
-    const stat = fs.statSync(file);
-    const length = Math.min(8_192, stat.size);
-    if (length <= 0) return null;
-    const buffer = Buffer.alloc(length);
-    const handle = fs.openSync(file, "r");
-    try {
-      fs.readSync(handle, buffer, 0, length, stat.size - length);
-    } finally {
-      fs.closeSync(handle);
-    }
-    const matches = [...buffer.toString("utf8").matchAll(/"steps"\s*:\s*(\d+)/g)];
-    const value = matches.at(-1)?.[1];
-    return value === undefined ? null : Number(value);
-  } catch {
-    return null;
-  }
-}
-
-/** Every valid model in one staging folder. Half-written exports and status files are skipped. */
-function modelsInFolder(dir: string, label: string, local: boolean, minSteps = 0): FoundModel[] {
-  let entries: string[] = [];
-  try {
-    entries = fs.readdirSync(dir).filter((name) => /\.json$/i.test(name)).slice(0, 20);
-  } catch {
-    return [];
-  }
-  const models: FoundModel[] = [];
-  for (const name of entries) {
-    const file = path.join(dir, name);
-    // Read the trailing metadata first. Parsing every 55 MB export just to discover that it is
-    // not newer than the installed model was the startup memory spike.
-    const candidateSteps = stepsFromMeta(file);
-    // A local contribution is allowed to replace the installed copy even when it selected the
-    // same starting checkpoint (same step count), because it is the user's newest export. Cross-PC
-    // and stale copies still need to beat the installed step count.
-    if (candidateSteps !== null && candidateSteps <= minSteps && !(local && newerThanInstalled(file))) continue;
-    try {
-      const model = validateModel(parseModelFile(fs.readFileSync(file, "utf8")));
-      // Only the 64³ spatial model is eligible; an older 32³ file must not quietly downgrade
-      // the modeler when it is dropped into an imports folder.
-      if (!isHighDetail(model)) continue;
-      models.push({ file, model: { ...model, meta: { ...model.meta, source: `${label}${path.sep}${name}` } }, local });
-    } catch {
-      // A run-status.json or a half-written export in the folder is simply skipped.
-    }
-  }
-  return models.sort((a, b) => stepsOf(b.model) - stepsOf(a.model));
-}
-
-/** The imports folder, plus the app's own contribution output folder. */
-function modelsInImportsFolder(minSteps = 0): FoundModel[] {
-  ensureImportsFolder();
-  return [
-    ...modelsInFolder(importsDir(), "StudioForge imports", false, minSteps),
-    ...modelsInFolder(contributeDir(), "StudioForge contribution", true, minSteps),
-  ].sort((a, b) => stepsOf(b.model) - stepsOf(a.model));
-}
-
-const newerThanInstalled = (file: string): boolean => {
-  const installed = safeStat(installedPath());
-  const candidate = safeStat(file);
-  return Boolean(candidate && (!installed || candidate.mtimeMs > installed.mtimeMs + 1_000));
+export type ModelEntry = {
+  /** Stable for this source, so Settings can select it again after a restart. */
+  id: string;
+  name: string;
+  kind: ModelKind;
+  file: string;
+  fingerprint: string;
+  summary: string;
+  arch: string;
+  grid: number;
+  colourGrid: number;
+  steps: number;
+  scenes: number;
+  imageIou: number | null;
+  textIou: number | null;
+  /** Evaluation protocol version; scores are only comparable within one revision. */
+  modelRevision: number;
+  trainedAt: string;
+  updatedAt: string;
+  bytes: number;
+  active: boolean;
+  builtIn: boolean;
+  source: string;
 };
 
-/**
- * The MLP predates the spatial model's held-out score, so it uses the measured baseline for the
- * bundled text model: 0.6948 mean occupancy IoU on the 393 held-out scenes from
- * trainer/eval_models.py. A spatial model is only adopted when its exported meta reports at least
- * 0.005 above this, so a U-Net that measures below the text model never displaces it.
- */
-const MLP_IMAGE_IOU = 0.6948;
-
-/** The shipped modeler runs the high-detail 64³ spatial U-Net, not an older 32³ file. */
-const HIGH_DETAIL_GRID = 64;
-
-function isHighDetail(model: OwnModel | null): boolean {
-  return Boolean(model && model.arch === "spatial-unet" && Number(model.grid) >= HIGH_DETAIL_GRID);
-}
-
-/**
- * A new architecture replaces an older one only when it is demonstrably better on held-out
- * image+text IoU. Step counts from two different architectures are not comparable.
- */
-function architecturePreferred(current: OwnModel | null, candidate: OwnModel): boolean {
-  if (candidate.arch !== "spatial-unet" || current?.arch === "spatial-unet") return false;
-  const candidateScore = Number(candidate.meta?.imageIou);
-  const currentScore = Number(current?.meta?.imageIou);
-  const baseline = Number.isFinite(currentScore) ? currentScore : MLP_IMAGE_IOU;
-  return Number.isFinite(candidateScore) && candidateScore >= baseline + 0.005;
-}
-
-const architectureOf = (model: OwnModel | null): string | null => (model ? model.arch ?? "mlp" : null);
-
-/** Step counts from two architectures are not comparable, so only equal ones may be raced. */
-function sameArchitecture(current: OwnModel | null, candidate: OwnModel): boolean {
-  const arch = architectureOf(current);
-  return arch === null || arch === architectureOf(candidate);
-}
-
-/**
- * A local file that is merely newer must not replace a better-installed model. A fresh training
- * run starts its step count at zero, so without this a 500-step first pass could install over a
- * bundled 7,000-step spatial model. A short continuation is still welcome when its held-out score
- * is at least as good; otherwise it needs the normal +500-step margin.
- */
-function localModelBeats(current: OwnModel | null, candidate: OwnModel): boolean {
-  if (!current || !sameArchitecture(current, candidate) || !validationAllows(current, candidate)) return false;
-  if (shouldUpgrade(stepsOf(current), stepsOf(candidate))) return true;
-  const currentScore = Number(current?.meta?.imageIou);
-  const candidateScore = Number(candidate.meta?.imageIou);
-  // A prompted correction is allowed the same 0.002 general-quality tolerance the focused
-  // trainer uses. Without this, a pass that clearly improved its prompt could be exported and
-  // then silently rejected because general IoU moved by a thousandth.
-  const focusPrompt = candidate.meta?.focusPrompt;
-  const focusScore = Number(candidate.meta?.focusIou);
-  if (typeof focusPrompt === "string" && focusPrompt.trim().length > 0
-    && Number.isFinite(focusScore) && focusScore >= 0.55
-    && Number.isFinite(currentScore) && Number.isFinite(candidateScore)
-    && candidateScore >= currentScore - 0.002) return true;
-  if (Number.isFinite(currentScore) && Number.isFinite(candidateScore)) return candidateScore >= currentScore;
-  return stepsOf(candidate) >= stepsOf(current);
-}
-
-/**
- * Whether a candidate may replace the installed model. Inside one architecture the 500-step rule
- * applies; across architectures the candidate has to win on measured held-out IoU instead, or a
- * long text-model run would outrank a better spatial model purely by step count.
- */
-function compatibleUpgrade(current: OwnModel | null, candidate: OwnModel): boolean {
-  if (!sameArchitecture(current, candidate)) return architecturePreferred(current, candidate);
-  return shouldUpgrade(stepsOf(current), stepsOf(candidate));
-}
+export type ModelList = {
+  models: ModelEntry[];
+  mode: "auto" | "pinned";
+  activeId: string;
+};
 
 export type ModelStatus = {
   installed: boolean;
+  /** True when a removable installed copy exists on disk (even if the built-in model is active). */
+  hasInstalledCopy: boolean;
+  /** Friendly name of the active checkpoint, e.g. "Scene library model". */
+  name: string;
+  grid: number;
+  mode: "auto" | "pinned";
+  selectionId: string;
+  imageIou: number | null;
+  textIou: number | null;
   source: string;
   summary: string;
   bytes: number;
@@ -237,6 +155,56 @@ export type ModelStatus = {
 
 type TrainerState = { steps?: number; loss?: number; blockLoss?: number; scenes?: number; updated?: string };
 
+type ModelMeta = {
+  name?: string;
+  steps?: number;
+  loss?: number;
+  scenes?: number;
+  trainedAt?: string;
+  source?: string;
+  valLoss?: number;
+  bestStep?: number;
+  imageIou?: number;
+  textIou?: number;
+  focusPrompt?: string;
+  focusIou?: number;
+  frame?: string;
+  modelRevision?: number;
+};
+
+type ModelHead = {
+  arch: string;
+  grid: number;
+  colourGrid: number;
+  weightCount: number;
+  hidden: number;
+  embed: number;
+  subwords: number;
+  vocabLength: number;
+  image: { size: number; channels: number };
+  textVolume: boolean;
+  textCoarse: boolean;
+  meta: ModelMeta;
+};
+
+type Selection = { mode: "auto" | "pinned"; id?: string; pinnedAt?: string };
+
+const KIND_RANK: Record<ModelKind, number> = {
+  bundled: 0,
+  trainer: 1,
+  contribution: 2,
+  import: 3,
+  installed: 4,
+};
+
+function safeStat(file: string): fs.Stats | null {
+  try {
+    return fs.statSync(file);
+  } catch {
+    return null;
+  }
+}
+
 function readJson<T>(file: string): T | null {
   try {
     return JSON.parse(fs.readFileSync(file, "utf8")) as T;
@@ -245,23 +213,330 @@ function readJson<T>(file: string): T | null {
   }
 }
 
+function modelFileStamp(file: string): string | null {
+  const stat = safeStat(file);
+  return stat ? `${stat.mtimeMs}:${stat.size}` : null;
+}
+
+function alreadyHandled(file: string, stamp: string): boolean {
+  const key = path.resolve(file).toLowerCase();
+  if (seenModelFiles.get(key) === stamp) return true;
+  seenModelFiles.set(key, stamp);
+  return false;
+}
+
+function finiteOrNull(value: unknown): number | null {
+  const number = Number(value);
+  return Number.isFinite(number) ? number : null;
+}
+
+/** Reads a byte range without pulling a 55 MB checkpoint into memory. */
+function readSlice(file: string, start: number, length: number): string | null {
+  try {
+    const stat = fs.statSync(file);
+    if (!stat.size) return null;
+    const offset = Math.max(0, start < 0 ? stat.size + start : start);
+    const size = Math.min(length, stat.size - offset);
+    if (size <= 0) return null;
+    const buffer = Buffer.alloc(size);
+    const handle = fs.openSync(file, "r");
+    try {
+      fs.readSync(handle, buffer, 0, size, offset);
+    } finally {
+      fs.closeSync(handle);
+    }
+    return buffer.toString("utf8");
+  } catch {
+    return null;
+  }
+}
+
+function numberFrom(text: string, key: string): number {
+  // JSON quotes the key; a legacy TypeScript literal does not. `\b` keeps "grid" from matching
+  // the tail of "colourGrid".
+  const match = text.match(new RegExp(`(?:["']${key}["']|\\b${key})\\s*:\\s*(-?\\d+(?:\\.\\d+)?)`));
+  return match ? Number(match[1]) : 0;
+}
+
+/** The metadata block is the last key in a trainer export, so the tail is enough. */
+function metaFrom(text: string): ModelMeta {
+  const matches = [...text.matchAll(/(?:["']meta["']|\bmeta)\s*:/g)];
+  const marker = matches.length ? matches[matches.length - 1].index ?? -1 : -1;
+  if (marker >= 0) {
+    const colon = text.indexOf("{", marker);
+    const end = text.lastIndexOf("}");
+    if (colon >= 0 && end > colon) {
+      try {
+        const parsed = JSON.parse(text.slice(colon, end)) as ModelMeta;
+        if (parsed && typeof parsed === "object") return parsed;
+      } catch {
+        // A truncated tail or a hand-edited export: fall back to the scalar fields below.
+      }
+    }
+  }
+  const meta: ModelMeta = {};
+  const steps = numberFrom(text, "steps");
+  if (steps) meta.steps = steps;
+  const scenes = numberFrom(text, "scenes");
+  if (scenes) meta.scenes = scenes;
+  const valLoss = numberFrom(text, "valLoss");
+  if (valLoss) meta.valLoss = valLoss;
+  const imageIou = numberFrom(text, "imageIou");
+  if (imageIou) meta.imageIou = imageIou;
+  const textIou = numberFrom(text, "textIou");
+  if (textIou) meta.textIou = textIou;
+  const modelRevision = numberFrom(text, "modelRevision");
+  if (modelRevision) meta.modelRevision = modelRevision;
+  return meta;
+}
+
+/** Counts the vocabulary array without parsing the multi-megabyte weight payload. */
+function vocabCountFrom(text: string): number {
+  const match = text.match(/\bvocab["']?\s*:\s*\[([\s\S]*?)\]/);
+  if (!match) return 0;
+  try {
+    const list = JSON.parse(`[${match[1]}]`) as unknown;
+    return Array.isArray(list) ? list.length : 0;
+  } catch {
+    return match[1].split(",").filter((part) => part.trim()).length;
+  }
+}
+
+/** The layout fields are at the start; the training metadata is at the end. */
+function readModelHead(file: string): ModelHead | null {
+  // The layout follows the 606-word vocabulary in trainer exports, so 4 KB is not always enough.
+  const headText = readSlice(file, 0, 65_536);
+  if (!headText) return null;
+  if (!/\bvocab["']?\s*:/.test(headText) && !/\bweights["']?\s*:/.test(headText) && !/\barch["']?\s*:\s*["']spatial-unet["']/.test(headText)) {
+    return null;
+  }
+  const arch = headText.match(/\barch["']?\s*:\s*["']([^"']+)["']/)?.[1] ?? "mlp";
+  const grid = numberFrom(headText, "grid");
+  const colourGrid = numberFrom(headText, "colourGrid");
+  const weightCount = numberFrom(headText, "weightCount");
+  if (!grid || !colourGrid || !weightCount) return null;
+  const image = headText.match(/\bimage["']?\s*:\s*\{\s*["']?size["']?\s*:\s*(\d+)(?:\s*,\s*["']?channels["']?\s*:\s*(\d+))?/);
+  return {
+    arch,
+    grid,
+    colourGrid,
+    weightCount,
+    hidden: numberFrom(headText, "hidden"),
+    embed: numberFrom(headText, "embed"),
+    subwords: numberFrom(headText, "subwords"),
+    vocabLength: vocabCountFrom(headText),
+    image: { size: image ? Number(image[1]) : 0, channels: image && image[2] ? Number(image[2]) : 1 },
+    textVolume: /\btextVolume["']?\s*:\s*true/.test(headText),
+    textCoarse: /\btextCoarse["']?\s*:\s*true/.test(headText),
+    meta: metaFrom(readSlice(file, -32_768, 32_768) ?? ""),
+  };
+}
+
+function modelHead(file: string): ModelHead | null {
+  const stamp = modelFileStamp(file);
+  if (!stamp) return null;
+  const cached = headCache.get(file);
+  if (cached?.stamp === stamp) return cached.head;
+  const head = readModelHead(file);
+  headCache.set(file, { stamp, head });
+  return head;
+}
+
+function headSupported(head: ModelHead | null): head is ModelHead {
+  return Boolean(head && supportsSpatialLayout(head));
+}
+
+function fingerprintOfHead(head: ModelHead): string {
+  return [
+    head.arch,
+    head.grid,
+    head.colourGrid,
+    head.weightCount,
+    head.image.size,
+    head.image.channels,
+    Number(head.meta.steps ?? 0),
+    Number(head.meta.valLoss ?? 0),
+  ].join(":");
+}
+
+function fingerprintOfModel(model: OwnModel | null): string {
+  if (!model) return "";
+  return [
+    modelLayoutKey(model),
+    Number(model.meta?.steps ?? 0),
+    Number(model.meta?.valLoss ?? 0),
+  ].join(":");
+}
+
+function isBundledModel(model: OwnModel | null): boolean {
+  return Boolean(model && fingerprintOfModel(model) === fingerprintOfModel(SPATIAL_UNET as OwnModel));
+}
+
+function kindLabel(kind: ModelKind): string {
+  switch (kind) {
+    case "bundled":
+      return "Built into this build";
+    case "trainer":
+      return "Training export on this PC";
+    case "contribution":
+      return "Contribution export";
+    case "import":
+      return "Imported file";
+    default:
+      return "Installed copy";
+  }
+}
+
+function fileStem(file: string): string {
+  if (!file) return "";
+  return path.basename(file).replace(/\.(json|ts)$/i, "").replace(/[-_]+/g, " ").trim();
+}
+
+function nameFor(grid: number, scenes: number, declared: unknown, file = ""): string {
+  if (typeof declared === "string" && declared.trim()) return declared.trim();
+  if (grid >= 64) return "High-detail model";
+  if (scenes >= 1_000) return "Scene library model";
+  const stem = fileStem(file);
+  if (stem && !/^own model$/i.test(stem)) {
+    return stem.replace(/\b[a-z]/g, (letter) => letter.toUpperCase());
+  }
+  return grid <= 32 ? "Compact model" : "StudioForge model";
+}
+
+function descriptorFromHead(
+  head: ModelHead,
+  file: string,
+  kind: ModelKind,
+  id: string,
+  bytes: number,
+  updatedAt: string,
+): ModelEntry {
+  const steps = Number(head.meta.steps ?? 0) || 0;
+  const scenes = Number(head.meta.scenes ?? 0) || 0;
+  return {
+    id,
+    name: nameFor(head.grid, scenes, head.meta.name, file),
+    kind,
+    file,
+    fingerprint: fingerprintOfHead(head),
+    summary: `${head.grid}³ occupancy · ${head.colourGrid}³ colour · ${head.weightCount.toLocaleString()} weights`,
+    arch: head.arch,
+    grid: head.grid,
+    colourGrid: head.colourGrid,
+    steps,
+    scenes,
+    imageIou: finiteOrNull(head.meta.imageIou),
+    textIou: finiteOrNull(head.meta.textIou),
+    modelRevision: Number(head.meta.modelRevision ?? 0) || 0,
+    trainedAt: typeof head.meta.trainedAt === "string" ? head.meta.trainedAt : "",
+    updatedAt,
+    bytes,
+    active: false,
+    builtIn: kind === "bundled",
+    source: typeof head.meta.source === "string" && head.meta.source ? head.meta.source : kindLabel(kind),
+  };
+}
+
+function descriptorFromModel(model: OwnModel, kind: ModelKind, id: string): ModelEntry {
+  const head: ModelHead = {
+    arch: model.arch ?? "mlp",
+    grid: Number(model.grid) || 0,
+    colourGrid: Number(model.colourGrid) || 0,
+    weightCount: Number(model.weightCount) || 0,
+    hidden: Number(model.hidden) || 0,
+    embed: Number(model.embed) || 0,
+    subwords: Number(model.subwords) || 0,
+    vocabLength: model.vocab?.length ?? 0,
+    image: { size: Number(model.image?.size) || 0, channels: Number(model.image?.channels) || 1 },
+    textVolume: model.textVolume === true,
+    textCoarse: model.textCoarse === true,
+    meta: model.meta ?? {},
+  };
+  return descriptorFromHead(
+    head,
+    "",
+    kind,
+    id,
+    model.weights?.length ?? 0,
+    typeof model.meta?.trainedAt === "string" ? model.meta.trainedAt : "",
+  );
+}
+
+function fileEntry(file: string, kind: ModelKind, id: string): ModelEntry | null {
+  const head = modelHead(file);
+  if (!headSupported(head)) return null;
+  const stat = safeStat(file);
+  if (!stat) return null;
+  return descriptorFromHead(head, file, kind, id, stat.size, new Date(stat.mtimeMs).toISOString());
+}
+
+function fileId(file: string): string {
+  return crypto.createHash("sha1").update(path.resolve(file).toLowerCase()).digest("hex").slice(0, 12);
+}
+
+function bundledEntry(): ModelEntry | null {
+  const model = SPATIAL_UNET as OwnModel;
+  if (!isSupportedSpatial(model) || !model.weights || !model.vocab?.length) return null;
+  return descriptorFromModel(model, "bundled", "bundled");
+}
+
+function readSelection(): Selection | null {
+  const value = readJson<Partial<Selection>>(selectionPath());
+  if (!value) return null;
+  if (value.mode === "auto") return { mode: "auto" };
+  if (value.mode === "pinned" && typeof value.id === "string" && value.id) {
+    return {
+      mode: "pinned",
+      id: value.id,
+      ...(typeof value.pinnedAt === "string" ? { pinnedAt: value.pinnedAt } : {}),
+    };
+  }
+  return null;
+}
+
+function writeSelection(selection: Selection | null): void {
+  const file = selectionPath();
+  try {
+    if (!selection) {
+      fs.rmSync(file, { force: true });
+      return;
+    }
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const temporary = `${file}.tmp-${process.pid}-${Date.now()}`;
+    fs.writeFileSync(temporary, JSON.stringify(selection), "utf8");
+    fs.renameSync(temporary, file);
+  } catch (error) {
+    console.error("Could not save the 3D model choice:", error instanceof Error ? error.message : error);
+  }
+}
+
 export function modelStatus(): ModelStatus {
   const paths = trainerPaths();
   const state = readJson<TrainerState>(paths.state);
   const model = getActiveModel();
-  const file = installedPath();
   const exportStat = safeStat(paths.export);
   const updated = state?.updated ? Date.parse(state.updated) : 0;
   const running = Number.isFinite(updated) && Date.now() - updated < 120_000;
   const hasWeights = Boolean(model.weights) && Array.isArray(model.vocab) && model.vocab.length > 0;
+  const installedStat = safeStat(installedPath());
+  const selection = readSelection();
+  const grid = Number(model.grid) || 0;
+  const scenes = Number(model.meta?.scenes ?? 0) || 0;
   return {
     installed: hasWeights,
+    hasInstalledCopy: Boolean(installedStat && installedStat.size > 0),
+    name: nameFor(grid, scenes, model.meta?.name),
+    grid,
+    mode: selection?.mode === "pinned" ? "pinned" : "auto",
+    selectionId: selection?.id ?? "",
+    imageIou: finiteOrNull(model.meta?.imageIou),
+    textIou: finiteOrNull(model.meta?.textIou),
     source: model.meta?.source ?? (hasWeights ? "bundled" : ""),
     summary: hasWeights ? modelSummary(model) : "",
     bytes: hasWeights ? model.weights.length : 0,
     steps: model.meta?.steps ?? 0,
     loss: model.meta?.loss ?? 0,
-    scenes: model.meta?.scenes ?? 0,
+    scenes,
     trainedAt: model.meta?.trainedAt ?? "",
     trainerRunning: running,
     trainerExportPath: paths.export,
@@ -276,20 +551,249 @@ export function modelStatus(): ModelStatus {
   };
 }
 
-const safeStat = (file: string): fs.Stats | null => {
-  try {
-    return fs.statSync(file);
-  } catch {
-    return null;
+/**
+ * Every model Settings can switch to. The same checkpoint can exist in the installed mirror, the
+ * trainer export and an import folder; it is listed once, preferring the live source so a pinned
+ * choice follows new training exports instead of a frozen copy.
+ */
+export function listModels(): ModelList {
+  ensureImportsFolder();
+  const selection = readSelection();
+  const mode = selection?.mode === "pinned" ? "pinned" : "auto";
+  const activeFingerprint = fingerprintOfModel(getActiveModel());
+  const entries: ModelEntry[] = [];
+
+  const bundled = bundledEntry();
+  if (bundled) entries.push(bundled);
+
+  const trainer = fileEntry(trainerPaths().export, "trainer", "trainer");
+  if (trainer) entries.push(trainer);
+
+  for (const { dir, kind } of [
+    { dir: contributeDir(), kind: "contribution" as const },
+    { dir: importsDir(), kind: "import" as const },
+  ]) {
+    let names: string[] = [];
+    try {
+      names = fs.readdirSync(dir).filter((name) => /\.(json|ts)$/i.test(name)).slice(0, 30);
+    } catch {
+      continue;
+    }
+    for (const name of names) {
+      const file = path.join(dir, name);
+      const entry = fileEntry(file, kind, `file-${fileId(file)}`);
+      if (entry) entries.push(entry);
+    }
   }
-};
+
+  const installed = fileEntry(installedPath(), "installed", "installed");
+  if (installed) entries.push(installed);
+
+  const byFingerprint = new Map<string, ModelEntry>();
+  for (const entry of entries) {
+    if (!entry.fingerprint) continue;
+    const seen = byFingerprint.get(entry.fingerprint);
+    if (!seen || KIND_RANK[entry.kind] < KIND_RANK[seen.kind]) byFingerprint.set(entry.fingerprint, entry);
+  }
+
+  const models = [...byFingerprint.values()].map((entry) => ({
+    ...entry,
+    active: entry.fingerprint === activeFingerprint,
+  }));
+  models.sort((left, right) =>
+    Number(right.active) - Number(left.active)
+    || KIND_RANK[left.kind] - KIND_RANK[right.kind]
+    || right.steps - left.steps);
+  return {
+    models,
+    mode,
+    activeId: models.find((model) => model.active)?.id ?? "",
+  };
+}
+
+function loadEntryModel(entry: ModelEntry): OwnModel {
+  const model = entry.builtIn
+    ? SPATIAL_UNET as OwnModel
+    : validateModel(parseModelFile(fs.readFileSync(entry.file, "utf8")));
+  if (!isSupportedSpatial(model)) {
+    throw new ModelFileError("That file is not a supported StudioForge spatial model. Use a 32³ or 64³ trainer export.");
+  }
+  return model;
+}
+
+function resolvePinned(id: string): OwnModel | null {
+  // The installed mirror can be hidden by the "same checkpoint, live source first" de-duplication,
+  // so resolve it by its real path instead of requiring a list entry.
+  if (id === "installed") {
+    const file = installedPath();
+    if (fs.existsSync(file)) {
+      try {
+        const model = validateModel(parseModelFile(fs.readFileSync(file, "utf8")));
+        if (isSupportedSpatial(model)) return model;
+      } catch {
+        // Fall through to the list and then the automatic choice.
+      }
+    }
+  }
+  const models = listModels().models;
+  const direct = models.find((model) => model.id === id);
+  if (direct) {
+    try {
+      return loadEntryModel(direct);
+    } catch (error) {
+      installedModelError = `The chosen 3D model could not be loaded (${error instanceof Error ? error.message : String(error)}).`;
+    }
+  }
+  if (id !== "installed") {
+    const installed = models.find((model) => model.id === "installed");
+    if (installed) {
+      try {
+        return loadEntryModel(installed);
+      } catch {
+        // Fall through to the automatic choice.
+      }
+    }
+  }
+  return null;
+}
+
+function mirrorInstalledModel(model: OwnModel): void {
+  const file = installedPath();
+  const current = fileEntry(file, "installed", "installed");
+  if (current && current.fingerprint === fingerprintOfModel(model)) return;
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, JSON.stringify(model));
+    headCache.delete(file);
+    seenModelFiles.delete(path.resolve(file).toLowerCase());
+  } catch (error) {
+    console.error("Could not persist the active model:", error instanceof Error ? error.message : error);
+  }
+}
+
+function modelsInFolder(dir: string, label: string, local: boolean, minSteps = 0): FoundModel[] {
+  let entries: string[] = [];
+  try {
+    entries = fs.readdirSync(dir).filter((name) => /\.(json|ts)$/i.test(name)).slice(0, 20);
+  } catch {
+    return [];
+  }
+  const models: FoundModel[] = [];
+  for (const name of entries) {
+    const file = path.join(dir, name);
+    const head = modelHead(file);
+    if (!headSupported(head)) continue;
+    const candidateSteps = Number(head.meta.steps ?? 0) || 0;
+    // A local contribution is allowed to replace the installed copy even when it selected the
+    // same starting checkpoint (same step count), because it is the user's newest export. Cross-PC
+    // and stale copies still need to beat the installed step count.
+    if (candidateSteps <= minSteps && !(local && newerThanInstalled(file))) continue;
+    try {
+      const model = validateModel(parseModelFile(fs.readFileSync(file, "utf8")));
+      if (!isSupportedSpatial(model)) continue;
+      models.push({ file, model: { ...model, meta: { ...model.meta, source: `${label}${path.sep}${name}` } }, local });
+    } catch {
+      // A run-status.json or a half-written export in the folder is simply skipped.
+    }
+  }
+  return models.sort((left, right) => stepsOf(right.model) - stepsOf(left.model));
+}
+
+/** The imports folder, plus the app's own contribution output folder. */
+function modelsInImportsFolder(minSteps = 0): FoundModel[] {
+  ensureImportsFolder();
+  return [
+    ...modelsInFolder(importsDir(), "StudioForge imports", false, minSteps),
+    ...modelsInFolder(contributeDir(), "StudioForge contribution", true, minSteps),
+  ].sort((left, right) => stepsOf(right.model) - stepsOf(left.model));
+}
+
+function newerThanInstalled(file: string): boolean {
+  const installed = safeStat(installedPath());
+  const candidate = safeStat(file);
+  return Boolean(candidate && (!installed || candidate.mtimeMs > installed.mtimeMs + 1_000));
+}
 
 /**
- * Called once at startup. Sources, newest wins:
- *  - the model bundled into this build (so a fresh install from the setup starts trained)
- *  - the trainer's latest export and contribution exports on this PC
- *  - models dropped in Downloads
- *  - whatever was installed before
+ * A local file that is merely newer must not replace a better-installed model. A fresh training
+ * run starts its step count at zero, so without this a 500-step first pass could install over a
+ * bundled 7,000-step spatial model. A short continuation is still welcome when its held-out score
+ * is at least as good; otherwise it needs the normal +500-step margin.
+ */
+function localModelBeats(current: OwnModel | null, candidate: OwnModel): boolean {
+  if (!current || !validationAllows(current, candidate)) return false;
+  if (shouldUpgrade(stepsOf(current), stepsOf(candidate))) return true;
+  const currentScore = Number(current?.meta?.imageIou);
+  const candidateScore = Number(candidate.meta?.imageIou);
+  // A prompted correction is allowed the same 0.002 general-quality tolerance the focused
+  // trainer uses. Without this, a pass that clearly improved its prompt could be exported and
+  // then silently rejected because general IoU moved by a thousandth.
+  const focusPrompt = candidate.meta?.focusPrompt;
+  const focusScore = Number(candidate.meta?.focusIou);
+  if (typeof focusPrompt === "string" && focusPrompt.trim().length > 0
+    && Number.isFinite(focusScore) && focusScore >= 0.55
+    && Number.isFinite(currentScore) && Number.isFinite(candidateScore)
+    && candidateScore >= currentScore - 0.002) return true;
+  if (Number.isFinite(currentScore) && Number.isFinite(candidateScore)) return candidateScore >= currentScore;
+  return stepsOf(candidate) >= stepsOf(current);
+}
+
+function compatibleUpgrade(current: OwnModel | null, candidate: OwnModel): boolean {
+  if (!isSupportedSpatial(candidate)) return false;
+  if (!current) return true;
+  return shouldUpgrade(stepsOf(current), stepsOf(candidate));
+}
+
+function candidatesForAuto(installed: OwnModel | null): Candidate[] {
+  const candidates: Candidate[] = modelsInImportsFolder(stepsOf(installed)).map((item) => ({
+    model: item.model,
+    file: item.file,
+    local: item.local,
+  }));
+  // A model downloaded before launch must be considered at startup, not only after the first
+  // watcher poll. The watcher still moves it into the imports folder later.
+  candidates.push(...modelsInFolder(downloadsDir(), "Downloads", false, stepsOf(installed)).map((item) => ({
+    model: item.model,
+    file: item.file,
+    local: item.local,
+  })));
+
+  const spatial = SPATIAL_UNET as OwnModel;
+  if (isSupportedSpatial(spatial) && spatial.weights && spatial.vocab?.length) candidates.push({ model: spatial });
+
+  const exportFile = trainerPaths().export;
+  const exportHead = modelHead(exportFile);
+  if (headSupported(exportHead)) {
+    const exportSteps = Number(exportHead.meta.steps ?? 0) || 0;
+    if (exportSteps > stepsOf(installed) || newerThanInstalled(exportFile)) {
+      try {
+        const model = validateModel(parseModelFile(fs.readFileSync(exportFile, "utf8")));
+        if (isSupportedSpatial(model)) candidates.push({ model, file: exportFile, local: true });
+      } catch {
+        // A half-written export is ignored; the installed model stays.
+      }
+    }
+  }
+  return candidates;
+}
+
+function chooseAuto(installed: OwnModel | null, candidates: Candidate[]): OwnModel | null {
+  const currentSteps = stepsOf(installed);
+  const localRecent = candidates
+    .filter((candidate) => candidate.file && candidate.local && newerThanInstalled(candidate.file)
+      && localModelBeats(installed, candidate.model))
+    .sort((left, right) => stepsOf(right.model) - stepsOf(left.model))[0];
+  if (localRecent) return localRecent.model;
+  const upgraded = candidates
+    .filter((candidate) => shouldUpgrade(currentSteps, stepsOf(candidate.model)) && validationAllows(installed, candidate.model))
+    .sort((left, right) => stepsOf(right.model) - stepsOf(left.model))[0];
+  return upgraded?.model ?? null;
+}
+
+/**
+ * Called once at startup. A remembered choice wins; otherwise the model bundled into this build,
+ * the trainer's latest export, contribution output, imports and the previous install are ranked by
+ * training progress. Both 32³ and 64³ spatial checkpoints are valid.
  */
 export function loadInstalledModel(): void {
   const file = installedPath();
@@ -298,7 +802,7 @@ export function loadInstalledModel(): void {
   if (fs.existsSync(file)) {
     try {
       const parsed = validateModel(parseModelFile(fs.readFileSync(file, "utf8")));
-      if (isHighDetail(parsed)) installed = parsed;
+      if (isSupportedSpatial(parsed)) installed = parsed;
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
       installedModelError = `The installed 3D model could not be loaded (${reason}). The bundled trained checkpoint is active instead; import a valid model to replace it.`;
@@ -306,235 +810,100 @@ export function loadInstalledModel(): void {
     }
   }
 
-  const installedSteps = stepsOf(installed);
-  const dropped = modelsInImportsFolder(installedSteps);
-  const candidates: OwnModel[] = dropped.map((item) => item.model);
-  const bundled = getTextModel();
-  if (bundled.trained && bundled.weights && bundled.vocab?.length && isHighDetail(bundled)) candidates.push(bundled);
-  const spatial = SPATIAL_UNET as OwnModel;
-  if (spatial.trained && spatial.weights && spatial.vocab?.length && isHighDetail(spatial)) candidates.push(spatial);
-  const exportFile = trainerPaths().export;
-  let exportModel: OwnModel | null = null;
-  const exportSteps = stepsFromMeta(exportFile);
-  const freshExport = fs.existsSync(exportFile) && newerThanInstalled(exportFile);
-  if (fs.existsSync(exportFile) && (exportSteps === null || exportSteps > installedSteps || freshExport)) {
-    try {
-      exportModel = validateModel(parseModelFile(fs.readFileSync(exportFile, "utf8")));
-      candidates.push(exportModel);
-    } catch {
-      // A half-written export is ignored; the installed model stays.
+  const selection = readSelection();
+  // "Built-in" is a real choice, not an update of the old installed copy. Resolve it directly:
+  // the quality guard below is only for a pinned source that training overwrote, and it would
+  // otherwise keep a higher-step installed 32³ model after the user chose the built-in 64³.
+  if (selection?.mode === "pinned" && selection.id === "bundled") {
+    const bundled = SPATIAL_UNET as OwnModel;
+    if (isSupportedSpatial(bundled)) {
+      installedModelError = "";
+      setActiveModel(bundled);
+      return;
     }
   }
-
-  // A local export written after the installed copy may be a short continuation. It still has to
-  // pass localModelBeats, so a fresh run cannot replace a better model on file age alone.
-  const localRecent = [
-    ...dropped.filter((item) => item.local && newerThanInstalled(item.file)).map((item) => item.model),
-    ...(exportModel && newerThanInstalled(exportFile) ? [exportModel] : []),
-  ].filter((model) => localModelBeats(installed, model))
-    .sort((a, b) => stepsOf(b) - stepsOf(a));
-
-  const currentSteps = stepsOf(installed);
-  const architectureUpgrade = candidates
-    .filter((model) => architecturePreferred(installed, model))
-    .sort((a, b) => stepsOf(b) - stepsOf(a))[0];
-  const newest = architectureUpgrade ?? localRecent[0] ?? candidates
-    .filter((model) => sameArchitecture(installed, model) && shouldUpgrade(currentSteps, stepsOf(model))
-      && validationAllows(installed, model))
-    .sort((a, b) => stepsOf(b) - stepsOf(a))[0];
-
-  if (newest) {
-    try {
-      fs.mkdirSync(path.dirname(file), { recursive: true });
-      fs.writeFileSync(file, JSON.stringify(newest));
-    } catch (error) {
-      console.error("Could not persist the newer model:", error instanceof Error ? error.message : error);
+  if (selection?.mode === "pinned" && selection.id) {
+    const pinned = resolvePinned(selection.id);
+    if (pinned) {
+      installedModelError = "";
+      // A pinned source can be overwritten by a later training run. Do not let a restart bypass
+      // the validation guard the live watcher applies: a worse continuation keeps the installed
+      // checkpoint until the user explicitly picks the newer file in Settings.
+      if (installed && fingerprintOfModel(pinned) !== fingerprintOfModel(installed) && !localModelBeats(installed, pinned)) {
+        setActiveModel(installed);
+        return;
+      }
+      mirrorInstalledModel(pinned);
+      setActiveModel(pinned);
+      return;
     }
+    // The chosen file moved or was deleted. Keep its installed copy if there is one, otherwise
+    // fall back to the automatic choice.
+    if (selection.id !== "installed") {
+      const installedChoice = resolvePinned("installed");
+      if (installedChoice) {
+        writeSelection({ mode: "pinned", id: "installed", pinnedAt: new Date().toISOString() });
+        installedModelError = "";
+        setActiveModel(installedChoice);
+        return;
+      }
+    }
+    writeSelection(null);
+  }
+
+  const newest = chooseAuto(installed, candidatesForAuto(installed));
+  if (newest && fingerprintOfModel(newest) !== fingerprintOfModel(installed)) {
+    if (!isBundledModel(newest)) mirrorInstalledModel(newest);
     setActiveModel(newest);
     return;
   }
-  if (installed) setActiveModel(installed);
-  else if (isHighDetail(spatial)) setActiveModel(spatial);
-}
-
-/**
- * Uses a fresh local trainer export during the same session. The modeler used to pick one up only
- * on the next launch, so training appeared to have no effect on what the generator built.
- */
-export function adoptTrainerModel(): ModelStatus | null {
-  const file = trainerPaths().export;
-  const stamp = modelFileStamp(file);
-  if (!stamp || alreadyHandled(file, stamp)) return null;
-  const candidateSteps = stepsFromMeta(file);
-  const current = getActiveModel();
-  const candidateArch = (() => {
-    try {
-      return validateModel(parseModelFile(fs.readFileSync(file, "utf8"))).arch;
-    } catch {
-      return undefined;
-    }
-  })();
-  const maySwitchArchitecture = candidateArch === "spatial-unet" && current.arch !== "spatial-unet";
-  if (!maySwitchArchitecture && candidateSteps !== null && candidateSteps <= stepsOf(current) && !newerThanInstalled(file)) return null;
-  let model: OwnModel;
-  try {
-    model = validateModel(parseModelFile(fs.readFileSync(file, "utf8")));
-  } catch {
-    return null;
+  if (installed) {
+    setActiveModel(installed);
+    return;
   }
-  const sameArch = sameArchitecture(current, model);
-  if (!architecturePreferred(current, model) && !sameArch) return null;
-  if (sameArch && !localModelBeats(current, model)) return null;
-  if (!validationAllows(current, model)) return null;
-  try {
-    return installModelObject(model, "trainer export: own-model.json");
-  } catch {
-    return null;
+  const spatial = SPATIAL_UNET as OwnModel;
+  if (isSupportedSpatial(spatial)) {
+    // The built-in checkpoint lives in the app bundle; mirroring 16 MB of it into userData is
+    // unnecessary and makes Settings offer a no-op "Show file" / "Remove installed copy".
+    setActiveModel(spatial);
+  } else {
+    setActiveModel(null);
   }
 }
 
-/**
- * Watches every place a model can land: the imports folder, the contribution output, loose
- * Downloads, and the trainer export. It installs newer local training without a restart and
- * harvests loose Downloads files into the imports folder. Called on a debounce plus a slow poll,
- * because folder watching can miss fast renames.
- */
-export function adoptDownloadedModel(): ModelStatus | null {
-  ensureImportsFolder();
-  const downloads = downloadsDir();
-  const found: Array<FoundModel & { move: boolean }> = [];
-  for (const { dir, local } of [
-    { dir: importsDir(), local: false },
-    { dir: contributeDir(), local: true },
-    { dir: downloads, local: false },
-  ]) {
-    let names: string[] = [];
-    try {
-      names = fs.readdirSync(dir).filter((name) => /^own[-_ ]?model.*\.json$/i.test(name));
-    } catch {
-      continue;
-    }
-    for (const name of names) {
-      const file = path.join(dir, name);
-      const stamp = modelFileStamp(file);
-      if (!stamp || alreadyHandled(file, stamp)) continue;
-      // A contribution export can have the same step count as the installed model (the trainer
-      // keeps the best-validation checkpoint). There is nothing to install in that case, and
-      // parsing the 55 MB payload is what made the whole app hitch at the end of every pass.
-      const candidateSteps = stepsFromMeta(file);
-      if (candidateSteps !== null && candidateSteps <= stepsOf(getActiveModel()) && !(local && newerThanInstalled(file))) continue;
-      try {
-        const model = validateModel(parseModelFile(fs.readFileSync(file, "utf8")));
-        found.push({ file, model, local, move: dir === downloads });
-      } catch {
-        // Not a model file (or still downloading); skip it.
-      }
-    }
-  }
-  if (!found.length) return null;
-  const mtimeOf = (file: string): number => safeStat(file)?.mtimeMs ?? 0;
-  // A tie on total steps is common when the trainer keeps the best-validation checkpoint. The
-  // local contribution must win that tie over the older imports copy, otherwise the newest
-  // export is parsed and then silently ignored.
-  found.sort((a, b) => stepsOf(b.model) - stepsOf(a.model)
-    || Number(b.local) - Number(a.local)
-    || mtimeOf(b.file) - mtimeOf(a.file));
-  const current = getActiveModel();
-  // A file from a different architecture has to win on held-out IoU, and a bigger step count in
-  // another architecture must not decide it.
-  const usable = found.filter((item) => sameArchitecture(current, item.model) || architecturePreferred(current, item.model));
-  if (!usable.length) return null;
-  const best = usable[0];
-  let status: ModelStatus | null = null;
-  // A local contribution or a fresh trainer output is the model this PC just made. It may be a
-  // short first run, so a newer file can install even below the cross-PC 500-step threshold.
-  const installable = (compatibleUpgrade(current, best.model)
-    || (best.local && newerThanInstalled(best.file) && localModelBeats(current, best.model)))
-    && validationAllows(current, best.model);
-  if (installable) {
-    try {
-      status = installModelObject(best.model, `auto-import: ${path.basename(best.file)}`);
-    } catch {
-      status = null;
-    }
-  }
-  // Keep harvested files together in the imports folder instead of loose in Downloads.
-  for (const item of found) {
-    if (!item.move) continue;
-    try {
-      fs.renameSync(item.file, path.join(importsDir(), path.basename(item.file)));
-    } catch {
-      // A locked file just stays where it is; the next poll tries again.
-    }
-  }
-  return status;
-}
-
-/** Starts the auto-import loop and reports each installed model. Returns a stop function. */
-export function startModelImportWatcher(onInstalled: (status: ModelStatus) => void): () => void {
-  let timer: NodeJS.Timeout | null = null;
-  const adopt = () => {
-    const imported = adoptDownloadedModel();
-    const trained = adoptTrainerModel();
-    return trained ?? imported;
-  };
-  const run = () => {
-    if (timer) clearTimeout(timer);
-    timer = setTimeout(() => {
-      const status = adopt();
-      if (status) onInstalled(status);
-    }, 1500);
-  };
-  const watchers: fs.FSWatcher[] = [];
-  const isModelEvent = (name: string | Buffer | null): boolean =>
-    !name || /^own[-_ ]?model.*\.json$/i.test(String(name));
-  for (const dir of [importsDir(), contributeDir(), downloadsDir(), trainerDir()]) {
-    try {
-      watchers.push(fs.watch(dir, { persistent: false }, (_event, name) => {
-        if (isModelEvent(name)) run();
-      }));
-    } catch {
-      // Watching is a convenience; the poll below still covers it.
-    }
-  }
-  const poll = setInterval(() => {
-    const status = adopt();
-    if (status) onInstalled(status);
-  }, 20_000);
-  poll.unref?.();
-  return () => {
-    if (timer) clearTimeout(timer);
-    clearInterval(poll);
-    for (const watcher of watchers) watcher.close();
-  };
-}
-
-function installModelObject(model: OwnModel, source: string): ModelStatus {
-  if (!isHighDetail(model)) {
-    throw new ModelFileError("This build uses the high-detail 64³ model; that file is a 32³ model.");
+function installModelObject(model: OwnModel, source: string, selectionId?: string): ModelStatus {
+  if (!isSupportedSpatial(model)) {
+    throw new ModelFileError("That file is not a supported StudioForge spatial model. Use a 32³ or 64³ trainer export.");
   }
   installedModelError = "";
-  const file = installedPath();
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  const payload: OwnModel = { ...model, meta: { ...model.meta, source, trainedAt: new Date().toISOString() } };
-  fs.writeFileSync(file, JSON.stringify(payload));
+  const payload: OwnModel = selectionId === "bundled"
+    ? model
+    : { ...model, meta: { ...model.meta, source } };
+  // Preserve the checkpoint's training date: rewriting it on every switch made the Settings card
+  // claim the model had just been trained. Selecting the built-in model must not overwrite the
+  // owner's installed library checkpoint; pinned "bundled" already ignores that file on restart.
+  if (selectionId !== "bundled") mirrorInstalledModel(payload);
   setActiveModel(payload);
+  if (selectionId) {
+    writeSelection({ mode: "pinned", id: selectionId, pinnedAt: new Date().toISOString() });
+  }
   return modelStatus();
 }
 
 export function importModelText(text: string, source: string): ModelStatus {
-  return installModelObject(validateModel(parseModelFile(text)), source);
+  return installModelObject(validateModel(parseModelFile(text)), source, "installed");
 }
 
 /**
- * Installs a downloaded/remote model only when it is a real upgrade. Public trained-data
- * releases can lag behind the model bundled with the app; letting them overwrite the active
- * model unconditionally made a fresh install briefly load an older checkpoint (and its old
- * validation split) before the local export watcher corrected it.
+ * Installs a downloaded/remote model only when it is a real upgrade and the owner has not pinned a
+ * specific model. Public trained-data releases can lag behind the model bundled with the app;
+ * letting them overwrite the active model unconditionally made a fresh install briefly load an
+ * older checkpoint (and its old validation split) before the local export watcher corrected it.
  */
 export function importModelTextIfPreferred(text: string, source: string): ModelStatus | null {
+  if (readSelection()?.mode === "pinned") return null;
   const candidate = validateModel(parseModelFile(text));
-  if (!isHighDetail(candidate)) return null;
+  if (!isSupportedSpatial(candidate)) return null;
   const current = getActiveModel();
   if (!compatibleUpgrade(current, candidate)) return null;
   if (!validationAllows(current, candidate)) return null;
@@ -559,13 +928,232 @@ export async function importModelFileAsync(file: string): Promise<ModelStatus> {
   return importModelText(await fs.promises.readFile(file, "utf8"), path.basename(file));
 }
 
+/** Switch to one of the checkpoints listed by `listModels`. */
+export function selectModel(id: string): ModelStatus {
+  const entry = listModels().models.find((model) => model.id === id);
+  if (!entry) throw new ModelFileError("That model is no longer available. Refresh the list and try again.");
+  return installModelObject(loadEntryModel(entry), `selected: ${entry.name}`, entry.id);
+}
+
+/** Return to the automatic newest-model policy. */
+export function useAutoModel(): ModelStatus {
+  writeSelection({ mode: "auto" });
+  loadInstalledModel();
+  return modelStatus();
+}
+
+/** Remove the installed copy and pin the bundled high-detail model. */
 export function removeInstalledModel(): ModelStatus {
   installedModelError = "";
+  const file = installedPath();
   try {
-    fs.rmSync(installedPath(), { force: true });
+    fs.rmSync(file, { force: true });
   } catch {
     // A locked file just stays; the bundled model is used either way.
   }
-  setActiveModel(isHighDetail(SPATIAL_UNET as OwnModel) ? SPATIAL_UNET as OwnModel : null);
+  headCache.delete(file);
+  seenModelFiles.delete(path.resolve(file).toLowerCase());
+  writeSelection({ mode: "pinned", id: "bundled", pinnedAt: new Date().toISOString() });
+  const spatial = SPATIAL_UNET as OwnModel;
+  setActiveModel(isSupportedSpatial(spatial) ? spatial : null);
   return modelStatus();
+}
+
+/**
+ * Uses a fresh local trainer export during the same session. The modeler used to pick one up only
+ * on the next launch, so training appeared to have no effect on what the generator built.
+ */
+export function adoptTrainerModel(): ModelStatus | null {
+  if (readSelection()?.mode === "pinned") return null;
+  const file = trainerPaths().export;
+  const stamp = modelFileStamp(file);
+  if (!stamp || alreadyHandled(file, stamp)) return null;
+  const head = modelHead(file);
+  if (!headSupported(head)) return null;
+  const current = getActiveModel();
+  const candidateSteps = Number(head.meta.steps ?? 0) || 0;
+  if (candidateSteps <= stepsOf(current) && !newerThanInstalled(file)) return null;
+  let model: OwnModel;
+  try {
+    model = validateModel(parseModelFile(fs.readFileSync(file, "utf8")));
+  } catch {
+    return null;
+  }
+  if (!isSupportedSpatial(model)) return null;
+  if (fingerprintOfModel(model) === fingerprintOfModel(current)) return null;
+  if (!localModelBeats(current, model)) return null;
+  try {
+    return installModelObject(model, "trainer export: own-model.json");
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * When the owner pinned a file-backed model, reload that same source when training replaces it.
+ * Quality guards still apply, so a worse continuation cannot silently downgrade the build.
+ */
+export function adoptPinnedModel(): ModelStatus | null {
+  const selection = readSelection();
+  if (selection?.mode !== "pinned" || !selection.id || selection.id === "bundled") return null;
+  const entry = listModels().models.find((model) => model.id === selection.id);
+  if (!entry || !entry.file) return null;
+  const stamp = modelFileStamp(entry.file);
+  if (!stamp) return null;
+  const key = `pinned:${entry.file.toLowerCase()}`;
+  if (seenModelFiles.get(key) === stamp) return null;
+  seenModelFiles.set(key, stamp);
+  let model: OwnModel;
+  try {
+    model = loadEntryModel(entry);
+  } catch {
+    return null;
+  }
+  const current = getActiveModel();
+  if (fingerprintOfModel(model) === fingerprintOfModel(current)) return null;
+  if (!localModelBeats(current, model)) return null;
+  try {
+    return installModelObject(model, `updated: ${entry.name}`, entry.id);
+  } catch {
+    return null;
+  }
+}
+
+function harvestDownloads(): void {
+  let names: string[] = [];
+  try {
+    names = fs.readdirSync(downloadsDir()).filter((name) => /^own[-_ ]?model.*\.(json|ts)$/i.test(name));
+  } catch {
+    return;
+  }
+  for (const name of names) {
+    const source = path.join(downloadsDir(), name);
+    const target = path.join(importsDir(), name);
+    if (source === target) continue;
+    try {
+      const from = safeStat(source);
+      const to = safeStat(target);
+      // A download with the same name as an older import used to stay in Downloads forever.
+      // Replace the staged copy when the new file is different, then move it into place.
+      const newer = !to || Boolean(from && from.mtimeMs > to.mtimeMs);
+      if (!newer) continue;
+      fs.mkdirSync(importsDir(), { recursive: true });
+      fs.rmSync(target, { force: true });
+      fs.renameSync(source, target);
+      headCache.delete(target);
+      seenModelFiles.delete(path.resolve(target).toLowerCase());
+    } catch {
+      // A locked file just stays where it is; the next poll tries again. The adoption loop also
+      // scans Downloads directly, so a newer model is still usable in the meantime.
+    }
+  }
+}
+
+/**
+ * Watches every place a model can land: the imports folder, the contribution output, loose
+ * Downloads, and the trainer export. It installs newer local training without a restart.
+ */
+export function adoptDownloadedModel(): ModelStatus | null {
+  ensureImportsFolder();
+  harvestDownloads();
+  if (readSelection()?.mode === "pinned") return null;
+  const found: FoundModel[] = [];
+  for (const { dir, local } of [
+    { dir: importsDir(), local: false },
+    { dir: contributeDir(), local: true },
+    { dir: downloadsDir(), local: false },
+  ]) {
+    let names: string[] = [];
+    try {
+      names = fs.readdirSync(dir).filter((name) => /\.(json|ts)$/i.test(name));
+    } catch {
+      continue;
+    }
+    for (const name of names) {
+      const file = path.join(dir, name);
+      const stamp = modelFileStamp(file);
+      if (!stamp) continue;
+      const head = modelHead(file);
+      if (!headSupported(head)) {
+        alreadyHandled(file, stamp);
+        continue;
+      }
+      // A contribution export can have the same step count as the installed model (the trainer
+      // keeps the best-validation checkpoint). Parsing the 55 MB payload is what made the whole
+      // app hitch at the end of every pass.
+      const candidateSteps = Number(head.meta.steps ?? 0) || 0;
+      if (candidateSteps <= stepsOf(getActiveModel()) && !(local && newerThanInstalled(file))) {
+        alreadyHandled(file, stamp);
+        continue;
+      }
+      if (alreadyHandled(file, stamp)) continue;
+      try {
+        const model = validateModel(parseModelFile(fs.readFileSync(file, "utf8")));
+        if (isSupportedSpatial(model)) found.push({ file, model, local });
+      } catch {
+        // Not a model file (or still downloading); skip it.
+      }
+    }
+  }
+  if (!found.length) return null;
+  const mtimeOf = (file: string): number => safeStat(file)?.mtimeMs ?? 0;
+  // A tie on total steps is common when the trainer keeps the best-validation checkpoint. The
+  // local contribution must win that tie over the older imports copy, otherwise the newest
+  // export is parsed and then silently ignored.
+  found.sort((left, right) => stepsOf(right.model) - stepsOf(left.model)
+    || Number(right.local) - Number(left.local)
+    || mtimeOf(right.file) - mtimeOf(left.file));
+  const current = getActiveModel();
+  const best = found[0];
+  if (fingerprintOfModel(best.model) === fingerprintOfModel(current)) return null;
+  // A local contribution or a fresh trainer output is the model this PC just made. It may be a
+  // short first run, so a newer file can install even below the cross-PC 500-step threshold.
+  const installable = (compatibleUpgrade(current, best.model)
+    || (best.local && newerThanInstalled(best.file) && localModelBeats(current, best.model)))
+    && validationAllows(current, best.model);
+  if (!installable) return null;
+  try {
+    return installModelObject(best.model, `auto-import: ${path.basename(best.file)}`);
+  } catch {
+    return null;
+  }
+}
+
+/** Starts the auto-import loop and reports each installed model. Returns a stop function. */
+export function startModelImportWatcher(onInstalled: (status: ModelStatus) => void): () => void {
+  let timer: NodeJS.Timeout | null = null;
+  const adopt = () => {
+    const pinned = adoptPinnedModel();
+    const imported = adoptDownloadedModel();
+    const trained = adoptTrainerModel();
+    return pinned ?? trained ?? imported;
+  };
+  const run = () => {
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(() => {
+      const status = adopt();
+      if (status) onInstalled(status);
+    }, 1500);
+  };
+  const watchers: fs.FSWatcher[] = [];
+  const isModelEvent = (name: string | Buffer | null): boolean => !name || /\.(json|ts)$/i.test(String(name));
+  for (const dir of [importsDir(), contributeDir(), downloadsDir(), trainerDir()]) {
+    try {
+      watchers.push(fs.watch(dir, { persistent: false }, (_event, name) => {
+        if (isModelEvent(name)) run();
+      }));
+    } catch {
+      // Watching is a convenience; the poll below still covers it.
+    }
+  }
+  const poll = setInterval(() => {
+    const status = adopt();
+    if (status) onInstalled(status);
+  }, 20_000);
+  poll.unref?.();
+  return () => {
+    if (timer) clearTimeout(timer);
+    clearInterval(poll);
+    for (const watcher of watchers) watcher.close();
+  };
 }

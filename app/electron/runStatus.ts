@@ -172,7 +172,8 @@ export async function trainingRuns(): Promise<TrainingRun[]> {
     local = modelStatus();
   } catch {
     local = {
-      installed: false, source: "", summary: "", bytes: 0, steps: 0, loss: 0, scenes: 0, trainedAt: "",
+      installed: false, hasInstalledCopy: false, name: "", grid: 0, mode: "auto", selectionId: "", imageIou: null, textIou: null,
+      source: "", summary: "", bytes: 0, steps: 0, loss: 0, scenes: 0, trainedAt: "",
       trainerRunning: false, trainerExportPath: "", trainerExportAt: "", trainerSteps: 0, trainerLoss: 0,
       blockLoss: 0, styles: [], texturePrior: false, modelRevision: 0, loadError: "",
     };

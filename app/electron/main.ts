@@ -1120,7 +1120,7 @@ ipcMain.handle("model:build", async (_event, raw: unknown) => {
 loadInstalledModel();
 // A model exported by another PC lands in Downloads: install it without asking.
 startModelImportWatcher((status) => {
-  for (const win of BrowserWindow.getAllWindows()) win.webContents.send("model:autoImported", status);
+  for (const win of BrowserWindow.getAllWindows()) win.webContents.send("model:changed", status);
 });
 
 /* ---- Installer-bundled training seed. Existing user files always win. ---- */
@@ -3166,7 +3166,7 @@ app.whenReady().then(() => {
   // Pull the public trained weights after the window paints. The bundled model remains the
   // offline fallback; only the learned payloads are downloaded, never the training assets.
   startTrainedDataSync((status) => {
-    for (const win of BrowserWindow.getAllWindows()) win.webContents.send("model:autoImported", status);
+    for (const win of BrowserWindow.getAllWindows()) win.webContents.send("model:changed", status);
   });
   // Only packaged builds with an app-update.yml have a feed. The check is deliberately late so
   // the window paints first; failures are reported in Settings without blocking startup.
