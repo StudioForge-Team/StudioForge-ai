@@ -52,6 +52,14 @@ export const UI_WORKFLOW = `How to do Roblox UI work
 4. Build in the Edit datamodel with execute_luau: configure properties and constraints, then set Parent last. Change scripts with multi_edit, never a whole-file rewrite.
 5. Verify with a device pass, not a glance: read the result back with inspect_instance/search_game_tree, then load_skill sf-device-pass and run it — set each emulated device through StudioDeviceSimulatorService, run the layout audit in the client, screen_capture the viewport and look at the capture, fix, then re-audit that size before moving to the next. Read get_console_output for UI errors as well. One screen size is not verification. Report the profiles you actually measured and captured and say plainly which device or capture you could not get.`;
 
+/** The non-negotiables for a screen this app generates or edits. */
+export const UI_QUALITY = `Quality bar for a finished screen
+- Every label, price, score, item and action comes from the user's request or the game. A leftover sample such as "Starter Pack", "Nova" or a generic "Continue" is a placeholder, not a result.
+- One primary action per screen. Secondary actions are quieter, and every label says exactly what happens; never write "OK" for a purchase or a destructive choice.
+- Pick one art direction and keep it: clean for product-like or RPG interfaces, bold for playful, big-budget front-ends. Category tabs use 2–5 short labels, one unmistakable active state, and only the active page visible; keep the bar in the same place across related screens.
+- Icons are recognition aids, not decoration: use a glyph only when it reads instantly, keep one icon language, and never let one collide with a price, badge or progress meter.
+- Generated screens run through a headless layout matrix at 360x640, 1280x720 and 1920x1080; never call one visually verified when you have only read its code, and fix the first overlap, clip, unreadable value or double-submit you can prove.`;
+
 /** Reference idioms for the model. Shape only: names and tokens come from the project. */
 export const UI_EXAMPLE = `Reference shape (idioms, not a file to paste over the project's own UI):
 \`\`\`lua
@@ -156,5 +164,5 @@ export function uiForTurn(userTexts: Array<string | null | undefined>): boolean 
 /** The system-prompt block for a UI turn. Empty for anything else, so other tasks stay cheap. */
 export function uiPromptBlock(isUiTask: boolean): string {
   if (!isUiTask) return "";
-  return `${UI_PLAYBOOK}\n\n${UI_WORKFLOW}\n\n${UI_EXAMPLE}\n\n${devicePassHint()}`;
+  return `${UI_PLAYBOOK}\n\n${UI_WORKFLOW}\n\n${UI_QUALITY}\n\n${UI_EXAMPLE}\n\n${devicePassHint()}`;
 }
