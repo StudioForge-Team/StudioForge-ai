@@ -14,6 +14,7 @@ import "./theme-leaderboard.css";
 import "./theme-signature.css";
 import "./theme-streak.css";
 import "./streak.css";
+import "./chat-mission.css";
 import { App } from "./App";
 
 createRoot(document.getElementById("root")!).render(

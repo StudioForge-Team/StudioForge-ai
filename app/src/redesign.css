@@ -276,7 +276,7 @@ body { -webkit-font-smoothing: antialiased; }
 .suggest-chip { background: var(--panel); border: 1px solid var(--border); border-radius: 999px; padding: 6px 12px; font-size: 12.5px; color: var(--muted); cursor: pointer; transition: background 0.15s, color 0.15s, border-color 0.15s; }
 .suggest-chip:hover { background: #1d2230; color: var(--text); border-color: #2c3342; }
 .suggest-chip:focus-visible { box-shadow: var(--ring); outline: none; }
-.jump-btn { position: absolute; left: 50%; transform: translateX(-50%); bottom: 128px; z-index: var(--z-raised); display: inline-flex; align-items: center; gap: 4px; background: var(--panel); border: 1px solid #2c3342; border-radius: 999px; padding: 5px 12px; font-size: 12px; color: var(--text); cursor: pointer; box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35); }
+.jump-btn { position: absolute; left: auto; right: max(18px, calc((100% - min(800px, 100% - 48px)) / 2)); transform: none; bottom: calc(var(--composer-h, 128px) + 26px); z-index: var(--z-raised); display: inline-flex; align-items: center; gap: 4px; background: var(--panel); border: 1px solid #2c3342; border-radius: 999px; padding: 5px 12px; font-size: 12px; color: var(--text); cursor: pointer; box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35); }
 .jump-btn:hover { background: #1d2230; }
 .jump-btn:focus-visible { box-shadow: var(--ring); outline: none; }
 .chat { position: relative; }
@@ -569,6 +569,18 @@ body { -webkit-font-smoothing: antialiased; }
 .run-shot img { display: block; width: 100%; height: auto; }
 .run-shot:hover { border-color: #3a4766; }
 
+/* A generated image asset is part of the answer: a real card, not a step-log thumbnail. */
+.turn-assets { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 10px; }
+.turn-asset { --checker-a: #182130; --checker-b: #10151f; margin: 0; width: min(300px, 100%); border: 1px solid var(--border); border-radius: 10px; overflow: hidden; background: color-mix(in srgb, var(--panel) 84%, transparent); }
+.turn-asset-frame { display: grid; place-items: center; width: 100%; aspect-ratio: 1; padding: 0; border: 0; cursor: zoom-in; background-color: var(--checker-b); background-image: linear-gradient(45deg, var(--checker-a) 25%, transparent 25%), linear-gradient(-45deg, var(--checker-a) 25%, transparent 25%), linear-gradient(45deg, transparent 75%, var(--checker-a) 75%), linear-gradient(-45deg, transparent 75%, var(--checker-a) 75%); background-position: 0 0, 0 9px, 9px -9px, -9px 0; background-size: 18px 18px; }
+.turn-asset-frame:disabled { cursor: default; }
+.turn-asset-frame img { display: block; width: 100%; height: 100%; object-fit: contain; }
+.turn-asset-empty { padding: 18px; color: var(--muted); font-size: 12px; text-align: center; }
+.turn-asset-meta { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 8px; border-top: 1px solid var(--border); font-size: 11.5px; color: var(--muted); }
+.turn-asset-kind { color: var(--text); text-transform: capitalize; }
+.turn-asset-actions { display: flex; gap: 4px; flex-wrap: wrap; }
+.turn-asset-error { display: block; padding: 0 9px 8px; color: var(--err); font-size: 11.5px; }
+
 .turn-text.live .md > :last-child::after { content: ""; display: inline-block; width: 7px; height: 14px; margin-left: 2px; vertical-align: -2px; background: var(--text); border-radius: 1px; animation: caret 1s steps(2, start) infinite; }
 @keyframes caret { 50% { opacity: 0; } }
 
@@ -580,6 +592,7 @@ body { -webkit-font-smoothing: antialiased; }
 
 :root[data-theme="light"] .run-detail { background: #f3f5f9; }
 :root[data-theme="light"] .run-shot { background: #eef1f6; }
+:root[data-theme="light"] .turn-asset { --checker-a: #e5ebf5; --checker-b: #f2f5fa; }
 :root[data-theme="light"] .run-row:hover { background: var(--theme-hover); }
 @media (prefers-reduced-motion: reduce) {
   .run-spin, .work-pulse, .turn-text.live .md > :last-child::after { animation: none; }
@@ -2932,7 +2945,7 @@ button.localai-model { width: 100%; text-align: left; font: inherit; color: inhe
   --panel-2: #f3eee4;
   --border: #d3c7b3;
   --text: #24211c;
-  --muted: #73695a;
+  --muted: #675e50;
   --accent: #8f6828;
   --accent-2: #b78f4a;
   --ok: #3f7a4a;
@@ -5772,11 +5785,6 @@ button.localai-model { width: 100%; text-align: left; font: inherit; color: inhe
 :root[data-theme-id="studioforge-default"][data-theme="dark"] .md pre { background: #070c16; }
 :root[data-theme-id="studioforge-default"][data-theme="dark"] .md code { background: rgba(120, 160, 220, 0.13); color: #d9e8ff; }
 :root[data-theme-id="studioforge-default"][data-theme="dark"] .md th { background: rgba(120, 160, 220, 0.08); }
-:root[data-theme-id="studioforge-default"][data-theme="dark"] .bubble-actions .icon-btn {
-  background: rgba(10, 16, 27, 0.72);
-  border-color: #26374f;
-  backdrop-filter: blur(8px);
-}
 
 /* Light tuning: paper-white reading surface, no grey haze */
 :root[data-theme-id="studioforge-default"][data-theme="light"] .bubble-row.user .bubble {
@@ -5790,11 +5798,6 @@ button.localai-model { width: 100%; text-align: left; font: inherit; color: inhe
 }
 :root[data-theme-id="studioforge-default"][data-theme="light"] .md code { background: #eaf0fa; color: #1c3358; }
 :root[data-theme-id="studioforge-default"][data-theme="light"] .md th { background: #f2f6fd; }
-:root[data-theme-id="studioforge-default"][data-theme="light"] .bubble-actions .icon-btn {
-  background: rgba(255, 255, 255, 0.86);
-  border-color: #dbe5f3;
-  backdrop-filter: blur(8px);
-}
 /* ---- Default: failure states and chrome polish ---- */
 :root[data-theme-id="studioforge-default"] .turn-head {
   gap: 8px;

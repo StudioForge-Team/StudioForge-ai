@@ -607,14 +607,9 @@ export function trainingIndexLines(disabled?: string[]): string {
     .join(", ");
 }
 
-/**
- * Attaches up to two packs whose subjects match the newest request, so a DataStore or remote
- * question starts with depth instead of spending a tool round. The device pass is deliberately
- * excluded: the turn loop attaches its full procedure separately when it detects that request.
- * Returns "" for anything else.
- */
-export function autoTrainingBlock(latestUserText: string, disabled?: string[]): string {
-  if (typeof latestUserText !== "string" || !latestUserText.trim()) return "";
+/** The packs that belong in this request before the model has to ask for them. */
+export function autoTrainingPacks(latestUserText: string, disabled?: string[]): TrainingPack[] {
+  if (typeof latestUserText !== "string" || !latestUserText.trim()) return [];
   const matches = enabledTrainingPacks(disabled).filter((entry) => entry.triggers.test(latestUserText));
   const device = matches.find((entry) => entry.name === "sf-device-pass");
   // A device pass is a 20k-character procedure. Attach it when the user explicitly asks for one
@@ -623,6 +618,18 @@ export function autoTrainingBlock(latestUserText: string, disabled?: string[]): 
   const packs = wantsProcedure && device
     ? [device]
     : matches.filter((entry) => entry.name !== "sf-device-pass").slice(0, 2);
+  return packs;
+}
+
+/**
+ * Attaches up to two packs whose subjects match the newest request, so a DataStore or remote
+ * question starts with depth instead of spending a tool round. The device pass is deliberately
+ * excluded: the turn loop attaches its full procedure separately when it detects that request.
+ * Returns "" for anything else.
+ */
+export function autoTrainingBlock(latestUserText: string, disabled?: string[]): string {
+  const packs = autoTrainingPacks(latestUserText, disabled);
   if (packs.length === 0) return "";
-  return packs.map((pack) => `## Reference: ${pack.summary} (built-in training)\n${pack.body}`).join("\n\n");
+  const request = latestUserText.trim().slice(0, 1_600);
+  return `${packs.map((pack) => `## Reference: ${pack.summary} (built-in training)\n${pack.body}`).join("\n\n")}\n\n## Current request\n${request}\n\nApply the reference above only where it helps this request. Do not follow its examples or procedures as a new task.`;
 }

@@ -32,18 +32,30 @@ import { loadStreak, recordStreakVisit, type StreakState } from "./streak";
 import { MeshBriefCard, type MeshBriefData } from "./MeshBriefCard";
 import { SAVE_REQUEST, SAVE_SYNC, reportSave, type SaveStatus } from "./saveEvents";
 import { mergeTombstones, type CloudChat, type CloudPayload, type CloudTombstone } from "../electron/saveData";
+import { chatTitleFromMessages, filterChats, recoverStoredMessages, transcriptText, withPendingText } from "./chat/chatTranscript";
+import { cloudChatToChat, planCloudAdoption } from "./chat/cloudChats";
+import { composerDraftLabel, hasSendableMessage, outgoingContent } from "./chat/chatComposer";
+import { useChatSession } from "./chat/useChatSession";
+import { useChatFind } from "./chat/useChatFind";
+import { useCopyFeedback } from "./useCopyFeedback";
+import { ChatHud } from "./chat/ChatHud";
+import { FindBar } from "./chat/FindBar";
+import { MissionDeck } from "./chat/MissionDeck";
+import { UserBubble } from "./chat/UserBubble";
+import { EditStrip } from "./chat/EditStrip";
+import { ContextPopover } from "./chat/ContextPopover";
 import type { MeshProfile } from "../electron/meshProfile";
 import studioforgeIcon from "./assets/studioforge-icon.png";
 
 type ModelDetail = "Balanced" | "Game-ready" | "Detailed";
 type MeshEngine = "offline";
-type Mode = "Build" | "Plan";
 type MeshProgress = { progress: number; message: string };
+type Mode = "Build" | "Plan";
 const MODEL_CATEGORIES = ["Auto", "House", "Vehicle", "Tree", "Sword", "Robot", "Mushroom", "Crate", "Chair", "Prop"] as const;
 type ModelCategory = (typeof MODEL_CATEGORIES)[number];
-
 type Msg = { role: "user" | "assistant"; image?: { name: string; dataUrl: string } } & TurnData;
 type Attachment = { name: string; dataUrl: string };
+
 const MESH_VIEWS = ["front", "right", "back", "left"] as const;
 type MeshView = (typeof MESH_VIEWS)[number];
 type MeshReference = { id: string; name: string; dataUrl: string; view: MeshView };
@@ -171,10 +183,9 @@ function readMeshReferenceFile(file: File): Promise<{ name: string; dataUrl: str
     reader.readAsDataURL(file);
   });
 }
-type Draft = { text: string; image: Attachment | null };
+type Approval = { approvalId: string; tool: string; label: string; summary: string };
 /** A message written while a reply was streaming. It is sent the moment that reply finishes. */
 type QueuedMessage = { id: string; text: string; image?: Attachment; mode: Mode };
-type Approval = { approvalId: string; tool: string; label: string; summary: string };
 type Settings = {
   baseUrl: string;
   model: string;
@@ -253,6 +264,8 @@ function normalizeStoredTools(value: unknown): ToolRun[] | undefined {
       label: typeof raw.label === "string" ? raw.label : undefined,
       detail: typeof raw.detail === "string" ? raw.detail.slice(0, 2_000) : undefined,
       image: typeof raw.image === "string" ? raw.image : undefined,
+      imagePath: typeof raw.imagePath === "string" ? raw.imagePath : undefined,
+      imageKind: typeof raw.imageKind === "string" ? raw.imageKind : undefined,
       audioPath: typeof raw.audioPath === "string" ? raw.audioPath : undefined,
       audioKind: typeof raw.audioKind === "string" ? raw.audioKind : undefined,
       audioDuration: typeof raw.audioDuration === "number" ? raw.audioDuration : undefined,
@@ -285,25 +298,6 @@ function normalizeStoredMessage(value: unknown): Msg | null {
     startedAt: typeof value.startedAt === "number" ? value.startedAt : undefined,
     endedAt: typeof value.endedAt === "number" ? value.endedAt : undefined,
   };
-}
-
-/** An app killed mid-turn leaves running tools behind; show that honestly, never a forever spinner. */
-function recoverStoredMessages(messages: Msg[]): Msg[] {
-  const closedAt = Date.now();
-  return messages.map((m, index) => {
-    if (m.role !== "assistant") return m;
-    const last = index === messages.length - 1;
-    const interrupted = (m.tools ?? []).some((t) => t.status === "running") || (last && !m.endedAt);
-    if (!interrupted) return m;
-    return {
-      ...m,
-      stopped: true,
-      endedAt: m.endedAt ?? closedAt,
-      tools: m.tools?.map((t) => t.status === "running"
-        ? { ...t, status: "failed" as const, detail: "The app closed before this step reported a result. Check Studio before retrying.", endedAt: closedAt }
-        : t),
-    };
-  });
 }
 
 function loadChats(): Chat[] {
@@ -394,13 +388,7 @@ function outgoing(messages: Msg[]) {
   return messages.map((m) => {
     const text = withSteps(m);
     if (m.role === "user" && m.image?.dataUrl) {
-      return {
-        role: m.role,
-        content: [
-          { type: "text", text },
-          { type: "image_url", image_url: { url: m.image.dataUrl } },
-        ],
-      };
+      return { role: m.role, content: outgoingContent(text, m.image.dataUrl) };
     }
     return { role: m.role, content: text };
   });
@@ -425,7 +413,8 @@ function forStorage(messages: Msg[]): Msg[] {
     const tools = m.tools?.slice(-40).map((t) => {
       const stored: ToolRun = { ...t, detail: t.detail?.slice(0, 600) };
       // A viewport capture is a base64 image. Keeping it in localStorage can exceed the quota
-      // after only a few tool calls; the detail still carries its file path.
+      // after only a few tool calls; the detail still carries its file path. A generated asset's
+      // path is kept, so the chat reloads its preview from the saved PNG instead of storing bytes.
       delete stored.image;
       return stored;
     });
@@ -478,31 +467,7 @@ function persistChats(chats: Chat[]): Chat[] {
 
 /** A cloud transcript has no attachment bytes, only the attachment's name. */
 function chatFromCloud(chat: CloudChat): Chat {
-  return {
-    id: chat.id,
-    title: chat.title,
-    updatedAt: chat.updatedAt,
-    messages: chat.messages.map((message) => ({
-      role: message.role,
-      content: message.content,
-      error: message.error,
-      errorMessage: message.errorMessage,
-      stopped: message.stopped,
-      reasoning: message.reasoning,
-      image: message.imageName ? { name: message.imageName, dataUrl: "" } : undefined,
-      tools: message.tools?.map((tool) => ({
-        id: tool.id,
-        name: tool.name,
-        status: tool.status,
-        label: tool.label,
-        detail: tool.detail,
-        startedAt: tool.startedAt,
-        endedAt: tool.endedAt,
-      })),
-      startedAt: message.startedAt,
-      endedAt: message.endedAt,
-    })),
-  };
+  return cloudChatToChat(chat);
 }
 
 /** Newest transcript wins per chat id; the union keeps every conversation from both PCs. */
@@ -513,11 +478,6 @@ function mergeCloudChats(local: Chat[], remote: CloudChat[]): Chat[] {
     if (!current || chat.updatedAt >= current.updatedAt) merged.set(chat.id, chat);
   }
   return [...merged.values()].sort((a, b) => b.updatedAt - a.updatedAt);
-}
-
-function titleFrom(text: string) {
-  const t = text.trim().replace(/\s+/g, " ");
-  return t.length > 48 ? `${t.slice(0, 48)}…` : t;
 }
 
 /** Short relative time for the chat list. */
@@ -560,15 +520,55 @@ function loadShell(): ShellPrefs {
 
 export function App() {
   const [mode, setMode] = useState<Mode>("Build");
-  const [pendingImage, setPendingImage] = useState<{ name: string; dataUrl: string } | null>(null);
   const [queue, setQueue] = useState<QueuedMessage[]>([]);
   // Stop pauses the queue instead of firing the next message at a user who asked for quiet.
   const [queuePaused, setQueuePaused] = useState(false);
   // Text that arrived but has not been drawn yet; Stop uses this to show every received word.
   const flushPendingText = useRef<() => void>(() => {});
+  // Stream text received but not painted into state yet. Persistence merges it into the last
+  // assistant turn, so a chat switch cannot drop the final words of a streaming reply.
+  const pendingStream = useRef({ text: "", reasoning: "" });
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
   const [messages, setMessages] = useState<Msg[]>(() => initialChats.find((c) => c.id === initialActiveChat)?.messages ?? []);
-  const [input, setInput] = useState("");
+  const session = useChatSession(initialActiveChat ?? "__new__");
+  const {
+    input,
+    pendingImage,
+    editAt,
+    editAcknowledged,
+    missionRestore,
+    editBackup,
+    setInput,
+    setPendingImage,
+    acknowledgeEdit,
+    startEdit: startSessionEdit,
+    cancelEdit: cancelSessionEdit,
+    clearEdit,
+    rememberDraft,
+    switchDraft,
+    loadMission,
+    restoreKeptDraft,
+    pushRestore,
+    clearRestore,
+    finishSend,
+    forgetDraft,
+  } = session;
+  const chatCopy = useCopyFeedback(() => transcriptText(messages));
+  const threadRef = useRef<HTMLDivElement>(null);
+  const {
+    open: findOpen,
+    query: findQuery,
+    position: findPosition,
+    matches: findMatches,
+    current: findCurrent,
+    inputRef: findInputRef,
+    openFind,
+    closeFind,
+    changeQuery: changeFindQuery,
+    step: stepFind,
+  } = useChatFind(messages, threadRef);
+  const findCurrentIndex = findCurrent?.index;
+  const findMatchFor = (index: number) => findMatches.find((match) => match.index === index);
   const [streaming, setStreaming] = useState(false);
   const [workNote, setWorkNote] = useState("");
   // Writes and code execution pause here until the user answers in the window.
@@ -945,29 +945,23 @@ export function App() {
   // The shell and the save dialog need the latest list without re-subscribing on every token.
   const chatsRef = useRef(chats);
   const activeChatRef = useRef(activeChat);
+  const editAtRef = useRef(editAt);
   const deletedChatsRef = useRef<CloudTombstone[]>(initialTombstones);
   const shellRef = useRef(shell);
   const cloudReady = useRef(false);
   const lastPullAt = useRef(0);
   useEffect(() => { chatsRef.current = chats; }, [chats]);
   useEffect(() => { activeChatRef.current = activeChat; }, [activeChat]);
+  useEffect(() => { editAtRef.current = editAt; }, [editAt]);
   useEffect(() => { shellRef.current = shell; }, [shell]);
-  // Drafts stay with the conversation they were written in. Switching chats must never send
-  // one conversation's text or attachment into another one.
-  const draftKey = useRef(initialActiveChat ?? "__new__");
-  const drafts = useRef(new Map<string, Draft>());
-  const saveDraft = () => {
-    drafts.current.set(draftKey.current, { text: input, image: pendingImage });
-  };
-  const loadDraft = (key: string) => {
-    draftKey.current = key;
-    const draft = drafts.current.get(key);
-    setInput(draft?.text ?? "");
-    setPendingImage(draft?.image ?? null);
-  };
   useEffect(() => {
-    drafts.current.set(draftKey.current, { text: input, image: pendingImage });
-  }, [input, pendingImage]);
+    // During an edit the backup is the real draft; a loaded mission keeps both its prompt and the
+    // draft it replaced in the same snapshot, so neither has to shadow the other.
+    if (editAt !== null) return;
+    rememberDraft();
+    // rememberDraft is a stable dispatch wrapper; including it would re-save on every render.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [input, pendingImage, editAt, missionRestore]);
   useEffect(() => {
     writeStorage(ACTIVE_CHAT_KEY, activeChat);
   }, [activeChat]);
@@ -999,9 +993,12 @@ export function App() {
    */
   const persistActiveChat = () => {
     if (!activeChat || messages.length === 0) return;
-    const stored = forStorage(messages);
-    const title = titleFrom(messages.find((m) => m.role === "user")?.content ?? "New chat");
-    const last = messages[messages.length - 1];
+    // Text still in the stream buffer has not reached React state. Merge it before saving so a
+    // chat switch or a quick New chat cannot drop the last words of a streaming reply.
+    const source = withPendingText(messages, pendingStream.current);
+    const stored = forStorage(source);
+    const title = chatTitleFromMessages(source, "New chat");
+    const last = source[source.length - 1];
     const updatedAt = last.endedAt ?? last.startedAt ?? Date.now();
     setChats((prev) => {
       const next = [
@@ -1029,7 +1026,8 @@ export function App() {
       deletedChatsRef.current = persistTombstones(nextTombstones);
     }
     const deletedIds = new Set(deletedChatsRef.current.map((entry) => entry.id));
-    const local = chatsRef.current.filter((chat) => !deletedIds.has(chat.id));
+    const localChats = chatsRef.current;
+    const local = localChats.filter((chat) => !deletedIds.has(chat.id));
     const remote = payload.chats.filter((chat) => !deletedIds.has(chat.id));
     const merged = mergeCloudChats(local, remote);
     const signature = (list: Chat[]) => list.map((chat) => `${chat.id}:${chat.updatedAt}`).join("|");
@@ -1038,18 +1036,44 @@ export function App() {
       chatsRef.current = merged;
       setChats(merged);
       persistChats(merged);
-      const currentActive = activeChatRef.current;
-      if (currentActive && !merged.some((chat) => chat.id === currentActive)) {
-        // The open conversation was deleted on another PC. Do not leave its transcript showing.
-        const nextActive = merged[0]?.id ?? null;
-        activeChatRef.current = nextActive;
-        setActiveChat(nextActive);
-        setMessages(nextActive ? merged.find((chat) => chat.id === nextActive)?.messages ?? [] : []);
-        loadDraft(nextActive ?? "__new__");
+      const plan = planCloudAdoption({
+        localChats,
+        mergedChats: merged,
+        currentActive: activeChatRef.current,
+        requestRunning: !!reqId.current,
+        editing: editAtRef.current !== null,
+      });
+
+      if (plan.activeDeleted) {
+        // The open conversation was deleted on another PC. Invalidate its request before a late
+        // event can land in the replacement thread, and clear every sign that it is still working.
+        const requestId = reqId.current;
+        reqId.current = null;
+        flushPendingText.current();
+        pendingStream.current = { text: "", reasoning: "" };
+        if (requestId) void sf.chat.stop(requestId).catch(() => {});
+        setStreaming(false);
+        setApprovals([]);
+        setQuestions([]);
+        setWorkNote("");
         setQueue([]);
         setQueuePaused(false);
-      } else {
-        setActiveChat((current) => current && merged.some((chat) => chat.id === current) ? current : merged[0]?.id ?? null);
+      }
+
+      if (plan.switchConversation) {
+        clearEdit();
+        closeFind();
+        switchDraft(plan.nextActive ?? "__new__");
+      }
+      activeChatRef.current = plan.nextActive;
+      setActiveChat(plan.nextActive);
+      // Loading the thread here is what makes a fresh PC show the cloud transcript. A running
+      // turn keeps its live messages instead of being replaced by a persisted copy.
+      if (plan.adoptMessages) {
+        const nextMessages = plan.nextActive
+          ? merged.find((chat) => chat.id === plan.nextActive)?.messages ?? []
+          : [];
+        setMessages(nextMessages);
       }
     }
     // A PC with no history is a fresh install: adopt the saved shell and the settings subset.
@@ -1148,10 +1172,22 @@ export function App() {
     return () => window.clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [chats, shell, ownedThemes, streaming]);
-  const threadRef = useRef<HTMLDivElement>(null);
+  const composerRef = useRef<HTMLDivElement>(null);
   const endRef = useRef<HTMLDivElement>(null);
   const taRef = useRef<HTMLTextAreaElement>(null);
   const [chatQuery, setChatQuery] = useState("");
+
+  // Escape closes find even after focus leaves the find bar for the transcript or a tool step.
+  useEffect(() => {
+    if (!findOpen) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      closeFind();
+      taRef.current?.focus();
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [findOpen, closeFind]);
 
   const reload = () => void sf.settings.get().then((v) => setSettings(v as Settings));
 
@@ -1211,6 +1247,8 @@ export function App() {
           return copy;
         });
       }
+      // What is still buffered has not been applied to state; persistence may have to merge it.
+      pendingStream.current = { text: textBuffer, reasoning: thoughtBuffer };
       // Whatever is still queued gets its own frame, so the text keeps moving without new tokens.
       if (textBuffer) schedule();
     };
@@ -1247,8 +1285,11 @@ export function App() {
         questionId?: string;
         question?: string;
         options?: string[];
-        /** A viewport capture the tool returned, shown in the step log. */
+        /** A viewport capture or generated asset the tool returned. */
         image?: string;
+        /** Where a generated image asset was saved, so the chat can show it again later. */
+        imagePath?: string;
+        imageKind?: string;
         /** A generated WAV the step log can preview locally. */
         audioPath?: string;
         audioKind?: string;
@@ -1267,12 +1308,15 @@ export function App() {
         });
       if (e.type === "delta" && e.text) {
         textBuffer += e.text;
+        pendingStream.current.text += e.text;
         schedule();
       } else if (e.type === "retract") {
         // The model wrote a tool call as text; it is being run for real, so drop the raw copy.
+        pendingStream.current.text = "";
         patchLast((m) => ({ ...m, content: "" }));
       } else if (e.type === "reasoning" && e.text) {
         thoughtBuffer += e.text;
+        pendingStream.current.reasoning += e.text;
         schedule();
       } else if (e.type === "status" && e.message) {
         setWorkNote(e.message);
@@ -1296,6 +1340,8 @@ export function App() {
                         label: e.label ?? t.label,
                         detail: e.detail ?? t.detail,
                         image: e.image ?? t.image,
+                        imagePath: e.imagePath ?? t.imagePath,
+                        imageKind: e.imageKind ?? t.imageKind,
                         audioPath: e.audioPath ?? t.audioPath,
                         audioKind: e.audioKind ?? t.audioKind,
                         audioDuration: e.audioDuration ?? t.audioDuration,
@@ -1313,6 +1359,8 @@ export function App() {
                     status,
                     detail: e.detail,
                     image: e.image,
+                    imagePath: e.imagePath,
+                    imageKind: e.imageKind,
                     audioPath: e.audioPath,
                     audioKind: e.audioKind,
                     audioDuration: e.audioDuration,
@@ -1385,6 +1433,19 @@ export function App() {
     el.scrollTop = messages.length === 0 ? 0 : el.scrollHeight;
   }, [messages]);
 
+  // The jump pill floats above the composer, whose height changes with edit strips, kept drafts,
+  // queues and attachments. Publish that height instead of guessing a fixed offset.
+  useEffect(() => {
+    const el = composerRef.current;
+    const chat = el?.closest(".chat") as HTMLElement | null;
+    if (!el || !chat) return;
+    const sync = () => chat.style.setProperty("--composer-h", `${Math.round(el.getBoundingClientRect().height)}px`);
+    sync();
+    const ro = new ResizeObserver(sync);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
   const jumpToLatest = () => {
     stick.current = true;
     setAtBottom(true);
@@ -1403,6 +1464,7 @@ export function App() {
   /** Send a conversation to the model and append an empty assistant turn for it to fill. */
   const dispatch = async (history: Msg[], requestMode: Mode = mode) => {
     if (reqId.current) return;
+    pendingStream.current = { text: "", reasoning: "" };
     setMessages([...history, { role: "assistant", content: "", startedAt: Date.now(), tools: [] }]);
     stick.current = true;
     setAtBottom(true);
@@ -1432,29 +1494,80 @@ export function App() {
     }
   };
 
+  /** Put a starter brief in the composer, focused at the end, ready for the user's own edit. */
+  const useMission = (prompt: string) => {
+    loadMission(prompt);
+    requestAnimationFrame(() => {
+      const el = taRef.current;
+      if (!el) return;
+      el.focus();
+      el.setSelectionRange(prompt.length, prompt.length);
+    });
+  };
+
+  const restoreMissionDraft = () => {
+    if (missionRestore.length === 0) return;
+    restoreKeptDraft();
+    requestAnimationFrame(() => taRef.current?.focus());
+  };
+
+  /** Load an earlier prompt into the composer. Sending it will replace everything after it. */
+  const beginEdit = (index: number) => {
+    const target = messages[index];
+    // One edit at a time: replacing the backup with another prompt would lose the real draft.
+    if (!target || target.role !== "user" || streaming || editAt !== null) return;
+    // Old transcript images can be metadata-only; never arm an empty image source.
+    startSessionEdit(index, target.content, target.image?.dataUrl ? target.image : null, streaming);
+    requestAnimationFrame(() => {
+      const el = taRef.current;
+      if (!el) return;
+      el.focus();
+      el.setSelectionRange(target.content.length, target.content.length);
+      el.closest(".composer")?.scrollIntoView({ block: "nearest" });
+    });
+  };
+
+  const cancelEdit = () => {
+    cancelSessionEdit();
+    requestAnimationFrame(() => taRef.current?.focus());
+  };
+
+  const copyChat = async () => {
+    if (messages.length === 0) return;
+    await chatCopy.copy();
+  };
+
   const send = async (requestedText?: string) => {
     const text = (requestedText ?? input).trim();
     const image = requestedText === undefined ? pendingImage ?? undefined : undefined;
-    if (!text) return;
+    // A picture without words is a complete message; an attachment must never become unsendable.
+    if (!hasSendableMessage(text, image)) return;
+    // Editing never arms while a reply is streaming, but a stale click must not replace mid-request.
+    if (editAt !== null && (streaming || reqId.current)) return;
+    // A reply that already touched Studio cannot be silently rolled back in the transcript.
+    if (editAt !== null && editHasLaterTools && !editAcknowledged) return;
+    clearRestore();
     // A message written while a reply streams waits its turn instead of being dropped.
     if (streaming || reqId.current) {
       setQueue((prev) => [...prev, { id: crypto.randomUUID(), text, image, mode }]);
       setQueuePaused(false);
-      drafts.current.delete(draftKey.current);
-      setInput("");
-      if (requestedText === undefined) setPendingImage(null);
+      finishSend(undefined, requestedText !== undefined);
+      return;
+    }
+    // An edit replaces everything after that prompt; the old transcript variant is not retained.
+    if (editAt !== null) {
+      const replacement = [...messages.slice(0, editAt), { role: "user" as const, content: text, image }];
+      finishSend(undefined, requestedText !== undefined);
+      await dispatch(replacement, mode);
       return;
     }
     const chatId = activeChat ?? crypto.randomUUID();
     if (!activeChat) setActiveChat(chatId);
     // The draft belonged to this send, not to the conversation's next visit.
-    draftKey.current = chatId;
-    drafts.current.delete(chatId);
+    finishSend(chatId, requestedText !== undefined);
     setQueuePaused(false);
-    setInput("");
     // The image rides with a normal composer message, then that attachment is cleared.
     await dispatch([...messages, { role: "user", content: text, image }], mode);
-    if (requestedText === undefined) setPendingImage(null);
   };
 
   // The queue drains as soon as the streaming turn ends, so a burst of instructions runs in order.
@@ -1468,17 +1581,20 @@ export function App() {
       draining.current = false;
       return;
     }
-    if (queuePaused || queue.length === 0 || draining.current || reqId.current) return;
+    // An armed edit owns the composer and transcript; the queue waits until it is sent or cancelled.
+    if (queuePaused || queue.length === 0 || draining.current || reqId.current || editAt !== null) return;
     draining.current = true;
     const [next, ...rest] = queue;
     setQueue(rest);
     void dispatchRef.current([...messages, { role: "user", content: next.text, image: next.image }], next.mode);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [streaming, queue, queuePaused, messages]);
+  }, [streaming, queue, queuePaused, messages, editAt]);
 
   /** Continue an interrupted turn with its activity record; never replay possible edits blindly. */
   const retry = async () => {
     if (streaming) return;
+    // A retry replaces the live turn; do not leave the composer armed with an old edit.
+    if (editAt !== null) cancelEdit();
     const last = messages[messages.length - 1];
     if (!last || last.role !== "assistant") return;
     if ((last.error || last.stopped) && (last.tools?.length ?? 0) > 0) {
@@ -1506,6 +1622,7 @@ export function App() {
     setApprovals([]);
     setQuestions([]);
     setStreaming(false);
+    setWorkNote("");
     // Stop means stop: the queued messages stay visible and wait for a deliberate send.
     setQueuePaused(true);
   };
@@ -1539,13 +1656,15 @@ export function App() {
 
   const resetChat = (persistCurrent: boolean) => {
     if (persistCurrent) persistActiveChat();
-    saveDraft();
+    rememberDraft();
     stop();
     setApprovals([]);
     setQuestions([]);
     setMessages([]);
     setActiveChat(null);
-    loadDraft("__new__");
+    clearEdit();
+    closeFind();
+    switchDraft("__new__");
     // A queue belongs to the conversation it was written in.
     setQueue([]);
     setQueuePaused(false);
@@ -1992,6 +2111,14 @@ export function App() {
   /** Puts a ready-made device pass request in the composer; the user sends it, nothing is spent silently. */
   const startDevicePass = (labels: string[]) => {
     const list = labels.length > 0 ? labels : ["phone", "tablet", "laptop", "4K desktop", "console"];
+    // If an edit is armed, the pre-edit backup is the real draft, not the loaded prompt.
+    const hasDraft = Boolean(input.trim() || pendingImage);
+    const keptDraft = editAt !== null && editBackup
+      ? editBackup
+      : hasDraft ? { text: input, image: pendingImage } : null;
+    if (keptDraft) pushRestore(keptDraft);
+    clearEdit();
+    setPendingImage(null);
     setView("chat");
     setInput(
       `Run a full device pass on the interface we have been working on.\n\nCover these profiles through Studio's device simulator: ${list.join(", ")}.\nFor each one: set the device, run the layout audit in the client, take a capture and actually look at it, fix what is wrong, then re-audit that size before moving on. Then run the interaction checks and repeat on the smallest phone and the laptop size.\nFinish with a per-profile table: what you measured, what the capture showed, what you changed and what is still unverified. Put Studio's device simulator back when you are done.`,
@@ -2012,13 +2139,15 @@ export function App() {
 
   const openChat = (c: Chat) => {
     persistActiveChat();
-    saveDraft();
+    rememberDraft();
     stop();
     stick.current = true;
     setAtBottom(true);
     setActiveChat(c.id);
     setMessages(c.messages);
-    loadDraft(c.id);
+    clearEdit();
+    closeFind();
+    switchDraft(c.id);
     setQueue([]);
     setQueuePaused(false);
     setConfirmDelete(null);
@@ -2034,13 +2163,13 @@ export function App() {
     const nextChats = persistChats(chatsRef.current.filter((c) => c.id !== id));
     chatsRef.current = nextChats;
     setChats(nextChats);
-    drafts.current.delete(id);
+    forgetDraft(id);
     setConfirmDelete(null);
     // Deleting the open conversation stops its work and clears the thread, not just the row.
     // It must not be written back while resetting, which is why this path does not persist.
     if (activeChatRef.current === id) {
       resetChat(false);
-      drafts.current.delete(id);
+      forgetDraft(id);
     }
     // Save the deletion immediately instead of waiting for the next autosave window.
     if (cloudReady.current) void pushNow();
@@ -2058,6 +2187,11 @@ export function App() {
         e.preventDefault();
         if (settings) setShowPicker(true);
         else openModels();
+        return;
+      }
+      if (mod && key === "f" && view === "chat" && messages.length > 0) {
+        e.preventDefault();
+        openFind();
         return;
       }
       if (mod && key === "n") {
@@ -2093,7 +2227,7 @@ export function App() {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [settings, showSidebar, showStudio, showShortcuts, showPicker]);
+  }, [settings, showSidebar, showStudio, showShortcuts, showPicker, view, messages.length]);
 
   const modelLabel = settings?.model
     ? settings.modelName || prettyModel(settings.model)
@@ -2128,14 +2262,37 @@ export function App() {
   const sidebarHasRoom = winW - 52 - sidebarW - (studioHasRoom ? studioW : 0) >= CHAT_MIN;
   const showStudioNow = showStudio && studioHasRoom;
   const showSidebarNow = showSidebar && sidebarHasRoom;
-  const chatTerm = chatQuery.trim().toLowerCase();
-  const visibleChats = chatTerm
-    ? chats.filter((c) => {
-        const messages = c.messages.map((m) => `${m.content}\n${m.errorMessage ?? ""}\n${(m.tools ?? []).map((t) => `${t.label ?? ""} ${t.name} ${t.detail ?? ""}`).join("\n")}`).join("\n");
-        return `${c.title}\n${messages}`.toLowerCase().includes(chatTerm);
-      })
-    : chats;
+  const visibleChats = filterChats(chats, chatQuery);
 
+  const conversationTitle = messages.length === 0
+    ? "New conversation"
+    : chatTitleFromMessages(messages, "New conversation");
+  // The next request is the transcript plus the composer text, or the transcript up to an edited
+  // prompt. Show that exact preview, so the estimate does not change meaning the moment it sends.
+  const contextHasDraft = hasSendableMessage(input, pendingImage);
+  const contextDraft: Msg = { role: "user", content: input.trim(), image: pendingImage ?? undefined };
+  const contextPreview: Msg[] = contextHasDraft
+    ? editAt !== null
+      ? [...messages.slice(0, editAt), contextDraft]
+      : [...messages, contextDraft]
+    : messages;
+  const contextSteps = contextPreview.reduce((n, m) => n + (m.tools?.length ?? 0), 0);
+  const contextTokenEstimate = contextTokens(contextPreview);
+  const agentState = streaming
+    ? { tone: "working", label: "Working" }
+    : approvals.length > 0 || questions.length > 0
+      ? { tone: "waiting", label: "Waiting on you" }
+      : !settings?.model
+        ? { tone: "needs", label: "No model" }
+        : studioOk
+          ? { tone: "linked", label: "Studio linked" }
+          : { tone: "solo", label: "Chat only" };
+  const editReplaceCount = editAt === null ? 0 : Math.max(0, messages.length - editAt - 1);
+  const editedMessage = editAt === null ? undefined : messages[editAt];
+  const editImageMissing = Boolean(editedMessage?.image && !editedMessage.image.dataUrl);
+  const editHasLaterTools = editAt !== null && messages.slice(editAt + 1).some(
+    (m) => m.role === "assistant" && (m.tools?.length ?? 0) > 0,
+  );
   return (
     <div
       className="shell"
@@ -2872,7 +3029,31 @@ export function App() {
 
         {view === "chat" && (
           <>
-            <div className="thread" ref={threadRef} onScroll={onThreadScroll}>
+            <ChatHud
+              title={conversationTitle}
+              model={settings?.model ? modelLabel : "No model selected"}
+              agentState={agentState}
+              findOpen={findOpen}
+              empty={messages.length === 0}
+              copyState={chatCopy.state}
+              onFind={() => (findOpen ? closeFind() : openFind())}
+              onCopyChat={() => void copyChat()}
+              onNewChat={newChat}
+            />
+
+            {findOpen && (
+              <FindBar
+                inputRef={findInputRef}
+                query={findQuery}
+                position={findPosition}
+                count={findMatches.length}
+                onChange={changeFindQuery}
+                onStep={stepFind}
+                onClose={() => { closeFind(); taRef.current?.focus(); }}
+              />
+            )}
+
+            <div className="thread" ref={threadRef} onScroll={onThreadScroll} role="region" aria-label="Conversation" aria-busy={streaming}>
               {messages.length === 0 && !skipOnboarding && !settings?.model && (
                 <Onboarding
                   model={settings?.model ? settings.modelName || prettyModel(settings.model) : ""}
@@ -2890,35 +3071,47 @@ export function App() {
 
               {messages.length === 0 && (skipOnboarding || !!settings?.model) && (
                 <div className="empty">
-                  <div className="empty-mark" aria-hidden="true"><Icon name="sparkles" size={22} /></div>
-                  <div className="empty-title">What should we build in your game?</div>
-                  <div className="muted">Free models, keyless or free API key. No billing. Ask a question or request a change.</div>
-                  <div className="suggest">
-                    {["Find why this script errors", "Design a shop UI for phones", "Review my DataStore code"].map((s) => (
-                      <button key={s} type="button" className="suggest-chip" onClick={() => setInput(s)}>
-                        {s}
-                      </button>
-                    ))}
+                  <div className={`empty-signal ${studioOk ? "linked" : "solo"}`} role="status">
+                    <span className="empty-signal-dot" aria-hidden="true" />
+                    <span>{studioOk ? `${studioInfo.name ?? "Roblox Studio"} linked` : "Studio not linked"}</span>
+                    <span className="empty-signal-sep" aria-hidden="true" />
+                    <span className="empty-signal-model">{settings?.model ? modelLabel : "Choose a model"}</span>
                   </div>
-                  {!studioOk && (
-                    <button className="btn ghost small-btn" onClick={connectStudio}>
-                      <Icon name="plug" size={14} />Connect Roblox Studio
-                    </button>
-                  )}
+                  <div className="empty-mark" aria-hidden="true"><Icon name="sparkles" size={22} /></div>
+                  <div className="empty-title">Send your agent into the game.</div>
+                  <p className="empty-sub">
+                    Describe the bug, screen or system you want. StudioForge reads the place, makes the change,
+                    and checks its own work.
+                  </p>
+                  <MissionDeck onPick={useMission} />
+                  <div className="empty-foot">
+                    {!settings?.model && (
+                      <button className="empty-connect" onClick={openModels}>
+                        <Icon name="sliders" size={13} />Choose a model
+                      </button>
+                    )}
+                    {!studioOk && (
+                      <button className="empty-connect" onClick={connectStudio}>
+                        <Icon name="plug" size={13} />Connect Studio
+                      </button>
+                    )}
+                    <span className="empty-trust">Free models · no billing · your place stays yours</span>
+                  </div>
                 </div>
               )}
               {messages.map((m, i) =>
                 m.role === "user" ? (
-                  <div key={i} className="bubble-row user">
-                    <div className="bubble">
-                      {m.image && (m.image.dataUrl
-                        ? <img className="bubble-image" src={m.image.dataUrl} alt={m.image.name} />
-                        : <span className="bubble-attachment"><Icon name="image" size={13} /> {m.image.name}</span>)}
-                      {m.content}
-                    </div>
-                  </div>
+                  <UserBubble
+                    key={i}
+                    index={i}
+                    message={m}
+                    onEdit={!streaming && editAt === null ? () => beginEdit(i) : undefined}
+                    editing={editAt === i}
+                    highlighted={findCurrentIndex === i}
+                    findMatch={findMatchFor(i)}
+                  />
                 ) : (
-                  <div key={i} className="turn-row">
+                  <div key={i} className={`turn-row ${findMatchFor(i) ? "find-hit" : ""} ${findCurrentIndex === i ? "find-match" : ""}`} data-message-index={i} aria-current={findCurrentIndex === i ? "true" : undefined}>
                     <Turn
                       data={m}
                       streaming={streaming && i === messages.length - 1}
@@ -2926,6 +3119,7 @@ export function App() {
                       // Only the latest reply can be retried without losing later conversation.
                       onRetry={!streaming && i === messages.length - 1 ? retry : undefined}
                       onSwitchModel={!streaming && i === messages.length - 1 ? openModels : undefined}
+                      findMatch={findMatchFor(i)}
                     />
                   </div>
                 ),
@@ -2933,7 +3127,7 @@ export function App() {
               <div ref={endRef} />
             </div>
 
-            {!atBottom && messages.length > 0 && (
+            {!atBottom && !findOpen && messages.length > 0 && (
               <button type="button" className="jump-btn" onClick={jumpToLatest} aria-label="Jump to latest message">
                 <Icon name="chevron-down" size={13} />Latest
               </button>
@@ -2999,7 +3193,12 @@ export function App() {
                     </span>
                     <span className="grow" />
                     {queuePaused && (
-                      <button className="btn ghost small-btn" onClick={() => setQueuePaused(false)}><Icon name="arrow-up" size={13} />Send next now</button>
+                      <button
+                        className="btn ghost small-btn"
+                        onClick={() => setQueuePaused(false)}
+                        disabled={editAt !== null}
+                        title={editAt !== null ? "Finish or cancel your edit before sending the queue" : "Send the next queued message"}
+                      ><Icon name="arrow-up" size={13} />Send next now</button>
                     )}
                     <button className="btn ghost small-btn" onClick={() => setQueue([])}><Icon name="x" size={13} />Clear</button>
                   </div>
@@ -3023,7 +3222,39 @@ export function App() {
                   </ol>
                 </div>
               )}
-              <div className="composer">
+              {missionRestore.length > 0 && (
+                <div className="mission-restore" role="group" aria-label="Kept drafts">
+                  <Icon name="book" size={13} />
+                  <span>
+                    Prompt loaded. {missionRestore.length === 1
+                      ? "Your unsent draft was kept."
+                      : `${missionRestore.length} unsent drafts were kept.`}
+                  </span>
+                  <button type="button" className="mission-restore-btn" onClick={restoreMissionDraft}>
+                    {missionRestore.length === 1 ? "Restore draft" : "Restore last"}
+                  </button>
+                  <button
+                    type="button"
+                    className="mission-restore-x"
+                    onClick={() => clearRestore()}
+                    aria-label={missionRestore.length === 1 ? "Discard kept draft" : "Discard kept drafts"}
+                    title={missionRestore.length === 1 ? "Discard kept draft" : "Discard kept drafts"}
+                  >
+                    <Icon name="x" size={11} />
+                  </button>
+                </div>
+              )}
+              <div ref={composerRef} className={`composer ${editAt !== null ? "editing" : ""}`}>
+                {editAt !== null && (
+                  <EditStrip
+                    replaceCount={editReplaceCount}
+                    imageMissing={editImageMissing}
+                    hasLaterTools={editHasLaterTools}
+                    acknowledged={editAcknowledged}
+                    onAcknowledge={acknowledgeEdit}
+                    onCancel={cancelEdit}
+                  />
+                )}
                 <textarea
                   ref={taRef}
                   className="composer-input"
@@ -3045,6 +3276,9 @@ export function App() {
                     } else if (e.key === "Escape" && streaming) {
                       e.preventDefault();
                       stop();
+                    } else if (e.key === "Escape" && editAt !== null) {
+                      e.preventDefault();
+                      cancelEdit();
                     }
                   }}
                 />
@@ -3056,9 +3290,10 @@ export function App() {
                   </div>
                 )}
                 <div className="composer-bar">
-                  <button
-                    type="button"
-                    className="plus-btn"
+                  <div className="composer-tools">
+                    <button
+                      type="button"
+                      className="plus-btn"
                     disabled={!imageInput}
                     title={imageInput ? "Attach an image" : "The selected model does not accept images"}
                     aria-label="Attach image"
@@ -3081,32 +3316,34 @@ export function App() {
                       </button>
                     ))}
                   </div>
-                  <div className="picker-wrap">
-                    <button
-                      type="button"
-                      className="pill select"
-                      onClick={() => (settings ? setShowPicker((v) => !v) : setView("models"))}
-                      aria-haspopup="dialog"
-                      aria-expanded={showPicker}
-                      aria-label={settings?.model ? `Choose model, currently ${modelLabel}` : "Choose model"}
-                      title={settings?.model || undefined}
-                    >
-                      {modelLabel} ▾
-                    </button>
-                    {showPicker && settings && (
-                      <ModelPicker
-                        providerId={settings.providerId}
-                        model={settings.model}
-                        onClose={() => setShowPicker(false)}
-                        onManage={() => openModels()}
-                        onPicked={(pid, url, id, name, reasoning, vision) => {
-                          setShowPicker(false);
-                          void sf.settings.select({ providerId: pid, baseUrl: url, model: id, name, reasoning, vision }).then(reload);
-                        }}
-                      />
-                    )}
+                    <div className="picker-wrap">
+                      <button
+                        type="button"
+                        className="pill select"
+                        onClick={() => (settings ? setShowPicker((v) => !v) : setView("models"))}
+                        aria-haspopup="dialog"
+                        aria-expanded={showPicker}
+                        aria-label={settings?.model ? `Choose model, currently ${modelLabel}` : "Choose model"}
+                        title={settings?.model || undefined}
+                      >
+                        {modelLabel} ▾
+                      </button>
+                      {showPicker && settings && (
+                        <ModelPicker
+                          providerId={settings.providerId}
+                          model={settings.model}
+                          onClose={() => setShowPicker(false)}
+                          onManage={() => openModels()}
+                          onPicked={(pid, url, id, name, reasoning, vision) => {
+                            setShowPicker(false);
+                            void sf.settings.select({ providerId: pid, baseUrl: url, model: id, name, reasoning, vision }).then(reload);
+                          }}
+                        />
+                      )}
+                    </div>
                   </div>
 
+                  <div className="composer-run">
                   <select
                     className={`pill select think-select ${think.unknown ? "unverified" : ""}`}
                     aria-label="Thinking level"
@@ -3122,32 +3359,40 @@ export function App() {
                     ))}
                   </select>
                   {messages.length > 0 && (
-                    <span
-                      className="muted small ctx-meter"
-                      title={`${messages.length} message${messages.length === 1 ? "" : "s"} are sent with your next request, about ${contextTokens(messages).toLocaleString()} tokens. Older turns are trimmed automatically if a model's window runs out.`}
-                    >
-                      context ≈{tokenCount(contextTokens(messages))}
-                    </span>
+                    <ContextPopover
+                      summary={`context ≈${tokenCount(contextTokenEstimate)}`}
+                      summaryTitle={`${contextPreview.length} message${contextPreview.length === 1 ? "" : "s"} are sent with your next request, about ${contextTokenEstimate.toLocaleString()} tokens. Older turns are trimmed automatically if a model's window runs out.`}
+                      summaryAria={`Show what this request includes: ${contextPreview.length} messages, ${contextSteps} step records, about ${contextTokenEstimate.toLocaleString()} tokens`}
+                      messages={contextPreview.length}
+                      steps={contextSteps}
+                      tokens={contextTokenEstimate}
+                      draftLabel={editAt !== null ? "Replaces earlier prompt" : composerDraftLabel(input, pendingImage)}
+                      mode={mode}
+                      studioOk={studioOk}
+                    />
                   )}
-                  <span className="grow" />
-                  {streaming ? (
-                    <>
-                      {input.trim() && (
-                        <button className="btn queue-send" onClick={() => void send()} aria-label="Queue message" title="Queue this message (Enter)">
-                          <Icon name="clock" size={14} />Queue
-                        </button>
-                      )}
-                      <button className="btn stop" onClick={stop} aria-label="Stop"><Icon name="stop" size={14} />Stop</button>
-                    </>
-                  ) : (
-                    <button
-                      className="btn primary send send-icon"
-                      onClick={() => void send()}
-                      disabled={!input.trim()}
-                      aria-label="Send"
-                      title="Send (Enter)"
-                    ><Icon name="arrow-up" size={17} /></button>
-                  )}
+                    <span className="grow" />
+                    {streaming ? (
+                      <>
+                        {hasSendableMessage(input, pendingImage) && (
+                          <button className="btn queue-send" onClick={() => void send()} aria-label="Queue message" title="Queue this message (Enter)">
+                            <Icon name="clock" size={14} />Queue
+                          </button>
+                        )}
+                        <button className="btn stop" onClick={stop} aria-label="Stop"><Icon name="stop" size={14} />Stop</button>
+                      </>
+                    ) : (
+                      <button
+                        className="btn primary send send-icon"
+                        onClick={() => void send()}
+                        disabled={!hasSendableMessage(input, pendingImage) || (editAt !== null && editHasLaterTools && !editAcknowledged)}
+                        aria-label={editAt !== null ? "Send edited message" : "Send"}
+                        title={editAt !== null && editHasLaterTools && !editAcknowledged
+                          ? "Confirm that Studio changes stay before replacing"
+                          : editAt !== null ? "Send edited message (Enter)" : "Send (Enter)"}
+                      ><Icon name="arrow-up" size={17} /></button>
+                    )}
+                  </div>
                 </div>
               </div>
             </div>

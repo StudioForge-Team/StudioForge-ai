@@ -29,7 +29,7 @@ Describe the game, system, interface, or asset you want. StudioForge plans it, w
 
 StudioForge is a game-making agent that works alongside Roblox Studio through its MCP bridge. It can read your place and scripts, edit code, run Luau, build interfaces, arrange scenes, start playtests, and inspect the result — then keep going until the work matches the brief.
 
-The 3D modeler and image/sound tools are part of the kit. The SDXS reference-texture model, the built-in Local AI server and local training are Windows-only; the rest of the assistant is built for the whole game.
+The 3D modeler and image/sound tools are part of the kit. The optional SDXS reference-texture painter, the built-in Local AI server and local training are Windows-only; the rest of the assistant is built for the whole game.
 
 ## Game maker capabilities
 
@@ -121,8 +121,8 @@ in Applications; your chats, settings and cloud saves stay in place. Auto-update
 once the build is signed and notarized.
 
 **What the macOS build leaves out.** Local training needs the bundled Windows Python runtime, the
-**StudioForge Contribute** training helper ships only inside the Windows installer, the packaged
-SDXS reference model stays in the Windows build, and the built-in Local AI server is Windows x64
+**StudioForge Contribute** training helper ships only inside the Windows installer, the optional
+SDXS reference painter is a Windows download, and the built-in Local AI server is Windows x64
 only. The local mesh builder, procedural texture painter, image and sound generators work on
 macOS. The Studio bridge, Luau editing, playtests, interface building and cloud saves also work
 on macOS.
@@ -137,8 +137,8 @@ on macOS.
 ## Release details
 
 - **Version:** 0.1.25
-- **Windows installer:** `StudioForge.Installer.exe` (1,168,920,179 bytes)
-- **SHA-256 (Windows):** `1dd99a4969727ca70f0774abd176cf8cbedd4d1857dfe506ac2253cac7cbcf07`
+- **Windows installer:** `StudioForge.Installer.exe` (351,271,543 bytes)
+- **SHA-256 (Windows):** `c7ebd0088287fb5f09913cadfa3b74ae0a538d77f11e06c32ab794aee1fad35c`
 - **macOS:** `StudioForge-0.1.25-arm64.dmg` (168,616,224 bytes) and `StudioForge-0.1.25-x64.dmg` (172,685,087 bytes), plus matching `.zip` files (164,357,788 and 168,408,481 bytes) for the updater
 - **Checksums:** [SHA256SUMS.txt](SHA256SUMS.txt) covers the Windows installer and `latest.yml`; `latest.yml` and
   `latest-mac.yml` carry sha512 hashes for every file they list
@@ -168,7 +168,7 @@ stay owned. Nothing else is locked behind donations.
 
 Electron, React, TypeScript, and the Model Context Protocol. The Studio integration runs through a local bridge; asset generation runs on this PC, and the packaged trainer is Windows-only.
 
-The Windows installer is self-contained: the 3D model, texture model, portable runtime, and training cache are included. No separate model download or cloud 3D service is required.
+The Windows installer includes the 3D model, portable runtime, and training cache. The optional 0.9 GB SDXS reference painter is downloaded once from Settings, so the installer stays small; no cloud 3D service is required.
 
 The source lives in [`app/`](https://github.com/StudioForge-Team/studioforge-ai/tree/main/app).
 

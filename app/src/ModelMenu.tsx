@@ -263,7 +263,7 @@ export function ModelMenu({ onClose, onChanged }: { onClose: () => void; onChang
         <div className="menu-head">
           <div>
             <div className="menu-title">Free models</div>
-            <div className="muted menu-sub">Free only. Keyless providers need no account; Groq, Gemini and NVIDIA use a free API key. No paid services or billing.</div>
+            <div className="muted menu-sub">Free only. Keyless providers need no account; Groq, Gemini and NVIDIA use a free API key. No paid services or billing. Only chat models that stream replies are listed.</div>
           </div>
           <button className="icon-btn" onClick={onClose} aria-label="Close">×</button>
         </div>
@@ -432,7 +432,9 @@ export function ModelMenu({ onClose, onChanged }: { onClose: () => void; onChang
                     ? "Save a free key above to load this provider's models."
                     : freeOnly
                       ? "No free models in this provider's list."
-                      : "No models match."}
+                      : models.length === 0
+                        ? "This provider lists no chat models that can stream replies."
+                        : "No models match."}
                 </div>
               )}
               {busy && models.length === 0 && <div className="muted small pad">Loading models…</div>}

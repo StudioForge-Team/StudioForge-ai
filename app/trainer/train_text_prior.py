@@ -109,7 +109,9 @@ def main() -> int:
     print(f"training {len(train_indices):,} · held out {len(val_indices):,} · split {signature}", flush=True)
 
     model = SpatialModel(grid=grid)
-    model.load_state_dict(base["model"])
+    # Older app checkpoints omit optional heads; strict loading would reject them even though
+    # the prompt path this script trains does not use those heads.
+    model.load_state_dict(base["model"], strict=False)
     model.eval()
     for parameter in model.parameters():
         parameter.requires_grad_(False)
@@ -169,6 +171,11 @@ def main() -> int:
     text_iou = float(np.mean(text_scores))
     image_iou = float(np.mean(image_scores))
 
+    trained = {name: tensor.detach().cpu().clone() for name, tensor in model.state_dict().items()}
+    # A base checkpoint without the optional 4³ prompt head must not gain an untrained one on
+    # export: the export decides the head list from the keys present here.
+    if not any(name.startswith("text_volume.") for name in base["model"]):
+        trained = {name: tensor for name, tensor in trained.items() if not name.startswith("text_volume.")}
     checkpoint = dict(base)
     checkpoint.update({
         "step": int(base.get("step", 0)) + args.steps,
@@ -179,7 +186,7 @@ def main() -> int:
         "imageIou": image_iou,
         "valSignature": signature,
         "modelRevision": 3,
-        "model": {name: tensor.detach().cpu().clone() for name, tensor in model.state_dict().items()},
+        "model": trained,
     })
     os.makedirs(os.path.dirname(os.path.abspath(args.out)) or ".", exist_ok=True)
     temporary = args.out + ".tmp"

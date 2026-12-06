@@ -10,7 +10,7 @@ import { MESH_DETAILS, glbTriangles, type MeshDetail } from "./meshBuild";
 import { normalizeTextureStyleOverride, resolveTextureStyle } from "./textureModel";
 import { describeQuality, detectQuality } from "./quality";
 import { chooseMeshProfile } from "./meshProfile";
-import { sdxsAvailable, sdxsModelDir } from "./textureModelSDXS";
+import { cancelSdxsDownload, downloadSdxsModel, removeSdxsModel, sdxsAvailable, sdxsModelDir, sdxsStatus } from "./textureModelSDXS";
 import { conditioningFromUpload, depthReliefForMask, silhouetteFromImage, textureFromViews, visualHullFromViews } from "./meshConditioning";
 import { buildStudioMeshCode } from "./meshStudio";
 import { meshSlug, writeMeshOutput, type MeshOutput } from "./meshOutput";
@@ -301,6 +301,52 @@ export function registerMeshIpc(settings: MeshSettings, studio: MeshStudioBridge
   });
   ipcMain.handle("model:remove", () => ({ ok: true as const, status: removeInstalledModel() }));
   ipcMain.handle("model:styles", () => ({ styles: availableStyles() }));
+  // The 0.9 GB SDXS painter is no longer bundled. Settings downloads it only when asked;
+  // the build path falls back to the remote painter while it is absent.
+  ipcMain.handle("reference:status", () => sdxsStatus());
+  ipcMain.handle("reference:download", async (event) => {
+    const send = (progress: { stage: string; message: string; percent: number; received?: number; total?: number }) => {
+      if (!event.sender.isDestroyed()) event.sender.send("reference:progress", progress);
+    };
+    try {
+      await downloadSdxsModel({
+        onBytes: (received, total) => send({
+          stage: "download",
+          message: "Downloading the on-PC reference model…",
+          percent: total > 0 ? Math.round((received / total) * 100) : 0,
+          received,
+          total,
+        }),
+      });
+      return { ok: true as const, message: "The on-PC reference model is installed.", status: sdxsStatus() };
+    } catch (error) {
+      return { ok: false as const, message: error instanceof Error ? error.message : String(error), status: sdxsStatus() };
+    }
+  });
+  ipcMain.handle("reference:cancel", () => {
+    const result = cancelSdxsDownload();
+    return { ...result, status: sdxsStatus() };
+  });
+  ipcMain.handle("reference:remove", () => {
+    try {
+      const result = removeSdxsModel();
+      return {
+        ok: true as const,
+        message: result.bundled
+          ? "This build includes the reference model; it cannot be removed from the installer."
+          : "The on-PC reference model was removed.",
+        status: sdxsStatus(),
+      };
+    } catch (error) {
+      return { ok: false as const, message: error instanceof Error ? error.message : String(error), status: sdxsStatus() };
+    }
+  });
+  ipcMain.handle("reference:reveal", async () => {
+    const status = sdxsStatus();
+    if (!status.dir) return { ok: false, message: "The reference model folder is unavailable." };
+    const error = await shell.openPath(status.dir);
+    return { ok: !error, message: error || undefined };
+  });
   ipcMain.handle("model:importPath", async (_event, file: unknown) => {
     if (typeof file !== "string" || !/\.(json|ts)$/i.test(file)) return { ok: false as const, message: "Pick a model .json or .ts file." };
     try {

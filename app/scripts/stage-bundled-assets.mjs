@@ -19,6 +19,9 @@ const root = path.resolve(import.meta.dirname, "..");
 const bundle = path.join(root, "build", "bundle");
 const appData = process.env.APPDATA ?? "";
 const localAppData = process.env.LOCALAPPDATA ?? "";
+// The 0.9 GB SDXS reference model is opt-in: the app downloads it from settings on
+// first use. Set SF_BUNDLE_SDXS=1 for a fully offline installer.
+const bundleSdxs = process.env.SF_BUNDLE_SDXS === "1";
 
 const sdxsSource = path.join(appData, "StudioForge AI", "addons", "local-3d", "models", "sdxs-texture");
 const matteSource = path.join(appData, "StudioForge AI", "addons", "local-3d", "models", "u2netp.onnx");
@@ -41,11 +44,11 @@ const SDXS_FILES = [
   ["tokenizer/special_tokens_map.json", 472],
 ];
 
+// The SQLite mirror is rebuilt from the npz on first training, and the old JSON export is
+// not read by the app. Shipping either duplicated the corpus or added an unused model.
 const CORPUS_FILES = [
   ["scenes_cache.npz", 1],
-  ["scenes_cache.sqlite", 1],
   ["own-unet.pt", 1],
-  ["own-model.json", 1],
 ];
 
 function bytes(file) {
@@ -92,17 +95,23 @@ function sha256(file) {
 
 const addonsDest = path.join(bundle, "addons", "local-3d", "models");
 const sdxsDest = path.join(addonsDest, "sdxs-texture");
-const sdxsSourceReady = SDXS_FILES.every(([relative, expected]) => bytes(path.join(sdxsSource, relative)) === expected);
-const sdxsFallbackReady = SDXS_FILES.every(([relative, expected]) => bytes(path.join(sdxsFallback, relative)) === expected);
-if (sdxsSourceReady) {
-  copyDir(sdxsSource, sdxsDest, SDXS_FILES);
-} else if (sameFiles(sdxsSource, sdxsDest, SDXS_FILES)) {
-  console.log("  reusing verified SDXS copy in build/bundle");
-} else if (sdxsFallbackReady) {
-  console.log(`  staging SDXS from ${path.relative(root, sdxsFallback)}`);
-  copyDir(sdxsFallback, sdxsDest, SDXS_FILES);
+if (bundleSdxs) {
+  const sdxsSourceReady = SDXS_FILES.every(([relative, expected]) => bytes(path.join(sdxsSource, relative)) === expected);
+  const sdxsFallbackReady = SDXS_FILES.every(([relative, expected]) => bytes(path.join(sdxsFallback, relative)) === expected);
+  if (sdxsSourceReady) {
+    copyDir(sdxsSource, sdxsDest, SDXS_FILES);
+  } else if (sameFiles(sdxsSource, sdxsDest, SDXS_FILES)) {
+    console.log("  reusing verified SDXS copy in build/bundle");
+  } else if (sdxsFallbackReady) {
+    console.log(`  staging SDXS from ${path.relative(root, sdxsFallback)}`);
+    copyDir(sdxsFallback, sdxsDest, SDXS_FILES);
+  } else {
+    fail(`SDXS source missing at ${sdxsSource}, and no verified copy in build/bundle or release/win-unpacked`);
+  }
 } else {
-  fail(`SDXS source missing at ${sdxsSource}, and no verified copy in build/bundle or release/win-unpacked`);
+  // Remove a copy left by an earlier release build so it cannot leak into this installer.
+  fs.rmSync(sdxsDest, { recursive: true, force: true });
+  console.log("  skipping the 0.9 GB SDXS model (downloaded from Settings when needed)");
 }
 
 const matteDest = path.join(addonsDest, "u2netp.onnx");
@@ -131,9 +140,12 @@ for (const [name] of CORPUS_FILES) {
     fail(`training asset missing: ${path.join(trainerSource, name)} and no copy exists in release/win-unpacked`);
   }
 }
+for (const stale of ["scenes_cache.sqlite", "own-model.json"]) {
+  fs.rmSync(path.join(trainerDest, stale), { force: true });
+}
 
 const manifest = { generatedAt: new Date().toISOString(), assets: [] };
-for (const [relative] of SDXS_FILES) {
+if (bundleSdxs) for (const [relative] of SDXS_FILES) {
   const file = path.join(sdxsDest, relative);
   manifest.assets.push({ path: `addons/local-3d/models/sdxs-texture/${relative}`, bytes: bytes(file), sha256: sha256(file) });
 }
@@ -156,8 +168,9 @@ fs.writeFileSync(
 ## SDXS-512-DreamShaper (ONNX export)
 Source: https://huggingface.co/blinkfy/CVClass-SDXS-ONNX
 License: CreativeML Open RAIL++-M. The license text is included in LICENSE-SDXS.txt.
-The model is used locally for back-view and texture generation. It is redistributed with the
-installer under the terms of that license; use-based restrictions still apply.
+The model is used locally for back-view and texture generation. ${bundleSdxs
+  ? "It is redistributed with this installer under the terms of that license; use-based restrictions still apply."
+  : "It is downloaded on demand from Hugging Face and is not redistributed with this installer; use-based restrictions still apply."}
 
 ## U²-Net-p
 Source: https://huggingface.co/edgetools/u2netp

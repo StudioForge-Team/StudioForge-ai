@@ -150,6 +150,7 @@ export function ModelPicker({ providerId, model, onClose, onManage, onPicked }: 
                 </div>
               )}
               {!loading && !error && shown.length === 0 && models.length > 0 && <div className="muted small pad-x">No model matches.</div>}
+              {!loading && !error && models.length === 0 && <div className="muted small pad-x">This provider lists no chat models that can stream replies.</div>}
               {shown.map((m, i) => {
                 const active = m.id === model;
                 return (

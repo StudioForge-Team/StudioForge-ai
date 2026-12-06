@@ -3,6 +3,7 @@ node_modules/
 dist/
 dist-electron/
 dist-renderer/
+dist-chat/
 release/
 release-mac/
 release-next/

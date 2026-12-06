@@ -18,6 +18,9 @@ export type RawModel = {
   tier?: string;
   /** LLM7 lists audio and image endpoints in the same catalog as chat models. */
   model_type?: string;
+  /** LLM7 publishes these capability flags at the top level rather than under capabilities. */
+  stream?: boolean;
+  tools_calling?: boolean;
 };
 
 /**
@@ -63,17 +66,35 @@ export function rawModelList(payload: unknown): RawModel[] {
 }
 
 /**
+ * Provider catalogs mix chat models with embeddings, speech, image generators and guard models.
+ * None of those endpoint families can answer a chat request, so they must never reach the picker.
+ * Capability fields are authoritative when present; the id check catches catalogs that omit them.
+ */
+const CHAT_MODEL_TYPES = /^(chat|text|text-generation|language|completion|llm)$/i;
+const NON_CHAT_ID = /(^|[/:_.-])(embed|embedding|embedqa|rerank|rerankqa|retriever|nemoretriever|moderation|safety|guard|nemoguard|whisper|transcri[a-z]*|tts|speech|audio|parakeet|canary|riva|deplot|kosmos|clip|nvclip|ocr|imagen|veo|dall-e|flux|stable-diffusion|sdxl|upscal[a-z]*|bark|musicgen|chatterbox)([/:_.-]|$)/i;
+
+/** A model is selectable only when it is a chat model that streams its reply. */
+function isChatModel(m: RawModel): boolean {
+  const type = m.model_type?.trim();
+  if (type && !CHAT_MODEL_TYPES.test(type)) return false;
+  const streaming = m.capabilities?.streaming ?? m.stream;
+  if (streaming === false) return false;
+  return !NON_CHAT_ID.test(m.id);
+}
+
+/**
  * Narrow a live catalog to models the selected access path can actually use. LLM7 publishes
  * paid and free ids together, so showing a pro id under its keyless provider would offer a
  * model that always fails. Other providers are left untouched.
  */
 export function listableModels(providerId: string, raw: RawModel[]): RawModel[] {
-  if (providerId === "gemini") {
-    // The OpenAI-compatible chat endpoint expects `gemini-2.5-flash`, not `models/gemini-2.5-flash`.
-    return raw.map((m) => ({ ...m, id: m.id.replace(/^models\//, "") }));
-  }
-  if (providerId !== "llm7") return raw;
-  return raw.filter((m) => m.tier === "turbo" && (m.model_type === undefined || m.model_type === "chat"));
+  // The OpenAI-compatible Gemini endpoint expects `gemini-2.5-flash`, not `models/gemini-2.5-flash`.
+  const normalized = providerId === "gemini"
+    ? raw.map((m) => ({ ...m, id: m.id.replace(/^models\//, "") }))
+    : raw;
+  const chat = normalized.filter(isChatModel);
+  if (providerId !== "llm7") return chat;
+  return chat.filter((m) => m.tier === "turbo");
 }
 
 /**
@@ -144,8 +165,8 @@ export function mapModels(raw: RawModel[]): ModelEntry[] {
     return {
       id: m.id,
       name: (m.name ?? m.display_name)?.trim() || undefined,
-      streaming: m.capabilities?.streaming !== false,
-      toolCalls: m.capabilities?.toolCalls !== false,
+      streaming: m.capabilities?.streaming ?? m.stream ?? true,
+      toolCalls: m.capabilities?.toolCalls ?? m.tools_calling ?? true,
       free: isFreeModel(m.id, m.pricing),
       ...(modalities ? { vision: modalities.includes("image") } : {}),
       ...(reasoning ? { reasoning } : {}),

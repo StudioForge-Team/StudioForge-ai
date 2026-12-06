@@ -29,7 +29,7 @@ export const AI_IMAGE_TOOL_DEF = {
   function: {
     name: AI_IMAGE_TOOL_NAME,
     description:
-      "Generate a new 2D image asset with StudioForge's own free image painter: a decal, seamless material texture, game UI icon, or UI background. If that free service is unavailable, it paints a deterministic offline texture or emblem instead. It saves a PNG in Downloads/StudioForge AI/Images and returns its path and dimensions. Decals and icons are cut out to a real alpha PNG by default; set transparent to choose. This never uses Roblox's AI or Roblox's asset generators. It does not upload the image to Roblox, so the returned file must be uploaded once before a Decal or ImageLabel can reference its asset id. Use it when the user asks for image art, icons, decals, textures or UI backgrounds.",
+      "Generate a new 2D image asset with StudioForge's own free image painter: a decal, seamless material texture, game UI icon, or UI background. If that free service is unavailable, it paints a deterministic offline texture or emblem instead. It saves a PNG in Downloads/StudioForge AI/Images and shows the finished asset inline in the chat. Decals and icons are cut out to a real alpha PNG by default; set transparent to choose. This never uses Roblox's AI or Roblox's asset generators. It does not upload the image to Roblox, so the returned file must be uploaded once before a Decal or ImageLabel can reference its asset id. Use it when the user asks for image art, icons, decals, textures or UI backgrounds.",
     parameters: {
       type: "object",
       properties: {
@@ -409,6 +409,7 @@ export async function runAiImageTool(
 export function aiImageResultText(prompt: string, result: AiImageResult): string {
   return [
     `Generated a ${result.kind} image asset for: ${prompt}`,
+    "The finished asset is shown inline in the chat.",
     `Saved: ${result.path}`,
     `Image: ${result.width}×${result.height} PNG, ${(result.bytes / 1024).toFixed(0)} KB${result.transparent ? ", transparent background" : ""}.`,
     `Provider: ${result.provider}. StudioForge's own image pipeline; no Roblox AI was used.`,

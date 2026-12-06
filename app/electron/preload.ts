@@ -4,6 +4,7 @@ import type { MeshBrief } from "./meshUnderstanding";
 import type { MeshProfile } from "./meshProfile";
 import type { UninstallInfo, UninstallResult } from "./uninstall";
 import type { UninstallDataOptions } from "./uninstallPlan";
+import type { SdxsStatus } from "./textureModelSDXS";
 
 type SaveStatus = {
   configured: boolean;
@@ -276,6 +277,11 @@ const api = {
     reveal: (file: string) => ipcRenderer.invoke("sound:reveal", file) as Promise<{ ok: boolean; message?: string }>,
     read: (file: string) => ipcRenderer.invoke("sound:read", file) as Promise<{ ok: boolean; message?: string; dataUrl?: string }>,
   },
+  image: {
+    open: (file: string) => ipcRenderer.invoke("image:open", file) as Promise<{ ok: boolean; message?: string }>,
+    reveal: (file: string) => ipcRenderer.invoke("image:reveal", file) as Promise<{ ok: boolean; message?: string }>,
+    preview: (file: string) => ipcRenderer.invoke("image:preview", file) as Promise<{ ok: boolean; message?: string; dataUrl?: string }>,
+  },
   provider: {
     test: (input?: { providerId?: string; baseUrl?: string; model?: string }) =>
       ipcRenderer.invoke("provider:test", input) as Promise<{ ok: boolean; message: string; code?: string }>,
@@ -529,6 +535,22 @@ const api = {
       ipcRenderer.on("localai:progress", h);
       return () => {
         ipcRenderer.removeListener("localai:progress", h);
+      };
+    },
+  },
+  localReference: {
+    status: () => ipcRenderer.invoke("reference:status") as Promise<SdxsStatus>,
+    download: () =>
+      ipcRenderer.invoke("reference:download") as Promise<{ ok: boolean; message?: string; status: SdxsStatus }>,
+    cancel: () => ipcRenderer.invoke("reference:cancel") as Promise<{ ok: boolean; status: SdxsStatus }>,
+    remove: () =>
+      ipcRenderer.invoke("reference:remove") as Promise<{ ok: boolean; message?: string; status: SdxsStatus }>,
+    reveal: () => ipcRenderer.invoke("reference:reveal") as Promise<{ ok: boolean; message?: string }>,
+    onProgress: (fn: (p: { stage: string; percent: number; message: string; received?: number; total?: number }) => void) => {
+      const h = (_: unknown, p: { stage: string; percent: number; message: string; received?: number; total?: number }) => fn(p);
+      ipcRenderer.on("reference:progress", h);
+      return () => {
+        ipcRenderer.removeListener("reference:progress", h);
       };
     },
   },

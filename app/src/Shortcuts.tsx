@@ -7,9 +7,10 @@ const GROUPS: Array<{ title: string; items: Array<{ keys: string[]; action: stri
     items: [
       { keys: ["Enter"], action: "Send the message" },
       { keys: ["Shift", "Enter"], action: "New line" },
-      { keys: ["Esc"], action: "Stop the reply / close a menu" },
+      { keys: ["Esc"], action: "Stop the reply / cancel an edit / close find or a menu" },
       { keys: ["Ctrl", "N"], action: "New chat" },
       { keys: ["Ctrl", "K"], action: "Choose a model" },
+      { keys: ["Ctrl", "F"], action: "Find in the conversation" },
     ],
   },
   {

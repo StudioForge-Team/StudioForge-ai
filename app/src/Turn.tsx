@@ -1,8 +1,10 @@
 import { memo, useEffect, useRef, useState } from "react";
 import { Markdown } from "./Markdown";
-import { copyText } from "./clipboard";
 import { Icon } from "./icons";
+import { useCopyFeedback } from "./useCopyFeedback";
 import { explainError, type ErrorCause } from "../electron/errorCause";
+import { FindExcerpt, MarkedText } from "./chat/FindExcerpt";
+import type { MessageMatch } from "./chat/chatTranscript";
 
 const SOURCE_LABEL: Record<ErrorCause["source"], string> = {
   provider: "Model provider",
@@ -20,6 +22,10 @@ export type ToolRun = {
   detail?: string;
   /** A viewport capture from Studio, shown so the user sees what the model was shown. */
   image?: string;
+  /** The saved PNG for a generated image asset; the transcript keeps this instead of the preview. */
+  imagePath?: string;
+  /** decal, texture, icon or ui, for the caption on a generated asset. */
+  imageKind?: string;
   /** A locally generated sound, previewed from the app (never uploaded). */
   audioPath?: string;
   audioKind?: string;
@@ -103,6 +109,69 @@ function RunAudio({ tool }: { tool: ToolRun }) {
   );
 }
 
+/** A generated image asset is part of the answer: shown at a useful size, not folded into the log. */
+function RunAsset({ tool }: { tool: ToolRun }) {
+  const [loaded, setLoaded] = useState("");
+  const [error, setError] = useState("");
+  const path = tool.imagePath;
+  const src = tool.image ?? loaded;
+
+  useEffect(() => {
+    // The live turn already carries a preview; an older transcript reloads it from the saved PNG.
+    if (tool.image || !path) return;
+    let live = true;
+    setError("");
+    window.sf.image.preview(path)
+      .then((result) => {
+        if (!live) return;
+        if (result.ok && result.dataUrl) setLoaded(result.dataUrl);
+        else setError(result.message || "The image could not be loaded.");
+      })
+      .catch((err) => {
+        if (live) setError(err instanceof Error ? err.message : String(err));
+      });
+    return () => {
+      live = false;
+    };
+  }, [tool.image, path]);
+
+  const run = async (action: "open" | "reveal") => {
+    if (!path) return;
+    const result = await window.sf.image[action](path);
+    if (!result.ok && result.message) setError(result.message);
+  };
+
+  return (
+    <figure className="turn-asset">
+      <button
+        type="button"
+        className="turn-asset-frame"
+        onClick={() => void run("open")}
+        disabled={!path}
+        title={path ? `Open the full-size image: ${path}` : "Generated image"}
+      >
+        {src
+          ? <img src={src} alt={`Generated ${tool.imageKind ?? "image"}`} />
+          : <span className="turn-asset-empty">{error || "Loading preview…"}</span>}
+      </button>
+      <figcaption className="turn-asset-meta">
+        <span className="turn-asset-kind">{tool.imageKind ?? "image"}</span>
+        {path && (
+          <span className="turn-asset-actions">
+            <button type="button" className="btn ghost small-btn" onClick={() => void run("open")}>
+              <Icon name="external" size={12} />Open
+            </button>
+            <button type="button" className="btn ghost small-btn" onClick={() => void run("reveal")}>
+              <Icon name="folder" size={12} />Show file
+            </button>
+          </span>
+        )}
+      </figcaption>
+      {error && src && <span className="turn-asset-error">{error}</span>}
+    </figure>
+  );
+}
+
 function tokenLabel(usage?: Usage): string | null {
   if (!usage) return null;
   const out = usage.completion_tokens;
@@ -112,13 +181,15 @@ function tokenLabel(usage?: Usage): string | null {
   return `${(out ?? input ?? 0).toLocaleString()} tokens`;
 }
 
-function TurnInner({ data, streaming, now, onRetry, onSwitchModel }: { data: TurnData; streaming: boolean; now: number; onRetry?: () => void; onSwitchModel?: () => void }) {
+function TurnInner({ data, streaming, now, onRetry, onSwitchModel, findMatch }: { data: TurnData; streaming: boolean; now: number; onRetry?: () => void; onSwitchModel?: () => void; findMatch?: MessageMatch }) {
   const tools = data.tools ?? [];
+  // Generated images belong in the reply itself; captures stay attached to the step that took them.
+  const assets = tools.filter((t) => t.name === "generate_image" && t.status === "ok" && (t.image || t.imagePath));
   const hasDetails = Boolean(data.reasoning) || tools.length > 0;
   // The disclosure controls the job log, never the answer: a finished reply always stays readable.
   // Live turns start open; turns restored from history start folded so the transcript stays short.
   const [open, setOpen] = useState(streaming);
-  const [copied, setCopied] = useState(false);
+  const { state: copied, copy } = useCopyFeedback(() => data.content);
   const [showThought, setShowThought] = useState(true);
   const [openTools, setOpenTools] = useState<Record<string, boolean>>({});
   // A reader who opens or closes the log keeps that choice when the reply finishes.
@@ -129,6 +200,25 @@ function TurnInner({ data, streaming, now, onRetry, onSwitchModel }: { data: Tur
     if (wasStreaming.current && !streaming && hasDetails && !touched.current) setOpen(false);
     wasStreaming.current = streaming;
   }, [streaming, hasDetails]);
+
+  // Find must reveal what it found: open the work log, the matching thought, and the matching
+  // tool detail. The evidence strip stays visible even for hits in otherwise collapsed records.
+  const findKey = findMatch?.key ?? "";
+  useEffect(() => {
+    if (!findMatch) return;
+    setOpen(true);
+    if (findMatch.fields.includes("reasoning")) setShowThought(true);
+    if (findMatch.toolIndices.length > 0) {
+      setOpenTools((previous) => {
+        const next = { ...previous };
+        for (const index of findMatch.toolIndices) {
+          const tool = tools[index];
+          if (tool) next[tool.id] = true;
+        }
+        return next;
+      });
+    }
+  }, [findKey]);
 
   const elapsed = data.startedAt ? (data.endedAt ?? now) - data.startedAt : 0;
   // "Worked for 0s" is noise on an instant reply.
@@ -149,13 +239,17 @@ function TurnInner({ data, streaming, now, onRetry, onSwitchModel }: { data: Tur
             <span>Thought{streaming && !data.content ? "…" : ""}</span>
             <span className={`thought-chev ${showThought ? "on" : ""}`} aria-hidden="true">›</span>
           </button>
-          {showThought && <div className="thought-text">{data.reasoning}</div>}
+          {showThought && (
+            <div className="thought-text">
+              <MarkedText text={data.reasoning} terms={findMatch?.fields.includes("reasoning") ? findMatch.terms : []} />
+            </div>
+          )}
         </div>
       )}
 
       {steps > 0 && (
         <div className="run-list" aria-label="Steps taken">
-          {tools.map((t) => {
+          {tools.map((t, toolIndex) => {
             // A capture is evidence, so it is shown without the reader having to expand the step.
             const isOpen = openTools[t.id] ?? (t.status === "failed" || Boolean(t.image));
             const time = toolTime(t, now);
@@ -180,7 +274,7 @@ function TurnInner({ data, streaming, now, onRetry, onSwitchModel }: { data: Tur
                 {isOpen && (
                   <div className="run-detail">
                     {t.status === "running"
-                      ? t.detail ?? (
+                      ? <MarkedText text={t.detail ?? (
                           t.name === "load_skill"
                             ? "Loading skill instructions…"
                             : t.name === "rig_3d_model"
@@ -191,11 +285,11 @@ function TurnInner({ data, streaming, now, onRetry, onSwitchModel }: { data: Tur
                                   ? "Designing and rendering the WAV on this PC…"
                                   : t.name === "build_ui"
                                     ? "Building the ScreenGui in Studio…"
-                                    : "Running tool…"
-                        )
-                      : t.detail ?? "No output recorded."}
+                            : "Running tool…"
+                        )} terms={findMatch?.toolIndices.includes(toolIndex) ? findMatch.terms : []} />
+                      : <MarkedText text={t.detail ?? "No output recorded."} terms={findMatch?.toolIndices.includes(toolIndex) ? findMatch.terms : []} />}
                     {t.audioPath && <RunAudio tool={t} />}
-                    {t.image && (
+                    {t.image && t.name !== "generate_image" && (
                       <a className="run-shot" href={t.image} target="_blank" rel="noreferrer" title="Open the capture">
                         <img src={t.image}               alt="Generated image or viewport capture" />
                       </a>
@@ -264,17 +358,19 @@ function TurnInner({ data, streaming, now, onRetry, onSwitchModel }: { data: Tur
         </div>
       ) : null}
 
+      {assets.length > 0 && (
+        <div className="turn-assets">
+          {assets.map((t) => <RunAsset key={t.id} tool={t} />)}
+        </div>
+      )}
+
       {!streaming && !data.error && data.content && (
         <div className="turn-actions">
           <button
             className="btn ghost small-btn"
-            onClick={async () => {
-              const ok = await copyText(data.content);
-              setCopied(ok);
-              window.setTimeout(() => setCopied(false), 1600);
-            }}
+            onClick={() => void copy()}
           >
-            <Icon name={copied ? "check" : "copy"} size={13} />{copied ? "Copied" : "Copy reply"}
+            <Icon name={copied === "ok" ? "check" : "copy"} size={13} />{copied === "ok" ? "Copied" : copied === "failed" ? "Copy failed" : "Copy reply"}
           </button>
           {onRetry && !data.stopped && !(data.tools?.length) && (
             <button className="btn ghost small-btn" onClick={onRetry}>
@@ -293,6 +389,7 @@ function TurnInner({ data, streaming, now, onRetry, onSwitchModel }: { data: Tur
 
   return (
     <div className={`turn ${hasDetails ? "" : "plain"}`}>
+      {findMatch && <FindExcerpt match={findMatch} />}
       {hasDetails && (
         <button
           type="button"
@@ -325,6 +422,6 @@ function TurnInner({ data, streaming, now, onRetry, onSwitchModel }: { data: Tur
  * clock only matters while it streams, so a finished turn is never re-rendered for a new timestamp.
  */
 export const Turn = memo(TurnInner, (a, b) => {
-  if (a.data !== b.data || a.streaming !== b.streaming || a.onRetry !== b.onRetry || a.onSwitchModel !== b.onSwitchModel) return false;
+  if (a.data !== b.data || a.streaming !== b.streaming || a.onRetry !== b.onRetry || a.onSwitchModel !== b.onSwitchModel || a.findMatch?.key !== b.findMatch?.key) return false;
   return !a.streaming || a.now === b.now;
 });

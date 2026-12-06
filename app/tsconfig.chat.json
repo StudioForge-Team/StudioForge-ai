@@ -1,0 +1,15 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "Node16",
+    "moduleResolution": "node16",
+    "outDir": "dist-chat",
+    "rootDir": "src/chat",
+    "strict": true,
+    "esModuleInterop": true,
+    "skipLibCheck": true,
+    "types": ["node"],
+    "sourceMap": false
+  },
+  "include": ["src/chat/chatSession.ts", "src/chat/chatTranscript.ts", "src/chat/chatComposer.ts", "src/chat/cloudChats.ts"]
+}

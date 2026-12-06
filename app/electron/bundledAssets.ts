@@ -1,9 +1,10 @@
 /**
  * Assets that ship inside the installer but are used from the read-only resources directory.
  *
- * SDXS and u2netp are read directly from resources, so a clean profile never needs another 900 MB
- * copy in AppData. The trainer cache is different: Python writes and extends it, so it is copied
- * into LocalAppData once, and only when the user has no file of their own.
+ * u2netp is read directly from resources. SDXS is an optional download, so a clean profile no
+ * longer needs a 900 MB copy in either resources or AppData. The trainer cache is different:
+ * Python writes and extends it, so it is copied into LocalAppData once, and only when the user
+ * has no file of their own.
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -75,7 +76,8 @@ export function seedBundledTrainerAssets(platform: NodeJS.Platform = process.pla
     result.missing.push(dest);
     return result;
   }
-  for (const name of ["scenes_cache.npz", "scenes_cache.sqlite", "own-unet.pt"]) {
+  // The SQLite mirror is built lazily from the npz by the trainer; shipping it duplicated 27 MB.
+  for (const name of ["scenes_cache.npz", "own-unet.pt"]) {
     const source = bundledTrainerPath(name);
     const target = path.join(dest, name);
     if (fileBytes(source) <= 0) {

@@ -66,7 +66,7 @@ import { StudioSnapshotCache } from "./studioSnapshot";
 import { isPlainRead, leadingReadBatch } from "./readBatch";
 import { normalizeChatMode, planModeGuidance, toolAllowedInMode } from "./chatMode";
 import { uiForTurn, uiPromptBlock } from "./uiPlaybook";
-import { TRAINING_PACKS, autoTrainingBlock, enabledTrainingPacks, findTrainingPack, trainingIndexLines } from "./training";
+import { TRAINING_PACKS, autoTrainingBlock, autoTrainingPacks, enabledTrainingPacks, findTrainingPack, trainingIndexLines } from "./training";
 import { DEVICE_MATRIX, devicePassPackBody, wantsDevicePass } from "./devicePass";
 import { appendCaptureMessage, captureNote, saveCaptures, type Capture } from "./captures";
 /** A user-written skill, stored locally. Its body is sent to the model only when it asks for it. */
@@ -100,7 +100,7 @@ function loadToolDef() {
     function: {
       name: "load_skill",
       description:
-        "Load the full instructions for a skill or a built-in training pack. App packs (sf-*) work without Studio connected. Call this only when you need it. Never pass a Studio tool name such as get_studio_state or execute_luau here; call Studio tools directly.",
+        "Load one skill's full instructions. Call this only when the current request needs a listed capability. A skill is reference material: after it loads, apply it to the user's request immediately instead of summarising it. Never pass a Studio tool name such as get_studio_state or execute_luau here; call Studio tools directly.",
       parameters: {
         type: "object",
         properties: { name: { type: "string", enum: allSkills().map((k) => k.name) } },
@@ -110,12 +110,29 @@ function loadToolDef() {
   };
 }
 
+/** Text from a plain user message or the text parts of an image message. */
+function messageText(content: string | Array<Record<string, unknown>>): string {
+  if (typeof content === "string") return content;
+  return content
+    .map((part) => part?.type === "text" && typeof part.text === "string" ? part.text : "")
+    .filter(Boolean)
+    .join("\n");
+}
+
+/** Keep the user's actual ask in front of a long skill body so the skill cannot replace it. */
+function skillRequestAnchor(latestUserText: string): string {
+  const clean = latestUserText.trim();
+  if (!clean) return "\n\nApply this skill to the user's current request now. Do not restate the skill or load it again.";
+  const clipped = clean.length > 1_600 ? `${clean.slice(0, 1_600)}…` : clean;
+  return `\n\n## Current request\n${clipped}\n\nApply the skill above to this request now. Do not restate the skill, do not treat its examples as a new task, and do not load it again.`;
+}
+
 function skillIndexPrompt(studioConnected = false): string {
   const s = readSettings();
   const custom = (s.customSkills ?? []).filter((c) => c.enabled);
   // Compact by design: this paragraph is paid on every single request, so it lists names and tags only.
   const studio = studioConnected
-    ? `Studio skills (load_skill): ${STUDIO_SKILLS.map((k) => `${k.name} (${k.short})`).join(", ")}. These are instruction packs, not Studio tools; call Studio tools such as get_studio_state directly.`
+    ? `Studio skills (load_skill) — load one only when it matches: ${STUDIO_SKILLS.map((k) => `${k.name} (${k.short})`).join(", ")}. These are instruction packs, not Studio tools; call Studio tools such as get_studio_state directly.`
     : "Studio skills are unavailable until Studio connects.";
   const mine = custom.length > 0 ? `\nYour skills: ${custom.map((c) => `${c.name} (${c.description})`).join(", ")}.` : "";
   const packs = trainingIndexLines(s.disabledPacks);
@@ -124,7 +141,7 @@ function skillIndexPrompt(studioConnected = false): string {
     : "";
   const offPacks = (s.disabledPacks ?? []).filter((name) => findTrainingPack(name));
   const offLine = offPacks.length > 0 ? `\nOff in Skills, do not load or rely on: ${offPacks.join(", ")}.` : "";
-  return `You are StudioForge AI, helping with a Roblox game open in Roblox Studio.\n${studio}${mine}${packBlock}${offLine}\n\nYou can call ask_user to ask one focused question with optional choices when you genuinely need a decision or information you cannot find with a tool. Ask instead of ending your reply with a question. Do not ask about choices you can make safely. Prefer native function calls; if native calls are unavailable, use the JSON envelope in the Tool protocol below. Text such as \`ask_user(...)\` or \`execute_luau{...}\` is not a tool call and does not run.\n\n${ROBLOX_RULES}\n\n${studioConnected ? STUDIO_SYSTEM_PROMPT : "Roblox Studio is not connected, so you cannot read or change the place yet. Say so plainly if asked to."}`;
+  return `You are StudioForge AI, helping with a Roblox game open in Roblox Studio.\n${studio}${mine}${packBlock}${offLine}\n\nSkill use: load the single most specific skill once, then apply it to the user's current request immediately. Do not load a skill just to inspect it, do not load several for one task, and do not repeat a skill already loaded in this turn. If a Reference block already appears above for this request, it is loaded; use it instead of loading the same pack again. A skill or Reference block is guidance; its examples and procedures do not replace the user's actual request.\n\nYou can call ask_user to ask one focused question with optional choices when you genuinely need a decision or information you cannot find with a tool. Ask instead of ending your reply with a question. Do not ask about choices you can make safely. Prefer native function calls; if native calls are unavailable, use the JSON envelope in the Tool protocol below. Text such as \`ask_user(...)\` or \`execute_luau{...}\` is not a tool call and does not run.\n\n${ROBLOX_RULES}\n\n${studioConnected ? STUDIO_SYSTEM_PROMPT : "Roblox Studio is not connected, so you cannot read or change the place yet. Say so plainly if asked to."}`;
 }
 
 // Windows groups taskbar buttons, notifications and the startup list by the process's
@@ -1008,6 +1025,67 @@ ipcMain.handle("sound:read", (_event, file: unknown) => {
   }
 });
 
+/** Generated images are opened, revealed or previewed only from the app's own Images folder. */
+function generatedImageFile(value: unknown): string {
+  if (typeof value !== "string" || !value.trim()) throw new Error("No image file was given.");
+  const root = path.join(app.getPath("downloads"), "StudioForge AI", "Images");
+  // Resolve links before checking them, so a link in the Images folder cannot reach another file.
+  let resolved: string;
+  try {
+    resolved = fs.realpathSync(path.resolve(value));
+  } catch {
+    throw new Error("That image file no longer exists.");
+  }
+  let realRoot: string;
+  try {
+    realRoot = fs.realpathSync(root);
+  } catch {
+    throw new Error("That file is not a generated StudioForge image.");
+  }
+  const relative = path.relative(realRoot, resolved);
+  const extension = path.extname(resolved).toLowerCase();
+  if (!relative || relative.startsWith("..") || path.isAbsolute(relative) || ![".png", ".jpg", ".jpeg", ".webp"].includes(extension)) {
+    throw new Error("That file is not a generated StudioForge image.");
+  }
+  const stat = fs.statSync(resolved);
+  if (!stat.isFile()) throw new Error("That image file no longer exists.");
+  return resolved;
+}
+
+ipcMain.handle("image:open", async (_event, file: unknown) => {
+  try {
+    const error = await shell.openPath(generatedImageFile(file));
+    return { ok: !error, message: error || undefined };
+  } catch (error) {
+    return { ok: false, message: error instanceof Error ? error.message : String(error) };
+  }
+});
+
+ipcMain.handle("image:reveal", (_event, file: unknown) => {
+  try {
+    shell.showItemInFolder(generatedImageFile(file));
+    return { ok: true };
+  } catch (error) {
+    return { ok: false, message: error instanceof Error ? error.message : String(error) };
+  }
+});
+
+/** The transcript stores only the path; this rebuilds a small preview when the chat is reopened. */
+ipcMain.handle("image:preview", (_event, file: unknown) => {
+  try {
+    const image = nativeImage.createFromPath(generatedImageFile(file));
+    if (image.isEmpty()) return { ok: false, message: "That image could not be opened." };
+    const { width, height } = image.getSize();
+    const scale = Math.min(1, 480 / Math.max(width, height));
+    const preview = scale < 1
+      ? image.resize({ width: Math.max(1, Math.round(width * scale)), height: Math.max(1, Math.round(height * scale)), quality: "best" })
+      : image;
+    return { ok: true, dataUrl: preview.toDataURL() };
+  } catch (error) {
+    return { ok: false, message: error instanceof Error ? error.message : String(error) };
+  }
+});
+
 /** Copy through Electron so it works even when the page's clipboard permission is refused. */
 ipcMain.handle("clipboard:write", async (_e, text: string) => {
   clipboard.writeText(String(text));
@@ -1662,7 +1740,7 @@ ipcMain.handle("chat:send", async (e, messages: Array<{ role: string; content: s
   // load_skill and ask_user are always offered, so text-only calls to them are recoverable too.
   const toolNames = new Set([...available, "load_skill", "ask_user"]);
   // The model is told what it is and that the earlier turns are its own work, not a stranger's.
-  const identity = `You are ${s.modelName || s.model}. Earlier messages in this conversation are yours; an assistant turn may include a [Studio steps this turn] record of what you did and how it ended. Every reply must contain a tool call or visible text; hidden reasoning alone is not a reply. Say a Studio change is done only when a tool call in this turn made it, and never end a build request by describing work you have not done.`;
+  const identity = `You are ${s.modelName || s.model}. Earlier messages in this conversation are yours; an assistant turn may include a [Studio steps this turn] record of what you did and how it ended. The latest user message is the request to carry out; skill and training text is guidance for it, not a replacement. Every reply must contain a tool call or visible text; hidden reasoning alone is not a reply. Say a Studio change is done only when a tool call in this turn made it, and never end a build request by describing work you have not done.`;
   const stepFiveGuidance = !planMode && s.providerId === "nvidia" && s.model === "stepfun-ai/step-5-preview"
     ? `\n\nStep 5 guidance (selected reasoning effort: ${s.thinking ?? "low"}): Take the shortest complete path to the requested result. Batch independent read-only inspections, then make the needed change directly instead of narrating a long plan. Keep the reply concise, and verify the affected Studio objects or scripts before claiming success; distinguish readback from a playtest. Do not stop after hidden reasoning: either call the needed tool now or write the visible answer.`
     : "";
@@ -1678,13 +1756,16 @@ ipcMain.handle("chat:send", async (e, messages: Array<{ role: string; content: s
   const recentUser = messages
     .filter((m) => m.role === "user")
     .slice(-2)
-    .map((m) => (typeof m.content === "string" ? m.content : ""));
+    .map((m) => messageText(m.content));
   const uiGuidance = uiPromptBlock(uiForTurn(recentUser));
   // A device pass outranks the other packs: its request naturally mentions phones and tablets, so
   // the responsive pack would otherwise match first and the procedure would never arrive.
   const deviceTurn = wantsDevicePass(recentUser[recentUser.length - 1], recentUser.slice(0, -1));
   // A matching subject gets its deep pack now instead of spending a tool round to ask for it.
+  const autoPacks = deviceTurn ? [] : autoTrainingPacks(recentUser[recentUser.length - 1] ?? "", s.disabledPacks);
   const trainingGuidance = deviceTurn ? "" : autoTrainingBlock(recentUser[recentUser.length - 1] ?? "", s.disabledPacks);
+  // These bodies are already in the system prompt; loading one again would only duplicate it.
+  const preloadedSkills = new Set<string>(deviceTurn ? ["sf-device-pass"] : autoPacks.map((pack) => pack.name));
   const deviceGuidance = deviceTurn ? `## Reference: full device pass (built-in training)\n${devicePassPackBody()}` : "";
   const aiMeshGuidance = !planMode && aiMeshToolOn
     ? "\n\n3D model tool: generate_3d_model builds ONE real model on this PC with StudioForge's own modeler, saves the .glb in Downloads/StudioForge AI, and reports its path and statistics. It recognises the subject, blocks out the parts a Roblox modeller would, bakes its materials and surface maps, and finishes with nothing installed — no add-on, no GPU, no download. It also accepts referenceImage (an absolute local image path, usually from generate_image or a file the user names) and referenceViews with front/right/back/left labels; that runs the same image-to-mesh pipeline as the app, tracing the silhouette, carving a depth hull from the labelled views and baking the image's colours. Use style “block” only when the user asks for a chunky brick/Stud look, and leave texture on unless they ask for a plain model. Before calling it, think through what the object should look like: inspect the place when Studio is connected, match its scale and art direction, and write a prompt that names the silhouette, parts in order, per-part colours and materials, style, pose and how it will be used. It builds ONE object per call, so describe that object completely. A scene, a level or several objects need a call per object, or primitives. A simple prop can also be built live from Part shapes and WedgePart instead, which needs no import; a character that has to animate uses rig_3d_model. It does not insert the mesh itself: insert_3d_model imports the saved .glb into the open place as one real MeshPart, with no upload and no 3D Importer."
@@ -1699,7 +1780,7 @@ ipcMain.handle("chat:send", async (e, messages: Array<{ role: string; content: s
     ? ""
     : "\n\nLocal sound tool: generate_sound is available even when Studio is disconnected. It synthesizes an original 48 kHz 16-bit stereo WAV on this PC from a layered DSP engine and saves it in Downloads/StudioForge AI/Sounds. Use it for UI sounds, impacts, weapons, magic, ambience loops, creature vocals and short instrumental loops. It cannot make speech or singing, and it does not upload to Roblox: say plainly that the WAV must be uploaded once in Creator Dashboard → Development Items → Audio (or Studio's Asset Manager) before a Sound can reference the returned asset id.";
   const uiBuildGuidance = !planMode && studioTarget
-    ? "\n\nUI tool: build_ui creates and inserts a complete, responsive ScreenGui into StarterGui. Use it for HUDs, menus, shops, inventories, settings, dialogue, leaderboards and panels instead of hand-writing raw layout code. Supply kind, title, message, items and actions; the app owns the theme, touch targets, safe insets, scrolling, states, gamepad selection, toggles and sliders. It is a Studio write and follows the approval setting. Demo values are local; wire real purchases, rewards and state to server-authoritative systems before claiming they work."
+    ? "\n\nUI tool: build_ui creates and inserts a complete, responsive ScreenGui into StarterGui, with a real title-screen menu, icon-led headers, clean or bold art direction, category tabs, item icons and rarity, equipped states, progress meters, top-three medals and gamepad focus rings with selection restore. Use it for HUDs, menus, shops, inventories, settings, dialogue, leaderboards and panels instead of hand-writing raw layout code. Supply kind, title, style, tabs, message, items and actions; the app owns the theme, touch targets, safe insets, scrolling, states, toggles and sliders. Use tabs for a shop or inventory with real categories and assign each item to one; use bold only when the game's vibe is playful and big-budget. Replace every sample label with the player's real content, and give the screen one honest primary action; a leftover demo name is not a finished screen. It is a Studio write and follows the approval setting. Demo values are local; wire real purchases, rewards and state to server-authoritative systems before claiming they work."
     : "";
   const insertGuidance = !planMode && studioTarget
     ? "\n\nMesh import tool: insert_3d_model takes a saved .glb path and rebuilds it inside the open place as one real MeshPart in Workspace.GeneratedMeshes, from the model's own triangles and colours. Nothing is uploaded and no asset id or 3D Importer is involved. Use it after generate_3d_model, or for any .glb the user points at; it needs Edit mode. Before placing it, inspect the place (get_studio_state, inspect_instance or screen_capture) and decide the model's size, base point and facing direction from the surrounding ground, walkways, spawn and nearby props. Pass size, position [x, y, z] (bottom-centre, not centre) and rotation so it lands in a clear, reachable, intentional spot. Do not rely on the default grid when the user wants it in their game; use it only for a quick preview. Then verify the model exists and is clear of walls and other objects. It is a Studio write and follows the approval setting."
@@ -1709,6 +1790,8 @@ ipcMain.handle("chat:send", async (e, messages: Array<{ role: string; content: s
     ...messages,
   ];
   const seen = new Map<string, { content: string; stamp: number }>();
+  // A skill body is large. Loading the same one twice in a turn only adds latency and noise.
+  const loadedSkills = new Set<string>(preloadedSkills);
   // A refused edit is protected for the rest of the turn: even with auto-apply, the same target asks again.
   const declinedWrites = new Set<string>();
   // A high ceiling lets long Studio jobs finish; the guards end the loop as soon as it stops learning.
@@ -1923,21 +2006,29 @@ ipcMain.handle("chat:send", async (e, messages: Array<{ role: string; content: s
           send({ type: "tool", id, name: skillName || "unknown_skill", label, status: "loading", at: Date.now() });
           let content: string;
           try {
-            if (custom) content = custom.body;
-            else if (pack && !packOff) content = pack.body;
-            else if (pack) throw new Error(`${pack.name} is switched off in Skills. Continue without it or ask the user to turn it on.`);
-            else if (STUDIO_SKILLS.some((k) => k.name === skillName)) content = await loadSkill(bridge, skillName as SkillName, controller.signal, studioTarget ?? undefined);
-            else throw new Error(skillName ? `Unknown skill ${skillName}` : "The model asked for a skill without naming one.");
-            loop.progress++;
-            send({
-              type: "tool",
-              id,
-              name: skillName,
-              label,
-              status: "loaded",
-              detail: `${content.length.toLocaleString()} characters of instructions`,
-              at: Date.now(),
-            });
+            if (loadedSkills.has(skillName)) {
+              content = `## Skill: ${skillName}\nThis skill is already loaded earlier in this turn. Use those instructions now; do not load it again.${skillRequestAnchor(recentUser[recentUser.length - 1] ?? "")}`;
+              send({ type: "tool", id, name: skillName, label, status: "loaded", detail: "Already loaded; using the earlier copy", at: Date.now() });
+            } else {
+              if (custom) content = custom.body;
+              else if (pack && !packOff) content = pack.body;
+              else if (pack) throw new Error(`${pack.name} is switched off in Skills. Continue without it or ask the user to turn it on.`);
+              else if (STUDIO_SKILLS.some((k) => k.name === skillName)) content = await loadSkill(bridge, skillName as SkillName, controller.signal, studioTarget ?? undefined);
+              else throw new Error(skillName ? `Unknown skill ${skillName}` : "The model asked for a skill without naming one.");
+              loadedSkills.add(skillName);
+              const instructionChars = content.length;
+              content = `## Skill: ${skillName}\n${content}${skillRequestAnchor(recentUser[recentUser.length - 1] ?? "")}`;
+              loop.progress++;
+              send({
+                type: "tool",
+                id,
+                name: skillName,
+                label,
+                status: "loaded",
+                detail: `${instructionChars.toLocaleString()} characters of instructions`,
+                at: Date.now(),
+              });
+            }
           } catch (err) {
             if (studioTarget) bridge.assertTarget(studioTarget);
             content = `Could not load ${skillName}: ${err instanceof Error ? err.message : String(err)}`;
@@ -1993,7 +2084,7 @@ ipcMain.handle("chat:send", async (e, messages: Array<{ role: string; content: s
           try {
             if (!prompt) throw new Error("Describe the image asset you want to generate.");
             const generated = await runAiImageTool(
-              { prompt: args.prompt, kind: args.kind, size: args.size },
+              { prompt: args.prompt, kind: args.kind, size: args.size, transparent: args.transparent },
               {
                 directory: path.join(app.getPath("downloads"), "StudioForge AI", "Images"),
                 signal: controller.signal,
@@ -2007,7 +2098,8 @@ ipcMain.handle("chat:send", async (e, messages: Array<{ role: string; content: s
             try {
               const image = nativeImage.createFromPath(generated.path);
               if (!image.isEmpty()) {
-                preview = image.resize({ width: 256, height: 256, quality: "best" }).toDataURL();
+                const natural = image.getSize();
+                preview = image.resize({ width: Math.min(512, natural.width), quality: "best" }).toDataURL();
               }
             } catch {
               // The saved PNG and its path are still the authoritative result.
@@ -2020,6 +2112,8 @@ ipcMain.handle("chat:send", async (e, messages: Array<{ role: string; content: s
               status: "loaded",
               detail: `${generated.kind} · ${generated.width}×${generated.height} · ${(generated.bytes / 1024).toFixed(0)} KB · ${generated.path}`,
               ...(preview ? { image: preview } : {}),
+              imagePath: generated.path,
+              imageKind: generated.kind,
               at: Date.now(),
             });
             convo.push({ role: "tool", tool_call_id: id, content: aiImageResultText(prompt, generated) });
@@ -2426,12 +2520,16 @@ function visionReady(s: Stored): boolean {
 /** A hosted provider that never sends headers is switched rather than presented as a user error. */
 class ProviderStartStall extends Error {
   constructor(timeoutMs: number) {
-    super(`The provider did not start responding within ${Math.round(timeoutMs / 1000)} seconds.`);
+    super(`The provider did not start responding within ${Math.round(timeoutMs / 1000)} seconds. Choose another model and try again.`);
     this.name = "ProviderStartStall";
   }
 }
 
 const PROVIDER_FALLBACK_AFTER_MS = 20_000;
+/** Every request must begin within a bounded window, even when no fallback route exists. */
+const PROVIDER_START_DEADLINE_MS = 30_000;
+/** A local runtime may need to load model weights, but it still cannot wait forever. */
+const LOCAL_START_DEADLINE_MS = 120_000;
 
 function conversationHasImages(convo: Array<Record<string, unknown>>): boolean {
   return convo.some(
@@ -2529,9 +2627,9 @@ async function runProviderFallback(
 }
 
 /**
- * Wait for response headers. There is no fixed failure deadline: a queued provider can take as long
- * as it needs, and Stop cancels the request. Hosted providers that have an independent fallback get
- * a 20-second start watchdog so a queued provider becomes a transparent model switch, not a hang.
+ * Wait for response headers. Hosted providers with an independent fallback get a short 20-second
+ * watchdog so a queued provider becomes a model switch; every other request still has a hard start
+ * deadline. Stop cancels the wait immediately.
  */
 async function fetchChat(
   url: string,
@@ -2583,12 +2681,17 @@ async function streamRound(
     if (!baseUrl) throw new Error("The selected provider is not supported.");
     const url = `${baseUrl}/chat/completions`;
     const localProvider = s.providerId === "ollama" || s.providerId === "lmstudio" || s.providerId === "localai";
-    // A hosted provider with a safe alternate path gets a start watchdog. Images are excluded
-    // because the keyless fallback is text-only, and local/custom endpoints have no fallback.
+    // A hosted provider with a safe alternate path gets a shorter start watchdog so a queued
+    // provider becomes a model switch. Images are excluded from that fallback because the keyless
+    // route is text-only, but they still get the ordinary deadline below.
     const fallbackTarget = fallbackDepth === 0 && !conversationHasImages(convo)
       ? providerFallbackFor(s.providerId)
       : null;
-    const startupMs = fallbackTarget ? PROVIDER_FALLBACK_AFTER_MS : undefined;
+    const startupMs = localProvider
+      ? LOCAL_START_DEADLINE_MS
+      : fallbackTarget
+        ? PROVIDER_FALLBACK_AFTER_MS
+        : PROVIDER_START_DEADLINE_MS;
     // Once the stream starts, readChatStream still guards a connection that goes silent mid-reply.
     const idleMs = localProvider ? 120_000 : isKeylessProvider(s.providerId) ? 45_000 : 90_000;
     // A model can also keep a stream alive with comments while producing no real reply. That is
@@ -2855,6 +2958,9 @@ async function streamRoundWithRetry(
     return await streamRoundWithRetryOnce(s, key, convo, signal, send, allowedTools, toolDefs);
   } catch (err) {
     if (signal.aborted) throw err;
+    // A provider that never started has no partial reply to replace. Retrying the same dead
+    // endpoint (or the local fallback) only makes the user wait longer for the same failure.
+    if (err instanceof ProviderStartStall) throw err;
     // A failed stream may already have painted part of an answer. Clear it before the local
     // fallback so the user never sees two replies spliced together.
     send({ type: "retract" });

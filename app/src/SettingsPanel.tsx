@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
+import { LocalReferenceCard } from "./LocalReferenceCard";
 import { ModelImportCard } from "./ModelImportCard";
 import { ThemesCard } from "./ThemesCard";
 import { UninstallCard } from "./UninstallCard";
@@ -257,6 +258,7 @@ export function SettingsPanel({ onClose, onChanged, accountSignedIn, theme, them
             <>
               <div hidden={tab !== "addons"}>
               <div className="section-head"><Icon name="layers" size={14} />Add-ons</div>
+              <LocalReferenceCard />
               <section className={`localai-card ${installed ? "installed" : ""}`} aria-labelledby="localai-title">
                 <div className="localai-head">
                   <div className="localai-mark" aria-hidden="true">AI</div>

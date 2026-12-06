@@ -1,8 +1,8 @@
 import { Lexer, type Token, type Tokens } from "marked";
 import { useMemo, useState } from "react";
 import { highlight, langLabel } from "./highlight";
-import { copyText } from "./clipboard";
 import { Icon } from "./icons";
+import { useCopyFeedback } from "./useCopyFeedback";
 
 /** Renders assistant Markdown as React elements: no raw HTML, no innerHTML. */
 export function Markdown({ text }: { text: string }) {
@@ -120,17 +120,11 @@ function Table({ token }: { token: Token }) {
 }
 
 function CodeBlock({ lang, code }: { lang?: string; code: string }) {
-  const [copyState, setCopyState] = useState<"idle" | "ok" | "failed">("idle");
   const [wrap, setWrap] = useState(false);
   const clean = code.replace(/\n$/, "");
   const segments = useMemo(() => highlight(clean, lang), [clean, lang]);
   const lines = clean ? clean.split("\n").length : 0;
-
-  const copy = async () => {
-    const ok = await copyText(clean);
-    setCopyState(ok ? "ok" : "failed");
-    window.setTimeout(() => setCopyState("idle"), 1600);
-  };
+  const { state: copyState, copy } = useCopyFeedback(() => clean);
 
   return (
     <div className="code-block">

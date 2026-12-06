@@ -292,9 +292,13 @@ def real_corpus():
     return occ, col, texts
 
 
-def load_cache():
-    """Reads either cache layout: packed bits + float16 (new) or raw bool + float32 (old)."""
-    saved = np.load(ARGS.cache, allow_pickle=False)
+def read_cache(path: str):
+    """Reads either cache layout: packed bits + float16 (new) or raw bool + float32 (old).
+
+    Kept separate from ``load_cache`` so a trainer can open a second corpus - a real-caption
+    anchor stream beside a mixed replay cache - without swapping the process-wide ``ARGS.cache``.
+    """
+    saved = np.load(path, allow_pickle=False)
     occ, col = saved["occ"], saved["col"]
     if "packed" in saved.files:
         shape = tuple(int(v) for v in saved["shape"])
@@ -305,7 +309,12 @@ def load_cache():
         # Keep the cache's half-precision colours. Scenes converts one augmented sample at a
         # time, so a large corpus does not need a full float32 duplicate in memory.
         col = np.asarray(col, dtype=np.float16)
-    texts = [str(t) for t in saved["texts"]]
+    return occ, col, [str(t) for t in saved["texts"]]
+
+
+def load_cache():
+    """Reads the cache selected by ``ARGS.cache``."""
+    occ, col, texts = read_cache(ARGS.cache)
     print(f"cache hit: {ARGS.cache} {occ.shape} "
           f"({(occ.nbytes + col.nbytes) / 1e6:.0f} MB decoded)")
     return occ, col, texts

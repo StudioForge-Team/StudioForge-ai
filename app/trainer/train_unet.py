@@ -44,6 +44,7 @@ import os
 import re
 import sys
 import time
+import zipfile
 from datetime import datetime, timezone
 
 import numpy as np
@@ -563,6 +564,16 @@ def main() -> int:
     parser.add_argument("--coarse-weight", type=float, default=1.0,
                         help="weight for the prompt-to-8³ occupancy head")
     parser.add_argument("--projection-weight", type=float, default=0.5)
+    parser.add_argument("--anchor-weight", type=float, default=0.0,
+                        help="pull long real captions toward the pass's starting predictions")
+    parser.add_argument("--anchor-min-tokens", type=int, default=6,
+                        help="in-batch anchor only: captions with fewer tokens are treated as short "
+                             "prompts and skipped; --anchor-real-cache anchors every real row")
+    parser.add_argument("--anchor-real-cache", default="",
+                        help="real-caption cache used as a separate anchor stream, so every real prompt "
+                             "(including short ones) stays close to the starting model; needs --anchor-weight")
+    parser.add_argument("--anchor-real-batch", type=int, default=4,
+                        help="batch for the separate real-caption anchor stream")
     parser.add_argument("--text-guard", type=float, default=0.003,
                         help="largest text-only IoU drop a checkpoint may accept")
     parser.add_argument("--select-text-weight", type=float, default=0.65,
@@ -577,6 +588,8 @@ def main() -> int:
     parser.add_argument("--test-min-iou", type=float, default=0.45)
     parser.add_argument("--test-min-view-iou", type=float, default=0.45)
     parser.add_argument("--test-max-colour", type=float, default=0.30)
+    parser.add_argument("--freeze-non-image", action="store_true",
+                        help="train only the silhouette tower; every text/decoder weight keeps the value it resumed with")
     parser.add_argument("--grid", type=int, default=32,
                         help="occupancy resolution; 64 is the high-detail model")
     parser.add_argument("--frame", choices=["auto", "centred", "legacy"], default="auto",
@@ -584,6 +597,10 @@ def main() -> int:
     parser.add_argument("--seed", type=int, default=1234)
     parser.add_argument("--smoke", action="store_true")
     args = parser.parse_args()
+    if args.anchor_real_cache and args.anchor_weight <= 0:
+        raise SystemExit(
+            "--anchor-real-cache needs --anchor-weight above 0; without a teacher there is nothing to anchor to"
+        )
 
     def remove_run_marker() -> None:
         if not args.run_marker:
@@ -885,8 +902,83 @@ def main() -> int:
         except Exception as error:
             print(f"could not initialize from {args.init_from_model}: {error}; starting fresh", flush=True)
 
+    if args.freeze_non_image:
+        # Every text and decoder weight stays exactly at the installed value, so a pass can
+        # improve the reference-image route without touching the prompt-only route.
+        frozen = 0
+        for name, parameter in model.named_parameters():
+            trainable = name.startswith("image")
+            parameter.requires_grad_(trainable)
+            if not trainable:
+                frozen += parameter.numel()
+        trainable_count = sum(p.numel() for p in model.parameters() if p.requires_grad)
+        print(f"frozen text/decoder · {frozen:,} fixed weights · "
+              f"{trainable_count:,} trainable image weights", flush=True)
+
     if backend == "cpu":
         use_channels_last_3d(model)
+
+    # Plan scenes teach silhouettes the real corpus never had, but they push the same text tower
+    # away from the long public captions it already understands. Keep a frozen copy of the pass's
+    # starting weights and anchor long captions to it, so new subjects are additive instead of
+    # trading away the vocabulary the installed model already covers.
+    anchor_teacher = None
+    if args.anchor_weight > 0:
+        anchor_teacher = SpatialModel(grid=GRID)
+        anchor_teacher.load_state_dict(
+            {name: tensor.detach().clone() for name, tensor in model.state_dict().items()}
+        )
+        anchor_teacher.to(device).eval()
+        if backend == "cpu":
+            use_channels_last_3d(anchor_teacher)
+        for parameter in anchor_teacher.parameters():
+            parameter.requires_grad_(False)
+        print(f"anchoring real captions to the starting weights · weight {args.anchor_weight:g}", flush=True)
+
+    # Plans and real captions pull the shared text tower in different directions. Anchoring rows
+    # inside the mixed batch only protects captions long enough to pass --anchor-min-tokens, and a
+    # plan row that happens to be short is skipped anyway. A separate real-only stream anchors
+    # every real caption - full and clipped - on every step. This limits drift from the starting
+    # model on real prompts (at weight 4: full-caption IoU 0.2379 vs 0.2555, short 0.2344 vs
+    # 0.2501), but it does not eliminate it: the plan share still trains the same weights.
+    anchor_real_loader = None
+    if anchor_teacher is not None and args.anchor_real_cache:
+        try:
+            real_occ, real_col, real_texts = data.read_cache(args.anchor_real_cache)
+        except (OSError, EOFError, ValueError, KeyError, zipfile.BadZipFile) as error:
+            raise SystemExit(f"could not read anchor cache {args.anchor_real_cache}: {error}")
+        if len(real_occ) < max(1, args.anchor_real_batch):
+            raise SystemExit(
+                f"anchor cache {args.anchor_real_cache} has {len(real_occ):,} scenes, fewer than "
+                f"--anchor-real-batch {max(1, args.anchor_real_batch)}; the loader would be empty"
+            )
+        if real_occ.ndim != 4 or tuple(real_occ.shape[1:]) != (GRID, GRID, GRID):
+            raise SystemExit(
+                f"anchor cache {args.anchor_real_cache} stores {real_occ.shape[1:]}, "
+                f"but this pass is {GRID}³"
+            )
+        if len(real_texts) != len(real_occ):
+            raise SystemExit(
+                f"anchor cache {args.anchor_real_cache} has {len(real_texts):,} captions "
+                f"for {len(real_occ):,} scenes"
+            )
+        # Scenes reads the module-level caption list when it is built; the mixed cache's list is
+        # restored right after, because the main loader has already captured its own copy.
+        mixed_texts = data.TEXTS
+        data.TEXTS = real_texts
+        try:
+            anchor_real_data = data.Scenes(
+                real_occ, real_col, tokeniser, 1, None, None, blocks=False,
+                captions=real_texts, short_prompt=args.short_prompt,
+            )
+        finally:
+            data.TEXTS = mixed_texts
+        anchor_real_loader = DataLoader(
+            anchor_real_data, batch_size=max(1, args.anchor_real_batch), shuffle=True,
+            drop_last=True, num_workers=0, pin_memory=pin_memory,
+        )
+        print(f"real caption anchor stream {len(anchor_real_data):,} scenes · "
+              f"batch {max(1, args.anchor_real_batch)}", flush=True)
 
     optimiser = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=1e-4)
     warmup = max(10, int(args.steps * 0.03))
@@ -1078,7 +1170,20 @@ def main() -> int:
     step = 0
     last_eval = 0
     last_loss: float | None = None
+    last_anchor = 0.0
+    anchor_real_iter = None
     stop_reason = ""
+
+    def anchor_text_loss(student_logits, anchor_tokens, anchor_image, keep=None):
+        """BCE between this pass's prompt-only path and the frozen starting model."""
+        with torch.no_grad():
+            teacher_logits, _, _ = anchor_teacher(
+                anchor_tokens, anchor_image, return_coarse=True, apply_coarse=True
+            )
+        if keep is not None:
+            student_logits = student_logits[keep]
+            teacher_logits = teacher_logits[keep]
+        return F.binary_cross_entropy_with_logits(student_logits, torch.sigmoid(teacher_logits))
 
     def selection_score(text_iou: float, image_iou: float) -> float:
         """One number for checkpoint choice; the app's common path is text-only."""
@@ -1183,7 +1288,7 @@ def main() -> int:
                 loss = loss + 2.0 * colour_loss(colour_logits, colour_truth)
                 # The coarse head is for the prompt-only path; supervise it through that path
                 # rather than adding an unused residual on every reference build.
-                if args.text_consistency > 0:
+                if args.text_consistency > 0 or anchor_teacher is not None:
                     # The text-only path is the one the app uses most, but image dropout alone
                     # leaves most steps without a direct prompt-only gradient. Run the same prompt
                     # through a zeroed image branch and train it to match both the scene and the
@@ -1193,10 +1298,44 @@ def main() -> int:
                     text_logits, text_colour, text_coarse = model(
                         tokens, torch.zeros_like(image), return_coarse=True, apply_coarse=True
                     )
-                    text_loss = occupancy_loss(text_logits, truth) + 2.0 * colour_loss(text_colour, colour_truth)
-                    text_loss = text_loss + args.coarse_weight * coarse_occupancy_loss(text_coarse, coarse_truth)
-                    agreement = F.mse_loss(torch.sigmoid(text_logits), torch.sigmoid(logits).detach())
-                    loss = loss + args.text_consistency * (text_loss + 0.5 * agreement)
+                    if args.text_consistency > 0:
+                        text_loss = occupancy_loss(text_logits, truth) + 2.0 * colour_loss(text_colour, colour_truth)
+                        text_loss = text_loss + args.coarse_weight * coarse_occupancy_loss(text_coarse, coarse_truth)
+                        agreement = F.mse_loss(torch.sigmoid(text_logits), torch.sigmoid(logits).detach())
+                        loss = loss + args.text_consistency * (text_loss + 0.5 * agreement)
+                    # A probability MSE is tiny on sparse occupancy volumes, so it barely holds
+                    # anything. Both anchor paths distil with BCE against the teacher's
+                    # probabilities; its gradient is meaningful wherever the two disagree.
+                    if anchor_teacher is not None and anchor_real_loader is None:
+                        keep = (tokens != 0).sum(dim=1) >= max(1, args.anchor_min_tokens)
+                        if bool(keep.any()):
+                            anchor_loss = anchor_text_loss(
+                                text_logits, tokens, torch.zeros_like(image), keep
+                            )
+                            last_anchor = float(anchor_loss.detach())
+                            loss = loss + args.anchor_weight * anchor_loss
+                    if anchor_teacher is not None and anchor_real_loader is not None:
+                        # A dedicated real-caption batch: the teacher's predictions are the target,
+                        # this pass's prompt-only path is the student. Only real rows are anchored;
+                        # the plan share still trains the same weights, so the two objectives trade
+                        # off rather than leaving plan learning untouched.
+                        if anchor_real_iter is None:
+                            anchor_real_iter = iter(anchor_real_loader)
+                        try:
+                            anchor_batch = next(anchor_real_iter)
+                        except StopIteration:
+                            anchor_real_iter = iter(anchor_real_loader)
+                            anchor_batch = next(anchor_real_iter)
+                        anchor_tokens, _anchor_truth, _anchor_colour, _anchor_image = unpack(anchor_batch)
+                        anchor_blank = torch.zeros(
+                            (anchor_tokens.shape[0], 3, GRID, GRID), device=device,
+                        )
+                        anchor_student, _, _ = model(
+                            anchor_tokens, anchor_blank, return_coarse=True, apply_coarse=True
+                        )
+                        anchor_loss = anchor_text_loss(anchor_student, anchor_tokens, anchor_blank)
+                        last_anchor = float(anchor_loss.detach())
+                        loss = loss + args.anchor_weight * anchor_loss
             last_loss = float(loss.detach())
             optimiser.zero_grad(set_to_none=True)
             if scaler is not None:
@@ -1235,7 +1374,8 @@ def main() -> int:
                 if backend == "cuda":
                     torch.cuda.synchronize(device)
                 rate = step / max(1e-6, time.time() - started)
-                print(f"step {step:,}/{args.steps:,} loss {float(loss.detach()):.4f} {rate:.2f} it/s", flush=True)
+                anchor_text = f" anchor {last_anchor:.3f}" if anchor_teacher is not None else ""
+                print(f"step {step:,}/{args.steps:,} loss {float(loss.detach()):.4f}{anchor_text} {rate:.2f} it/s", flush=True)
                 write_status(resumed_step + step, last_loss, rate, "training")
             if args.smoke:
                 stop_reason = "smoke test"

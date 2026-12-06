@@ -13,7 +13,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { bundledSdxsModelDir } from "./bundledAssets";
+import { bundledSdxsComplete, bundledSdxsModelDir } from "./bundledAssets";
 import { downloadFile } from "./localAI";
 import { ort, sdxsSupported } from "./ortRuntime";
 import { encodePng, removeImageBackground, type RgbaImage } from "./meshTexture";
@@ -40,10 +40,8 @@ const MODEL_FILES: ModelFile[] = [
 const MODEL_BYTES = MODEL_FILES.reduce((total, file) => total + file.bytes, 0);
 export const SDXS_MODEL_BYTES = MODEL_BYTES;
 
-/** Where the local reference model lives: the installer bundle first, the profile second. */
-export function sdxsModelDir(): string {
-  const bundled = bundledSdxsModelDir();
-  if (MODEL_FILES.every((file) => fileSize(path.join(bundled, file.path)) === file.bytes)) return bundled;
+/** The writable profile copy; removing it must never touch an installer bundle. */
+export function sdxsProfileModelDir(): string {
   let profile = process.env.SF_USER_DATA;
   if (!profile) {
     // eslint-disable-next-line @typescript-eslint/no-var-requires
@@ -52,6 +50,13 @@ export function sdxsModelDir(): string {
     profile = electron.app.getPath("userData");
   }
   return path.join(path.resolve(profile), "addons", "local-3d", "models", MODEL_DIR);
+}
+
+/** Where the local reference model lives: the installer bundle first, the profile second. */
+export function sdxsModelDir(): string {
+  const bundled = bundledSdxsModelDir();
+  if (MODEL_FILES.every((file) => fileSize(path.join(bundled, file.path)) === file.bytes)) return bundled;
+  return sdxsProfileModelDir();
 }
 
 function fileSize(file: string): number {
@@ -79,40 +84,132 @@ export function sdxsAvailable(platform: NodeJS.Platform = process.platform): boo
   return MODEL_FILES.every((file) => fileSize(path.join(dir, file.path)) === file.bytes);
 }
 
+export type SdxsStatus = {
+  supported: boolean;
+  installed: boolean;
+  bundled: boolean;
+  downloading: boolean;
+  dir: string;
+  bytes: number;
+  totalBytes: number;
+};
+
+let downloadAbort: AbortController | null = null;
+
+function directoryBytes(root: string): number {
+  let total = 0;
+  const stack = [root];
+  while (stack.length) {
+    const current = stack.pop()!;
+    let stat: fs.Stats;
+    try {
+      stat = fs.lstatSync(current);
+    } catch {
+      continue;
+    }
+    if (stat.isDirectory()) {
+      try {
+        for (const entry of fs.readdirSync(current)) stack.push(path.join(current, entry));
+      } catch {
+        // A file can disappear while a download is being removed.
+      }
+    } else {
+      total += stat.size;
+    }
+  }
+  return total;
+}
+
+/** Settings uses this to show whether the optional model is installed and how much it uses. */
+export function sdxsStatus(): SdxsStatus {
+  const supported = sdxsSupported();
+  let dir = "";
+  try {
+    dir = sdxsModelDir();
+  } catch {
+    // A clean checkout has no Electron profile; the card shows the platform limit instead.
+  }
+  return {
+    supported,
+    installed: supported && Boolean(dir) && MODEL_FILES.every((file) => fileSize(path.join(dir, file.path)) === file.bytes),
+    bundled: bundledSdxsComplete(),
+    downloading: downloadAbort !== null,
+    dir,
+    bytes: dir ? directoryBytes(dir) : 0,
+    totalBytes: MODEL_BYTES,
+  };
+}
+
+type EnsureSdxsOptions = {
+  onProgress?: (message: string, percent: number) => void;
+  onBytes?: (received: number, total: number) => void;
+  signal?: AbortSignal;
+  dir?: string;
+};
+
 /**
  * Downloads only missing or incomplete files. `downloadFile` keeps a resumable `.part` and
  * checks the final size, so an interrupted first build does not discard 690 MB of progress.
  */
-async function ensureSdxsModel(
-  onProgress?: (message: string, percent: number) => void,
-  dirOverride?: string,
-): Promise<string> {
+async function ensureSdxsModel(options: EnsureSdxsOptions = {}): Promise<string> {
   if (!sdxsSupported()) {
-    throw new Error("The local reference model is included in the Windows build only.");
+    throw new Error("The local reference model is available in the Windows build only.");
   }
-  const dir = dirOverride ?? sdxsModelDir();
+  const dir = options.dir ?? sdxsModelDir();
   fs.mkdirSync(dir, { recursive: true });
   let completed = MODEL_FILES.reduce((total, file) => total + (fileSize(path.join(dir, file.path)) === file.bytes ? file.bytes : 0), 0);
+  options.onBytes?.(completed, MODEL_BYTES);
   for (const file of MODEL_FILES) {
     const target = path.join(dir, file.path);
     if (fileSize(target) === file.bytes) continue;
-    onProgress?.(`Downloading the on-PC reference model — ${file.path}`, Math.round((completed / MODEL_BYTES) * 6));
+    options.onProgress?.(`Downloading the on-PC reference model — ${file.path}`, Math.round((completed / MODEL_BYTES) * 6));
     // A single graph can take a little while on a slow connection; the timeout is a guard
     // against a dead socket, not a speed target.
-    const signal = AbortSignal.timeout(15 * 60_000);
+    const signal = options.signal ?? AbortSignal.timeout(15 * 60_000);
     await downloadFile(`${MODEL_BASE}/${file.path}`, target, {
       signal,
       expectedBytes: file.bytes,
       onProgress: (received, total) => {
         const fileFraction = total > 0 ? Math.min(1, received / total) : 0;
         const percent = Math.round(((completed + file.bytes * fileFraction) / MODEL_BYTES) * 6);
-        onProgress?.(`Downloading the on-PC reference model — ${Math.round(fileFraction * 100)}%`, percent);
+        options.onProgress?.(`Downloading the on-PC reference model — ${Math.round(fileFraction * 100)}%`, percent);
+        options.onBytes?.(completed + file.bytes * fileFraction, MODEL_BYTES);
       },
     });
     completed += file.bytes;
+    options.onBytes?.(completed, MODEL_BYTES);
   }
-  onProgress?.("On-PC reference model ready.", 6);
+  options.onProgress?.("On-PC reference model ready.", 6);
   return dir;
+}
+
+/** Explicit opt-in download used by Settings; the build path never fetches 0.9 GB silently. */
+export async function downloadSdxsModel(
+  options: Pick<EnsureSdxsOptions, "onProgress" | "onBytes"> = {},
+): Promise<string> {
+  if (downloadAbort) throw new Error("The on-PC reference model is already downloading.");
+  const controller = new AbortController();
+  downloadAbort = controller;
+  try {
+    return await ensureSdxsModel({ ...options, signal: controller.signal });
+  } finally {
+    if (downloadAbort === controller) downloadAbort = null;
+  }
+}
+
+export function cancelSdxsDownload(): { ok: boolean } {
+  if (!downloadAbort) return { ok: false };
+  downloadAbort.abort();
+  return { ok: true };
+}
+
+/** Removes only the profile copy; an installer-bundled copy is read-only. */
+export function removeSdxsModel(): { removedBytes: number; bundled: boolean } {
+  if (bundledSdxsComplete()) return { removedBytes: 0, bundled: true };
+  const dir = sdxsProfileModelDir();
+  const removedBytes = directoryBytes(dir);
+  fs.rmSync(dir, { recursive: true, force: true });
+  return { removedBytes, bundled: false };
 }
 
 type TokenizerData = {
@@ -502,7 +599,7 @@ export async function generateTextureSwatch(options: TextureSwatchOptions): Prom
   const negative = options.negativePrompt?.trim() || TEXTURE_SWATCH_NEGATIVE;
   const seed = options.seed ?? 31;
   const started = Date.now();
-  const dir = await ensureSdxsModel(options.onProgress);
+  const dir = await ensureSdxsModel({ onProgress: options.onProgress });
   options.onProgress?.("Encoding the local texture prompt…", 7);
 
   const [hidden, negativeHidden] = await (async () => {
@@ -615,7 +712,7 @@ export async function generatePromptReference(options: PromptReferenceOptions): 
   const prompt = promptReferencePrompt(description);
   const seed = options.seed ?? 7;
   const started = Date.now();
-  const dir = await ensureSdxsModel(options.onProgress, options.modelDir);
+  const dir = await ensureSdxsModel({ onProgress: options.onProgress, dir: options.modelDir });
   const provider = options.provider === "cpu" ? "cpu" : "webgpu";
   options.onProgress?.("Encoding the local reference prompt…", 6);
 
