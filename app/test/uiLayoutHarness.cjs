@@ -548,6 +548,19 @@ function isInteractive(node) {
   return (node.className === "TextButton" || node.className === "ImageButton") && node.props.Selectable !== false && visible(node);
 }
 
+function isButtonControl(node) {
+  return (node.className === "TextButton" || node.className === "ImageButton") && visible(node);
+}
+
+function isDisabledControl(node) {
+  return isButtonControl(node) && attr(node, "SFDisabled") === true;
+}
+
+function sameColor(a, b) {
+  if (!a || !b) return false;
+  return Math.abs((a.R ?? 0) - (b.R ?? 0)) < 0.01 && Math.abs((a.G ?? 0) - (b.G ?? 0)) < 0.01 && Math.abs((a.B ?? 0) - (b.B ?? 0)) < 0.01;
+}
+
 function validate(root, screen, viewport, options, failures, state) {
   const theme = options.theme === "light" ? "light" : "dark";
   const push = (gate, node, detail) => failures.push({ screen: state.screen, style: state.style, theme: state.theme, viewport: viewport.id, tab: state.tab, gate, path: node ? pathOf(node) : "/", detail });
@@ -581,22 +594,60 @@ function validate(root, screen, viewport, options, failures, state) {
     }
   }
 
+  const controls = collect(root, isButtonControl);
   const interactive = collect(root, isInteractive);
+  const disabled = collect(root, isDisabledControl);
   const allButtons = findAll(root, (node) => node.className === "TextButton" || node.className === "ImageButton");
   for (const node of allButtons) {
     if (!visible(node) && node.props.Selectable !== false) push("focus-hidden", node, "hidden control remains focusable");
   }
-  for (const node of interactive) {
+  for (const node of controls) {
     if (node.rect.w + 0.01 < 44 || node.rect.h + 0.01 < 44) {
       push("hit-target", node, `${node.rect.w.toFixed(1)}x${node.rect.h.toFixed(1)} < 44x44`);
     }
+  }
+  for (const node of interactive) {
     if (!node.hasFocus) push("focus-ring", node, "no SelectionImageObject");
     if (!node.rect) continue;
   }
-  for (let i = 0; i < interactive.length; i += 1) {
-    for (let j = i + 1; j < interactive.length; j += 1) {
-      const a = interactive[i];
-      const b = interactive[j];
+  for (const node of disabled) {
+    if (node.props.Selectable !== false) push("disabled-focus", node, "disabled control is still selectable");
+    if (node.hasFocus) push("disabled-focus", node, "disabled control still owns a focus ring");
+    if (!attr(node, "SFDisabledFill") || !attr(node, "SFDisabledBorder") || !attr(node, "SFDisabledInk") || !attr(node, "SFDisabledGlyph")) {
+      push("disabled-style", node, "disabled palette attributes are missing");
+      continue;
+    }
+    const fill = attr(node, "SFDisabledFill");
+    const border = attr(node, "SFDisabledBorder");
+    const ink = attr(node, "SFDisabledInk");
+    const glyphInk = attr(node, "SFDisabledGlyph");
+    const isSlider = attr(node, "SFControl") === "slider";
+    if (isSlider) {
+      const track = directNamed(node, "Track");
+      const fillBar = track && directNamed(track, "Fill");
+      const trackStroke = track && direct(track, "UIStroke");
+      const knob = directNamed(node, "Knob") || (track && directNamed(track, "Knob"));
+      if (!track || !sameColor(track.props.BackgroundColor3, fill)) push("disabled-style", node, "slider track does not use disabled fill");
+      if (!fillBar || !sameColor(fillBar.props.BackgroundColor3, border)) push("disabled-style", node, "slider fill does not use disabled border");
+      if (!trackStroke || !sameColor(trackStroke.props.Color, border)) push("disabled-style", node, "slider track has no disabled border stroke");
+      if (!knob || !sameColor(knob.props.BackgroundColor3, ink)) push("disabled-style", node, "slider knob does not use disabled ink");
+    } else {
+      if (Number(node.props.BackgroundTransparency ?? 0) > 0.01) push("disabled-style", node, "disabled fill is transparent");
+      if (!sameColor(node.props.BackgroundColor3, fill)) push("disabled-style", node, "button does not use disabled fill");
+      const outline = direct(node, "UIStroke");
+      if (!outline || !sameColor(outline.props.Color, border)) push("disabled-style", node, "button does not use disabled border");
+      if (String(node.props.Text ?? "").length > 0 && !sameColor(node.props.TextColor3, ink)) push("disabled-style", node, "button text does not use disabled ink");
+    }
+    const glyph = directNamed(node, "Glyph");
+    if (glyph && !sameColor(glyph.props.TextColor3, glyphInk)) push("disabled-style", node, "disabled glyph does not use glyph ink");
+    const row = node.parent;
+    const value = row && directNamed(row, "Value");
+    if (value && !sameColor(value.props.TextColor3, ink)) push("disabled-style", node, "disabled value label does not use disabled ink");
+  }
+  for (let i = 0; i < controls.length; i += 1) {
+    for (let j = i + 1; j < controls.length; j += 1) {
+      const a = controls[i];
+      const b = controls[j];
       if (!a.rect || !b.rect) continue;
       const expanded = { x: a.rect.x - 8, y: a.rect.y - 8, w: a.rect.w + 16, h: a.rect.h + 16 };
       if (overlapArea(expanded, b.rect) > 0) {
@@ -608,6 +659,7 @@ function validate(root, screen, viewport, options, failures, state) {
   }
 
   const textNodes = collect(root, (node) => (node.className === "TextLabel" || node.className === "TextButton") && String(node.props.Text ?? "").length > 0 && Number(node.props.TextTransparency ?? 0) < 1);
+  const disabledRatios = [];
   for (const node of textNodes) {
     if (!node.rect) continue;
     const width = node.rect.w;
@@ -672,6 +724,8 @@ function validate(root, screen, viewport, options, failures, state) {
     const foreground = effectiveTextColor(node);
     const ratios = background.map((candidate) => contrast(foreground, candidate));
     const worst = Math.min(...ratios);
+    const disabledOwned = isDisabledControl(node) || (node.parent && (isDisabledControl(node.parent) || node.parent.children.some(isDisabledControl)));
+    if (disabledOwned) disabledRatios.push({ ratio: worst, path: pathOf(node), threshold });
     if (worst + 0.01 < threshold) {
       push("contrast", node, `${colorHex(foreground)} on ${background.map(colorHex).join(", ")} = ${worst.toFixed(2)}:1 < ${threshold}:1`);
     }
@@ -701,8 +755,10 @@ function validate(root, screen, viewport, options, failures, state) {
     interactive: interactive.length,
     textNodes: textNodes.length,
     focusTargets: pool.length,
-    hoverVariants: allButtons.filter((node) => attr(node, "SFHoverColor") || attr(node, "SFTabHover")).length,
-    disabledVariants: allButtons.filter((node) => visible(node) && node.props.Selectable === false).length,
+    hoverVariants: allButtons.filter((node) => attr(node, "SFDisabled") !== true && (attr(node, "SFHoverColor") || attr(node, "SFTabHover"))).length,
+    disabledVariants: disabled.length,
+    disabledContrastMin: disabledRatios.length > 0 ? Math.min(...disabledRatios.map((entry) => entry.ratio)) : null,
+    disabledContrastSamples: disabledRatios.length,
   };
 }
 
@@ -754,6 +810,7 @@ Enum = setmetatable({}, { __index = function(_, name) return enumGroup(name) end
 local methods = {}
 function methods:SetAttribute(key, value) self.__attributes[key] = value end
 function methods:GetAttribute(key) return self.__attributes[key] end
+function methods:Destroy() self.Parent = nil end
 function methods:FindFirstChild(name)
     for _, instance in ipairs(__instances) do
         if instance.Parent == self and instance.Name == name then return instance end
@@ -1005,15 +1062,13 @@ function applyTabState(screen, activeTab) {
     for (const row of findAll(screen, (node) => attr(node, "SFTab") && node.parent && node.parent.name !== "TabBar")) {
       row.hidden = attr(row, "SFTab") !== activeTab;
       for (const button of findAll(row, (node) => node.className === "TextButton" || node.className === "ImageButton")) {
-        button.props.Selectable = !row.hidden;
+        button.props.Selectable = !row.hidden && attr(button, "SFDisabled") !== true;
       }
     }
   }
 }
 
-function resolvePrepared(prepared, options, state, viewport) {
-  const screen = clone(prepared.screen);
-  applyTabState(screen, state.tab);
+function layoutScreen(screen, options, state, viewport) {
   const tabs = findAll(screen, (node) => node.className === "TextButton" && attr(node, "SFTab") && node.parent && node.parent.name === "TabBar");
   const root = (screen.children || []).find((child) => child.className === "Frame" && child.name === "Root");
   if (!root) throw new Error("builder did not create Root");
@@ -1022,6 +1077,12 @@ function resolvePrepared(prepared, options, state, viewport) {
   const failures = [];
   const stats = validate(root, screen, viewport, options, failures, { ...state, tabs: tabs.length });
   return { failures, stats, root, tabs };
+}
+
+function resolvePrepared(prepared, options, state, viewport) {
+  const screen = clone(prepared.screen);
+  applyTabState(screen, state.tab);
+  return layoutScreen(screen, options, state, viewport);
 }
 
 function resolveAndValidate(options, state, viewport) {
@@ -1048,7 +1109,7 @@ const CASES = [
       subtitle: "Season 4",
       tabs: ["Featured", "Weapons", "Cosmetics", "Pets", "Bundles"],
       items: [
-        { label: "Nova Blade", detail: "Epic · Limited", value: "2,400", icon: "⚔", rarity: "epic", progress: 72, tab: "Weapons" },
+        { label: "Nova Blade", detail: "Epic · Limited", value: "2,400", icon: "⚔", rarity: "epic", progress: 72, tab: "Weapons", disabled: true, disabledReason: "Not enough" },
         { label: "Aurora Wings", detail: "Legendary · Equipped", value: "Equipped", icon: "✦", rarity: "legendary", tab: "Cosmetics" },
         { label: "Starter Crate", detail: "Rare · One per day", value: "250", icon: "★", rarity: "rare", progress: 35, tab: "Featured" },
         { label: "Comet Trail", detail: "Uncommon · Animated", value: "800", icon: "◆", rarity: "uncommon", tab: "Cosmetics" },
@@ -1068,7 +1129,7 @@ const CASES = [
         { label: "Iron Sword", detail: "Rare · +12 damage", value: "Equipped", icon: "⚔", rarity: "rare", tab: "Weapons" },
         { label: "Cloud Wings", detail: "Epic · +8 speed", value: "Ready", icon: "✦", rarity: "epic", tab: "Wings" },
         { label: "Oak Shield", detail: "Common · Blocks 8", value: "Ready", icon: "◆", rarity: "common", tab: "All" },
-        { label: "Health Potion", detail: "Restores 50 health", value: "x3", icon: "✚", rarity: "common", tab: "All" },
+        { label: "Health Potion", detail: "Restores 50 health", value: "x3", icon: "✚", rarity: "common", tab: "All", disabled: true, disabledReason: "Locked" },
         { label: "Nova Blade", detail: "Legendary · +24 damage", value: "Equipped", icon: "⚔", rarity: "legendary", tab: "Weapons" },
         { label: "Aurora Wings", detail: "Epic · +12 speed", value: "Ready", icon: "✦", rarity: "epic", tab: "Wings" },
       ],
@@ -1083,9 +1144,9 @@ const CASES = [
       tabs: ["Audio", "Controls"],
       items: [
         { label: "Music", detail: "Background soundtrack", value: "On", control: "toggle", icon: "♫", tab: "Audio" },
-        { label: "Sound effects", detail: "Combat and UI feedback", value: "Off", control: "toggle", icon: "♪", tab: "Audio" },
+        { label: "Sound effects", detail: "Combat and UI feedback", value: "Off", control: "toggle", icon: "♪", tab: "Audio", disabled: true, disabledReason: "Locked" },
         { label: "Sensitivity", detail: "Camera response", value: "65%", control: "slider", icon: "◎", tab: "Controls" },
-        { label: "Field of view", detail: "Wider camera", value: "80%", control: "slider", icon: "◌", tab: "Controls" },
+        { label: "Field of view", detail: "Wider camera", value: "80%", control: "slider", icon: "◌", tab: "Controls", disabled: true, disabledReason: "Locked" },
       ],
       actions: ["Done"],
     },
@@ -1103,7 +1164,8 @@ const CASES = [
         { label: "Echo", detail: "Level 35", value: "8,900", tab: "Friends" },
         { label: "Juno", detail: "Level 31", value: "7,420", tab: "Friends" },
       ],
-      actions: ["Close"],
+      actions: ["Invite", "Close"],
+      disabledActions: ["Invite"],
     },
   },
   {
@@ -1127,6 +1189,7 @@ const CASES = [
       title: "Guide",
       message: "The gate only opens for those who bring the shard. The mountain path is not safe, but I can show you another way.",
       actions: ["Accept quest", "Ask about the bridge", "Leave"],
+      disabledActions: ["Leave"],
     },
   },
   {
@@ -1160,6 +1223,8 @@ function runMatrix() {
   let focusTargets = 0;
   let hoverVariants = 0;
   let disabledVariants = 0;
+  let disabledContrastMin = null;
+  let disabledContrastSamples = 0;
   for (const testCase of CASES) {
     for (const style of ["clean", "bold"]) {
       for (const theme of ["dark", "light"]) {
@@ -1176,13 +1241,42 @@ function runMatrix() {
             focusTargets += stats.focusTargets;
             hoverVariants += stats.hoverVariants;
             disabledVariants += stats.disabledVariants;
+            disabledContrastSamples += stats.disabledContrastSamples;
+            if (stats.disabledContrastMin !== null) disabledContrastMin = disabledContrastMin === null ? stats.disabledContrastMin : Math.min(disabledContrastMin, stats.disabledContrastMin);
             for (const failure of next) failures.push({ ...failure, stats });
           }
         }
       }
     }
   }
-  return { failures, screens, states, viewports: VIEWPORTS.length, focusTargets, hoverVariants, disabledVariants };
+  return { failures, screens, states, viewports: VIEWPORTS.length, focusTargets, hoverVariants, disabledVariants, disabledContrastMin, disabledContrastSamples };
 }
 
-module.exports = { VIEWPORTS, CASES, instantiate, normalize, runMatrix, resolveAndValidate, backgroundCandidates, textMetrics };
+/**
+ * Deliberately break a solved layout/colour on a clone and confirm the gate sees it.
+ * The committed builder is never modified, so the restored state is the shipped state.
+ */
+function runNegativeControl(kind = "footer-overflow") {
+  const testCase = CASES.find((entry) => entry.name === "shop");
+  const options = { ...testCase.options, style: "clean", theme: "dark" };
+  const prepared = prepareScreen(options);
+  const screen = clone(prepared.screen);
+  const state = { screen: "negative-control", style: "clean", theme: "dark", tab: "Weapons" };
+  applyTabState(screen, state.tab);
+
+  if (kind === "footer-overflow") {
+    const footer = findAll(screen, (node) => node.name === "Footer")[0];
+    if (!footer) throw new Error("negative control could not find Footer");
+    footer.props.Position = { xs: 0, xo: 0, ys: 0, yo: 0 };
+  } else if (kind === "disabled-contrast") {
+    const disabled = findAll(screen, (node) => attr(node, "SFDisabled") === true)[0];
+    if (!disabled) throw new Error("negative control could not find a disabled control");
+    disabled.props.TextColor3 = { __type: "Color3", R: 0.38, G: 0.4, B: 0.43 };
+  } else {
+    throw new Error(`unknown negative control ${kind}`);
+  }
+
+  return layoutScreen(screen, options, state, VIEWPORTS[0]);
+}
+
+module.exports = { VIEWPORTS, CASES, instantiate, normalize, runMatrix, runNegativeControl, resolveAndValidate, backgroundCandidates, textMetrics };

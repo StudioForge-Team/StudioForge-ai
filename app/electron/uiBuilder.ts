@@ -22,6 +22,8 @@ export type UiItem = {
   rarity?: string;
   progress?: number;
   tab?: string;
+  disabled?: boolean;
+  disabledReason?: string;
 };
 
 export type UiBuildOptions = {
@@ -33,6 +35,7 @@ export type UiBuildOptions = {
   theme?: unknown;
   style?: unknown;
   tabs?: unknown;
+  disabledActions?: unknown;
   items?: unknown;
   actions?: unknown;
 };
@@ -204,6 +207,8 @@ function cleanItems(kind: UiKind, value: unknown): UiItem[] {
         : Number.NaN;
     const progress = Number.isFinite(progressValue) ? Math.max(0, Math.min(100, Math.round(progressValue))) : undefined;
     const tab = cleanString(item.tab ?? item.category, 20);
+    const disabledReason = cleanString(item.disabledReason ?? item.reason, 24);
+    const disabled = item.disabled === true || disabledReason.length > 0;
     return [{
       label,
       detail: cleanString(item.detail ?? item.description, 120),
@@ -213,6 +218,8 @@ function cleanItems(kind: UiKind, value: unknown): UiItem[] {
       ...(rarity ? { rarity } : {}),
       ...(progress !== undefined ? { progress } : {}),
       ...(tab ? { tab } : {}),
+      ...(disabled ? { disabled: true } : {}),
+      ...(disabledReason ? { disabledReason } : {}),
     }];
   });
   return items;
@@ -226,6 +233,22 @@ function cleanActions(kind: UiKind, value: unknown): string[] {
     .filter(Boolean)
     .slice(0, 4);
   return actions.length > 0 ? actions : DEFAULT_ACTIONS[kind].slice(0, 4);
+}
+
+/** Dialogue choices that are visible but not currently available. */
+function cleanDisabledActions(value: unknown): string[] {
+  const raw = Array.isArray(value) ? value : [];
+  const seen = new Set<string>();
+  const disabled: string[] = [];
+  for (const entry of raw) {
+    if (typeof entry !== "string") continue;
+    const label = entry.trim().replace(/\s+/g, " ").slice(0, 40);
+    if (!label || seen.has(label.toLowerCase())) continue;
+    seen.add(label.toLowerCase());
+    disabled.push(label);
+    if (disabled.length >= 4) break;
+  }
+  return disabled;
 }
 
 function luaString(value: string): string {
@@ -286,6 +309,10 @@ local THEME = {
     border = IS_LIGHT and Color3.fromRGB(220, 226, 234) or Color3.fromRGB(44, 52, 64),
     text = IS_LIGHT and Color3.fromRGB(30, 37, 48) or Color3.fromRGB(230, 234, 240),
     muted = IS_LIGHT and Color3.fromRGB(93, 106, 125) or Color3.fromRGB(152, 162, 179),
+    disabledFill = IS_LIGHT and Color3.fromRGB(233, 237, 243) or Color3.fromRGB(41, 49, 60),
+    disabledBorder = IS_LIGHT and Color3.fromRGB(183, 193, 206) or Color3.fromRGB(88, 102, 120),
+    disabledInk = IS_LIGHT and Color3.fromRGB(78, 90, 106) or Color3.fromRGB(201, 210, 222),
+    disabledGlyph = IS_LIGHT and Color3.fromRGB(88, 100, 116) or Color3.fromRGB(178, 188, 202),
     danger = Color3.fromRGB(240, 97, 107),
     success = Color3.fromRGB(63, 191, 127),
 }
@@ -422,6 +449,64 @@ local function textButton(parent, name, content, primary, order, iconKey)
         mark.TextXAlignment = Enum.TextXAlignment.Center
     end
     return button
+end
+local function markDisabled(button, text)
+    local fill = THEME.disabledFill
+    button.Selectable = false
+    button.Active = false
+    button.AutoButtonColor = false
+    button.BackgroundColor3 = fill
+    button.BackgroundTransparency = 0
+    button.TextColor3 = THEME.disabledInk
+    if text then button.Text = text end
+    button:SetAttribute("SFDisabled", true)
+    button:SetAttribute("SFDisabledFill", fill)
+    button:SetAttribute("SFDisabledBorder", THEME.disabledBorder)
+    button:SetAttribute("SFDisabledInk", THEME.disabledInk)
+    button:SetAttribute("SFDisabledGlyph", THEME.disabledGlyph)
+    button:SetAttribute("SFBaseColor", fill)
+    button:SetAttribute("SFHoverColor", fill)
+    local outline = button:FindFirstChildOfClass("UIStroke")
+    if not outline then outline = stroke(button, THEME.disabledBorder, 0.2) end
+    outline.Color = THEME.disabledBorder
+    outline.Transparency = 0.15
+    local ring = button:FindFirstChild("Focus")
+    if ring then ring:Destroy() end
+    button.SelectionImageObject = nil
+    local glyph = button:FindFirstChild("Glyph")
+    if glyph and glyph:IsA("TextLabel") then glyph.TextColor3 = THEME.disabledGlyph end
+    local knob = button:FindFirstChild("Knob")
+    if knob then knob.BackgroundColor3 = THEME.disabledGlyph end
+    return button
+end
+local function markSliderDisabled(slider, valueLabel, reason)
+    slider.Selectable = false
+    slider.Active = false
+    slider:SetAttribute("SFDisabled", true)
+    slider:SetAttribute("SFDisabledFill", THEME.disabledFill)
+    slider:SetAttribute("SFDisabledBorder", THEME.disabledBorder)
+    slider:SetAttribute("SFDisabledInk", THEME.disabledInk)
+    slider:SetAttribute("SFDisabledGlyph", THEME.disabledGlyph)
+    local ring = slider:FindFirstChild("Focus")
+    if ring then ring:Destroy() end
+    slider.SelectionImageObject = nil
+    local track = slider:FindFirstChild("Track")
+    if track then
+        track.BackgroundColor3 = THEME.disabledFill
+        local fill = track:FindFirstChild("Fill")
+        if fill then fill.BackgroundColor3 = THEME.disabledBorder end
+        local outline = track:FindFirstChildOfClass("UIStroke")
+        if not outline then outline = stroke(track, THEME.disabledBorder, 0.2) end
+        outline.Color = THEME.disabledBorder
+    end
+    local knob = slider:FindFirstChild("Knob")
+    if knob then knob.BackgroundColor3 = THEME.disabledInk end
+    if valueLabel then
+        valueLabel.Text = reason ~= "" and reason or "Unavailable"
+        valueLabel.TextColor3 = THEME.disabledInk
+        valueLabel.TextTruncate = Enum.TextTruncate.AtEnd
+    end
+    return slider
 end
 local function iconBox(parent, glyph, size, color)
     local box = make("Frame", {
@@ -562,6 +647,7 @@ local function buildShopRow(parent, item, order)
     action.TextSize = 12
     action:SetAttribute("SFAction", "Buy")
     action:SetAttribute("SFItem", item.label)
+    if item.disabled then markDisabled(action, item.disabledReason ~= "" and item.disabledReason or "Unavailable") end
     addProgress(row, item, 64, 104, 74)
     if item.tab and item.tab ~= "" then row:SetAttribute("SFTab", item.tab) end
     return row
@@ -621,6 +707,8 @@ local function buildInventoryCard(parent, item, order)
     action.TextSize = 11
     action:SetAttribute("SFAction", "Select")
     action:SetAttribute("SFItem", item.label)
+    if item.disabled then markDisabled(action, item.disabledReason ~= "" and item.disabledReason or "Unavailable") end
+    if item.disabled then value.TextColor3 = THEME.disabledInk end
     if item.tab and item.tab ~= "" then card:SetAttribute("SFTab", item.tab) end
     return card
 end
@@ -680,6 +768,12 @@ local function buildSettingsRow(parent, item, order)
         value.Position = UDim2.new(1, -72, 0.5, 0)
         value.Size = UDim2.fromOffset(48, 16)
         value.TextXAlignment = Enum.TextXAlignment.Right
+        value.TextTruncate = Enum.TextTruncate.AtEnd
+        if item.disabled then
+            markDisabled(toggle)
+            value.Text = item.disabledReason ~= "" and item.disabledReason or "Unavailable"
+            value.TextColor3 = THEME.disabledInk
+        end
     elseif control == "slider" then
         row.Size = UDim2.new(1, 0, 0, 82)
         local raw = tonumber(string.match(tostring(item.value or "65"), "(%d+%.?%d*)")) or 65
@@ -729,6 +823,8 @@ local function buildSettingsRow(parent, item, order)
         percent.Position = UDim2.new(1, -12, 0, 4)
         percent.Size = UDim2.fromOffset(46, 16)
         percent.TextXAlignment = Enum.TextXAlignment.Right
+        percent.TextTruncate = Enum.TextTruncate.AtEnd
+        if item.disabled then markSliderDisabled(slider, percent, item.disabledReason) end
     else
         local value = label(row, "Value", item.value, 12, ACCENT_TEXT, true, order)
         value.AnchorPoint = Vector2.new(1, 0.5)
@@ -970,6 +1066,12 @@ local function buildModal(screen, kind)
             if string.lower(action) == "close" or string.lower(action) == "done" or string.lower(action) == "cancel" or string.lower(action) == "leave" or string.lower(action) == "back" then
                 button:SetAttribute("SFClose", true)
             end
+            for _, gated in ipairs(CONFIG.disabledActions or {}) do
+                if string.lower(gated) == string.lower(action) then
+                    markDisabled(button, action)
+                    break
+                end
+            end
         end
     end
     return root
@@ -1197,6 +1299,12 @@ local function buildDialog(screen)
         choice:SetAttribute("SFChoice", true)
         if string.lower(action) == "leave" or string.lower(action) == "close" or string.lower(action) == "cancel" or string.lower(action) == "back" then
             choice:SetAttribute("SFClose", true)
+        end
+        for _, gated in ipairs(CONFIG.disabledActions or {}) do
+            if string.lower(gated) == string.lower(action) then
+                markDisabled(choice)
+                break
+            end
         end
     end
     addToast(root, "dialog")
@@ -1484,22 +1592,24 @@ for _, object in ipairs(root:GetDescendants()) do
             scale = Instance.new("UIScale")
             scale.Parent = object
         end
-        object.MouseEnter:Connect(function()
-            local target = object:GetAttribute("SFHoverColor") or hover
-            tween(object, { BackgroundColor3 = target }, 0.12)
-            tween(scale, { Scale = bold and 1.035 or 1.025 }, 0.12)
-        end)
-        object.MouseLeave:Connect(function()
-            local target = object:GetAttribute("SFBaseColor") or base
-            tween(object, { BackgroundColor3 = target }, 0.14)
-            tween(scale, { Scale = 1 }, 0.14)
-        end)
-        object.MouseButton1Down:Connect(function()
-            tween(scale, { Scale = 0.975 }, 0.08)
-        end)
-        object.MouseButton1Up:Connect(function()
-            tween(scale, { Scale = bold and 1.035 or 1.025 }, 0.1)
-        end)
+        if not object:GetAttribute("SFDisabled") then
+            object.MouseEnter:Connect(function()
+                local target = object:GetAttribute("SFHoverColor") or hover
+                tween(object, { BackgroundColor3 = target }, 0.12)
+                tween(scale, { Scale = bold and 1.035 or 1.025 }, 0.12)
+            end)
+            object.MouseLeave:Connect(function()
+                local target = object:GetAttribute("SFBaseColor") or base
+                tween(object, { BackgroundColor3 = target }, 0.14)
+                tween(scale, { Scale = 1 }, 0.14)
+            end)
+            object.MouseButton1Down:Connect(function()
+                tween(scale, { Scale = 0.975 }, 0.08)
+            end)
+            object.MouseButton1Up:Connect(function()
+                tween(scale, { Scale = bold and 1.035 or 1.025 }, 0.1)
+            end)
+        end
     end
 end
 
@@ -1508,7 +1618,7 @@ local function wireSelection()
     for _, button in ipairs(buttons) do
         if button.Selectable and button.Visible then table.insert(pool, button) end
     end
-    if #pool == 0 then pool = buttons end
+    if #pool == 0 then return end
     for index, object in ipairs(pool) do
         pcall(function()
             object.NextSelectionDown = pool[index + 1] or pool[1]
@@ -1540,7 +1650,7 @@ local function applyTab(tabLabel)
             local visible = object:GetAttribute("SFTab") == tabLabel
             object.Visible = visible
             for _, child in ipairs(object:GetDescendants()) do
-                if child:IsA("GuiButton") then child.Selectable = visible end
+                if child:IsA("GuiButton") then child.Selectable = visible and not child:GetAttribute("SFDisabled") end
             end
             if visible then
                 local scale = object:FindFirstChildOfClass("UIScale")
@@ -1604,7 +1714,9 @@ end
 
 for _, object in ipairs(buttons) do
     local control = object:GetAttribute("SFControl")
-    if control == "toggle" then
+    if object:GetAttribute("SFDisabled") then
+        -- Disabled controls keep their authored palette and receive no input.
+    elseif control == "toggle" then
         local on = object:GetAttribute("SFOn") == true
         local knob = object:FindFirstChild("Knob")
         local row = object.Parent
@@ -1676,7 +1788,7 @@ for _, object in ipairs(buttons) do
     local action = object:GetAttribute("SFAction")
     if action then
         object.Activated:Connect(function()
-            if object:GetAttribute("SFBusy") then return end
+            if object:GetAttribute("SFDisabled") or object:GetAttribute("SFBusy") then return end
             object:SetAttribute("SFBusy", true)
             task.delay(0.35, function()
                 if object.Parent then object:SetAttribute("SFBusy", false) end
@@ -1734,7 +1846,12 @@ if gui:GetAttribute("SFKind") ~= "hud" and #buttons > 0 and UserInputService.Gam
             break
         end
     end
-    initial = initial or tabButtons[activeTab] or buttons[1]
+    initial = initial or tabButtons[activeTab]
+    if not initial then
+        for _, object in ipairs(buttons) do
+            if object.Selectable then initial = object; break end
+        end
+    end
     if initial then GuiService.SelectedObject = initial end
 end
 
@@ -1760,6 +1877,7 @@ export function buildUiCode(options: UiBuildOptions): UiBuildResult {
   const onAccent = accentInk(accent);
   const items = cleanItems(kind, options.items);
   const actions = cleanActions(kind, options.actions);
+  const disabledActions = cleanDisabledActions(options.disabledActions);
   const screenName = safeScreenName(kind, title);
   // A title screen and a dialogue never use tabs; their content is a single focused composition.
   const useTabs = tabs.length > 0 && kind !== "menu" && kind !== "dialog" && kind !== "hud";
@@ -1782,6 +1900,7 @@ export function buildUiCode(options: UiBuildOptions): UiBuildResult {
     onAccent,
     items: tabbedItems,
     actions,
+    disabledActions,
     tabs: activeTabs,
     screenName,
   };

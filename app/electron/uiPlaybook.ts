@@ -56,6 +56,7 @@ export const UI_WORKFLOW = `How to do Roblox UI work
 export const UI_QUALITY = `Quality bar for a finished screen
 - Every label, price, score, item and action comes from the user's request or the game. A leftover sample such as "Starter Pack", "Nova" or a generic "Continue" is a placeholder, not a result.
 - One primary action per screen. Secondary actions are quieter, and every label says exactly what happens; never write "OK" for a purchase or a destructive choice.
+- A visible action that is genuinely unavailable uses the disabled variant with its own fill, border, text ink and glyph ink; it stays readable, keeps its 44x44 target, and is removed from gamepad focus. Never fake it with a dimmed, unreadable copy.
 - Pick one art direction and keep it: clean for product-like or RPG interfaces, bold for playful, big-budget front-ends. Category tabs use 2–5 short labels, one unmistakable active state, and only the active page visible; keep the bar in the same place across related screens.
 - Icons are recognition aids, not decoration: use a glyph only when it reads instantly, keep one icon language, and never let one collide with a price, badge or progress meter.
 - Generated screens run through a headless layout matrix at 360x640, 1280x720 and 1920x1080; never call one visually verified when you have only read its code, and fix the first overlap, clip, unreadable value or double-submit you can prove.`;

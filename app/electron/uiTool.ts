@@ -8,7 +8,7 @@ export const AI_UI_TOOL_DEF = {
   function: {
     name: AI_UI_TOOL_NAME,
     description:
-      "Create and insert a polished, responsive Roblox ScreenGui into StarterGui. Use this instead of writing raw UI code when the user asks for a HUD, menu, shop, inventory, settings screen, dialogue, leaderboard or generic panel. The app owns the visual system: a real title-screen menu, icon-led headers, theme tokens, clean/bold art direction, category tabs, safe insets, 44px touch targets, responsive cards, scrolling lists, item icons, rarity colours, equipped badges, item progress bars, top-three leaderboard medals, hover/press/gamepad focus rings, selection restore, de-duplicated actions, working toggles and sliders, and demo feedback. Supply the player's content, items and honest action names; do not write Luau for the layout. The result is inserted into Studio, so this is a write and follows the approval setting. Demo values are local and must be connected to server-authoritative systems before they affect the game. Replace every sample label and action with the request's real content before calling the screen finished.",
+      "Create and insert a polished, responsive Roblox ScreenGui into StarterGui. Use this instead of writing raw UI code when the user asks for a HUD, menu, shop, inventory, settings screen, dialogue, leaderboard or generic panel. The app owns the visual system: a real title-screen menu, icon-led headers, theme tokens, clean/bold art direction, category tabs, safe insets, 44px touch targets, responsive cards, scrolling lists, item icons, rarity colours, equipped badges, item progress bars, top-three leaderboard medals, hover/press/gamepad focus rings, selection restore, de-duplicated actions, working toggles and sliders, readable disabled variants for unavailable actions, and demo feedback. Supply the player's content, items and honest action names, and mark genuinely unavailable actions with disabled plus a short disabledReason; do not write Luau for the layout. The result is inserted into Studio, so this is a write and follows the approval setting. Demo values are local and must be connected to server-authoritative systems before they affect the game. Replace every sample label and action with the request's real content before calling the screen finished.",
     parameters: {
       type: "object",
       properties: {
@@ -49,6 +49,11 @@ export const AI_UI_TOOL_DEF = {
           description: "Optional category bar for shop, inventory, settings, leaderboard or panel (up to 5 labels). Assign each item to one with item.tab. Q/E and gamepad bumpers switch tabs in the demo. A title screen, dialogue and HUD ignore tabs.",
           items: { type: "string" },
         },
+        disabledActions: {
+          type: "array",
+          description: "Optional dialogue choice or footer action labels that are visible but currently unavailable, e.g. a gated exit or an invite that needs a linked account. They render with the disabled fill, border and ink and cannot be clicked or focused.",
+          items: { type: "string" },
+        },
         items: {
           type: "array",
           description: "Up to 12 rows or cards. For shop: label, detail, value (price). For inventory: label, detail, value (status); use rarity or begin detail with Common, Rare, Epic or Legendary; use value 'Equipped' for a check badge. Settings: control toggle/slider and value ('On', 'Off' or '65%'). Leaderboard: label, detail, value (score); the top three ranks get medals. HUD: label and value percent. Menu: items become compact info rows under the message. Use icon for a 1–2 character glyph when it genuinely helps recognition; use progress for a 0–100 meter.",
@@ -71,6 +76,14 @@ export const AI_UI_TOOL_DEF = {
               tab: {
                 type: "string",
                 description: "Category label from tabs. Items with no match appear on the first tab.",
+              },
+              disabled: {
+                type: "boolean",
+                description: "Use when the item's action is genuinely unavailable: unaffordable, locked, sold out or not applicable. The action renders disabled and is removed from gamepad focus. Do not use it to hide a working action.",
+              },
+              disabledReason: {
+                type: "string",
+                description: "Short reason shown on a disabled action, e.g. 'Not enough' or 'Locked'. Under 24 characters.",
               },
               control: {
                 type: "string",

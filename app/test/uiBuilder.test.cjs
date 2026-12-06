@@ -51,6 +51,25 @@ test("settings supply working toggles and sliders instead of static rows", () =>
   assert.match(code, /Name = "Knob"/, "controls have no knob");
 });
 
+test("unavailable actions use a real disabled variant and leave the focus graph", () => {
+  const { code } = buildUiCode({
+    kind: "shop",
+    title: "Armory",
+    items: [{ label: "Blade", detail: "Epic", value: "900", disabled: true, disabledReason: "Not enough" }],
+    actions: ["Claim", "Close"],
+    disabledActions: ["Claim"],
+  });
+
+  assert.match(code, /disabled = true/, "the item's disabled state did not reach the config");
+  assert.match(code, /disabledReason = "Not enough"/, "the disabled reason did not reach the config");
+  assert.match(code, /disabledActions = \{"Claim"\}/, "the disabled action did not reach the config");
+  assert.match(code, /local function markDisabled/, "there is no disabled variant helper");
+  assert.match(code, /button.Selectable = false/, "disabled controls remain selectable");
+  assert.ok(code.includes('child.Selectable = visible and not child:GetAttribute(\\"SFDisabled\\")'), "tab switching makes disabled controls focusable");
+  assert.ok(code.includes('object:GetAttribute(\\"SFDisabled\\") or object:GetAttribute(\\"SFBusy\\")'), "disabled actions can still fire");
+  assert.match(code, /SFDisabledGlyph/, "the disabled variant has no glyph ink");
+});
+
 test("shop, inventory and leaderboard get their richer states", () => {
   const shop = buildUiCode({
     kind: "shop",
