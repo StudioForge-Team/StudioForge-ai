@@ -2526,10 +2526,18 @@ class ProviderStartStall extends Error {
 }
 
 const PROVIDER_FALLBACK_AFTER_MS = 20_000;
+/**
+ * A shared keyless tier can queue a request before it sends headers. Twenty seconds cut off a
+ * real Pollinations request that only started after 34 seconds, so keyless routes get more
+ * patience before the app spends the turn on a fallback.
+ */
+const KEYLESS_START_DEADLINE_MS = 60_000;
 /** Every request must begin within a bounded window, even when no fallback route exists. */
 const PROVIDER_START_DEADLINE_MS = 30_000;
 /** A local runtime may need to load model weights, but it still cannot wait forever. */
 const LOCAL_START_DEADLINE_MS = 120_000;
+/** A fallback route is already the second choice; its quota can be measured in hours. */
+const FALLBACK_RETRY_WAIT_MS = 5_000;
 
 function conversationHasImages(convo: Array<Record<string, unknown>>): boolean {
   return convo.some(
@@ -2681,19 +2689,23 @@ async function streamRound(
     if (!baseUrl) throw new Error("The selected provider is not supported.");
     const url = `${baseUrl}/chat/completions`;
     const localProvider = s.providerId === "ollama" || s.providerId === "lmstudio" || s.providerId === "localai";
-    // A hosted provider with a safe alternate path gets a shorter start watchdog so a queued
-    // provider becomes a model switch. Images are excluded from that fallback because the keyless
-    // route is text-only, but they still get the ordinary deadline below.
+    // A paid hosted provider with a safe alternate path gets a shorter start watchdog so a queued
+    // provider becomes a model switch. Keyless routes keep the longer deadline above because
+    // their shared queue can start after 20 seconds. Images are excluded from that fallback
+    // because the keyless route is text-only, but they still get the ordinary deadline below.
     const fallbackTarget = fallbackDepth === 0 && !conversationHasImages(convo)
       ? providerFallbackFor(s.providerId)
       : null;
+    const keylessProvider = isKeylessProvider(s.providerId);
     const startupMs = localProvider
       ? LOCAL_START_DEADLINE_MS
-      : fallbackTarget
-        ? PROVIDER_FALLBACK_AFTER_MS
-        : PROVIDER_START_DEADLINE_MS;
+      : keylessProvider
+        ? KEYLESS_START_DEADLINE_MS
+        : fallbackTarget
+          ? PROVIDER_FALLBACK_AFTER_MS
+          : PROVIDER_START_DEADLINE_MS;
     // Once the stream starts, readChatStream still guards a connection that goes silent mid-reply.
-    const idleMs = localProvider ? 120_000 : isKeylessProvider(s.providerId) ? 45_000 : 90_000;
+    const idleMs = localProvider ? 120_000 : keylessProvider ? 45_000 : 90_000;
     // A model can also keep a stream alive with comments while producing no real reply. That is
     // different from a silent connection and needs its own, longer deadline.
     const progressMs = localProvider ? 180_000 : 120_000;
@@ -2766,9 +2778,10 @@ async function streamRound(
     }
     if (!res.ok || !res.body) {
       let detail = await res.text().catch(() => "");
-      // A hosted provider can be queued or out of quota. Continue on the independent keyless
-      // path for this round, with a visible status, instead of failing the whole turn.
-      if (res.status === 429 && fallbackTarget) {
+      // A paid provider's rate limit is temporary, so an independent keyless route is the
+      // fastest answer. A keyless provider has no healthy independent route when LLM7 is out of
+      // quota, so wait out its short shared-capacity cooldown on the same model first.
+      if (res.status === 429 && fallbackTarget && !keylessProvider) {
         return runProviderFallback(
           s,
           fallbackTarget,
@@ -2780,22 +2793,40 @@ async function streamRound(
           `${s.modelName || s.model} is rate-limited — using ${fallbackTarget.modelName} (no key) for this reply.`,
         );
       }
-      // A paid provider's rate limit is temporary, so wait out a published Retry-After once.
-      // The wait is still bounded and can be cancelled with Stop.
-      const waitMs = providerRetryDelayMs(detail, res.headers.get("retry-after"));
+      // A keyless 429 often has no Retry-After header; a short pause is still better than
+      // switching to a second free route that may be out of quota. The wait is bounded and can
+      // be cancelled with Stop.
+      const retryHint = providerRetryDelayMs(detail, res.headers.get("retry-after"));
+      const waitMs = retryHint ?? (res.status === 429 && keylessProvider ? FALLBACK_RETRY_WAIT_MS : null);
       if (waitMs !== null) {
-        const seconds = Math.round(waitMs / 1000);
+        // A fallback route is already the second choice; never spend a full minute on its quota.
+        const boundedWait = fallbackDepth > 0 ? Math.min(waitMs, FALLBACK_RETRY_WAIT_MS) : waitMs;
+        const seconds = Math.max(1, Math.round(boundedWait / 1000));
         console.warn(`[chat] provider asked for ${seconds}s before retrying; waiting once.`);
         send({
           type: "status",
-          message: res.status === 429
-            ? `The provider is rate-limited — retrying in ${seconds}s.`
-            : `The free tier is cooling down — retrying in ${seconds}s.`,
+          message: res.status === 429 && keylessProvider
+            ? `Free capacity is busy — retrying ${s.modelName || s.model} in ${seconds}s before switching.`
+            : res.status === 429
+              ? `The provider is rate-limited — retrying in ${seconds}s.`
+              : `The free tier is cooling down — retrying in ${seconds}s.`,
         });
-        await abortable(new Promise<void>((resolve) => setTimeout(resolve, waitMs)), signal);
+        await abortable(new Promise<void>((resolve) => setTimeout(resolve, boundedWait)), signal);
         res = await post({ options: optionalFields, reasoning: optionalFields, stream: true, tools: nativeTools });
         if (!res.ok || !res.body) {
           detail = await res.text().catch(() => "");
+          if (res.status === 429 && fallbackTarget) {
+            return runProviderFallback(
+              s,
+              fallbackTarget,
+              convo,
+              signal,
+              send,
+              allowedTools,
+              toolDefs,
+              `${s.modelName || s.model} is still rate-limited — using ${fallbackTarget.modelName} (no key) for this reply.`,
+            );
+          }
           throw new Error(httpMessage(res.status, detail));
         }
       } else {
