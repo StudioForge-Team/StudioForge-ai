@@ -339,7 +339,7 @@ function TurnInner({ data, streaming, now, onRetry, onSwitchModel, findMatch }: 
               )}
               {onSwitchModel && (cause.source === "provider" || cause.source === "unknown") && (
                 <button className="btn ghost small-btn" onClick={onSwitchModel}>
-                  <Icon name="sliders" size={13} />Switch free model
+                  <Icon name="sliders" size={13} />Choose another model
                 </button>
               )}
             </div>

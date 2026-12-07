@@ -23,7 +23,7 @@ export const PROVIDERS: ProviderPreset[] = [
   {
     id: "pollinations",
     name: "Pollinations (free)",
-    description: "Free keyless chat. No account or card; switches to LLM7 automatically if it is busy.",
+    description: "Free keyless chat. No account or card; availability is checked when the model menu opens.",
     baseUrl: "https://text.pollinations.ai/openai",
     keyless: true,
     recommended: true,

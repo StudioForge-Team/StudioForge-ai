@@ -16,14 +16,73 @@ type Settings = {
   thinking: string;
   modelReasoning?: ReasoningCapability;
   localAIInstalled?: boolean;
+  keyCounts?: Record<string, number>;
 };
 
 type KeyInfo = { active: string; items: Array<{ id: string; label: string; baseUrl?: string }> };
+type HealthState = "checking" | "ready" | "busy" | "down" | "key" | "offline" | "unknown";
+type Health = { state: HealthState; message?: string; retrySeconds?: number; model?: string };
 
 const sf = window.sf;
 const FREE_ID = /(^|[/:_-])free$/i;
 const LOCAL_PROVIDERS = new Set(["ollama", "lmstudio", "localai"]);
 const isFree = (_providerId: string, id: string, fromProvider?: boolean) => fromProvider ?? FREE_ID.test(id);
+const HEALTH_TTL_MS = 60_000;
+const HEALTH_CACHE = new Map<string, { at: number; health: Health }>();
+
+/** "45s", "11h", "2d" for the compact provider status. */
+function waitLabel(seconds?: number): string {
+  if (!seconds || seconds <= 0) return "";
+  if (seconds < 60) return `${Math.max(1, Math.ceil(seconds))}s`;
+  if (seconds < 3600) return `${Math.ceil(seconds / 60)}m`;
+  if (seconds < 86400) return `${Math.ceil(seconds / 3600)}h`;
+  return `${Math.ceil(seconds / 86400)}d`;
+}
+
+function healthFromResult(
+  r: { ok: boolean; message: string; code?: string; retrySeconds?: number },
+  hasKey: boolean,
+): Health {
+  if (r.ok) return { state: "ready", message: "Answered a test request." };
+  if (r.code === "auth") {
+    return {
+      state: "key",
+      message: hasKey ? "The saved key was rejected." : "Add a free API key, or choose a free no-key model.",
+    };
+  }
+  if (r.code === "rate" || r.code === "credit") {
+    return { state: "busy", retrySeconds: r.retrySeconds, message: r.message };
+  }
+  if (r.code === "network") return { state: "offline", message: r.message };
+  return { state: "down", message: r.message };
+}
+
+function healthLabel(h: Health): string {
+  switch (h.state) {
+    case "checking": return "Checking…";
+    case "ready": return "Ready";
+    case "busy": return h.retrySeconds ? `Busy · ${waitLabel(h.retrySeconds)}` : "Busy";
+    case "down": return "Out of order";
+    case "key": return "Key needed";
+    case "offline": return "Not running";
+    default: return "Not checked";
+  }
+}
+
+function healthNote(h: Health, providerName: string): string {
+  switch (h.state) {
+    case "checking": return `Checking ${providerName}…`;
+    case "ready": return "The tested model answered. You can send with this provider.";
+    case "busy": return h.retrySeconds
+      ? `The tested model is busy. Come back in ${waitLabel(h.retrySeconds)}, or pick a model that is not marked Out of order.`
+      : "The tested model is busy. Come back shortly, or pick a model that is not marked Out of order.";
+    case "down": return "The tested model is out of order. Pick another model, or a provider marked Ready.";
+    case "key": return "Add its free key, or choose a free no-key provider marked Ready.";
+    case "offline": return "Start it, or choose another provider marked Ready.";
+    case "unknown": return "The check did not finish. Try again, or choose another provider marked Ready.";
+    default: return "Select this provider to check it.";
+  }
+}
 
 function ipcMessage(err: unknown, fallback: string): string {
   const text = err instanceof Error ? err.message : String(err ?? "");
@@ -53,7 +112,8 @@ export function ModelMenu({ onClose, onChanged }: { onClose: () => void; onChang
   const [sortBy, setSortBy] = useState<"best" | "tokens">("best");
   const [busy, setBusy] = useState(false);
   const [modelError, setModelError] = useState<{ text: string; code?: string } | null>(null);
-  const [testState, setTestState] = useState<{ busy: boolean; ok?: boolean; text?: string; code?: string }>({ busy: false });
+  const [testState, setTestState] = useState<{ busy: boolean; ok?: boolean; text?: string; code?: string; retrySeconds?: number }>({ busy: false });
+  const [health, setHealth] = useState<Record<string, Health>>({});
   const [provQuery, setProvQuery] = useState("");
   const [keyInfo, setKeyInfo] = useState<KeyInfo | null>(null);
   const [keyInput, setKeyInput] = useState("");
@@ -126,7 +186,11 @@ export function ModelMenu({ onClose, onChanged }: { onClose: () => void; onChang
       const info = await loadKeyInfo(providerId);
       setKeyFormOpen(false);
       onChanged();
-      if (info.items.length > 0) await loadModels(providerId);
+      if (info.items.length > 0) {
+        await refresh();
+        await loadModels(providerId);
+        void checkHealth(true, providerId);
+      }
     } catch (err) {
       setKeyError(ipcMessage(err, "The free API key could not be saved."));
     } finally {
@@ -169,6 +233,59 @@ export function ModelMenu({ onClose, onChanged }: { onClose: () => void; onChang
       setBusy(false);
     }
   };
+
+  /** Live provider availability, cached briefly so opening the menu does not spend free quota. */
+  const checkHealth = async (force = false, onlyId?: string) => {
+    // Read the saved key counts at check time: a key saved in this menu must not leave the
+    // provider stuck on "Key needed" until the menu is reopened.
+    const current = (await sf.settings.get().catch(() => settings)) as Settings | null;
+    const targets = PROVIDERS.filter((p) => (!p.requiresInstall || current?.localAIInstalled === true) && (!onlyId || p.id === onlyId));
+    setHealth((prev) => ({
+      ...prev,
+      ...Object.fromEntries(targets.map((p) => [p.id, { state: "checking" as const }])),
+    }));
+    await Promise.all(
+      targets.map(async (p) => {
+        const keyCount = current?.keyCounts?.[p.id] ?? 0;
+        let result: Health;
+        if (p.requiresKey && keyCount === 0) {
+          result = { state: "key", message: "Add a free API key, or choose a free no-key model." };
+        } else if (p.requiresInstall && current?.localAIInstalled !== true) {
+          result = { state: "offline", message: "Install the built-in Local AI from Settings." };
+        } else {
+          const testModel = current?.providerId === p.id ? current.model || RECOMMENDED[p.id] : RECOMMENDED[p.id];
+          if (!testModel) {
+            result = { state: "unknown", message: "Select this provider to load its models." };
+          } else {
+            const cacheKey = `${p.id}:${testModel}`;
+            const cached = HEALTH_CACHE.get(cacheKey);
+            // The selected provider is checked fresh every time the menu opens: the last chat may
+            // just have hit its quota, and a stale "Ready" would contradict the error card.
+            if (!force && p.id !== current?.providerId && cached && Date.now() - cached.at < HEALTH_TTL_MS) {
+              result = cached.health;
+            } else {
+              try {
+                const r = await sf.provider.test({ providerId: p.id, baseUrl: p.baseUrl, model: testModel });
+                result = { ...healthFromResult(r, keyCount > 0), model: testModel };
+                HEALTH_CACHE.set(cacheKey, { at: Date.now(), health: result });
+              } catch (err) {
+                result = { state: "unknown", message: ipcMessage(err, "The availability check failed.") };
+              }
+            }
+          }
+        }
+        // Paint each provider as soon as its own check finishes, so one slow free route does not
+        // leave every row saying "Checking…".
+        setHealth((prev) => ({ ...prev, [p.id]: result }));
+      }),
+    );
+  };
+
+  useEffect(() => {
+    if (!settings) return;
+    void checkHealth(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [settings?.providerId, settings?.model, settings?.localAIInstalled]);
 
   useEffect(() => {
     setModels([]);
@@ -235,6 +352,7 @@ export function ModelMenu({ onClose, onChanged }: { onClose: () => void; onChang
   const freeCount = useMemo(() => models.filter((m) => isFree(providerId, m.id, m.free)).length, [models, providerId]);
   const thinkCount = useMemo(() => models.filter((m) => m.reasoning?.efforts?.length).length, [models]);
   const think = thinkingView(settings?.modelReasoning, settings?.thinking);
+  const currentHealth: Health = health[providerId] ?? { state: "checking", message: "Checking this provider…" };
 
   const providers = useMemo(() => {
     const q = provQuery.trim().toLowerCase();
@@ -246,8 +364,15 @@ export function ModelMenu({ onClose, onChanged }: { onClose: () => void; onChang
   const runTest = async () => {
     if (!model) return setTestState({ busy: false, ok: false, text: "Pick a model first." });
     setTestState({ busy: true });
-    const r = await sf.provider.test({ providerId, baseUrl, model });
-    setTestState({ busy: false, ok: r.ok, text: r.message, code: r.code });
+    try {
+      const r = await sf.provider.test({ providerId, baseUrl, model });
+      const result: Health = { ...healthFromResult(r, (keyInfo?.items.length ?? 0) > 0), model };
+      setHealth((prev) => ({ ...prev, [providerId]: result }));
+      HEALTH_CACHE.set(`${providerId}:${model}`, { at: Date.now(), health: result });
+      setTestState({ busy: false, ok: r.ok, text: r.message, code: r.code, retrySeconds: r.retrySeconds });
+    } catch (err) {
+      setTestState({ busy: false, ok: false, text: ipcMessage(err, "The model test failed."), code: "network" });
+    }
   };
 
   const setThinking = async (thinking: string) => {
@@ -263,7 +388,7 @@ export function ModelMenu({ onClose, onChanged }: { onClose: () => void; onChang
         <div className="menu-head">
           <div>
             <div className="menu-title">Free models</div>
-            <div className="muted menu-sub">Free only. Keyless providers need no account; Groq, Gemini and NVIDIA use a free API key. No paid services or billing. Only chat models that stream replies are listed.</div>
+            <div className="muted menu-sub">Free only. Keyless needs no account; Groq, Gemini and NVIDIA use a free key. Status is checked when this opens: pick Ready, or come back for Busy. Only streaming chat models are listed.</div>
           </div>
           <button className="icon-btn" onClick={onClose} aria-label="Close">×</button>
         </div>
@@ -278,26 +403,32 @@ export function ModelMenu({ onClose, onChanged }: { onClose: () => void; onChang
               aria-label="Find a free provider"
             />
             <div role="radiogroup" aria-label="Free provider" className="prov-list">
-              {providers.map((p) => (
-                <button
-                  key={p.id}
-                  type="button"
-                  role="radio"
-                  aria-checked={providerId === p.id}
-                  aria-label={p.name}
-                  className={`prov ${providerId === p.id ? "on" : ""}`}
-                  title={p.description}
-                  onClick={() => {
-                    if (p.id === providerId) return;
-                    setProviderId(p.id);
-                  }}
-                >
-                  <span className="prov-name">{p.name}</span>
-                  <span className={`prov-tag ${LOCAL_PROVIDERS.has(p.id) ? "local" : p.requiresKey ? "key" : p.recommended ? "rec" : ""}`}>
-                    {LOCAL_PROVIDERS.has(p.id) ? "On PC" : p.requiresKey ? "Free key" : p.recommended ? "Recommended" : "Free"}
-                  </span>
-                </button>
-              ))}
+              {providers.map((p) => {
+                const h = health[p.id] ?? { state: "checking" as const };
+                return (
+                  <button
+                    key={p.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={providerId === p.id}
+                    aria-label={`${p.name}, ${healthLabel(h)}`}
+                    className={`prov ${providerId === p.id ? "on" : ""}`}
+                    title={h.message || p.description}
+                    onClick={() => {
+                      if (p.id === providerId) return;
+                      setProviderId(p.id);
+                    }}
+                  >
+                    <span className="prov-copy">
+                      <span className="prov-name">{p.name}</span>
+                      <span className={`prov-health ${h.state}`} title={h.message}>{healthLabel(h)}</span>
+                    </span>
+                    <span className={`prov-tag ${LOCAL_PROVIDERS.has(p.id) ? "local" : p.requiresKey ? "key" : p.recommended ? "rec" : ""}`}>
+                      {LOCAL_PROVIDERS.has(p.id) ? "On PC" : p.requiresKey ? "Free key" : p.recommended ? "Recommended" : "Free"}
+                    </span>
+                  </button>
+                );
+              })}
               {providers.length === 0 && <div className="muted small pad-x">No free provider matches.</div>}
             </div>
           </div>
@@ -305,6 +436,22 @@ export function ModelMenu({ onClose, onChanged }: { onClose: () => void; onChang
           <div className="menu-col main model-view">
             <div className="menu-msg ok-text small" role="status">
               {preset.requiresKey ? "Free API key · no billing." : "Free · no key needed."} {preset.name} {preset.description}
+            </div>
+
+            <div className={`health-note ${currentHealth.state}`} role="status" title={currentHealth.message}>
+              <span className={`health-dot ${currentHealth.state}`} aria-hidden="true" />
+              <div className="health-copy">
+                <span className="health-title">{healthLabel(currentHealth)}</span>
+                <span className="muted small">{healthNote(currentHealth, preset.name)}</span>
+              </div>
+              <button
+                type="button"
+                className="btn ghost small-btn health-check"
+                onClick={() => void checkHealth(true, providerId)}
+                disabled={currentHealth.state === "checking"}
+              >
+                <Icon name="refresh" size={13} />Check again
+              </button>
             </div>
 
             {preset.requiresKey && (
@@ -424,6 +571,7 @@ export function ModelMenu({ onClose, onChanged }: { onClose: () => void; onChang
                   free={isFree(providerId, m.id, m.free)}
                   info={infoFor(providerId, m.id)}
                   recommended={RECOMMENDED[providerId] === m.id}
+                  health={health[providerId]?.model === m.id ? health[providerId] : undefined}
                 />
               ))}
               {!busy && !modelError && filtered.length === 0 && (
@@ -443,6 +591,9 @@ export function ModelMenu({ onClose, onChanged }: { onClose: () => void; onChang
             {(testState.busy || testState.text) && (
               <div className={`test-result small ${testState.ok ? "ok-text" : "error-text"}`} role="status">
                 <div>{testState.busy ? "Sending a free test request…" : testState.text}</div>
+                {!testState.busy && !testState.ok && testState.retrySeconds ? (
+                  <div className="muted">Come back in {waitLabel(testState.retrySeconds)}, or choose another model.</div>
+                ) : null}
                 {!testState.busy && !testState.ok && testState.code && testState.code !== "model" && PROVIDER_HINTS[testState.code] && (
                   <div className="muted">{PROVIDER_HINTS[testState.code]}</div>
                 )}
@@ -489,7 +640,7 @@ export function ModelMenu({ onClose, onChanged }: { onClose: () => void; onChang
   );
 }
 
-function ModelRow({ m, active, onPick, free, info, recommended }: { m: ModelInfo; active: boolean; onPick: () => void; free?: boolean; info?: import("./modelInfo").ModelInfo; recommended?: boolean }) {
+function ModelRow({ m, active, onPick, free, info, recommended, health }: { m: ModelInfo; active: boolean; onPick: () => void; free?: boolean; info?: import("./modelInfo").ModelInfo; recommended?: boolean; health?: Health }) {
   return (
     <button type="button" role="option" aria-selected={active} className={`model-row ${active ? "on" : ""}`} onClick={onPick}>
       <span className="model-main">
@@ -520,6 +671,10 @@ function ModelRow({ m, active, onPick, free, info, recommended }: { m: ModelInfo
         )}
       </span>
       <span className="chips">
+        {health && health.state === "ready" && <span className="chip free">Ready</span>}
+        {health && (health.state === "busy" || health.state === "down" || health.state === "key") && (
+          <span className={`chip ${health.state === "busy" ? "warn" : ""}`}>{healthLabel(health)}</span>
+        )}
         {recommended && <span className="chip rec">Recommended</span>}
         {!m.streaming && <span className="chip warn">No streaming</span>}
         {!m.toolCalls && <span className="chip">No tools</span>}

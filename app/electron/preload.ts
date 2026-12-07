@@ -284,7 +284,7 @@ const api = {
   },
   provider: {
     test: (input?: { providerId?: string; baseUrl?: string; model?: string }) =>
-      ipcRenderer.invoke("provider:test", input) as Promise<{ ok: boolean; message: string; code?: string }>,
+      ipcRenderer.invoke("provider:test", input) as Promise<{ ok: boolean; message: string; code?: string; retrySeconds?: number }>,
     models: (input: { baseUrl: string; providerId: string }) =>
       ipcRenderer.invoke("provider:models", input) as Promise<{
         ok: boolean;

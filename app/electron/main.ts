@@ -60,8 +60,7 @@ import { expandEnvelopeCalls, extractTextToolCalls, localToolInstructions, norma
 import { readChatStream, streamWithCompletionFallback, EmptyReplyError, requireVisibleReply, IncompleteToolCallError, StreamStallError } from "./chatStream";
 import { advanceRound, continuationPrompt, emptyLoopState, exhaustedMessage, LOOP_LIMITS, looksLikeStudioBuildRequest, missingWorkPrompt, WriteRecoveryGuard, WriteRecoveryRegistry } from "./toolLoopGuard";
 import { isContextOverflow, trimOldest } from "./contextWindow";
-import { providerRetryDelayMs } from "./providerRetry";
-import { providerFallbackFor, providerFallbackTargets, type FallbackTarget } from "./keylessFallback";
+import { formatProviderWait, providerRetrySeconds } from "./providerRetry";
 import { StudioSnapshotCache } from "./studioSnapshot";
 import { isPlainRead, leadingReadBatch } from "./readBatch";
 import { normalizeChatMode, planModeGuidance, toolAllowedInMode } from "./chatMode";
@@ -1563,7 +1562,9 @@ ipcMain.handle("provider:test", async (_e, input?: { providerId?: string; baseUr
   if (!baseUrl) return { ok: false, code: "url", message: "Choose a supported provider." };
   const model = typeof input?.model === "string" ? input.model.trim() : (s.model ?? "").trim();
   const key = getApiKey(providerId) ?? keylessToken(providerId);
-  if (!key && !isKeylessProvider(providerId)) return { ok: false, message: "Add a free API key for this provider first." };
+  if (!key && !isKeylessProvider(providerId)) {
+    return { ok: false, code: "auth", message: "This provider needs a free API key. Choose a free no-key model, or add a key in Models." };
+  }
   if (!baseUrl) return { ok: false, message: "This provider needs a base URL first." };
   if (!model) return { ok: false, message: "Choose a model first." };
   try {
@@ -1574,8 +1575,30 @@ ipcMain.handle("provider:test", async (_e, input?: { providerId?: string; baseUr
       signal: AbortSignal.timeout(PROVIDER_TIMEOUT_MS),
     });
     if (res.status === 401 || res.status === 403) return { ok: false, code: "auth", message: "The free API key was rejected (invalid or without access)." };
-    if (res.status === 402) return { ok: false, code: "credit", message: "This account has no credit for this model." };
-    if (res.status === 429) return { ok: false, code: "rate", message: "Rate limit or quota reached. Try again later." };
+    if (res.status === 402) {
+      const detail = await res.text().catch(() => "");
+      const retrySeconds = providerRetrySeconds(detail, res.headers.get("retry-after")) ?? undefined;
+      return {
+        ok: false,
+        code: "credit",
+        retrySeconds,
+        message: retrySeconds
+          ? `This model is out of order. Try again in ${formatProviderWait(retrySeconds)}, or choose another model.`
+          : "This model is out of order. Choose another model.",
+      };
+    }
+    if (res.status === 429) {
+      const detail = await res.text().catch(() => "");
+      const retrySeconds = providerRetrySeconds(detail, res.headers.get("retry-after")) ?? undefined;
+      return {
+        ok: false,
+        code: "rate",
+        retrySeconds,
+        message: retrySeconds
+          ? `This model is busy. Try again in ${formatProviderWait(retrySeconds)}, or choose another model.`
+          : "This model is busy or out of order. Try again later, or choose another model.",
+      };
+    }
     if (res.status === 404 || res.status === 410) {
       return { ok: false, code: "model", message: `This provider no longer serves “${model}” for chat (HTTP ${res.status}). Pick a different model.` };
     }
@@ -1591,7 +1614,7 @@ ipcMain.handle("provider:test", async (_e, input?: { providerId?: string; baseUr
         code: "server",
         message:
           res.status >= 500
-            ? `The provider is having trouble (HTTP ${res.status}). Try again shortly.`
+            ? `The provider is out of order (HTTP ${res.status}). Try again shortly, or choose another model.`
             : `The provider rejected the test request (HTTP ${res.status}). Check the model and account, then try again.`,
       };
     }
@@ -1661,43 +1684,21 @@ ipcMain.handle("chat:send", async (e, messages: Array<{ role: string; content: s
   const send = (payload: object) => {
     e.sender.send("chat:event", { requestId, ...payload });
   };
-  // Missing setup should not be a dead end when an independent keyless route can answer. Images
-  // are excluded because the keyless fallback is text-only; silently dropping an image would be wrong.
-  const switchToKeyless = (prefix: string): boolean => {
-    const target = providerFallbackFor(s.providerId);
-    if (!target || conversationHasImages(messages)) return false;
-    const previous = s.modelName || s.model || s.providerId || "the selected model";
-    s = {
-      ...s,
-      providerId: target.providerId,
-      baseUrl: target.baseUrl,
-      model: target.model,
-      modelName: target.modelName,
-      modelReasoning: undefined,
-      modelVision: undefined,
-    };
-    key = keylessToken(target.providerId) ?? "";
-    send({ type: "status", message: `${prefix} Continuing on ${target.modelName} without a key instead of ${previous}.` });
-    return true;
-  };
+  // Never silently switch models. If setup is incomplete, say exactly what is missing and let the
+  // reader choose a free no-key model from the menu.
   if (!key && !isKeylessProvider(s.providerId)) {
-    if (!switchToKeyless(keyLocked
-      ? "The saved free API key could not be unlocked on this PC."
-      : "The selected provider has no free API key.")) {
-      return send({
-        type: "error",
-        message: keyLocked
-          ? "The saved free API key could not be unlocked on this PC. Re-enter it in Models."
-          : "Add a free API key from the model menu first.",
-      });
-    }
+    return send({
+      type: "error",
+      code: "auth",
+      message: keyLocked
+        ? "The saved free API key could not be unlocked on this PC. Add it again in Models, or choose a free no-key model."
+        : `${s.modelName || "This provider"} needs a free API key. Choose a free no-key model, or add a key in Models.`,
+    });
   }
   // A keyless provider must be called with no Authorization header at all.
   if (!key) key = "";
   if (!s.model) {
-    if (!switchToKeyless("No model is selected.")) {
-      return send({ type: "error", message: "Choose a model from the model menu first." });
-    }
+    return send({ type: "error", code: "model", message: "Choose a model from the model menu first." });
   }
   const controller = new AbortController();
   controllers.set(requestId, controller);
@@ -1868,7 +1869,7 @@ ipcMain.handle("chat:send", async (e, messages: Array<{ role: string; content: s
         return { ...c, id, function: { ...c.function, name: name ?? requestedName } };
       });
       let assistantText: string | null = result.text || null;
-      if (calls.length === 0 && !result.truncated && result.text.trim() && !result.suppressToolCalls) {
+      if (calls.length === 0 && !result.truncated && result.text.trim()) {
         // Some models print a tool call as text instead of sending one through the API.
         // Recover it so the turn still does the work instead of ending with raw JSON on screen.
         const repaired = extractTextToolCalls(result.text, toolNames);
@@ -2517,7 +2518,7 @@ function visionReady(s: Stored): boolean {
   return modelAcceptsImages(s.model, s.modelVision);
 }
 
-/** A hosted provider that never sends headers is switched rather than presented as a user error. */
+/** A hosted provider that never sends headers is reported so the user can choose another model. */
 class ProviderStartStall extends Error {
   constructor(timeoutMs: number) {
     super(`The provider did not start responding within ${Math.round(timeoutMs / 1000)} seconds. Choose another model and try again.`);
@@ -2525,119 +2526,39 @@ class ProviderStartStall extends Error {
   }
 }
 
-const PROVIDER_FALLBACK_AFTER_MS = 20_000;
-/**
- * A shared keyless tier can queue a request before it sends headers. Twenty seconds cut off a
- * real Pollinations request that only started after 34 seconds, so keyless routes get more
- * patience before the app spends the turn on a fallback.
- */
-const KEYLESS_START_DEADLINE_MS = 60_000;
-/** Every request must begin within a bounded window, even when no fallback route exists. */
-const PROVIDER_START_DEADLINE_MS = 30_000;
-/** A local runtime may need to load model weights, but it still cannot wait forever. */
-const LOCAL_START_DEADLINE_MS = 120_000;
-/** A fallback route is already the second choice; its quota can be measured in hours. */
-const FALLBACK_RETRY_WAIT_MS = 5_000;
-
-function conversationHasImages(convo: Array<Record<string, unknown>>): boolean {
-  return convo.some(
-    (message) =>
-      Array.isArray(message.content) &&
-      message.content.some((part) => {
-        if (!part || typeof part !== "object") return false;
-        const type = (part as { type?: unknown }).type;
-        return type === "image_url" || type === "image";
-      }),
-  );
-}
-
-/** Continue the same round on the independent free path, keeping the user's saved provider intact. */
-async function runProviderFallback(
-  s: Stored,
-  target: FallbackTarget,
-  convo: Array<Record<string, unknown>>,
-  signal: AbortSignal,
-  send: (payload: object) => void,
-  allowedTools: Set<string> | undefined,
-  toolDefs: Array<Record<string, unknown>> | undefined,
-  reason: string,
-  tried = new Set<string>(),
-) {
-  const fromName = s.modelName || s.model;
-  tried.add(target.providerId);
-  send({ type: "status", message: reason });
-  const fallbackConvo = convo.map((message, index) => {
-    if (index !== 0 || message.role !== "system" || typeof message.content !== "string") return message;
-    return { ...message, content: message.content.replace(`You are ${fromName}.`, `You are ${target.modelName}.`) };
-  });
-  const fallbackSettings: Stored = {
-    ...s,
-    providerId: target.providerId,
-    baseUrl: target.baseUrl,
-    model: target.model,
-    modelName: target.modelName,
-    modelReasoning: undefined,
-    modelVision: undefined,
-  };
-  const callFallback = (nativeTools: Array<Record<string, unknown>> | undefined, conversation = fallbackConvo) =>
-    streamRound(
-      fallbackSettings,
-      keylessToken(target.providerId) ?? "",
-      conversation,
-      signal,
-      send,
-      allowedTools,
-      nativeTools,
-      1,
-    );
-  try {
-    try {
-      return requireVisibleReply(await callFallback(toolDefs));
-    } catch (err) {
-      if (signal.aborted || !(err instanceof IncompleteToolCallError)) throw err;
-      // Keyless gateways can emit the same nameless native call. Re-ask with the app-owned
-      // JSON envelope instead of treating the fallback provider as unusable.
-      send({
-        type: "status",
-        message: `${target.modelName} sent an unreadable native tool call — retrying with the plain JSON tool format…`,
-      });
-      send({ type: "retract" });
-      return requireVisibleReply(await callFallback([], [
-        ...fallbackConvo,
-        {
-          role: "user",
-          content: "This retry does not provide native tools. Reply with only the local JSON envelope from the system instructions, using an exact listed tool name and complete JSON arguments, or answer normally.",
-        },
-      ]));
-    }
-  } catch (err) {
-    if (signal.aborted) throw err;
-    // One keyless route can be down while the other is healthy. Try every independent route
-    // once, then report the real failure instead of leaving the turn with no answer.
-    const alternative = providerFallbackTargets(s.providerId).find((candidate) => !tried.has(candidate.providerId));
-    if (alternative) {
-      send({ type: "retract" });
-      return runProviderFallback(
-        s,
-        alternative,
-        convo,
-        signal,
-        send,
-        allowedTools,
-        toolDefs,
-        `${target.modelName} failed too — trying ${alternative.modelName} (no key) for this reply.`,
-        tried,
-      );
-    }
-    const detail = err instanceof Error ? err.message : String(err);
-    throw new Error(`${fromName} could not answer, and the fallback ${target.modelName} failed too: ${detail}`);
+/** The selected model is busy or out of order; the user decides whether to wait or switch. */
+class ProviderBusyError extends Error {
+  readonly retrySeconds?: number;
+  constructor(message: string, retrySeconds?: number) {
+    super(message);
+    this.name = "ProviderBusyError";
+    this.retrySeconds = retrySeconds;
   }
 }
 
 /**
- * Wait for response headers. Hosted providers with an independent fallback get a short 20-second
- * watchdog so a queued provider becomes a model switch; every other request still has a hard start
- * deadline. Stop cancels the wait immediately.
+ * A shared keyless tier can queue a request before it sends headers. Twenty seconds cut off a
+ * real Pollinations request that only started after 34 seconds, so keyless routes get more patience.
+ */
+const KEYLESS_START_DEADLINE_MS = 60_000;
+/** Every request must begin within a bounded window. */
+const PROVIDER_START_DEADLINE_MS = 30_000;
+/** A local runtime may need to load model weights, but it still cannot wait forever. */
+const LOCAL_START_DEADLINE_MS = 120_000;
+/** A busy model gets one short same-model retry before the user is asked to choose another. */
+const BUSY_RETRY_WAIT_MS = 5_000;
+
+/** A clear, actionable message for a model that is currently unusable. */
+function busyMessage(s: Stored, retrySeconds?: number): string {
+  const name = s.modelName || s.model || "This model";
+  return retrySeconds
+    ? `${name} is busy or out of order. Try again in ${formatProviderWait(retrySeconds)}, or choose another model.`
+    : `${name} is busy or out of order. Try again in a moment, or choose another model.`;
+}
+
+/**
+ * Wait for response headers with a hard start deadline; a queued or dead provider is reported so the
+ * user can choose another model. Stop cancels the wait immediately.
  */
 async function fetchChat(
   url: string,
@@ -2676,7 +2597,6 @@ async function streamRound(
   send: (payload: object) => void,
   allowedTools?: Set<string>,
   toolDefs?: Array<Record<string, unknown>>,
-  fallbackDepth = 0,
 ) : Promise<{
   text: string;
   reasoning: string;
@@ -2689,21 +2609,14 @@ async function streamRound(
     if (!baseUrl) throw new Error("The selected provider is not supported.");
     const url = `${baseUrl}/chat/completions`;
     const localProvider = s.providerId === "ollama" || s.providerId === "lmstudio" || s.providerId === "localai";
-    // A paid hosted provider with a safe alternate path gets a shorter start watchdog so a queued
-    // provider becomes a model switch. Keyless routes keep the longer deadline above because
-    // their shared queue can start after 20 seconds. Images are excluded from that fallback
-    // because the keyless route is text-only, but they still get the ordinary deadline below.
-    const fallbackTarget = fallbackDepth === 0 && !conversationHasImages(convo)
-      ? providerFallbackFor(s.providerId)
-      : null;
+    // Keyless routes keep the longer deadline because their shared queue can start after 20 seconds;
+    // a hosted provider that never starts is reported so the user can choose another model.
     const keylessProvider = isKeylessProvider(s.providerId);
     const startupMs = localProvider
       ? LOCAL_START_DEADLINE_MS
       : keylessProvider
         ? KEYLESS_START_DEADLINE_MS
-        : fallbackTarget
-          ? PROVIDER_FALLBACK_AFTER_MS
-          : PROVIDER_START_DEADLINE_MS;
+        : PROVIDER_START_DEADLINE_MS;
     // Once the stream starts, readChatStream still guards a connection that goes silent mid-reply.
     const idleMs = localProvider ? 120_000 : keylessProvider ? 45_000 : 90_000;
     // A model can also keep a stream alive with comments while producing no real reply. That is
@@ -2777,58 +2690,38 @@ async function streamRound(
       }
     }
     if (!res.ok || !res.body) {
-      let detail = await res.text().catch(() => "");
-      // A paid provider's rate limit is temporary, so an independent keyless route is the
-      // fastest answer. A keyless provider has no healthy independent route when LLM7 is out of
-      // quota, so wait out its short shared-capacity cooldown on the same model first.
-      if (res.status === 429 && fallbackTarget && !keylessProvider) {
-        return runProviderFallback(
-          s,
-          fallbackTarget,
-          convo,
-          signal,
-          send,
-          allowedTools,
-          toolDefs,
-          `${s.modelName || s.model} is rate-limited — using ${fallbackTarget.modelName} (no key) for this reply.`,
-        );
-      }
-      // A keyless 429 often has no Retry-After header; a short pause is still better than
-      // switching to a second free route that may be out of quota. The wait is bounded and can
-      // be cancelled with Stop.
-      const retryHint = providerRetryDelayMs(detail, res.headers.get("retry-after"));
-      const waitMs = retryHint ?? (res.status === 429 && keylessProvider ? FALLBACK_RETRY_WAIT_MS : null);
-      if (waitMs !== null) {
-        // A fallback route is already the second choice; never spend a full minute on its quota.
-        const boundedWait = fallbackDepth > 0 ? Math.min(waitMs, FALLBACK_RETRY_WAIT_MS) : waitMs;
-        const seconds = Math.max(1, Math.round(boundedWait / 1000));
-        console.warn(`[chat] provider asked for ${seconds}s before retrying; waiting once.`);
-        send({
-          type: "status",
-          message: res.status === 429 && keylessProvider
-            ? `Free capacity is busy — retrying ${s.modelName || s.model} in ${seconds}s before switching.`
-            : res.status === 429
-              ? `The provider is rate-limited — retrying in ${seconds}s.`
-              : `The free tier is cooling down — retrying in ${seconds}s.`,
-        });
-        await abortable(new Promise<void>((resolve) => setTimeout(resolve, boundedWait)), signal);
-        res = await post({ options: optionalFields, reasoning: optionalFields, stream: true, tools: nativeTools });
-        if (!res.ok || !res.body) {
-          detail = await res.text().catch(() => "");
-          if (res.status === 429 && fallbackTarget) {
-            return runProviderFallback(
-              s,
-              fallbackTarget,
-              convo,
-              signal,
-              send,
-              allowedTools,
-              toolDefs,
-              `${s.modelName || s.model} is still rate-limited — using ${fallbackTarget.modelName} (no key) for this reply.`,
-            );
+      const detail = await res.text().catch(() => "");
+      if (res.status === 429) {
+        const retrySeconds = providerRetrySeconds(detail, res.headers.get("retry-after"));
+        // A short cooldown gets one same-model retry. A quota measured in hours does not hold
+        // the turn open: report it and let the user choose another model.
+        const waitMs = retrySeconds === null
+          ? BUSY_RETRY_WAIT_MS
+          : retrySeconds <= 60
+            ? (retrySeconds + 1) * 1000
+            : null;
+        if (waitMs !== null) {
+          const seconds = Math.max(1, Math.round(waitMs / 1000));
+          console.warn(`[chat] model busy; retrying the same model in ${seconds}s.`);
+          send({
+            type: "status",
+            message: `${s.modelName || s.model} is busy — retrying this model in ${seconds}s. Choose another model if it stays busy.`,
+          });
+          await abortable(new Promise<void>((resolve) => setTimeout(resolve, waitMs)), signal);
+          res = await post({ options: optionalFields, reasoning: optionalFields, stream: true, tools: nativeTools });
+          if (!res.ok || !res.body) {
+            const retryDetail = await res.text().catch(() => "");
+            if (res.status === 429) {
+              const nextSeconds = providerRetrySeconds(retryDetail, res.headers.get("retry-after")) ?? retrySeconds ?? undefined;
+              throw new ProviderBusyError(busyMessage(s, nextSeconds), nextSeconds);
+            }
+            throw new Error(httpMessage(res.status, retryDetail));
           }
-          throw new Error(httpMessage(res.status, detail));
+        } else {
+          throw new ProviderBusyError(busyMessage(s, retrySeconds ?? undefined), retrySeconds ?? undefined);
         }
+      } else if (res.status === 402) {
+        throw new ProviderBusyError(httpMessage(402, detail));
       } else {
         throw new Error(httpMessage(res.status, detail));
       }
@@ -2885,63 +2778,7 @@ type StreamedRound = {
   toolCalls: Array<{ id: string; type: "function"; function: { name: string; arguments: string } }>;
   /** The reply hit the provider's output limit and may be continued. */
   truncated?: boolean;
-  /** Local fallback answers are plain text only; never mine them for tool calls. */
-  suppressToolCalls?: boolean;
 };
-
-/**
- * The built-in Local AI add-on is the final answer path when every remote route is unavailable.
- * It is deliberately tool-free: a failed remote turn must not turn into a surprise Studio edit.
- */
-async function runLocalFallback(
-  s: Stored,
-  convo: Array<Record<string, unknown>>,
-  signal: AbortSignal,
-  send: (payload: object) => void,
-): Promise<StreamedRound | null> {
-  if (conversationHasImages(convo)) return null;
-  const status = localAI.status();
-  if (!status.running || !status.alias || !status.modelName) return null;
-  // Re-asking the same local server that just failed only repeats the failure.
-  if (s.providerId === "localai" || s.providerId === "custom" || s.baseUrl === status.baseUrl) return null;
-  const fromName = s.modelName || s.model || "the selected model";
-  const localName = status.modelName;
-  const localConvo = convo
-    .map((message, index) => {
-      if (index !== 0 || message.role !== "system" || typeof message.content !== "string") return message;
-      return { ...message, content: message.content.replace(`You are ${fromName}.`, `You are ${localName}.`) };
-    })
-    .concat({
-      role: "user",
-      content: "Remote models are unavailable. Studio tools are unavailable in this fallback, so answer in plain text only. Do not call a tool and do not print a tool-call JSON envelope.",
-    });
-  send({ type: "status", message: `Remote models are unavailable — answering on the local ${localName} without Studio tools…` });
-  try {
-    const result = await streamRound(
-      {
-        ...s,
-        providerId: "localai",
-        baseUrl: status.baseUrl,
-        model: status.alias,
-        modelName: localName,
-        modelReasoning: undefined,
-        modelVision: undefined,
-      },
-      "",
-      localConvo,
-      signal,
-      send,
-      new Set(),
-      [],
-      1,
-    );
-    if (!result.text.trim()) throw new Error("The local model returned no visible answer.");
-    return { ...result, toolCalls: [], truncated: false, suppressToolCalls: true };
-  } catch (err) {
-    if (!signal.aborted) send({ type: "retract" });
-    throw err;
-  }
-}
 
 /** An offline machine should wait for its connection instead of failing the turn immediately. */
 async function waitForNetwork(signal: AbortSignal, send: (payload: object) => void): Promise<boolean> {
@@ -2973,8 +2810,8 @@ async function waitForNetwork(signal: AbortSignal, send: (payload: object) => vo
 }
 
 /**
- * A last cool-down ask after every provider and keyless route failed. No tool has run for this
- * round yet, so repeating the round cannot duplicate a Studio action.
+ * One reconnect after a genuinely interrupted connection. A busy, rejected or dead model is never
+ * retried across providers, so the user can choose another model instead of waiting on a dead route.
  */
 async function streamRoundWithRetry(
   s: Stored,
@@ -2989,19 +2826,14 @@ async function streamRoundWithRetry(
     return await streamRoundWithRetryOnce(s, key, convo, signal, send, allowedTools, toolDefs);
   } catch (err) {
     if (signal.aborted) throw err;
-    // A provider that never started has no partial reply to replace. Retrying the same dead
-    // endpoint (or the local fallback) only makes the user wait longer for the same failure.
-    if (err instanceof ProviderStartStall) throw err;
-    // A failed stream may already have painted part of an answer. Clear it before the local
-    // fallback so the user never sees two replies spliced together.
+    // A busy model or a provider that never started has no partial reply to replace. Retrying
+    // the same dead endpoint only makes the user wait longer; let the reader choose another model.
+    if (err instanceof ProviderStartStall || err instanceof ProviderBusyError) throw err;
+    const message = err instanceof Error ? err.message : String(err);
+    const interrupted = /fetch failed|ENOTFOUND|ECONNREFUSED|ECONNRESET|EAI_AGAIN|network|TimeoutError|did not finish its non-streaming reply|The model stream failed|stream ended before completion|invalid streaming data/i.test(message);
+    if (!interrupted) throw err;
+    // A failed stream may already have painted part of an answer. Clear it before reconnecting.
     send({ type: "retract" });
-    try {
-      const local = await runLocalFallback(s, convo, signal, send);
-      if (local) return local;
-    } catch (localErr) {
-      if (signal.aborted) throw localErr;
-      // The local attempt already retracted its partial text; continue with the remote retry.
-    }
     const online = await waitForNetwork(signal, send);
     if (signal.aborted) throw err;
     if (!online) throw err;
@@ -3039,41 +2871,8 @@ async function streamRoundWithRetryOnce(
       return requireVisibleReply(result);
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
-      if (err instanceof ProviderStartStall) {
-        const fallback = !conversationHasImages(convo) ? providerFallbackFor(s.providerId) : null;
-        if (fallback) {
-          return runProviderFallback(
-            s,
-            fallback,
-            convo,
-            signal,
-            send,
-            allowedTools,
-            toolDefs,
-            `${s.modelName || s.model} did not start within 20 seconds — using ${fallback.modelName} (no key) for this reply.`,
-          );
-        }
-        throw err;
-      }
-      if (err instanceof StreamStallError) {
-        if (signal.aborted) throw err;
-        // No tool call was completed in this round, so replacing the round is safe.
-        const fallback = !conversationHasImages(convo) ? providerFallbackFor(s.providerId) : null;
-        if (fallback) {
-          send({ type: "retract" });
-          return runProviderFallback(
-            s,
-            fallback,
-            convo,
-            signal,
-            send,
-            allowedTools,
-            toolDefs,
-            `${s.modelName || s.model} stopped producing a reply — using ${fallback.modelName} (no key) for this reply.`,
-          );
-        }
-        throw err;
-      }
+      if (err instanceof ProviderBusyError || err instanceof ProviderStartStall) throw err;
+      if (err instanceof StreamStallError) throw err;
       if (err instanceof EmptyReplyError) {
         if (signal.aborted) throw err;
         if (attempt < 1) {
@@ -3090,20 +2889,6 @@ async function streamRoundWithRetryOnce(
           });
           if (signal.aborted) throw err;
           continue;
-        }
-        const fallback = !conversationHasImages(convo) ? providerFallbackFor(s.providerId) : null;
-        if (fallback) {
-          send({ type: "retract" });
-          return runProviderFallback(
-            s,
-            fallback,
-            attemptConvo,
-            signal,
-            send,
-            allowedTools,
-            toolDefs,
-            `${s.modelName || s.model} only produced hidden reasoning — using ${fallback.modelName} (no key) for this reply.`,
-          );
         }
         throw err;
       }
@@ -3124,39 +2909,9 @@ async function streamRoundWithRetryOnce(
           if (signal.aborted) throw err;
           continue;
         }
-        const fallback = !conversationHasImages(convo) ? providerFallbackFor(s.providerId) : null;
-        if (fallback) {
-          send({ type: "retract" });
-          return runProviderFallback(
-            s,
-            fallback,
-            convo,
-            signal,
-            send,
-            allowedTools,
-            toolDefs,
-            `${s.modelName || s.model} could not format its tool call — using ${fallback.modelName} (no key) for this reply.`,
-          );
-        }
         throw err;
       }
       if (signal.aborted) throw err;
-      const fallback = !conversationHasImages(convo) ? providerFallbackFor(s.providerId) : null;
-      // Auth failures, hard provider errors and an exhausted retry budget all get one independent
-      // route. Tool calls already executed in earlier rounds are never replayed.
-      if (fallback && (attempt >= 2 || !RETRYABLE_STREAM_ERROR.test(message))) {
-        send({ type: "retract" });
-        return runProviderFallback(
-          s,
-          fallback,
-          convo,
-          signal,
-          send,
-          allowedTools,
-          toolDefs,
-          `${s.modelName || s.model} could not complete this reply — using ${fallback.modelName} (no key) for this round.`,
-        );
-      }
       if (attempt >= 2 || !RETRYABLE_STREAM_ERROR.test(message)) throw err;
       send({
         type: "status",
@@ -3198,18 +2953,19 @@ ipcMain.handle("chat:approve", (_e, approvalId: string, approved: boolean) => {
 function httpMessage(status: number, detail: string): string {
   if (status === 401 || status === 403) return "The free API key was rejected. Replace it in Models.";
   if (status === 402) {
-    const wait = providerRetryDelayMs(detail, null);
-    if (wait !== null) return `This provider's free tier allows one reply every ${Math.round(wait / 1000)} seconds. Send again in a moment.`;
-    return "Your account has no credit for this model. Nothing was charged.";
+    const seconds = providerRetrySeconds(detail, null);
+    return seconds === null
+      ? "This model is out of order. Choose another model."
+      : `This model is out of order. Try again in ${formatProviderWait(seconds)}, or choose another model.`;
   }
   if (status === 413) return "The request was too large for this model. Start a new chat, or pick a model with a larger context window.";
   if (status === 429) {
-    const wait = providerRetryDelayMs(detail, null);
-    return wait === null
-      ? "Rate limit or quota reached. Wait a moment or switch model."
-      : `Rate limit or quota reached. Try again in about ${Math.round(wait / 1000)} seconds, or switch model.`;
+    const seconds = providerRetrySeconds(detail, null);
+    return seconds === null
+      ? "This model is busy or out of order. Try again in a moment, or choose another model."
+      : `This model is busy. Try again in ${formatProviderWait(seconds)}, or choose another model.`;
   }
-  if (status >= 500) return "The provider had a server error. Try again or switch to a fallback model.";
+  if (status >= 500) return "The provider is out of order. Try again shortly, or choose another model.";
   if (status === 404 || status === 410) return `This model is not available on this account any more. Choose another model. ${detail.slice(0, 160)}`.trim();
   if (status === 400) return `The provider rejected this request (HTTP 400). ${detail.slice(0, 180)}`.trim();
   return `Request failed (HTTP ${status}). ${detail.slice(0, 200)}`;

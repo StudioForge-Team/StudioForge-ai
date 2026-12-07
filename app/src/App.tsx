@@ -226,7 +226,7 @@ function writeStorage(key: string, value: string | null): void {
     if (value === null) localStorage.removeItem(key);
     else localStorage.setItem(key, value);
   } catch {
-    // The chat itself has a quota fallback; a lost shell preference is harmless.
+    // A lost shell preference is harmless; the chat keeps its own storage guards.
   }
 }
 
