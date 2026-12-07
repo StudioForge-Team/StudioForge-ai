@@ -18,6 +18,8 @@ import "./chat-mission.css";
 
 const params = new URLSearchParams(location.search);
 const state = params.get("state") ?? "story";
+const flow = params.get("flow") ?? "";
+const keep = params.get("keep") === "1";
 const theme = params.get("theme") === "light" ? "light" : "dark";
 const themeId = params.get("themeId") ?? "studioforge-default";
 const image = `data:image/svg+xml,${encodeURIComponent(
@@ -142,12 +144,28 @@ const story = [
   },
 ];
 
-const chats = state === "empty"
-  ? []
-  : [{ id: "harness-story", title: "Fix the lava cave ambience", updatedAt: Date.now() - 190_000, messages: story }];
+const storyChat = { id: "harness-story", title: "Fix the lava cave ambience", updatedAt: Date.now() - 190_000, messages: story };
+const secondChat = {
+  id: "harness-second",
+  title: "Second mission",
+  updatedAt: Date.now() - 120_000,
+  messages: [
+    { role: "user", content: "Second mission", startedAt: Date.now() - 120_000, endedAt: Date.now() - 118_000 },
+    { role: "assistant", content: "This is the second conversation. It must stay separate when switching.", startedAt: Date.now() - 117_000, endedAt: Date.now() - 110_000 },
+  ],
+};
+const chats = flow === "switch"
+  ? [storyChat, secondChat]
+  : state === "empty" || state === "flow"
+    ? []
+    : [storyChat];
 
 try {
-  localStorage.setItem("sf.chats.v1", JSON.stringify(chats));
+  if (!keep) {
+    localStorage.setItem("sf.chats.v1", JSON.stringify(chats));
+    if (state === "empty" || state === "flow") localStorage.removeItem("sf.activeChat.v1");
+    else localStorage.setItem("sf.activeChat.v1", storyChat.id);
+  }
   localStorage.setItem("sf.shell.v1", JSON.stringify({
     sidebarW: 240,
     studioW: 320,
@@ -164,8 +182,6 @@ try {
   ]));
   localStorage.setItem("sf.contributionPrompt.v1", String(Date.now()));
   localStorage.setItem("sf.sponsor.prompt.v1", String(Date.now()));
-  if (state === "empty") localStorage.removeItem("sf.activeChat.v1");
-  else localStorage.setItem("sf.activeChat.v1", "harness-story");
   sessionStorage.setItem("sf.skipOnboarding", "1");
 } catch {
   // The harness still renders if storage is unavailable.
@@ -192,6 +208,41 @@ const account = {
 
 const empty = async () => ({ ok: true });
 const emptyList = async () => ({ entries: [] });
+
+type HarnessChatEvent = { requestId: string; type: string; [key: string]: unknown };
+type HarnessSend = { requestId: string; text: string; mode: string; messages: unknown[] };
+const chatListeners = new Set<(event: HarnessChatEvent) => void>();
+const chatSends: HarnessSend[] = [];
+const chatStops: string[] = [];
+const chatRequests = new Map<string, { cancelled: boolean }>();
+const flowMode = state === "flow";
+let failedOnce = false;
+const chatTimers = new Set<number>();
+const emitChat = (event: HarnessChatEvent) => {
+  for (const listener of [...chatListeners]) listener(event);
+};
+const chatLater = (requestId: string, ms: number, run: () => void) => {
+  const timer = window.setTimeout(() => {
+    chatTimers.delete(timer);
+    if (!chatRequests.get(requestId)?.cancelled) run();
+  }, ms);
+  chatTimers.add(timer);
+};
+function chatContentText(content: unknown): string {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  return content
+    .map((part) => part && typeof part === "object" && (part as { type?: unknown }).type === "text"
+      ? String((part as { text?: unknown }).text ?? "")
+      : "")
+    .filter(Boolean)
+    .join("\n");
+}
+(window as unknown as { __chatHarness: unknown }).__chatHarness = {
+  sends: chatSends,
+  stops: chatStops,
+  listeners: chatListeners,
+};
 const profile = { detail: "Balanced", maxTextureResolution: 2048, maxTextureBytes: 0, freeDiskBytes: 0, cores: 8, ramGb: 16, note: "harness" };
 const api = {
   admin: { onCommand: () => () => undefined },
@@ -236,9 +287,39 @@ const api = {
     refresh: empty,
   },
   chat: {
-    onEvent: () => () => undefined,
-    send: empty,
-    stop: empty,
+    onEvent: (fn: (event: HarnessChatEvent) => void) => {
+      chatListeners.add(fn);
+      return () => { chatListeners.delete(fn); };
+    },
+    send: async (messages: unknown, requestId: string, mode: string) => {
+      if (!flowMode) return { ok: true };
+      const list = Array.isArray(messages) ? messages : [];
+      const lastUser = [...list].reverse().find((message) =>
+        Boolean(message) && typeof message === "object" && (message as { role?: unknown }).role === "user",
+      ) as { content?: unknown } | undefined;
+      const text = chatContentText(lastUser?.content);
+      chatSends.push({ requestId, text, mode, messages: list });
+      chatRequests.set(requestId, { cancelled: false });
+      if (/slow/i.test(text)) {
+        chatLater(requestId, 120, () => emitChat({ requestId, type: "delta", text: "Partial reply that is still streaming." }));
+      } else if (/fail once/i.test(text) && !failedOnce) {
+        failedOnce = true;
+        chatLater(requestId, 180, () => emitChat({ requestId, type: "error", message: "Provider returned 503: the free model is temporarily unavailable." }));
+      } else {
+        chatLater(requestId, 90, () => emitChat({ requestId, type: "reasoning", text: "Reading the harness transcript." }));
+        chatLater(requestId, 180, () => emitChat({ requestId, type: "delta", text: "Streamed reply from the harness." }));
+        chatLater(requestId, 320, () => emitChat({ requestId, type: "tool", id: "harness-read", name: "read_script", label: "Read script", status: "loaded", detail: "Read the harness transcript", at: Date.now() }));
+        chatLater(requestId, 520, () => emitChat({ requestId, type: "usage", usage: { prompt_tokens: 12, completion_tokens: 6, total_tokens: 18 } }));
+        chatLater(requestId, 700, () => emitChat({ requestId, type: "done" }));
+      }
+      return { ok: true };
+    },
+    stop: async (requestId: string) => {
+      chatStops.push(requestId);
+      const request = chatRequests.get(requestId);
+      if (request) request.cancelled = true;
+      return { ok: true };
+    },
     approve: empty,
     answer: empty,
   },

@@ -69,6 +69,20 @@ for (const width of [1100, 1300, 1600]) {
     }
   }
 }
+// End-to-end chat flows use the scripted transport in harness.tsx. They run once at the real
+// workspace width instead of multiplying the visual matrix.
+for (const flow of ["send", "stop", "error", "history", "switch"]) {
+  scenarios.push({
+    name: `flow-${flow}`,
+    width: 1600,
+    height: 900,
+    state: "flow",
+    theme: "dark",
+    appearance: "dark",
+    themeId: THEME_IDS.dark,
+    flow,
+  });
+}
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -286,6 +300,18 @@ const PROBE = `(() => {
     theme: root.getAttribute("data-theme"),
     themeFamily: root.getAttribute("data-theme-family"),
     themeId: root.getAttribute("data-theme-id"),
+    streaming: document.querySelector(".thread")?.getAttribute("aria-busy") === "true",
+    workStrip: Boolean(document.querySelector(".work-strip")),
+    skeleton: Boolean(document.querySelector(".turn-skeleton")),
+    turnText: document.querySelector(".turn-text")?.textContent?.trim() ?? null,
+    turnTexts: [...document.querySelectorAll(".turn-text")].map((el) => el.textContent?.trim() ?? ""),
+    turnError: document.querySelector(".turn-error-title")?.textContent?.trim() ?? null,
+    turnErrorRaw: document.querySelector(".turn-error-body")?.textContent?.trim() ?? null,
+    stoppedNote: [...document.querySelectorAll('.turn-row [role="status"]')].map((el) => el.textContent?.trim() ?? "").find((text) => /ended early|still running/i.test(text)) ?? null,
+    chatItems: document.querySelectorAll(".chat-item").length,
+    activeChat: document.querySelector(".chat-item.on .chat-open")?.textContent?.trim() ?? null,
+    sends: window.__chatHarness ? window.__chatHarness.sends.length : 0,
+    stops: window.__chatHarness ? window.__chatHarness.stops.length : 0,
   };
 })()`;
 
@@ -339,7 +365,7 @@ async function createWindow(width, height) {
 }
 
 async function runScenario(win, scenario) {
-  const url = `${BASE}?state=${scenario.state}&theme=${scenario.appearance ?? scenario.theme}&themeId=${encodeURIComponent(scenario.themeId)}`;
+  const url = `${BASE}?state=${scenario.state}&theme=${scenario.appearance ?? scenario.theme}&themeId=${encodeURIComponent(scenario.themeId)}${scenario.flow ? `&flow=${encodeURIComponent(scenario.flow)}` : ""}`;
   try {
     await win.loadURL(url);
   } catch (error) {
@@ -364,6 +390,8 @@ async function runScenario(win, scenario) {
   if (scenario.theme === "classic") {
     assert(checks, probe.classicRadii.every((r) => parseFloat(r) <= 4), `classic controls use squared corners (${probe.classicRadii.join(", ")})`);
   }
+
+  if (scenario.flow) return runFlow(win, scenario, checks);
 
   if (scenario.setup === "empty") {
     assert(checks, probe.missionCards === 4, "starter deck shows four missions");
@@ -527,6 +555,166 @@ async function runScenario(win, scenario) {
   }
 
   return { probe: view, checks };
+}
+
+/**
+ * Drive the real chat surface through the scripted transport. These flows prove state transitions,
+ * not only layout: a send becomes a streaming turn, Stop ends it, an error can be retried, a saved
+ * chat survives reload, and two conversations keep separate transcripts and drafts.
+ */
+async function runFlow(win, scenario, checks) {
+  const openChat = (needle) => page(
+    win,
+    `[...document.querySelectorAll(".chat-open")].find((el) => el.textContent?.includes(${JSON.stringify(needle)}))?.click()`,
+  );
+  const readValue = () => page(win, "document.querySelector('.composer-input')?.value ?? null");
+  const bodyText = () => page(win, "document.body.textContent ?? ''");
+  const sendPrompt = async (text) => {
+    await page(win, setInput(".composer-input", text));
+    await waitFor(win, "!document.querySelector('.composer .send')?.disabled", "the send button");
+    await page(win, "document.querySelector('.composer .send')?.click()");
+    await waitFor(
+      win,
+      `[...document.querySelectorAll(".bubble-copy")].some((el) => el.textContent?.includes(${JSON.stringify(text)}))`,
+      "the sent message",
+    );
+  };
+  const waitIdle = () => waitFor(
+    win,
+    "document.querySelector('.thread')?.getAttribute('aria-busy') === 'false'",
+    "the reply to finish",
+    15_000,
+  );
+  const waitStored = (needle) => waitFor(
+    win,
+    `(() => { try { return JSON.parse(localStorage.getItem("sf.chats.v1") || "[]").some((chat) => (chat.messages || []).some((message) => typeof message.content === "string" && message.content.includes(${JSON.stringify(needle)}))); } catch { return false; } })()`,
+    "the chat to persist",
+    6_000,
+  );
+  const reload = async () => {
+    const url = `${BASE}?state=flow&flow=${encodeURIComponent(scenario.flow)}&theme=dark&themeId=${encodeURIComponent(scenario.themeId)}&keep=1`;
+    await win.loadURL(url);
+    await waitFor(win, "document.querySelector('.composer-input')", "the reloaded composer");
+    await settle(win);
+  };
+
+  if (scenario.flow === "send") {
+    await sendPrompt("Stream a short harness reply");
+    await waitFor(win, "document.querySelector('.thread')?.getAttribute('aria-busy') === 'true'", "the streaming state");
+    const live = await page(win, PROBE);
+    assert(checks, live.streaming, "the thread reports aria-busy while the reply streams");
+    assert(checks, live.workStrip, "the working strip is visible while the reply streams");
+    assert(checks, live.skeleton || live.turnText, "the pending turn shows a loading or text surface");
+    assert(checks, live.sends === 1, `one chat request was sent (${live.sends})`);
+    await waitIdle();
+    await waitFor(win, "[...document.querySelectorAll('.turn-text')].some((el) => el.textContent?.includes('Streamed reply from the harness'))", "the streamed answer");
+    await waitStored("Streamed reply from the harness");
+    // A finished turn folds its work log; open it before counting the recorded step.
+    await page(win, "document.querySelector('.turn-head')?.click()");
+    await settle(win);
+    const done = await page(win, PROBE);
+    assert(checks, done.turnTexts.some((text) => text.includes("Streamed reply from the harness")), "the streamed answer is rendered");
+    assert(checks, done.chatItems === 1, `the first send created one conversation (${done.chatItems})`);
+    assert(checks, done.activeChat?.includes("Stream a short harness reply"), `the sidebar names the new conversation (${done.activeChat})`);
+    assert(checks, done.toolRows >= 1, `the completed tool step is rendered (${done.toolRows})`);
+    assert(checks, await page(win, "Boolean(document.querySelector('.run.ok'))"), "the completed tool step shows success");
+    assert(checks, await page(win, "!document.querySelector('.run.failed')"), "no step is left failed after a successful turn");
+    await capture(win, scenario.name);
+    return { probe: done, checks };
+  }
+
+  if (scenario.flow === "stop") {
+    await sendPrompt("Slow stream please");
+    await waitFor(win, "document.querySelector('.thread')?.getAttribute('aria-busy') === 'true'", "the streaming state");
+    await waitFor(win, "[...document.querySelectorAll('.turn-text')].some((el) => el.textContent?.includes('Partial reply'))", "the first streamed text");
+    const live = await page(win, PROBE);
+    assert(checks, live.workStrip, "the working strip is visible before Stop");
+    assert(checks, live.stops === 0, "no stop has been sent yet");
+    await page(win, "document.querySelector('.composer .btn.stop')?.click()");
+    await waitIdle();
+    const stopped = await page(win, PROBE);
+    assert(checks, stopped.stops === 1, `Stop called the main process once (${stopped.stops})`);
+    assert(checks, stopped.turnTexts.some((text) => text.includes("Partial reply")), "the received text survives Stop");
+    assert(checks, Boolean(stopped.stoppedNote), `the stopped turn explains itself (${stopped.stoppedNote})`);
+    assert(checks, !stopped.workStrip, "the working strip is gone after Stop");
+    assert(checks, stopped.sends === 1, `no extra request was started by Stop (${stopped.sends})`);
+    await capture(win, scenario.name);
+    return { probe: stopped, checks };
+  }
+
+  if (scenario.flow === "error") {
+    await sendPrompt("Fail once then recover");
+    await waitFor(win, "document.querySelector('.turn-error-title')", "the provider error");
+    await waitIdle();
+    const failed = await page(win, PROBE);
+    assert(checks, failed.turnError === "Request failed", `the error surface says Request failed (${failed.turnError})`);
+    assert(checks, failed.turnErrorRaw?.includes("503"), `the raw provider error is available (${failed.turnErrorRaw})`);
+    assert(checks, failed.sends === 1, `the failed attempt was sent once (${failed.sends})`);
+    await page(win, "document.querySelector('.turn-error-actions .btn')?.click()");
+    await waitFor(win, "window.__chatHarness?.sends.length === 2", "the retry request");
+    await waitFor(win, "document.querySelector('.thread')?.getAttribute('aria-busy') === 'true'", "the retry streaming state");
+    await waitIdle();
+    await waitFor(win, "[...document.querySelectorAll('.turn-text')].some((el) => el.textContent?.includes('Streamed reply from the harness'))", "the recovered answer");
+    const recovered = await page(win, PROBE);
+    assert(checks, recovered.sends === 2, `retry sent a second request (${recovered.sends})`);
+    assert(checks, !recovered.turnError, "the error card clears after recovery");
+    assert(checks, recovered.turnTexts.some((text) => text.includes("Streamed reply from the harness")), "the recovered answer is rendered");
+    await capture(win, scenario.name);
+    return { probe: recovered, checks };
+  }
+
+  if (scenario.flow === "history") {
+    await sendPrompt("Remember this across reload");
+    await waitIdle();
+    await waitFor(win, "[...document.querySelectorAll('.turn-text')].some((el) => el.textContent?.includes('Streamed reply'))", "the first answer");
+    await waitStored("Remember this across reload");
+    await reload();
+    const restored = await page(win, PROBE);
+    assert(checks, restored.sends === 0, `reload did not resend the request (${restored.sends})`);
+    assert(checks, restored.userMessages === 1, `the user message was restored (${restored.userMessages})`);
+    assert(checks, restored.turnTexts.some((text) => text.includes("Streamed reply from the harness")), "the reply was restored");
+    assert(checks, restored.chatItems === 1, `the saved conversation was loaded (${restored.chatItems})`);
+    assert(checks, restored.activeChat?.includes("Remember this across reload"), `the restored conversation is active (${restored.activeChat})`);
+    await capture(win, `${scenario.name}-reloaded`);
+    return { probe: restored, checks };
+  }
+
+  if (scenario.flow === "switch") {
+    const start = await page(win, PROBE);
+    assert(checks, start.chatItems === 2, `both conversations are listed (${start.chatItems})`);
+    await openChat("Second mission");
+    await waitFor(win, "[...document.querySelectorAll('.bubble-copy')].some((el) => el.textContent?.includes('Second mission'))", "the second transcript");
+    await page(win, setInput(".composer-input", "draft that belongs to the second chat"));
+    await sleep(150);
+    await openChat("lava cave");
+    await waitFor(win, "[...document.querySelectorAll('.bubble-copy')].some((el) => el.textContent?.includes('lava cave'))", "the first transcript");
+    assert(checks, (await readValue()) === "", "the first chat keeps its own empty draft");
+    await openChat("Second mission");
+    await waitFor(win, "[...document.querySelectorAll('.bubble-copy')].some((el) => el.textContent?.includes('Second mission'))", "the second transcript again");
+    assert(checks, (await readValue())?.includes("draft that belongs to the second chat"), "the second chat restores its own draft");
+    await page(win, setInput(".composer-input", ""));
+    await sendPrompt("Send inside the second chat");
+    await waitIdle();
+    await waitFor(win, "[...document.querySelectorAll('.turn-text')].some((el) => el.textContent?.includes('Streamed reply from the harness'))", "the second reply");
+    await waitStored("Send inside the second chat");
+    await openChat("lava cave");
+    await waitFor(win, "[...document.querySelectorAll('.bubble-copy')].some((el) => el.textContent?.includes('lava cave'))", "the first transcript after sending in the second");
+    const firstView = await page(win, PROBE);
+    assert(checks, !(await bodyText()).includes("Send inside the second chat"), "the first conversation did not receive the second chat's message");
+    assert(checks, firstView.userMessages === 3, `the first transcript still has its own messages (${firstView.userMessages})`);
+    await openChat("Second mission");
+    await waitFor(win, "[...document.querySelectorAll('.bubble-copy')].some((el) => el.textContent?.includes('Send inside the second chat'))", "the second transcript after switching back");
+    const secondView = await page(win, PROBE);
+    assert(checks, (await bodyText()).includes("Streamed reply from the harness"), "the second conversation kept its reply");
+    assert(checks, secondView.userMessages === 2, `the second transcript has its own sent message (${secondView.userMessages})`);
+    await page(win, "document.querySelector('.side-item.new-chat')?.click()");
+    await waitFor(win, "document.querySelector('.empty-title')", "the new-chat empty state");
+    assert(checks, (await page(win, PROBE)).chatItems === 2, "New chat keeps the saved conversations");
+    await capture(win, scenario.name);
+    return { probe: secondView, checks };
+  }
+
+  throw new Error(`Unknown flow ${scenario.flow}`);
 }
 
 async function capture(win, name) {
