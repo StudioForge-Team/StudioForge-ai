@@ -74,6 +74,77 @@ export function filterChats<T extends { title: string; messages: readonly Transc
     `${chat.title}\n${chat.messages.map(messageSearchText).join("\n")}`.toLowerCase().includes(term));
 }
 
+/** Pinned conversations stay above the rest, newest first inside each group. */
+export function orderChatsByPins<T extends { id: string; updatedAt: number }>(
+  chats: readonly T[],
+  pinnedIds: readonly string[],
+): T[] {
+  const pinned = new Set(pinnedIds);
+  return [...chats].sort((a, b) =>
+    Number(pinned.has(b.id)) - Number(pinned.has(a.id)) || b.updatedAt - a.updatedAt,
+  );
+}
+
+/** The empty query and first-row cursor used when Esc clears the quick switcher. */
+export const EMPTY_CHAT_SEARCH = { query: "", cursor: 0 } as const;
+
+/** Keep a quick-switcher cursor inside the current result set, including after a deletion. */
+export function clampChatSearchCursor(count: number, at: number): number {
+  if (count <= 0) return 0;
+  return Math.min(Math.max(0, at), count - 1);
+}
+
+/** Arrow movement stays inside the results; it never wraps past the first or last hit. */
+export function stepChatSearchCursor(count: number, at: number, delta: number): number {
+  return clampChatSearchCursor(count, clampChatSearchCursor(count, at) + delta);
+}
+
+/** The row Enter opens, resolved through the same bounds rule as the visual highlight. */
+export function resolveChatSearchHit<T>(hits: readonly T[], at: number): { index: number; hit: T | undefined } {
+  const index = clampChatSearchCursor(hits.length, at);
+  return { index, hit: hits[index] };
+}
+
+export type ChatSearchMatch = "all" | "title" | "message";
+export type ChatSearchHit<T> = {
+  chat: T;
+  match: ChatSearchMatch;
+  /** The message excerpt that caused a message-only hit. */
+  snippet?: string;
+};
+
+/**
+ * Quick-switcher order: pins first, then title hits, then message-only hits, newest first in each
+ * band. An empty query is the ordinary pinned-first list. A chat matching both title and body is a
+ * title hit; the body excerpt is kept for a match hint either way.
+ */
+export function searchChats<
+  T extends { id: string; title: string; updatedAt: number; messages: readonly TranscriptMessage[] },
+>(chats: readonly T[], query: string, pinnedIds: readonly string[]): ChatSearchHit<T>[] {
+  const term = query.trim().toLowerCase();
+  const pinned = new Set(pinnedIds);
+  const hits: ChatSearchHit<T>[] = [];
+  for (const chat of chats) {
+    if (!term) {
+      hits.push({ chat, match: "all" });
+      continue;
+    }
+    const body = chat.messages.map(messageSearchText).join("\n");
+    const inBody = body.toLowerCase().includes(term);
+    if (chat.title.toLowerCase().includes(term)) {
+      hits.push({ chat, match: "title", snippet: inBody ? snippetAround(body, [term]) : undefined });
+      continue;
+    }
+    if (!inBody) continue;
+    hits.push({ chat, match: "message", snippet: snippetAround(body, [term]) });
+  }
+  return hits.sort((a, b) =>
+    Number(pinned.has(b.chat.id)) - Number(pinned.has(a.chat.id))
+    || Number(a.match === "message") - Number(b.match === "message")
+    || b.chat.updatedAt - a.chat.updatedAt,
+  );
+}
+
 /** Where a query hit, plus a readable excerpt, so find can reveal hidden tool and reasoning text. */
 export type MessageMatch = {
   key: string;
@@ -187,6 +258,16 @@ export function withPendingText<T extends { role: "user" | "assistant"; content:
 export function titleFrom(text: string): string {
   const clean = text.trim().replace(/\s+/g, " ");
   return clean.length > 48 ? `${clean.slice(0, 48)}…` : clean;
+}
+
+/** A stored title that no longer matches its first prompt was chosen by the reader. */
+export function isAutoChatTitle(title: string, messages: readonly { role: "user" | "assistant"; content: string; image?: { name: string } }[]): boolean {
+  return title === chatTitleFromMessages(messages, "New chat");
+}
+
+/** A branch keeps the source title recognizable while naming the new conversation. */
+export function branchTitleFrom(original: string): string {
+  return titleFrom(`Branch · ${original}`);
 }
 
 /** A chat title from its first prompt, falling back to an attachment name and then a default. */

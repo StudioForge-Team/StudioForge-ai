@@ -1,11 +1,19 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const {
+  branchTitleFrom,
   chatTitleFromMessages,
   filterChats,
   findMessageIndices,
   findMessageMatches,
   findRevealKey,
+  clampChatSearchCursor,
+  EMPTY_CHAT_SEARCH,
+  isAutoChatTitle,
+  orderChatsByPins,
+  resolveChatSearchHit,
+  searchChats,
+  stepChatSearchCursor,
   recoverStoredMessages,
   stepFindPosition,
   titleFrom,
@@ -166,6 +174,95 @@ test("buffered stream text merges into the last assistant turn for persistence",
 test("titles collapse whitespace and truncate with an ellipsis", () => {
   assert.equal(titleFrom("  A   tiny\nmission "), "A tiny mission");
   assert.equal(titleFrom("x".repeat(60)), `${"x".repeat(48)}…`);
+});
+
+test("a renamed chat title is not mistaken for an automatic one", () => {
+  const source = [{ role: "user", content: "Fix the lobby sign" }];
+  assert.equal(isAutoChatTitle("Fix the lobby sign", source), true);
+  assert.equal(isAutoChatTitle("Lobby cleanup", source), false);
+  assert.equal(branchTitleFrom("Lobby cleanup"), "Branch · Lobby cleanup");
+});
+
+test("pinned conversations sort first while each group stays newest first", () => {
+  const ordered = orderChatsByPins([
+    { id: "new", updatedAt: 30 },
+    { id: "old-pin", updatedAt: 10 },
+    { id: "old", updatedAt: 20 },
+    { id: "new-pin", updatedAt: 40 },
+  ], ["old-pin", "new-pin"]);
+  assert.deepEqual(ordered.map((chat) => chat.id), ["new-pin", "old-pin", "new", "old"]);
+});
+
+const searchableChats = [
+  { id: "body-new", title: "Lobby work", updatedAt: 50, messages: [{ role: "user", content: "The lava code needs a fix" }] },
+  { id: "title-old", title: "Lava cleanup", updatedAt: 10, messages: [{ role: "user", content: "Check the sign" }] },
+  { id: "title-new", title: "Lava camera", updatedAt: 40, messages: [{ role: "user", content: "Check the camera" }] },
+  { id: "body-old", title: "Sign", updatedAt: 20, messages: [{ role: "assistant", content: "I moved the lava code" }] },
+  { id: "unrelated", title: "Inventory", updatedAt: 100, messages: [{ role: "user", content: "Sort the backpack" }] },
+];
+
+test("chat quick search ranks title hits above message-body hits", () => {
+  const hits = searchChats(searchableChats, "lava", []);
+  assert.deepEqual(hits.map((hit) => hit.chat.id), ["title-new", "title-old", "body-new", "body-old"]);
+  assert.equal(hits.find((hit) => hit.chat.id === "body-new").match, "message");
+  assert.match(hits.find((hit) => hit.chat.id === "body-new").snippet, /lava/i);
+  assert.equal(hits.some((hit) => hit.chat.id === "unrelated"), false);
+  assert.deepEqual(searchChats(searchableChats, "LAVA", []).map((hit) => hit.chat.id), ["title-new", "title-old", "body-new", "body-old"]);
+});
+
+test("a chat matching both title and body is a title hit with a body excerpt", () => {
+  const hits = searchChats([
+    { id: "both", title: "Lava cleanup", updatedAt: 10, messages: [{ role: "user", content: "The lava killed me" }] },
+  ], "lava", []);
+  assert.equal(hits[0].match, "title");
+  assert.match(hits[0].snippet, /lava/i);
+});
+
+test("chat quick search keeps pins first, then title hits, then recency", () => {
+  const hits = searchChats(searchableChats, "lava", ["body-old"]);
+  assert.deepEqual(hits.map((hit) => hit.chat.id), ["body-old", "title-new", "title-old", "body-new"]);
+});
+
+test("an empty chat search is the pinned-first full list and unknown queries are empty", () => {
+  const all = searchChats(searchableChats, "  ", ["body-old"]);
+  assert.deepEqual(all.map((hit) => hit.chat.id), ["body-old", "unrelated", "body-new", "title-new", "title-old"]);
+  assert.equal(all.every((hit) => hit.match === "all"), true);
+  assert.deepEqual(searchChats(searchableChats, "nothing-here", []), []);
+});
+
+test("clearing the quick switcher restores the empty query and pinned-first list", () => {
+  assert.deepEqual(EMPTY_CHAT_SEARCH, { query: "", cursor: 0 });
+  assert.deepEqual(
+    searchChats(searchableChats, EMPTY_CHAT_SEARCH.query, ["body-old"]).map((hit) => hit.chat.id),
+    ["body-old", "unrelated", "body-new", "title-new", "title-old"],
+  );
+});
+
+test("quick-switcher arrows move and clamp at both ends", () => {
+  assert.equal(stepChatSearchCursor(3, 0, 1), 1);
+  assert.equal(stepChatSearchCursor(3, 2, 1), 2);
+  assert.equal(stepChatSearchCursor(3, 0, -1), 0);
+  assert.equal(stepChatSearchCursor(3, 99, 1), 2);
+  assert.equal(stepChatSearchCursor(3, -5, -1), 0);
+  assert.equal(stepChatSearchCursor(0, 8, 1), 0);
+  assert.equal(clampChatSearchCursor(0, 4), 0);
+  assert.equal(clampChatSearchCursor(3, 8), 2);
+});
+
+test("quick-switcher Enter resolves the highlighted row and stays in bounds after deletion", () => {
+  const hits = [
+    { chat: { id: "pinned" } },
+    { chat: { id: "title" } },
+    { chat: { id: "message" } },
+  ];
+  assert.equal(resolveChatSearchHit(hits, 1).hit.chat.id, "title");
+  assert.equal(resolveChatSearchHit(hits, 99).hit.chat.id, "message");
+
+  const afterDelete = hits.slice(0, 2);
+  const resolved = resolveChatSearchHit(afterDelete, 99);
+  assert.equal(resolved.index, 1);
+  assert.equal(resolved.hit.chat.id, "title");
+  assert.equal(stepChatSearchCursor(afterDelete.length, 99, 1), 1);
 });
 
 test("a copied transcript keeps roles, attachments and step records", () => {

@@ -1,0 +1,12 @@
+{
+  "name": "studioforge-relay",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Owner-keyed OpenAI-compatible relay for StudioForge's shared free model tier.",
+  "scripts": {
+    "build": "node ../app/node_modules/typescript/bin/tsc -p tsconfig.json",
+    "start": "node dist/server.js",
+    "test": "npm run build && node --test test/relay.test.cjs",
+    "verify": "npm run build && node verify-e2e.cjs"
+  }
+}

@@ -1,0 +1,15 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "Node16",
+    "moduleResolution": "node16",
+    "outDir": "dist-models",
+    "rootDir": "src",
+    "strict": true,
+    "esModuleInterop": true,
+    "skipLibCheck": true,
+    "types": ["node"],
+    "sourceMap": false
+  },
+  "include": ["src/modelInfo.ts", "src/providers.ts", "src/chat/modelQuality.ts", "src/chat/modelChoices.ts"]
+}

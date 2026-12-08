@@ -5,6 +5,11 @@
  * The raw seconds are kept uncapped so the UI can say "about 11 hours"; providerRetryDelayMs caps
  * the actual sleep so a quota measured in hours cannot hold the whole turn open.
  */
+
+/** The picker shows Free, On PC and Saved; model advice must use those choices. */
+export const BUSY_OR_UNAVAILABLE = "busy or unavailable";
+export const FREE_MODEL_CHOICE = "another free model";
+
 export function providerRetrySeconds(
   detail: string,
   retryAfter?: string | null,
@@ -24,9 +29,13 @@ export function providerRetrySeconds(
   if (seconds === null) {
     // JSON is checked first because a body can contain both `retry_after` and prose.
     const json = /"retry_after"\s*:\s*(\d+(?:\.\d+)?)/i.exec(detail);
-    const prose = /retry after\s+(\d+)\s*(?:s|seconds?)?/i.exec(detail);
+    const prose = /(?:retry after|try again in|come back in)\s+(\d+(?:\.\d+)?)\s*(seconds?|secs?|s|minutes?|mins?|m|hours?|hrs?|h|days?|d)?\b/i.exec(detail);
     const value = json?.[1] ?? prose?.[1];
-    if (value) seconds = Number(value);
+    if (value) {
+      const unit = (prose?.[2] ?? "s").toLowerCase();
+      const factor = unit.startsWith("d") ? 86_400 : unit.startsWith("h") ? 3_600 : unit.startsWith("m") ? 60 : 1;
+      seconds = Number(value) * factor;
+    }
   }
 
   // The older free-tier messages did not include a number. Their documented pause is 30 seconds.
@@ -58,4 +67,53 @@ export function formatProviderWait(seconds: number): string {
   if (hours < 24) return `${hours} hour${hours === 1 ? "" : "s"}`;
   const days = Math.ceil(total / 86400);
   return `${days} day${days === 1 ? "" : "s"}`;
+}
+
+/** "45s", "11h", "2d" for a compact Busy headline. */
+export function formatProviderWaitShort(seconds: number): string {
+  const total = Math.max(1, Math.ceil(seconds));
+  if (total < 60) return `${total}s`;
+  if (total < 3600) return `${Math.ceil(total / 60)}m`;
+  if (total < 86_400) return `${Math.ceil(total / 3600)}h`;
+  return `${Math.ceil(total / 86_400)}d`;
+}
+
+/** A busy model or relay with the exact wait, kept as an error the chat event can recognise. */
+export class ProviderBusyError extends Error {
+  readonly retrySeconds?: number;
+  constructor(message: string, retrySeconds?: number) {
+    super(message);
+    this.name = "ProviderBusyError";
+    this.retrySeconds = retrySeconds !== undefined && Number.isFinite(retrySeconds) && retrySeconds > 0
+      ? Math.ceil(retrySeconds)
+      : undefined;
+  }
+}
+
+/** The single busy/out-of-order sentence used by chat and local verification. */
+export function providerBusyMessage(name: string, retrySeconds?: number): string {
+  return retrySeconds
+    ? `${name} is ${BUSY_OR_UNAVAILABLE}. Try again in ${formatProviderWait(retrySeconds)}, or choose ${FREE_MODEL_CHOICE}.`
+    : `${name} is ${BUSY_OR_UNAVAILABLE}. Try again in a moment, or choose ${FREE_MODEL_CHOICE}.`;
+}
+
+export type ChatErrorEvent = {
+  type: "error";
+  message: string;
+  code?: "busy";
+  retrySeconds?: number;
+};
+
+/**
+ * Preserve the busy wait across IPC. A plain error keeps its existing message-only event, so no
+ * other failure is relabelled as retryable.
+ */
+export function chatErrorEvent(err: unknown, message: string): ChatErrorEvent {
+  if (!(err instanceof ProviderBusyError)) return { type: "error", message };
+  return {
+    type: "error",
+    code: "busy",
+    message,
+    ...(err.retrySeconds ? { retrySeconds: err.retrySeconds } : {}),
+  };
 }

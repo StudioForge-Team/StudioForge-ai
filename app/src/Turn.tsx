@@ -2,7 +2,7 @@ import { memo, useEffect, useRef, useState } from "react";
 import { Markdown } from "./Markdown";
 import { Icon } from "./icons";
 import { useCopyFeedback } from "./useCopyFeedback";
-import { explainError, type ErrorCause } from "../electron/errorCause";
+import { errorTitle, explainError, type ErrorCause } from "../electron/errorCause";
 import { FindExcerpt, MarkedText } from "./chat/FindExcerpt";
 import type { MessageMatch } from "./chat/chatTranscript";
 
@@ -41,6 +41,12 @@ export type TurnData = {
   error?: boolean;
   /** Kept separately so a failed request does not erase the response already received. */
   errorMessage?: string;
+  /** "busy" only when the provider explicitly asked the user to retry later. */
+  errorCode?: string;
+  /** The provider's wait in seconds, so the error card can show Busy · 47s. */
+  errorRetrySeconds?: number;
+  /** A durable note when the reply came from a fallback provider. */
+  notice?: string;
   stopped?: boolean;
   reasoning?: string;
   tools?: ToolRun[];
@@ -181,7 +187,7 @@ function tokenLabel(usage?: Usage): string | null {
   return `${(out ?? input ?? 0).toLocaleString()} tokens`;
 }
 
-function TurnInner({ data, streaming, now, onRetry, onSwitchModel, findMatch }: { data: TurnData; streaming: boolean; now: number; onRetry?: () => void; onSwitchModel?: () => void; findMatch?: MessageMatch }) {
+function TurnInner({ data, streaming, now, onRetry, onSwitchModel, onBranch, messageIndex, findMatch }: { data: TurnData; streaming: boolean; now: number; onRetry?: () => void; onSwitchModel?: () => void; onBranch?: (index: number) => void; messageIndex?: number; findMatch?: MessageMatch }) {
   const tools = data.tools ?? [];
   // Generated images belong in the reply itself; captures stay attached to the step that took them.
   const assets = tools.filter((t) => t.name === "generate_image" && t.status === "ok" && (t.image || t.imagePath));
@@ -228,7 +234,8 @@ function TurnInner({ data, streaming, now, onRetry, onSwitchModel, findMatch }: 
   const durationText = duration ? (data.stopped && !data.error ? ` ${duration}` : ` for ${duration}`) : "";
   const stoppedCommand = tools.some((t) => t.status === "failed" && /a command already running may still finish/i.test(t.detail ?? ""));
   const usageText = tokenLabel(data.usage);
-  const cause = data.error ? explainError(data.errorMessage ?? data.content) : null;
+  const cause = data.error ? explainError(data.errorMessage ?? data.content, data.errorRetrySeconds) : null;
+  const failureTitle = errorTitle(cause, data.errorCode);
 
   const details = (
     <div className="turn-details">
@@ -306,6 +313,9 @@ function TurnInner({ data, streaming, now, onRetry, onSwitchModel, findMatch }: 
 
   const answer = (
     <>
+      {data.notice && (
+        <div className="turn-notice" role="status">{data.notice}</div>
+      )}
       {data.stopped && (
         <div className="muted small" role="status">
           {/* The turn header already says "Stopped" (and how long it ran), so this line explains
@@ -318,7 +328,7 @@ function TurnInner({ data, streaming, now, onRetry, onSwitchModel, findMatch }: 
       )}
       {data.error && cause && (
         <div className="turn-error" role="alert">
-          <div className="turn-error-title">Request failed</div>
+          <div className="turn-error-title">{failureTitle}</div>
           <div className="turn-cause">
             <div className="turn-cause-head">
               <span className="turn-cause-source">{SOURCE_LABEL[cause.source]}</span>
@@ -377,6 +387,15 @@ function TurnInner({ data, streaming, now, onRetry, onSwitchModel, findMatch }: 
               <Icon name="refresh" size={13} />Regenerate
             </button>
           )}
+          {onBranch && messageIndex !== undefined && (
+            <button
+              className="btn ghost small-btn"
+              onClick={() => onBranch(messageIndex)}
+              title="Start a new chat from this reply; this conversation stays untouched"
+            >
+              <Icon name="layers" size={13} />Branch
+            </button>
+          )}
           {usageText && (
             <span className="turn-usage" title="Tokens counted by the provider for this reply">
               {usageText}
@@ -422,6 +441,6 @@ function TurnInner({ data, streaming, now, onRetry, onSwitchModel, findMatch }: 
  * clock only matters while it streams, so a finished turn is never re-rendered for a new timestamp.
  */
 export const Turn = memo(TurnInner, (a, b) => {
-  if (a.data !== b.data || a.streaming !== b.streaming || a.onRetry !== b.onRetry || a.onSwitchModel !== b.onSwitchModel || a.findMatch?.key !== b.findMatch?.key) return false;
+  if (a.data !== b.data || a.streaming !== b.streaming || a.onRetry !== b.onRetry || a.onSwitchModel !== b.onSwitchModel || a.onBranch !== b.onBranch || a.messageIndex !== b.messageIndex || a.findMatch?.key !== b.findMatch?.key) return false;
   return !a.streaming || a.now === b.now;
 });

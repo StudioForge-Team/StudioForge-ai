@@ -2,20 +2,10 @@
 // OpenRouter publishes supported_efforts; Vercel publishes reasoning_options. Providers that
 // publish nothing get an explicitly unverified fallback rather than invented levels.
 
-export type ReasoningCapability = {
-  supported: boolean;
-  efforts?: string[];
-  defaultEffort?: string;
-  mandatory?: boolean;
-  /** Some hosts require the assistant's reasoning text to be echoed back with tool calls. */
-  preserveReasoning?: boolean;
-  /** "max" is the app's top entry; the request sends the model's strongest published level. */
-  maxIsMapped?: boolean;
-  /** Explanation shown next to the thinking control when the generic text would be misleading. */
-  note?: string;
-  /** "model" means the levels come from the model maker's docs, not the live model list. */
-  source?: "provider" | "model";
-};
+import type { ModelReasoning } from "./chat/modelChoices";
+
+/** One reasoning shape shared by the provider catalogue, picker and thinking controls. */
+export type ReasoningCapability = ModelReasoning;
 
 export type ThinkingOption = { value: string; label: string };
 

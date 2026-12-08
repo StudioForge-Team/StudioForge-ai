@@ -1,8 +1,7 @@
 /**
- * Independent remote chat paths can cover a provider that is queued or out of quota. Keyless
- * providers cover each other, and a hosted provider can fall back to the keyless path. Local and
- * custom endpoints are deliberately excluded: their prompts must never be sent to a remote service
- * without the user choosing that service.
+ * Independent remote chat paths can cover a provider that is queued or unreachable. Every shipped
+ * provider is keyless, so remote providers cover each other. Local endpoints are deliberately
+ * excluded: their prompts must never be sent to a remote service without the user choosing one.
  */
 export type FallbackTarget = {
   providerId: "pollinations" | "llm7";
@@ -25,12 +24,12 @@ const LLM7: FallbackTarget = {
   modelName: "gpt-oss:20b",
 };
 
-/** A local runtime or a user-owned endpoint is never sent to a third party automatically. */
+/** A local runtime is never sent to a third party automatically. */
 const PRIVATE_PROVIDERS = new Set(["ollama", "lmstudio", "localai", "custom"]);
 
 /**
  * Ordered fallback routes for a provider. A keyless provider only needs the other keyless route;
- * a hosted provider can try both independent keyless services before giving up.
+ * the shared relay can try both independent keyless services before giving up.
  */
 export function providerFallbackTargets(providerId?: string): FallbackTarget[] {
   if (!providerId || PRIVATE_PROVIDERS.has(providerId)) return [];
@@ -41,4 +40,29 @@ export function providerFallbackTargets(providerId?: string): FallbackTarget[] {
 
 export function providerFallbackFor(providerId?: string): FallbackTarget | null {
   return providerFallbackTargets(providerId)[0] ?? null;
+}
+
+const TRANSPORT_FAILURE =
+  /fetch failed|ENOTFOUND|ECONNREFUSED|ECONNRESET|EAI_AGAIN|network|TimeoutError|ProviderStartStall|did not start responding|did not finish its non-streaming reply|stream ended before completion|socket hang up/i;
+
+function errorText(err: unknown): string {
+  const parts: string[] = [];
+  let current: unknown = err;
+  for (let depth = 0; depth < 4 && current; depth++) {
+    if (!(current instanceof Error)) break;
+    parts.push(current.message, current.name);
+    const code = (current as NodeJS.ErrnoException).code;
+    if (code) parts.push(code);
+    current = (current as { cause?: unknown }).cause;
+  }
+  return parts.join(" ") || String(err);
+}
+
+/**
+ * A fallback is safe only before the first round and only for a transport failure. A busy 429,
+ * rejected model, or local runtime is returned to the user instead of being hidden by a model swap.
+ */
+export function keylessFallbackAfter(providerId: string | undefined, err: unknown): FallbackTarget | null {
+  if (!providerId || PRIVATE_PROVIDERS.has(providerId)) return null;
+  return TRANSPORT_FAILURE.test(errorText(err)) ? providerFallbackFor(providerId) : null;
 }

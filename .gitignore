@@ -4,6 +4,7 @@ dist/
 dist-electron/
 dist-renderer/
 dist-chat/
+dist-models/
 release/
 release-mac/
 release-next/

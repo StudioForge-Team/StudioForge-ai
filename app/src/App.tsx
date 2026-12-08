@@ -2,7 +2,7 @@ import { startTransition, useEffect, useRef, useState, type DragEvent as ReactDr
 import { StudioPanel } from "./StudioPanel";
 import { ModelMenu } from "./ModelMenu";
 import { TrainingCard } from "./TrainingCard";
-import { ModelPicker } from "./ModelPicker";
+import { ModelDirectory, modelIpcMessage, type ModelSelectionSettings } from "./ModelDirectory";
 import { prettyModel } from "./modelNames";
 import { SkillsPanel } from "./SkillsPanel";
 import { SettingsPanel } from "./SettingsPanel";
@@ -18,7 +18,7 @@ import { Onboarding } from "./Onboarding";
 import { ContributionPrompt } from "./ContributionPrompt";
 import { AskCard, type AskQuestion } from "./AskCard";
 import { PROVIDERS } from "./providers";
-import { thinkingView, type ReasoningCapability } from "./thinking";
+import { thinkingView } from "./thinking";
 import { Icon } from "./icons";
 import { MeshPreview } from "./MeshPreview";
 import { SponsorPrompt } from "./Sponsor";
@@ -32,7 +32,7 @@ import { loadStreak, recordStreakVisit, type StreakState } from "./streak";
 import { MeshBriefCard, type MeshBriefData } from "./MeshBriefCard";
 import { SAVE_REQUEST, SAVE_SYNC, reportSave, type SaveStatus } from "./saveEvents";
 import { mergeTombstones, type CloudChat, type CloudPayload, type CloudTombstone } from "../electron/saveData";
-import { chatTitleFromMessages, filterChats, recoverStoredMessages, transcriptText, withPendingText } from "./chat/chatTranscript";
+import { branchTitleFrom, chatTitleFromMessages, clampChatSearchCursor, EMPTY_CHAT_SEARCH, isAutoChatTitle, recoverStoredMessages, resolveChatSearchHit, searchChats, stepChatSearchCursor, transcriptText, withPendingText } from "./chat/chatTranscript";
 import { cloudChatToChat, planCloudAdoption } from "./chat/cloudChats";
 import { composerDraftLabel, hasSendableMessage, outgoingContent } from "./chat/chatComposer";
 import { useChatSession } from "./chat/useChatSession";
@@ -186,15 +186,9 @@ function readMeshReferenceFile(file: File): Promise<{ name: string; dataUrl: str
 type Approval = { approvalId: string; tool: string; label: string; summary: string };
 /** A message written while a reply was streaming. It is sent the moment that reply finishes. */
 type QueuedMessage = { id: string; text: string; image?: Attachment; mode: Mode };
-type Settings = {
+type Settings = ModelSelectionSettings & {
   baseUrl: string;
-  model: string;
-  modelName?: string;
-  providerId: string;
   thinking: string;
-  modelReasoning?: ReasoningCapability;
-  /** The model's own answer on image input, computed in the main process. */
-  imageInput?: boolean;
   allowAiMeshTool?: boolean;
   aiMeshToolAvailable?: boolean;
 };
@@ -207,6 +201,7 @@ type ToolRun = NonNullable<TurnData["tools"]>[number];
 const CHATS_KEY = "sf.chats.v1";
 const DELETED_CHATS_KEY = "sf.deletedChats.v1";
 const ACTIVE_CHAT_KEY = "sf.activeChat.v1";
+const PINNED_CHATS_KEY = "sf.pinnedChats.v1";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
@@ -292,6 +287,11 @@ function normalizeStoredMessage(value: unknown): Msg | null {
     tools: normalizeStoredTools(value.tools),
     error: value.error === true,
     errorMessage: typeof value.errorMessage === "string" ? value.errorMessage : undefined,
+    errorCode: typeof value.errorCode === "string" ? value.errorCode : undefined,
+    errorRetrySeconds: typeof value.errorRetrySeconds === "number" && Number.isFinite(value.errorRetrySeconds)
+      ? value.errorRetrySeconds
+      : undefined,
+    notice: typeof value.notice === "string" ? value.notice : undefined,
     stopped: value.stopped === true,
     reasoning: typeof value.reasoning === "string" ? value.reasoning : undefined,
     usage: isRecord(value.usage) ? value.usage as unknown as Usage : undefined,
@@ -358,6 +358,28 @@ function tombstoneSignature(tombstones: readonly CloudTombstone[]): string {
 const initialTombstones = loadTombstones();
 const initialDeletedIds = new Set(initialTombstones.map((entry) => entry.id));
 const initialChats = loadChats().filter((chat) => !initialDeletedIds.has(chat.id));
+
+function loadPinnedChats(): string[] {
+  try {
+    const raw: unknown = JSON.parse(readStorage(PINNED_CHATS_KEY) ?? "[]");
+    if (!Array.isArray(raw)) return [];
+    const seen = new Set<string>();
+    const ids: string[] = [];
+    for (const value of raw) {
+      if (typeof value !== "string") continue;
+      const id = value.trim();
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      ids.push(id);
+      if (ids.length >= 500) break;
+    }
+    return ids;
+  } catch {
+    return [];
+  }
+}
+
+const initialPinnedChats = loadPinnedChats().filter((id) => initialChats.some((chat) => chat.id === id));
 
 function loadActiveChat(chats: Chat[]): string | null {
   const id = readStorage(ACTIVE_CHAT_KEY);
@@ -576,6 +598,7 @@ export function App() {
   // Questions the AI asked mid-task; answering resumes the paused tool call.
   const [questions, setQuestions] = useState<AskQuestion[]>([]);
   const [settings, setSettings] = useState<Settings | null>(null);
+  const [settingsError, setSettingsError] = useState<string | null>(null);
   const [view, setView] = useState<"chat" | "models" | "skills" | "generator" | "training" | "donations" | "leaderboards" | "account" | "settings">("chat");
   const [accountStatus, setAccountStatus] = useState<SaveStatus | null>(null);
   const [awardTick, setAwardTick] = useState(0);
@@ -710,6 +733,7 @@ export function App() {
   const [trainedInfo, setTrainedInfo] = useState<{ installed: boolean; steps: number; source: string; summary: string } | null>(null);
   const [generatorError, setGeneratorError] = useState("");
   const [showPicker, setShowPicker] = useState(false);
+  const modelButtonRef = useRef<HTMLButtonElement>(null);
   const [shell, setShell] = useState<ShellPrefs>(loadShell);
   const [ownedThemes, setOwnedThemes] = useState<ThemeId[]>(loadOwnedThemes);
   const [streak, setStreak] = useState<StreakState>(loadStreak);
@@ -942,8 +966,10 @@ export function App() {
   const reqId = useRef<string | null>(null);
   const [chats, setChats] = useState<Chat[]>(initialChats);
   const [activeChat, setActiveChat] = useState<string | null>(initialActiveChat);
+  const [pinnedChats, setPinnedChats] = useState<string[]>(initialPinnedChats);
   // The shell and the save dialog need the latest list without re-subscribing on every token.
   const chatsRef = useRef(chats);
+  const pinnedRef = useRef(pinnedChats);
   const activeChatRef = useRef(activeChat);
   const editAtRef = useRef(editAt);
   const deletedChatsRef = useRef<CloudTombstone[]>(initialTombstones);
@@ -951,6 +977,7 @@ export function App() {
   const cloudReady = useRef(false);
   const lastPullAt = useRef(0);
   useEffect(() => { chatsRef.current = chats; }, [chats]);
+  useEffect(() => { pinnedRef.current = pinnedChats; }, [pinnedChats]);
   useEffect(() => { activeChatRef.current = activeChat; }, [activeChat]);
   useEffect(() => { editAtRef.current = editAt; }, [editAt]);
   useEffect(() => { shellRef.current = shell; }, [shell]);
@@ -987,6 +1014,19 @@ export function App() {
     return () => window.removeEventListener("resize", fit);
   }, [input]);
 
+  /** Pins are small, so publish them synchronously; the cloud sync sends the same ordered list. */
+  const publishPins = (next: string[]) => {
+    const clean = [...new Set(next)];
+    pinnedRef.current = clean;
+    setPinnedChats(clean);
+    writeStorage(PINNED_CHATS_KEY, clean.length > 0 ? JSON.stringify(clean) : null);
+  };
+
+  const togglePin = (id: string) => {
+    const current = pinnedRef.current;
+    publishPins(current.includes(id) ? current.filter((value) => value !== id) : [...current, id]);
+  };
+
   /**
    * Write the open conversation immediately. The debounce below is good while typing, but a chat
    * switch or a new chat would otherwise cancel the pending write and lose a just-sent message.
@@ -997,7 +1037,10 @@ export function App() {
     // chat switch or a quick New chat cannot drop the last words of a streaming reply.
     const source = withPendingText(messages, pendingStream.current);
     const stored = forStorage(source);
-    const title = chatTitleFromMessages(source, "New chat");
+    const existing = chatsRef.current.find((chat) => chat.id === activeChat);
+    // A title the user typed in is not an auto-title; keep it when the next message arrives.
+    const derived = chatTitleFromMessages(source, "New chat");
+    const title = existing && !isAutoChatTitle(existing.title, existing.messages) ? existing.title : derived;
     const last = source[source.length - 1];
     const updatedAt = last.endedAt ?? last.startedAt ?? Date.now();
     setChats((prev) => {
@@ -1030,6 +1073,11 @@ export function App() {
     const local = localChats.filter((chat) => !deletedIds.has(chat.id));
     const remote = payload.chats.filter((chat) => !deletedIds.has(chat.id));
     const merged = mergeCloudChats(local, remote);
+    const liveIds = new Set(merged.map((chat) => chat.id));
+    const nextPins = (payload.pinnedChats ?? pinnedRef.current).filter((id) => liveIds.has(id));
+    if (nextPins.length !== pinnedRef.current.length || nextPins.some((id, index) => id !== pinnedRef.current[index])) {
+      publishPins(nextPins);
+    }
     const signature = (list: Chat[]) => list.map((chat) => `${chat.id}:${chat.updatedAt}`).join("|");
     if (signature(merged) !== signature(chatsRef.current)) {
       // Keep the ref current for the push that follows a sign-in sync; React updates it only after a render.
@@ -1102,6 +1150,7 @@ export function App() {
         themes: ownedThemesRef.current,
         shell: shellRef.current,
         deletedChats: deletedChatsRef.current,
+        pinnedChats: pinnedRef.current,
       });
       if (result.ok && result.payload) applyCloudPayload(result.payload);
       reportSave({
@@ -1171,11 +1220,20 @@ export function App() {
     const timer = window.setTimeout(() => { void pushNow(); }, 7000);
     return () => window.clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [chats, shell, ownedThemes, streaming]);
+  }, [chats, shell, ownedThemes, streaming, pinnedChats]);
   const composerRef = useRef<HTMLDivElement>(null);
   const endRef = useRef<HTMLDivElement>(null);
   const taRef = useRef<HTMLTextAreaElement>(null);
   const [chatQuery, setChatQuery] = useState("");
+  const [chatSearchCursor, setChatSearchCursor] = useState(0);
+  const chatSearchRef = useRef<HTMLInputElement>(null);
+  const chatRowRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  const [renamingChat, setRenamingChat] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState("");
+  const renameCancelled = useRef(false);
+  const branchAction = useRef<(index: number) => void>(() => {});
+  // Stable for the memoized transcript: the latest branch implementation is reached through a ref.
+  const branchAt = useRef((index: number) => branchAction.current(index)).current;
 
   // Escape closes find even after focus leaves the find bar for the transcript or a tool step.
   useEffect(() => {
@@ -1189,10 +1247,19 @@ export function App() {
     return () => document.removeEventListener("keydown", onKey);
   }, [findOpen, closeFind]);
 
-  const reload = () => void sf.settings.get().then((v) => setSettings(v as Settings));
+  const reload = () => sf.settings.get()
+    .then((v) => {
+      const next = v as Settings;
+      setSettings(next);
+      setSettingsError(null);
+    })
+    .catch((err: unknown) => {
+      setSettingsError(modelIpcMessage(err, "The active model could not be loaded."));
+      throw err;
+    });
 
   useEffect(() => {
-    reload();
+    void reload().catch(() => undefined);
     const apply = (raw: unknown) => {
       const s = raw as {
         status: string;
@@ -1272,6 +1339,8 @@ export function App() {
         type: string;
         text?: string;
         message?: string;
+        code?: string;
+        retrySeconds?: number;
         id?: string;
         name?: string;
         label?: string;
@@ -1383,9 +1452,23 @@ export function App() {
       } else if (e.type === "usage" && e.usage) {
         const usage = e.usage;
         patchLast((m) => ({ ...m, usage }));
+      } else if (e.type === "notice" && e.message) {
+        // A fallback is part of the turn's history, not a transient status that disappears.
+        setWorkNote(e.message);
+        patchLast((m) => ({ ...m, notice: e.message }));
       } else if (e.type === "error") {
         reqId.current = null;
-        patchLast((m) => ({ ...m, errorMessage: e.message ?? "Request failed.", error: true, endedAt: Date.now(), tools: m.tools?.map((t) => t.status === "running" ? { ...t, status: "failed", detail: "The request ended while this step was running; check Studio before retrying.", endedAt: Date.now() } : t) }));
+        patchLast((m) => ({
+          ...m,
+          errorMessage: e.message ?? "Request failed.",
+          errorCode: e.code,
+          errorRetrySeconds: typeof e.retrySeconds === "number" && Number.isFinite(e.retrySeconds)
+            ? e.retrySeconds
+            : undefined,
+          error: true,
+          endedAt: Date.now(),
+          tools: m.tools?.map((t) => t.status === "running" ? { ...t, status: "failed", detail: "The request ended while this step was running; check Studio before retrying.", endedAt: Date.now() } : t),
+        }));
         setQueuePaused(true);
         setApprovals([]);
         setQuestions([]);
@@ -1669,11 +1752,57 @@ export function App() {
     setQueue([]);
     setQueuePaused(false);
     setConfirmDelete(null);
+    setRenamingChat(null);
+    setChatQuery("");
+    setChatSearchCursor(0);
     setView("chat");
     requestAnimationFrame(() => taRef.current?.focus());
   };
 
   const newChat = () => resetChat(true);
+
+  /** Fork a conversation at a completed reply; the original transcript stays untouched. */
+  const branchChat = (index: number) => {
+    if (streaming || reqId.current || editAt !== null) return;
+    const source = withPendingText(messages, pendingStream.current);
+    if (!source[index] || source[index].role !== "assistant") return;
+    const current = activeChat && source.length > 0
+      ? {
+          id: activeChat,
+          title: conversationTitle,
+          updatedAt: source[source.length - 1].endedAt ?? source[source.length - 1].startedAt ?? Date.now(),
+          messages: forStorage(source),
+        }
+      : null;
+    const base = current
+      ? [current, ...chatsRef.current.filter((chat) => chat.id !== current.id)]
+      : chatsRef.current;
+    const branchId = crypto.randomUUID();
+    const branch: Chat = {
+      id: branchId,
+      title: branchTitleFrom(conversationTitle),
+      updatedAt: Date.now(),
+      messages: forStorage(source.slice(0, index + 1)),
+    };
+    const nextChats = persistChats([branch, ...base]);
+    chatsRef.current = nextChats;
+    setChats(nextChats);
+    setActiveChat(branchId);
+    setMessages(source.slice(0, index + 1));
+    clearEdit();
+    closeFind();
+    switchDraft(branchId);
+    setQueue([]);
+    setQueuePaused(false);
+    setConfirmDelete(null);
+    setRenamingChat(null);
+    setChatQuery("");
+    setView("chat");
+    stick.current = true;
+    setAtBottom(true);
+    requestAnimationFrame(() => taRef.current?.focus());
+  };
+  branchAction.current = branchChat;
 
   /**
    * The local mesh modeler: the prompt builds a real indexed mesh with welded vertices and
@@ -2126,10 +2255,45 @@ export function App() {
     requestAnimationFrame(() => taRef.current?.focus());
   };
 
-  /** Open the free model menu. */
+  const closeModelPicker = () => {
+    setShowPicker(false);
+    requestAnimationFrame(() => modelButtonRef.current?.focus());
+  };
+
+  /** Open the full-page model directory. */
   const openModels = () => {
     setShowPicker(false);
     setView("models");
+  };
+
+  const closeModels = () => {
+    setView("chat");
+    // After a successful pick the directory already refreshed App's settings. Only a failed
+    // refresh needs one recovery read here, so closing never duplicates the normal flow.
+    if (settingsError) void reload().catch(() => undefined);
+    requestAnimationFrame(() => requestAnimationFrame(() => modelButtonRef.current?.focus()));
+  };
+
+  const clearChatSearch = () => {
+    setChatQuery(EMPTY_CHAT_SEARCH.query);
+    setChatSearchCursor(EMPTY_CHAT_SEARCH.cursor);
+    requestAnimationFrame(() => chatSearchRef.current?.focus());
+  };
+
+  /** Make the sidebar search the focused quick switcher, revealing the sidebar if needed. */
+  const focusChatSearch = () => {
+    setView("chat");
+    setShowShortcuts(false);
+    setShowPicker(false);
+    setConfirmDelete(null);
+    setRenamingChat(null);
+    if (!showSidebar) patchShell({ showSidebar: true });
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        chatSearchRef.current?.focus();
+        chatSearchRef.current?.select();
+      });
+    });
   };
 
   const connectStudio = () => {
@@ -2138,6 +2302,15 @@ export function App() {
   };
 
   const openChat = (c: Chat) => {
+    if (c.id === activeChatRef.current) {
+      // Re-opening the active chat from search should only dismiss the filter, never reset a live turn.
+      setChatQuery("");
+      setChatSearchCursor(0);
+      setConfirmDelete(null);
+      setRenamingChat(null);
+      setView("chat");
+      return;
+    }
     persistActiveChat();
     rememberDraft();
     stop();
@@ -2151,7 +2324,39 @@ export function App() {
     setQueue([]);
     setQueuePaused(false);
     setConfirmDelete(null);
+    setRenamingChat(null);
+    setChatQuery("");
+    setChatSearchCursor(0);
     setView("chat");
+  };
+
+  const startRename = (chat: Chat) => {
+    renameCancelled.current = false;
+    setConfirmDelete(null);
+    setRenamingChat(chat.id);
+    setRenameDraft(chat.title);
+  };
+
+  const commitRename = (id: string) => {
+    if (renameCancelled.current) {
+      renameCancelled.current = false;
+      return;
+    }
+    const title = renameDraft.replace(/\s+/g, " ").trim().slice(0, 120);
+    setRenamingChat((current) => (current === id ? null : current));
+    const chat = chatsRef.current.find((item) => item.id === id);
+    if (!title || !chat || chat.title === title) return;
+    const nextChats = persistChats([
+      { ...chat, title, updatedAt: Date.now() },
+      ...chatsRef.current.filter((item) => item.id !== id),
+    ].sort((a, b) => b.updatedAt - a.updatedAt));
+    chatsRef.current = nextChats;
+    setChats(nextChats);
+  };
+
+  const cancelRename = () => {
+    renameCancelled.current = true;
+    setRenamingChat(null);
   };
 
   const removeChat = (id: string) => {
@@ -2163,6 +2368,7 @@ export function App() {
     const nextChats = persistChats(chatsRef.current.filter((c) => c.id !== id));
     chatsRef.current = nextChats;
     setChats(nextChats);
+    publishPins(pinnedRef.current.filter((pin) => pin !== id));
     forgetDraft(id);
     setConfirmDelete(null);
     // Deleting the open conversation stops its work and clears the thread, not just the row.
@@ -2185,8 +2391,12 @@ export function App() {
       const key = e.key.toLowerCase();
       if (mod && key === "k") {
         e.preventDefault();
-        if (settings) setShowPicker(true);
-        else openModels();
+        if (e.shiftKey) {
+          if (settings) setShowPicker(true);
+          else openModels();
+        } else {
+          focusChatSearch();
+        }
         return;
       }
       if (mod && key === "f" && view === "chat" && messages.length > 0) {
@@ -2221,7 +2431,7 @@ export function App() {
       }
       if (e.key === "Escape") {
         if (showShortcuts) setShowShortcuts(false);
-        else if (showPicker) setShowPicker(false);
+        else if (showPicker) closeModelPicker();
       }
     };
     window.addEventListener("keydown", onKey);
@@ -2262,11 +2472,33 @@ export function App() {
   const sidebarHasRoom = winW - 52 - sidebarW - (studioHasRoom ? studioW : 0) >= CHAT_MIN;
   const showStudioNow = showStudio && studioHasRoom;
   const showSidebarNow = showSidebar && sidebarHasRoom;
-  const visibleChats = filterChats(chats, chatQuery);
+  const pinnedIds = new Set(pinnedChats);
+  const chatHits = searchChats(chats, chatQuery, pinnedChats);
+  const visibleChats = chatHits.map((hit) => hit.chat);
+  const chatHitById = new Map(chatHits.map((hit) => [hit.chat.id, hit]));
+  const chatSearchActive = chatQuery.trim().length > 0;
+  const highlightedChatIndex = clampChatSearchCursor(visibleChats.length, chatSearchCursor);
+  const highlightedChatId = resolveChatSearchHit(visibleChats, chatSearchCursor).hit?.id;
 
-  const conversationTitle = messages.length === 0
-    ? "New conversation"
-    : chatTitleFromMessages(messages, "New conversation");
+  useEffect(() => {
+    setChatSearchCursor(0);
+  }, [chatQuery]);
+
+  useEffect(() => {
+    setChatSearchCursor((at) => clampChatSearchCursor(visibleChats.length, at));
+  }, [visibleChats.length]);
+
+  useEffect(() => {
+    if (!chatSearchActive || !highlightedChatId) return;
+    chatRowRefs.current[highlightedChatId]?.scrollIntoView({ block: "nearest" });
+  }, [chatSearchActive, highlightedChatId]);
+
+  const activeStoredChat = activeChat ? chats.find((chat) => chat.id === activeChat) : undefined;
+  const conversationTitle = activeStoredChat && !isAutoChatTitle(activeStoredChat.title, activeStoredChat.messages)
+    ? activeStoredChat.title
+    : messages.length === 0
+      ? "New conversation"
+      : chatTitleFromMessages(messages, "New conversation");
   // The next request is the transcript plus the composer text, or the transcript up to an edited
   // prompt. Show that exact preview, so the estimate does not change meaning the moment it sends.
   const contextHasDraft = hasSendableMessage(input, pendingImage);
@@ -2330,32 +2562,129 @@ export function App() {
       {showSidebarNow && <aside className="sidebar" aria-label="Sidebar">
         <button className="side-item primary new-chat" onClick={newChat}><Icon name="plus" size={15} />New chat</button>
         <div className="side-label"><Icon name="message" size={11} />Chats</div>
-        {chats.length > 3 && (
+        {chats.length > 0 && (
           <div className="search-field chat-search-field">
             <Icon name="search" size={13} />
             <input
+              ref={chatSearchRef}
               className="input chat-search"
+              type="text"
+              autoComplete="off"
+              spellCheck={false}
               value={chatQuery}
-              onChange={(e) => setChatQuery(e.target.value)}
-              placeholder="Search chats"
-              aria-label="Search chats"
+              onChange={(e) => {
+                setChatQuery(e.target.value);
+                setChatSearchCursor(0);
+              }}
+              onKeyDown={(event) => {
+                if (event.key === "Escape") {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  clearChatSearch();
+                  return;
+                }
+                if (!chatSearchActive || visibleChats.length === 0) return;
+                if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+                  event.preventDefault();
+                  const delta = event.key === "ArrowDown" ? 1 : -1;
+                  setChatSearchCursor((at) => stepChatSearchCursor(visibleChats.length, at, delta));
+                  return;
+                }
+                if (event.key === "Enter") {
+                  event.preventDefault();
+                  const target = resolveChatSearchHit(visibleChats, chatSearchCursor).hit;
+                  if (target) openChat(target);
+                }
+              }}
+              placeholder={`Search chats (${shortcutText("Ctrl", "K")})`}
+              aria-label="Search and switch chats"
+              aria-controls="chat-list"
+              aria-activedescendant={chatSearchActive && highlightedChatId ? `chat-option-${highlightedChatId}` : undefined}
             />
+            {chatQuery && (
+              <button
+                type="button"
+                className="chat-search-clear"
+                aria-label="Clear chat search"
+                title="Clear search"
+                onClick={clearChatSearch}
+              >
+                <Icon name="x" size={12} />
+              </button>
+            )}
           </div>
         )}
         {chats.length === 0 && <div className="muted small pad-x">No chats yet</div>}
-        <div className="chat-list">
+        <div className="chat-list" id="chat-list">
           {visibleChats
-            .map((c) => (
-              <div key={c.id} className={`chat-item ${activeChat === c.id ? "on" : ""} ${confirmDelete === c.id ? "confirming" : ""}`}>
+            .map((c, chatIndex) => (
+              <div
+                key={c.id}
+                ref={(node) => { chatRowRefs.current[c.id] = node; }}
+                className={`chat-item ${activeChat === c.id ? "on" : ""} ${pinnedIds.has(c.id) ? "pinned" : ""} ${chatSearchActive && chatIndex === highlightedChatIndex ? "cursor" : ""} ${confirmDelete === c.id ? "confirming" : ""}`}
+              >
                 {confirmDelete === c.id ? (
                   <div className="chat-confirm" role="group" aria-label={`Delete ${c.title}`}>
                     <span className="truncate">Delete this chat?</span>
                     <button className="btn danger small-btn" onClick={() => removeChat(c.id)}><Icon name="trash" size={13} />Delete</button>
                     <button className="btn ghost small-btn" onClick={() => setConfirmDelete(null)}><Icon name="x" size={13} />Cancel</button>
                   </div>
+                ) : renamingChat === c.id ? (
+                  <form
+                    className="chat-rename"
+                    onSubmit={(event) => {
+                      event.preventDefault();
+                      commitRename(c.id);
+                    }}
+                  >
+                    <input
+                      autoFocus
+                      value={renameDraft}
+                      maxLength={120}
+                      aria-label={`Rename ${c.title}`}
+                      onChange={(event) => setRenameDraft(event.target.value)}
+                      onFocus={(event) => event.currentTarget.select()}
+                      onBlur={() => commitRename(c.id)}
+                      onKeyDown={(event) => {
+                        if (event.key !== "Escape") return;
+                        event.preventDefault();
+                        event.stopPropagation();
+                        cancelRename();
+                      }}
+                    />
+                  </form>
                 ) : (
                   <>
-                    <button className="chat-open" onClick={() => openChat(c)} title={c.title}>{c.title}</button>
+                    <button
+                      type="button"
+                      className={`chat-open ${chatHitById.get(c.id)?.snippet ? "has-snippet" : ""}`}
+                      id={`chat-option-${c.id}`}
+                      onClick={() => openChat(c)}
+                      onDoubleClick={() => startRename(c)}
+                      title={`${c.title} · double-click to rename`}
+                    >
+                      <span className="chat-open-title">{c.title}</span>
+                      {chatHitById.get(c.id)?.snippet && (
+                        <span className="chat-open-snippet">{chatHitById.get(c.id)?.snippet}</span>
+                      )}
+                    </button>
+                    <button
+                      className={`chat-pin ${pinnedIds.has(c.id) ? "on" : ""}`}
+                      aria-label={pinnedIds.has(c.id) ? `Unpin chat ${c.title}` : `Pin chat ${c.title}`}
+                      aria-pressed={pinnedIds.has(c.id)}
+                      title={pinnedIds.has(c.id) ? "Unpin chat" : "Pin chat"}
+                      onClick={() => togglePin(c.id)}
+                    >
+                      <Icon name="pin" size={12} />
+                    </button>
+                    <button
+                      className="chat-edit"
+                      aria-label={`Rename chat ${c.title}`}
+                      title="Rename chat"
+                      onClick={() => startRename(c)}
+                    >
+                      <Icon name="pencil" size={12} />
+                    </button>
                     <span className="chat-time">{timeAgo(c.updatedAt)}</span>
                     <button
                       className="chat-del"
@@ -2370,7 +2699,10 @@ export function App() {
               </div>
             ))}
           {chats.length > 0 && visibleChats.length === 0 && (
-            <div className="muted small pad-x">No chat matches.</div>
+            <div className="chat-search-empty">
+              <span className="muted small">No chat matches “{chatQuery.trim()}”.</span>
+              <button type="button" className="btn ghost small-btn" onClick={clearChatSearch}>Clear search</button>
+            </div>
           )}
         </div>
         <div className="side-label"><Icon name="sliders" size={11} />Model</div>
@@ -2403,7 +2735,18 @@ export function App() {
       </aside>}
 
       <main className="chat">
-        {view === "models" && <><TrainingCard /><ModelMenu onClose={() => { setView("chat"); reload(); }} onChanged={reload} /></>}
+        {view === "models" && (
+          <>
+            <TrainingCard />
+            <ModelMenu
+              settings={settings}
+              settingsError={settingsError}
+              onRetry={reload}
+              onClose={closeModels}
+              onSelected={reload}
+            />
+          </>
+        )}
 
         {view === "skills" && <SkillsPanel onClose={() => setView("chat")} />}
 
@@ -3035,9 +3378,11 @@ export function App() {
               agentState={agentState}
               findOpen={findOpen}
               empty={messages.length === 0}
+              pinned={!!activeChat && pinnedIds.has(activeChat)}
               copyState={chatCopy.state}
               onFind={() => (findOpen ? closeFind() : openFind())}
               onCopyChat={() => void copyChat()}
+              onTogglePin={() => activeChat && togglePin(activeChat)}
               onNewChat={newChat}
             />
 
@@ -3119,6 +3464,8 @@ export function App() {
                       // Only the latest reply can be retried without losing later conversation.
                       onRetry={!streaming && i === messages.length - 1 ? retry : undefined}
                       onSwitchModel={!streaming && i === messages.length - 1 ? openModels : undefined}
+                      onBranch={!streaming && !reqId.current && editAt === null && approvals.length === 0 && questions.length === 0 ? branchAt : undefined}
+                      messageIndex={i}
                       findMatch={findMatchFor(i)}
                     />
                   </div>
@@ -3318,6 +3665,7 @@ export function App() {
                   </div>
                     <div className="picker-wrap">
                       <button
+                        ref={modelButtonRef}
                         type="button"
                         className="pill select"
                         onClick={() => (settings ? setShowPicker((v) => !v) : setView("models"))}
@@ -3329,15 +3677,19 @@ export function App() {
                         {modelLabel} ▾
                       </button>
                       {showPicker && settings && (
-                        <ModelPicker
+                        <ModelDirectory
                           providerId={settings.providerId}
                           model={settings.model}
-                          onClose={() => setShowPicker(false)}
-                          onManage={() => openModels()}
-                          onPicked={(pid, url, id, name, reasoning, vision) => {
-                            setShowPicker(false);
-                            void sf.settings.select({ providerId: pid, baseUrl: url, model: id, name, reasoning, vision }).then(reload);
+                          modelName={settings.modelName}
+                          reasoning={settings.modelReasoning}
+                          vision={settings.imageInput}
+                          availability={{
+                            relayAvailable: settings.relayAvailable,
+                            localAIInstalled: settings.localAIInstalled,
                           }}
+                          onClose={closeModelPicker}
+                          onManage={() => openModels()}
+                          onSelected={reload}
                         />
                       )}
                     </div>

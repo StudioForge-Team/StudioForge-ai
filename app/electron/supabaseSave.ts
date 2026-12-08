@@ -556,7 +556,7 @@ async function readAllChats(session: StoredSession): Promise<CloudChat[]> {
 /** Sanitized preferences from the small state row; a push merges these when local values are absent. */
 function remoteStateParts(
   row: StateRow | null,
-): Pick<CloudPayload, "settings" | "skills" | "themes" | "shell" | "deletedChats"> {
+): Pick<CloudPayload, "settings" | "skills" | "themes" | "shell" | "deletedChats" | "pinnedChats"> {
   const state = row && isRecord(row.state) ? row.state : {};
   const clean = sanitizePayload(
     {
@@ -564,6 +564,7 @@ function remoteStateParts(
       themes: state.themes,
       shell: state.shell,
       deletedChats: state.deletedChats,
+      pinnedChats: state.pinnedChats,
     },
     { settings: state.settings, skills: state.skills, home: homeDir(), now: 0 },
   );
@@ -573,6 +574,7 @@ function remoteStateParts(
     themes: clean.themes,
     shell: clean.shell,
     deletedChats: clean.deletedChats,
+    pinnedChats: clean.pinnedChats,
   };
 }
 
@@ -586,6 +588,7 @@ function payloadFrom(row: StateRow | null, chats: CloudChat[]): CloudPayload | n
       themes: state.themes,
       shell: state.shell,
       deletedChats: state.deletedChats,
+      pinnedChats: state.pinnedChats,
     },
     { settings: state.settings, skills: state.skills, home: homeDir(), now: savedAt },
   );
@@ -684,6 +687,7 @@ async function pushPayload(input: unknown) {
     themes: local.themes,
     shell: local.shell,
     deletedChats: local.deletedChats,
+    pinnedChats: local.pinnedChats,
   };
   const inputSig = stateSignature(parts);
   const previous = readState();
@@ -703,6 +707,7 @@ async function pushPayload(input: unknown) {
     themes: local.themes ?? remote.themes,
     shell: local.shell ?? remote.shell,
     deletedChats: effectiveTombstones,
+    pinnedChats: local.pinnedChats ?? remote.pinnedChats,
   };
   const effectiveSig = stateSignature(effective);
   const refreshState = !row || previous.stateSig !== effectiveSig || previous.inputSig !== inputSig;
@@ -748,6 +753,7 @@ async function pushPayload(input: unknown) {
     skills: effective.skills,
     themes: effective.themes,
     shell: effective.shell,
+    pinnedChats: effective.pinnedChats,
   };
 
   writeState({ ...readState(), lastSavedAt: savedAt, inputSig, stateSig: effectiveSig });

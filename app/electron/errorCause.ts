@@ -1,3 +1,11 @@
+import {
+  BUSY_OR_UNAVAILABLE,
+  FREE_MODEL_CHOICE,
+  formatProviderWait,
+  formatProviderWaitShort,
+  providerRetrySeconds,
+} from "./providerRetry";
+
 /** What went wrong, where it came from, and what the user can do, shown next to the raw message. */
 export type ErrorCause = {
   /** Short headline, e.g. "The model provider failed mid-reply". */
@@ -6,13 +14,15 @@ export type ErrorCause = {
   source: "provider" | "network" | "studio" | "app" | "unknown";
   /** One concrete action the user can take. */
   next: string;
+  /** Present for a busy provider so the chat can show the exact wait, not a generic failure. */
+  retrySeconds?: number;
 };
 
 /**
  * Map a raw error message to a cause. Matches are on known phrases the app and the
  * provider produce, so the cause is never guessed from unrelated text.
  */
-export function explainError(message: string): ErrorCause {
+export function explainError(message: string, retrySeconds?: number): ErrorCause {
   const m = message ?? "";
 
   if (/unexpected tokens remaining in message header|to=functions\./i.test(m)) {
@@ -85,24 +95,33 @@ export function explainError(message: string): ErrorCause {
       next: "The result was discarded to protect your place. Check the selected window, then retry.",
     };
   }
-  if (/is busy|out of order|free capacity is busy|quota/i.test(m)) {
+  if (/is busy|free capacity is busy|quota/i.test(m)) {
+    const wait = retrySeconds !== undefined && Number.isFinite(retrySeconds) && retrySeconds > 0
+      ? Math.ceil(retrySeconds)
+      : providerRetrySeconds(m) ?? undefined;
+    const subject = /shared relay/i.test(m) ? "The shared relay" : "This model";
     return {
-      cause: "This model is busy or out of order",
+      cause: wait
+        ? `${subject} is busy — retry in ${formatProviderWaitShort(wait)}`
+        : `${subject} is ${BUSY_OR_UNAVAILABLE}`,
       source: "provider",
-      next: "Come back in a bit, or choose another model. Pick one marked Ready in the model menu, not Out of order.",
+      next: wait
+        ? `Come back in ${formatProviderWait(wait)}, or pick ${FREE_MODEL_CHOICE} from the model menu.`
+        : `Come back in a bit, or pick ${FREE_MODEL_CHOICE} from the model menu.`,
+      ...(wait ? { retrySeconds: wait } : {}),
     };
   }
   if (/API key was rejected|HTTP 401|HTTP 403|needs a free API key/i.test(m)) {
-    return { cause: "The free provider needs a key", source: "provider", next: "Choose a free no-key model, or replace the free API key in Models." };
+    return { cause: "The free provider rejected the request", source: "provider", next: "Try another free model or provider. No API key is needed." };
   }
   if (/no credit|HTTP 402/i.test(m)) {
-    return { cause: "The free provider refused this request", source: "provider", next: "Nothing was charged. Come back in a bit, or pick a model marked Ready." };
+    return { cause: "The free provider refused this request", source: "provider", next: `Nothing was charged. Come back in a bit, or pick ${FREE_MODEL_CHOICE}.` };
   }
   if (/Rate limit|HTTP 429/i.test(m)) {
-    return { cause: "The provider's rate limit or quota was reached", source: "provider", next: "Come back in a bit, or pick another model marked Ready." };
+    return { cause: "The provider's rate limit or quota was reached", source: "provider", next: `Come back in a bit, or pick ${FREE_MODEL_CHOICE}.` };
   }
   if (/server error|HTTP 5\d\d/i.test(m)) {
-    return { cause: "The provider had a server error", source: "provider", next: "Come back in a bit, or choose another model marked Ready." };
+    return { cause: "The provider had a server error", source: "provider", next: `Come back in a bit, or choose ${FREE_MODEL_CHOICE}.` };
   }
   if (/did not respond within|Can't reach|ENOTFOUND|ECONNREFUSED|ECONNRESET|EAI_AGAIN|fetch failed/i.test(m)) {
     return { cause: "The app could not reach the model provider", source: "network", next: "Check your connection, VPN or proxy, then retry." };
@@ -124,4 +143,12 @@ export function explainError(message: string): ErrorCause {
     source: "unknown",
     next: "Check the message below. Retry, or report it with the text shown.",
   };
+}
+
+/** The chat error headline, with the busy wait in the same compact form as the model menu. */
+export function errorTitle(cause: ErrorCause | null, code?: string): string {
+  if (code === "busy" || cause?.retrySeconds) {
+    return cause?.retrySeconds ? `Busy · ${formatProviderWaitShort(cause.retrySeconds)}` : "Busy";
+  }
+  return "Request failed";
 }

@@ -495,8 +495,8 @@ export function SettingsPanel({ onClose, onChanged, accountSignedIn, theme, them
 
               <div className="localai-footer muted small">
                 {status.supported
-                  ? "Local AI is free and offline. For long Studio jobs, switch to a keyless or free API-key provider in Models. No paid APIs."
-                  : "The built-in Local AI is Windows x64 only; keyless and API-key providers work here. No paid APIs."}
+                  ? "Local AI is free and offline. For long Studio jobs, switch to another keyless provider in Models. No paid APIs."
+                  : "The built-in Local AI is Windows x64 only; the online keyless providers work here. No API keys or paid APIs."}
               </div>
               </div>
             </>

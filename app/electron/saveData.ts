@@ -75,6 +75,8 @@ export type CloudPayload = {
   chats: CloudChat[];
   /** Chats the user deleted. Hoisting these above the merge stops a cloud pull resurrecting them. */
   deletedChats?: CloudTombstone[];
+  /** Sidebar pins. Kept in the small state row so the chat table needs no new column. */
+  pinnedChats?: string[];
   settings?: CloudSettings;
   skills?: CloudSkill[];
   themes?: string[];
@@ -220,6 +222,23 @@ function sanitizeTombstones(raw: unknown): CloudTombstone[] | undefined {
   return tombstones.length > 0 ? mergeTombstones([], tombstones) : undefined;
 }
 
+const MAX_PINNED_CHATS = 500;
+
+/** Pin order is meaningful, but a repeated or malformed id is not. */
+function sanitizePinnedChats(raw: unknown): string[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const seen = new Set<string>();
+  const ids: string[] = [];
+  for (const value of raw) {
+    const id = text(value, 120)?.trim();
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    ids.push(id);
+    if (ids.length >= MAX_PINNED_CHATS) break;
+  }
+  return ids;
+}
+
 function sanitizeSettings(raw: unknown): CloudSettings | undefined {
   if (!isRecord(raw)) return undefined;
   const settings: CloudSettings = {};
@@ -274,6 +293,7 @@ export function sanitizePayload(
     themes: sanitizeThemes(record.themes),
     shell: sanitizeShell(record.shell),
     deletedChats: sanitizeTombstones(record.deletedChats),
+    pinnedChats: sanitizePinnedChats(record.pinnedChats),
   };
 }
 
@@ -331,6 +351,7 @@ export function stateSignature(state: {
   themes?: unknown;
   shell?: unknown;
   deletedChats?: unknown;
+  pinnedChats?: unknown;
 }): string {
   return JSON.stringify([
     state.settings ?? null,
@@ -338,5 +359,6 @@ export function stateSignature(state: {
     state.themes ?? null,
     state.shell ?? null,
     state.deletedChats ?? null,
+    state.pinnedChats ?? null,
   ]);
 }

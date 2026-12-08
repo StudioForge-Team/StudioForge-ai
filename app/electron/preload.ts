@@ -179,15 +179,6 @@ const api = {
       reasoning?: { supported: boolean; efforts?: string[]; defaultEffort?: string; mandatory?: boolean; source?: "provider" | "model" };
       vision?: boolean;
     }) => ipcRenderer.invoke("settings:select", input),
-    saveKey: (input: { providerId: string; baseUrl: string; apiKey: string; label?: string }) =>
-      ipcRenderer.invoke("settings:saveKey", input) as Promise<{ ok: boolean; message?: string; keyId?: string }>,
-    listKeys: (providerId: string) =>
-      ipcRenderer.invoke("settings:listKeys", providerId) as Promise<{
-        active: string;
-        items: Array<{ id: string; label: string; baseUrl?: string }>;
-      }>,
-    removeKey: (input: { providerId: string; keyId: string }) =>
-      ipcRenderer.invoke("settings:removeKey", input) as Promise<{ ok: boolean }>,
   },
   /** "Save your progress": emailed sign-in code or password account, plus per-chat cloud sync. */
   save: {
@@ -213,7 +204,7 @@ const api = {
       message?: string;
       payload?: import("./saveData").CloudPayload | null;
     }>,
-    push: (input: { chats: unknown; themes?: unknown; shell?: unknown; deletedChats?: unknown }) =>
+    push: (input: { chats: unknown; themes?: unknown; shell?: unknown; deletedChats?: unknown; pinnedChats?: unknown }) =>
       ipcRenderer.invoke("save:push", input) as Promise<{
         ok: boolean;
         code?: "error";

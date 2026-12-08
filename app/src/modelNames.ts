@@ -22,6 +22,7 @@ const BRANDS: Record<string, string> = {
   fuyu: "Fuyu",
   gemini: "Gemini",
   gemma: "Gemma",
+  gemma4: "Gemma 4",
   glm: "GLM",
   gpt: "GPT",
   haiku: "Haiku",
@@ -88,14 +89,20 @@ export function formatModelId(id: string): string {
   return parts.map(titleToken).join(" ");
 }
 
-/** The label to show for a model: the provider's own name when it sends one. */
-export function modelLabel(model: { id: string; name?: string }): string {
-  return model.name?.trim() || formatModelId(model.id);
+/**
+ * A provider's display name without the routing noise: "NVIDIA: Nemotron 3 Ultra (free)" reads
+ * as "Nemotron 3 Ultra". The vendor still appears in the row's provider label.
+ */
+export function cleanModelName(name: string): string {
+  return name
+    .replace(/\s*\((?:free|paid)\)\s*$/i, "")
+    .replace(/^[A-Z][A-Za-z0-9 .&+-]{1,24}:\s+/, "")
+    .trim();
 }
 
-/** True when a name already carries the word "free", so the app does not add its own tag. */
-export function mentionsFree(label: string): boolean {
-  return /(^|[^a-z])free([^a-z]|$)/i.test(label);
+/** The label to show for a model: the provider's own name when it sends one. */
+export function modelLabel(model: { id: string; name?: string }): string {
+  return cleanModelName(model.name?.trim() || formatModelId(model.id)) || formatModelId(model.id);
 }
 
 /** Label for a model id alone, used where the model list is not loaded. */

@@ -11,5 +11,5 @@
     "types": ["node"],
     "sourceMap": false
   },
-  "include": ["src/chat/chatSession.ts", "src/chat/chatTranscript.ts", "src/chat/chatComposer.ts", "src/chat/cloudChats.ts"]
+  "include": ["src/chat/chatSession.ts", "src/chat/chatTranscript.ts", "src/chat/chatComposer.ts", "src/chat/cloudChats.ts", "src/chat/modelQuality.ts", "src/chat/modelChoices.ts"]
 }

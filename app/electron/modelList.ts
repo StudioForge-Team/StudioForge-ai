@@ -4,7 +4,7 @@ export type RawModel = {
   name?: string;
   display_name?: string;
   pricing?: Record<string, unknown>;
-  capabilities?: { streaming?: boolean; toolCalls?: boolean };
+  capabilities?: { streaming?: boolean; toolCalls?: boolean; tools?: boolean };
   /** OpenRouter and Vercel list the request parameters each model implements. */
   supported_parameters?: unknown;
   /** Vercel's structured reasoning options (effort values). */
@@ -14,8 +14,21 @@ export type RawModel = {
   /** OpenRouter publishes whether a model takes text, image or audio input. */
   architecture?: { input_modalities?: unknown };
   tags?: unknown;
-  /** LLM7 publishes an access tier; only turbo models work on the anonymous free token. */
+  /** LLM7 publishes an access tier; the anonymous free token reaches its turbo chat models. */
   tier?: string;
+  /** LLM7 marks a model as pay-per-token only, which the keyless path cannot use. */
+  usage_based_only?: boolean;
+  /** Kilo marks the ids its anonymous free lane can serve. */
+  isFree?: boolean;
+  /** Kilo publishes whether a free route may train on the prompts it receives. */
+  mayTrainOnYourPrompts?: boolean;
+  /** Kilo and OpenRouter publish the model's context window directly. */
+  context_length?: number;
+  /** LLM7's native modality block, including whether an image may be sent. */
+  modalities?: { input?: unknown };
+  /** LLM7 publishes context and output limits directly. */
+  context_window?: { tokens?: unknown };
+  max_output_tokens?: unknown;
   /** LLM7 lists audio and image endpoints in the same catalog as chat models. */
   model_type?: string;
   /** LLM7 publishes these capability flags at the top level rather than under capabilities. */
@@ -53,6 +66,8 @@ export type ModelEntry = {
   /** True only when the provider says the model accepts image input. */
   vision?: boolean;
   reasoning?: ReasoningCapability;
+  /** True when the provider says its free route may train on the prompts it receives. */
+  trainsOnPrompts?: boolean;
 };
 
 /** Read a provider catalog sent as an OpenAI envelope or as a bare array. */
@@ -84,17 +99,23 @@ function isChatModel(m: RawModel): boolean {
 
 /**
  * Narrow a live catalog to models the selected access path can actually use. LLM7 publishes
- * paid and free ids together, so showing a pro id under its keyless provider would offer a
- * model that always fails. Other providers are left untouched.
+ * paid and free ids together, so showing a usage-based id under its keyless provider would
+ * offer a model that always fails. Kilo likewise publishes its whole paid catalogue beside the
+ * anonymous free lane. Other providers are left untouched.
  */
 export function listableModels(providerId: string, raw: RawModel[]): RawModel[] {
-  // The OpenAI-compatible Gemini endpoint expects `gemini-2.5-flash`, not `models/gemini-2.5-flash`.
-  const normalized = providerId === "gemini"
-    ? raw.map((m) => ({ ...m, id: m.id.replace(/^models\//, "") }))
-    : raw;
-  const chat = normalized.filter(isChatModel);
-  if (providerId !== "llm7") return chat;
-  return chat.filter((m) => m.tier === "turbo");
+  const chat = raw.filter(isChatModel);
+  if (providerId === "llm7") {
+    // LLM7 serves the anonymous lane from its turbo tier. Pro ids are published without
+    // `usage_based_only`, but live requests answer 402 pro_access_required without a funded
+    // account, so tier is part of the access gate here, not just a quality label.
+    return chat.filter((m) => !m.usage_based_only && (m.tier === undefined || m.tier === "turbo"));
+  }
+  if (providerId === "kilo") {
+    // Only ids marked free are served without an account; keep Kilo's own flag as the source.
+    return chat.filter((m) => m.isFree === true || /:free$/i.test(m.id) || /\/free$/i.test(m.id));
+  }
+  return chat;
 }
 
 /**
@@ -161,15 +182,22 @@ export function mapModels(raw: RawModel[]): ModelEntry[] {
     const reasoning = reasoningFor(m);
     const modalities = Array.isArray(m.architecture?.input_modalities)
       ? m.architecture.input_modalities.map((v) => String(v).toLowerCase())
-      : undefined;
+      : Array.isArray(m.modalities?.input)
+        ? m.modalities.input.map((v) => String(v).toLowerCase())
+        : undefined;
+    const supported = Array.isArray(m.supported_parameters) ? m.supported_parameters : undefined;
     return {
       id: m.id,
       name: (m.name ?? m.display_name)?.trim() || undefined,
       streaming: m.capabilities?.streaming ?? m.stream ?? true,
-      toolCalls: m.capabilities?.toolCalls ?? m.tools_calling ?? true,
+      // LLM7 publishes its tool flag at the top level, not under capabilities. Kilo and
+      // OpenRouter publish capabilities in supported_parameters, where `tools` is authoritative.
+      toolCalls: m.capabilities?.toolCalls ?? m.capabilities?.tools ?? m.tools_calling
+        ?? (supported ? supported.includes("tools") : true),
       free: isFreeModel(m.id, m.pricing),
       ...(modalities ? { vision: modalities.includes("image") } : {}),
       ...(reasoning ? { reasoning } : {}),
+      ...(m.mayTrainOnYourPrompts === true ? { trainsOnPrompts: true } : {}),
     };
   });
 }

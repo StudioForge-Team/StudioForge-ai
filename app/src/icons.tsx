@@ -31,6 +31,7 @@ type IconName =
   | "stop"
   | "plug"
   | "pencil"
+  | "pin"
   | "eye"
   | "upload"
   | "arrow-left"
@@ -177,6 +178,12 @@ const paths: Record<IconName, ReactNode> = {
     <>
       <path d="m4 20 4.5-1 10-10a2.1 2.1 0 0 0-3-3l-10 10L4 20Z" />
       <path d="m14 7 3 3" />
+    </>
+  ),
+  pin: (
+    <>
+      <path d="M9 3h6M10 3v5.5L6 13h12l-4-4.5V3" />
+      <path d="M12 13v8" />
     </>
   ),
   eye: (

@@ -4,16 +4,18 @@ import type { CopyState } from "../useCopyFeedback";
 
 type AgentState = { tone: string; label: string };
 
-/** Mission header for the conversation: title, live agent state, and the three global actions. */
+/** Mission header for the conversation: title, live agent state, and its global actions. */
 export function ChatHud({
   title,
   model,
   agentState,
   findOpen,
   empty,
+  pinned,
   copyState,
   onFind,
   onCopyChat,
+  onTogglePin,
   onNewChat,
 }: {
   title: string;
@@ -21,9 +23,11 @@ export function ChatHud({
   agentState: AgentState;
   findOpen: boolean;
   empty: boolean;
+  pinned: boolean;
   copyState: CopyState;
   onFind: () => void;
   onCopyChat: () => void;
+  onTogglePin: () => void;
   onNewChat: () => void;
 }) {
   const copyLabel = copyState === "ok" ? "Copied" : copyState === "failed" ? "Copy failed" : "Copy chat";
@@ -41,6 +45,18 @@ export function ChatHud({
         <span className="chat-hud-model" title={model}>{model}</span>
         <span className="chat-hud-divider" aria-hidden="true" />
         <div className="hud-actions">
+          <button
+            type="button"
+            className="btn ghost hud-btn"
+            onClick={onTogglePin}
+            disabled={empty}
+            aria-pressed={pinned}
+            title={pinned ? "Unpin this chat" : "Pin this chat"}
+            aria-label={pinned ? "Unpin this chat" : "Pin this chat"}
+          >
+            <Icon name="pin" size={14} />
+            <span>{pinned ? "Pinned" : "Pin"}</span>
+          </button>
           <button
             type="button"
             className="btn ghost hud-btn"

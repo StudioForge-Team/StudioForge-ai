@@ -424,7 +424,7 @@ export function AccountPanel({
                   </button>
                 </div>
                 <p className="account-note">
-                  <Icon name="lock" size={12} />API keys, attachments, models and training data are never uploaded.
+                  <Icon name="lock" size={12} />Attachments, models and training data are never uploaded.
                 </p>
               </section>
 

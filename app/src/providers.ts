@@ -1,5 +1,5 @@
-// StudioForge is free-only by design. These are the providers that work without a paid plan or
-// card: keyless remote gateways, free API-key tiers and models running on this PC.
+// StudioForge is keyless and free-only by design. Every provider here answers without an account,
+// API key or card; local runtimes stay on this PC.
 export type ProviderPreset = {
   id: string;
   name: string;
@@ -9,14 +9,14 @@ export type ProviderPreset = {
   recommended?: boolean;
   /** Answers without any key, so the app must not ask for one. */
   keyless?: boolean;
-  /** Free API key required; the user creates it on the provider's site. */
-  requiresKey?: boolean;
-  /** Where the user creates the free API key. */
-  keyUrl?: string;
-  /** Label shown next to the key field. */
-  keyLabel?: string;
   /** Hidden until its built-in add-on is installed from Settings. */
   requiresInstall?: boolean;
+  /** Hidden until the owner configures a shared relay URL. */
+  requiresRelay?: boolean;
+  /** A shared owner-run relay, not a provider the user signs up for. */
+  shared?: boolean;
+  /** The provider's free lane is documented as training on prompts. */
+  trainsOnPrompts?: boolean;
 };
 
 export const PROVIDERS: ProviderPreset[] = [
@@ -36,31 +36,21 @@ export const PROVIDERS: ProviderPreset[] = [
     keyless: true,
   },
   {
-    id: "groq",
-    name: "Groq (free key)",
-    description: "Fast open models with a free API key and daily limits. No card required.",
-    baseUrl: "https://api.groq.com/openai/v1",
-    requiresKey: true,
-    keyUrl: "https://console.groq.com/keys",
-    keyLabel: "Groq API key",
+    id: "kilo",
+    name: "Kilo (free)",
+    description: "Free models through Kilo's keyless gateway. No account or key; 200 requests an hour, and Kilo's free routes may train on prompts.",
+    baseUrl: "https://ai-gateway.kilo.ai/api/v1",
+    keyless: true,
+    trainsOnPrompts: true,
   },
   {
-    id: "gemini",
-    name: "Google Gemini (free key)",
-    description: "Gemini's free API tier from Google AI Studio. No billing required.",
-    baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai",
-    requiresKey: true,
-    keyUrl: "https://aistudio.google.com/apikey",
-    keyLabel: "Gemini API key",
-  },
-  {
-    id: "nvidia",
-    name: "NVIDIA NIM (free key)",
-    description: "Free hosted NIM endpoints for open models. Rate-limited, with no card required.",
-    baseUrl: "https://integrate.api.nvidia.com/v1",
-    requiresKey: true,
-    keyUrl: "https://build.nvidia.com/settings/api-keys",
-    keyLabel: "NVIDIA API key",
+    id: "relay",
+    name: "Shared relay (free)",
+    description: "Good free models through the app owner's shared relay. No account or API key; fair per-person limits.",
+    baseUrl: "",
+    keyless: true,
+    shared: true,
+    requiresRelay: true,
   },
   {
     id: "ollama",

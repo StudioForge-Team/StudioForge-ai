@@ -1,4 +1,4 @@
-import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, net, safeStorage, shell } from "electron";
+import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, net, shell } from "electron";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -35,7 +35,7 @@ import { STUDIO_SKILLS, loadSkill, type SkillName } from "./skills";
 import { isExternalUrl, isTrustedRendererUrl } from "./pathSafety";
 import { listableModels, mapModels, modelAcceptsImages, rawModelList, type RawModel, type ReasoningCapability } from "./modelList";
 import { effortToSend } from "./reasoning";
-import { applyKnownReasoning, knownReasoningFor, normalizeReasoning } from "./knownReasoning";
+import { normalizeReasoning } from "./modelReasoning";
 import {
   ASK_USER_TOOL_DEF,
   ROBLOX_RULES,
@@ -60,7 +60,17 @@ import { expandEnvelopeCalls, extractTextToolCalls, localToolInstructions, norma
 import { readChatStream, streamWithCompletionFallback, EmptyReplyError, requireVisibleReply, IncompleteToolCallError, StreamStallError } from "./chatStream";
 import { advanceRound, continuationPrompt, emptyLoopState, exhaustedMessage, LOOP_LIMITS, looksLikeStudioBuildRequest, missingWorkPrompt, WriteRecoveryGuard, WriteRecoveryRegistry } from "./toolLoopGuard";
 import { isContextOverflow, trimOldest } from "./contextWindow";
-import { formatProviderWait, providerRetrySeconds } from "./providerRetry";
+import {
+  BUSY_OR_UNAVAILABLE,
+  FREE_MODEL_CHOICE,
+  ProviderBusyError,
+  chatErrorEvent,
+  formatProviderWait,
+  providerBusyMessage,
+  providerRetrySeconds,
+} from "./providerRetry";
+import { RELAY_PROVIDER_ID, fetchRelayModels, relayHeaders, resolveRelayUrl, testRelayModel } from "./relayProvider";
+import { keylessFallbackAfter } from "./keylessFallback";
 import { StudioSnapshotCache } from "./studioSnapshot";
 import { isPlainRead, leadingReadBatch } from "./readBatch";
 import { normalizeChatMode, planModeGuidance, toolAllowedInMode } from "./chatMode";
@@ -266,24 +276,28 @@ const approvals = new Map<string, { requestId: string; resolve: (approved: boole
 const questions = new Map<string, { requestId: string; resolve: (answer: string) => void }>();
 const dataFile = () => path.join(app.getPath("userData"), "settings.json");
 
+/** The shared relay is opt-in: without a URL it is not a provider and cannot be selected. */
+const RELAY_URL = resolveRelayUrl(process.env.STUDIOFORGE_RELAY_URL);
+
 /** The only providers shipped now: keyless gateways, free API-key tiers and models on this PC. */
-const FREE_PROVIDERS = new Set(["pollinations", "llm7", "groq", "gemini", "nvidia", "ollama", "lmstudio", "localai"]);
-/** The free API-key providers whose encrypted key may be stored on this PC. */
-const FREE_KEY_PROVIDERS = new Set(["groq", "gemini", "nvidia"]);
-/** Fixed endpoints, so a saved free key is never sent to an address supplied by the renderer. */
-const FREE_KEY_URLS: Record<string, string> = {
-  groq: "https://api.groq.com/openai/v1",
-  gemini: "https://generativelanguage.googleapis.com/v1beta/openai",
-  nvidia: "https://integrate.api.nvidia.com/v1",
-};
-/** The only endpoints the app will ever send a saved key or chat request to. */
+const FREE_PROVIDERS = new Set([
+  "pollinations",
+  "llm7",
+  "kilo",
+  "ollama",
+  "lmstudio",
+  "localai",
+  ...(RELAY_URL ? [RELAY_PROVIDER_ID] : []),
+]);
+/** The only endpoints the app will ever send a chat request to. All are keyless. */
 const PROVIDER_URLS: Record<string, string> = {
   pollinations: "https://text.pollinations.ai/openai",
   llm7: "https://api.llm7.io/v1",
-  ...FREE_KEY_URLS,
+  kilo: "https://ai-gateway.kilo.ai/api/v1",
   ollama: "http://127.0.0.1:11434/v1",
   lmstudio: "http://127.0.0.1:1234/v1",
   localai: LOCAL_AI_BASE_URL,
+  ...(RELAY_URL ? { [RELAY_PROVIDER_ID]: RELAY_URL } : {}),
 };
 function cleanBaseUrl(value: unknown): string {
   return typeof value === "string" ? value.trim().replace(/\/+$/, "") : "";
@@ -330,60 +344,11 @@ type Stored = {
   showUpdatePopup?: boolean;
   /** Opt-in public name for the training list and leaderboard. Empty means Anonymous. */
   displayName?: string;
-  apiKeyEnc?: string;
   /** Which free 3D engine the generator uses. Absent means the on-PC model. */
   meshEngine?: "local";
   /** True once the reader picks an engine, so an older saved choice does not hide the new one. */
   meshEnginePicked?: boolean;
-  /** Encrypted key per provider id, so switching provider keeps each key. Kept for older saves. */
-  keys?: Record<string, string>;
-  /** Several named keys per provider. `active` is the one used for requests. */
-  keyList?: Record<string, { active: string; items: KeyItem[] }>;
 };
-
-/** One saved API key. */
-type KeyItem = { id: string; label: string; enc: string; baseUrl?: string };
-
-/** Moves keys saved by older versions into per-provider keyList entries, once. */
-function migrateKeys(s: Stored): boolean {
-  let changed = false;
-  const lists: NonNullable<Stored["keyList"]> = s.keyList ?? {};
-  const add = (providerId: string, enc: string) => {
-    const list = (lists[providerId] ??= { active: "", items: [] });
-    if (list.items.some((i) => i.enc === enc)) return;
-    const id = crypto.randomUUID();
-    list.items.push({ id, label: `Key ${list.items.length + 1}`, enc });
-    if (!list.active) list.active = id;
-    changed = true;
-  };
-  // Older builds stored one key per provider, then a single key for the whole app.
-  for (const [providerId, enc] of Object.entries(s.keys ?? {})) if (enc) add(providerId, enc);
-  if (s.apiKeyEnc) {
-    // The first builds saved one key with no provider; they were pointed at Freebuff by default.
-    const providerId = s.providerId ?? "freebuff";
-    add(providerId, s.apiKeyEnc);
-    s.providerId = providerId;
-  }
-  // Older custom keys did not record their address. The saved one is the best available answer.
-  if (s.providerId === "custom" && s.baseUrl) {
-    for (const item of lists.custom?.items ?? []) {
-      if (!item.baseUrl) {
-        item.baseUrl = s.baseUrl;
-        changed = true;
-      }
-    }
-  }
-  if (s.keys) {
-    delete s.keys;
-    changed = true;
-  }
-  if (s.apiKeyEnc) {
-    delete s.apiKeyEnc;
-    changed = true;
-  }
-  if (changed) s.keyList = lists;
-  return changed;
-}
 
 function readSettings(): Stored {
   let s: Stored;
@@ -392,17 +357,17 @@ function readSettings(): Stored {
   } catch {
     s = freeDefaults();
   }
-  // Remove obsolete partner configuration while preserving keys and all other settings.
+  // Remove obsolete partner/key configuration while preserving every other setting.
   const legacy = s as Stored & Record<string, unknown>;
-  let changed = migrateKeys(s);
-  for (const key of ["partnerOff", "partnerProviderId", "partnerModel", "partnerModelName", "partnerReasoning", "partnerThinking"]) {
+  let changed = false;
+  for (const key of ["partnerOff", "partnerProviderId", "partnerModel", "partnerModelName", "partnerReasoning", "partnerThinking", "apiKeyEnc", "keys", "keyList", "sharesOut"]) {
     if (key in legacy) { delete legacy[key]; changed = true; }
   }
-  // Older installs could point at a paid provider. Move them to the free default instead of
-  // leaving a dead key-based selection behind.
+  // Older installs could point at a paid or key-required provider. Move them to the free default
+  // instead of leaving a dead key-based selection behind.
   if (!s.providerId || !FREE_PROVIDERS.has(s.providerId)) {
     Object.assign(s, freeDefaults());
-    // A paid model's capabilities do not describe the free model we just selected.
+    // A removed provider's capabilities do not describe the free model we just selected.
     delete s.modelReasoning;
     delete s.modelVision;
     changed = true;
@@ -417,44 +382,11 @@ function readSettings(): Stored {
     delete s.modelVision;
     changed = true;
   }
-  // A free API key is only ever sent to that provider's fixed endpoint.
-  if (s.providerId && FREE_KEY_PROVIDERS.has(s.providerId) && s.baseUrl !== FREE_KEY_URLS[s.providerId]) {
-    s.baseUrl = FREE_KEY_URLS[s.providerId];
-    changed = true;
-  }
   // A saved provider can only talk to the endpoint the app ships for it. This also repairs an
   // older settings file or a renderer that tries to point a provider at another host.
   const fixedUrl = fixedProviderUrl(s.providerId);
   if (fixedUrl && cleanBaseUrl(s.baseUrl) !== fixedUrl) {
     s.baseUrl = fixedUrl;
-    changed = true;
-  }
-  // Keep only encrypted keys for the free API-key providers, and drop keys imported from the
-  // removed key-gifting feature.
-  if (s.keyList) {
-    const kept: NonNullable<Stored["keyList"]> = {};
-    for (const [providerId, list] of Object.entries(s.keyList)) {
-      if (!FREE_KEY_PROVIDERS.has(providerId)) continue;
-      const keyUrl = fixedProviderUrl(providerId);
-      const items = list.items
-        .filter((item) => !Object.prototype.hasOwnProperty.call(item, "shared"))
-        .map((item) => (keyUrl ? { ...item, baseUrl: keyUrl } : item));
-      if (items.length === 0) continue;
-      kept[providerId] = {
-        active: items.some((item) => item.id === list.active) ? list.active : items[0].id,
-        items,
-      };
-    }
-    if (JSON.stringify(kept) !== JSON.stringify(s.keyList)) {
-      if (Object.keys(kept).length > 0) s.keyList = kept;
-      else delete s.keyList;
-      changed = true;
-    }
-  }
-  if (s.apiKeyEnc || s.keys || "sharesOut" in legacy) {
-    delete s.apiKeyEnc;
-    delete s.keys;
-    delete legacy.sharesOut;
     changed = true;
   }
   if ((s.meshEngine as string) === "cloud") {
@@ -478,42 +410,9 @@ function writeSettings(s: Stored) {
   fs.writeFileSync(dataFile(), JSON.stringify(s, null, 2));
 }
 
-function decryptKey(enc: string | undefined): string | null {
-  if (!enc || !safeStorage.isEncryptionAvailable()) return null;
-  return safeStorage.decryptString(Buffer.from(enc, "base64"));
-}
-
-function keyedProviders(s: Stored): string[] {
-  return Object.entries(s.keyList ?? {})
-    .filter(([, list]) => list.items.length > 0)
-    .map(([id]) => id);
-}
-
-/** The key entry in use for a provider. Never falls back to another provider's key. */
-function activeKeyItem(s: Stored, providerId?: string): KeyItem | undefined {
-  const id = providerId ?? s.providerId;
-  const list = id ? s.keyList?.[id] : undefined;
-  return list ? list.items.find((i) => i.id === list.active) ?? list.items[0] : undefined;
-}
-
-/** The key for one provider. */
-function getApiKey(providerId?: string): string | null {
-  const s = readSettings();
-  const item = activeKeyItem(s, providerId);
-  return item ? decryptKey(item.enc) : null;
-}
-
-/** Providers that answer with no key at all, so the app must never demand one for them. */
-const KEYLESS_PROVIDERS = new Set(["pollinations", "llm7", "ollama", "lmstudio", "localai"]);
-const isKeylessProvider = (id?: string) => !!id && KEYLESS_PROVIDERS.has(id);
 /** A keyless gateway can still require a non-empty bearer value. These are public placeholders, not secrets. */
 const KEYLESS_TOKENS: Record<string, string> = { llm7: "unused" };
 const keylessToken = (id?: string) => (id ? KEYLESS_TOKENS[id] ?? null : null);
-
-function encryptKey(key: string): string {
-  if (!safeStorage.isEncryptionAvailable()) throw new Error("Secure storage is unavailable on this computer, so the key was not saved.");
-  return safeStorage.encryptString(key.trim()).toString("base64");
-}
 
 /** Only ordinary web and mail links may leave the app. Never hand a file: or custom protocol to the OS. */
 function openExternalUrl(url: string): void {
@@ -641,12 +540,12 @@ function createWindow() {
  * Capability records change as hosted endpoints change. Bring the saved record up to date
  * before the window reads it, so the composer never starts on levels a host no longer honours.
  */
-function refreshKnownReasoning(): void {
+function refreshReasoningLevels(): void {
   const s = readSettings();
-  // Documented levels win over a saved list; either way the ladder is widened where that is truthful.
-  const base = knownReasoningFor(s.providerId ?? "", s.model) ?? s.modelReasoning;
+  // The ladder is widened where that is truthful.
+  const base = s.modelReasoning;
   if (!base) return;
-  const normalized = normalizeReasoning(s.providerId ?? "", [
+  const normalized = normalizeReasoning([
     { id: s.model, streaming: true, toolCalls: true, free: false, reasoning: base },
   ])[0].reasoning;
   if (!normalized || JSON.stringify(normalized) === JSON.stringify(s.modelReasoning ?? null)) return;
@@ -665,7 +564,7 @@ function refreshKnownReasoning(): void {
 }
 
 ipcMain.handle("settings:get", () => {
-  refreshKnownReasoning();
+  refreshReasoningLevels();
   const s = readSettings();
   const owner = isOwnerAccount(currentAccount()?.email);
   return {
@@ -678,9 +577,7 @@ ipcMain.handle("settings:get", () => {
     modelVision: s.modelVision,
     // Computed here so the window and the chat loop can never disagree about image input.
     imageInput: modelAcceptsImages(s.model, s.modelVision),
-    hasKey: isKeylessProvider(s.providerId) || Boolean(activeKeyItem(s)),
-    keyedProviders: keyedProviders(s),
-    keyCounts: Object.fromEntries(Object.entries(s.keyList ?? {}).map(([id, list]) => [id, list.items.length])),
+    relayAvailable: Boolean(RELAY_URL),
     localAIInstalled: localAI.supported && localAI.isInstalled(),
     askBeforeEdits: s.askBeforeEdits === true,
     allowAiMeshTool: s.allowAiMeshTool === true,
@@ -690,7 +587,6 @@ ipcMain.handle("settings:get", () => {
     showUpdatePopup: s.showUpdatePopup !== false,
     displayName: cleanDisplayName(s.displayName, { allowProductName: owner }),
     aiMeshToolAvailable: aiMeshToolAvailable(),
-    encryptionAvailable: safeStorage.isEncryptionAvailable(),
   };
 });
 
@@ -745,130 +641,22 @@ ipcMain.handle("settings:setPopup", (_e, input: { name?: unknown; enabled?: unkn
   return { ok: true, name, enabled };
 });
 
-/** Save a free API key (encrypted). Keys never go back to the renderer. */
-ipcMain.handle("settings:saveKey", (_e, input: { providerId: string; baseUrl: string; apiKey: string; label?: string }) => {
-  const providerId = String(input.providerId ?? "");
-  if (!FREE_KEY_PROVIDERS.has(providerId)) {
-    return { ok: false, message: "Only the free API-key providers can save a key." };
-  }
-  const apiKey = String(input.apiKey ?? "").trim();
-  if (!apiKey) return { ok: false, message: "Paste the free API key first." };
-  if (apiKey.length > 512) return { ok: false, message: "That key is too long to be an API key." };
-  try {
-    const s = readSettings();
-    const enc = encryptKey(apiKey);
-    const list = s.keyList?.[providerId] ?? { active: "", items: [] };
-    const id = crypto.randomUUID();
-    const label = (input.label ?? "").trim() || `Free key ${list.items.length + 1}`;
-    // The endpoint is fixed by the app, so the key cannot be sent to an arbitrary host.
-    const nextUrl = FREE_KEY_URLS[providerId];
-    const previousUrl = s.baseUrl;
-    list.items = [...list.items, { id, label, enc, baseUrl: nextUrl }];
-    list.active = id;
-    s.keyList = { ...(s.keyList ?? {}), [providerId]: list };
-    // A model id from another provider is meaningless at this endpoint.
-    if (s.providerId !== providerId || previousUrl !== nextUrl) {
-      s.model = "";
-      s.modelName = undefined;
-      s.modelReasoning = undefined;
-    }
-    s.providerId = providerId;
-    s.baseUrl = nextUrl;
-    writeSettings(s);
-    return { ok: true, keyId: id };
-  } catch (error) {
-    return { ok: false, message: error instanceof Error ? error.message : "The key could not be saved." };
-  }
-});
-
-/** List a provider's keys by label only. The key values are never returned. */
-ipcMain.handle("settings:listKeys", (_e, providerId: string) => {
-  const list = readSettings().keyList?.[providerId];
-  if (!list) return { active: "", items: [] };
-  // The address is metadata, not a secret, so the menu can show it.
-  return {
-    active: list.active,
-    items: list.items.map((i) => ({
-      id: i.id,
-      label: i.label,
-      baseUrl: i.baseUrl,
-    })),
-  };
-});
-
-/** Remaining free-model requests for the key in use. Only OpenRouter publishes this, so other providers report none. */
-ipcMain.handle("usage:get", async (_e, providerId: string) => {
-  if (providerId !== "openrouter") return { supported: false, message: "This provider does not report remaining usage." };
-  const key = getApiKey(providerId);
-  if (!key) return { supported: false, message: "Save a key to see usage." };
-  try {
-    const res = await fetch("https://openrouter.ai/api/v1/key", { headers: { Authorization: `Bearer ${key}` } });
-    if (!res.ok) return { supported: true, message: `Could not read usage (HTTP ${res.status}).` };
-    const j = (await res.json()) as { data?: { free_model_daily_requests?: { used: number; limit: number; remaining: number } } };
-    const f = j.data?.free_model_daily_requests;
-    if (!f) return { supported: false, message: "Usage was not reported for this key." };
-    return { supported: true, message: "Free-model requests today", used: f.used, limit: f.limit, remaining: f.remaining };
-  } catch (err) {
-    return { supported: true, message: `Could not reach OpenRouter: ${err instanceof Error ? err.message : String(err)}` };
-  }
-});
-
-/** Choose which saved key a provider uses. */
-ipcMain.handle("settings:setActiveKey", (_e, input: { providerId: string; keyId: string }) => {
-  if (!FREE_KEY_PROVIDERS.has(input.providerId)) return { ok: false, message: "That provider has no saved free key." };
-  const baseUrl = fixedProviderUrl(input.providerId);
-  if (!baseUrl) return { ok: false, message: "That provider has no saved free key." };
-  const s = readSettings();
-  const list = s.keyList?.[input.providerId];
-  const item = list?.items.find((i) => i.id === input.keyId);
-  if (!list || !item) return { ok: false, message: "That key no longer exists." };
-  const previousUrl = s.baseUrl;
-  list.active = input.keyId;
-  s.providerId = input.providerId;
-  s.baseUrl = baseUrl;
-  // A different endpoint means the saved model id belongs to another provider.
-  if (baseUrl !== previousUrl) {
-    s.model = "";
-    s.modelName = undefined;
-    s.modelReasoning = undefined;
-  }
-  writeSettings(s);
-  return { ok: true, message: "Switched key." };
-});
-
-/** Remove one saved key. If it was active, the next remaining key becomes active. */
-ipcMain.handle("settings:removeKey", (_e, input: { providerId: string; keyId: string }) => {
-  if (!FREE_KEY_PROVIDERS.has(input.providerId)) return { ok: true };
-  const s = readSettings();
-  const list = s.keyList?.[input.providerId];
-  if (!list) return { ok: true };
-  list.items = list.items.filter((i) => i.id !== input.keyId);
-  if (list.active === input.keyId) list.active = list.items[0]?.id ?? "";
-  s.keyList = { ...(s.keyList ?? {}), [input.providerId]: list };
-  // With no key left, the saved model cannot be used; the app asks for a provider again.
-  if (list.items.length === 0 && s.providerId === input.providerId) {
-    s.model = "";
-    s.modelName = undefined;
-    s.modelReasoning = undefined;
-  }
-  writeSettings(s);
-  return { ok: true };
-});
-
-/** Switch the active provider and model without touching other saved keys. */
+/** Switch the active keyless provider and model. */
 ipcMain.handle(
   "settings:select",
   (_e, input: { providerId: string; baseUrl: string; model: string; name?: string; reasoning?: ReasoningCapability; vision?: boolean }) => {
     const providerId = typeof input?.providerId === "string" ? input.providerId : "";
     const baseUrl = fixedProviderUrl(providerId);
     if (!baseUrl) return { ok: false, message: "Choose a supported provider." };
-    if (cleanBaseUrl(input?.baseUrl) !== baseUrl) {
+    // The shared relay's preset has no address of its own; the main process supplies the fixed
+    // relay URL. Other providers still have to match their shipped endpoint exactly.
+    const submittedUrl = cleanBaseUrl(input?.baseUrl);
+    if (submittedUrl && submittedUrl !== baseUrl) {
       return { ok: false, message: "That provider address is not allowed." };
     }
     const model = typeof input?.model === "string" ? input.model.trim() : "";
     if (!model) return { ok: false, message: "Choose a model first." };
     const s = readSettings();
-    const sameSelection = s.providerId === providerId && s.model === model;
     s.providerId = providerId;
     s.baseUrl = baseUrl;
     s.model = model;
@@ -878,10 +666,7 @@ ipcMain.handle(
     s.modelVision = input.vision === true;
     // The saved level may not exist on the new model; prefer its published default.
     const levels = input.reasoning?.efforts;
-    if (providerId === "nvidia" && model === "stepfun-ai/step-5-preview" && !sameSelection) {
-      // Start new Step 5 selections in its documented fastest effort; the user can still choose more depth.
-      s.thinking = "low";
-    } else if (levels?.length) {
+    if (levels?.length) {
       const current = (s.thinking ?? "").toLowerCase();
       if (!levels.some((l) => l.toLowerCase() === current)) {
         const fallback = input.reasoning?.defaultEffort?.toLowerCase();
@@ -899,7 +684,7 @@ ipcMain.handle(
   },
 );
 
-ipcMain.handle("settings:save", (_e, input: { baseUrl: string; model: string; apiKey?: string; thinking?: string }) => {
+ipcMain.handle("settings:save", (_e, input: { baseUrl: string; model: string; thinking?: string }) => {
   const s = readSettings();
   const baseUrl = fixedProviderUrl(s.providerId);
   if (!baseUrl || cleanBaseUrl(input?.baseUrl) !== baseUrl) {
@@ -908,11 +693,6 @@ ipcMain.handle("settings:save", (_e, input: { baseUrl: string; model: string; ap
   s.baseUrl = baseUrl;
   s.model = typeof input?.model === "string" ? input.model.trim() : s.model;
   if (input.thinking && /^[a-z]{2,16}$/.test(input.thinking)) s.thinking = input.thinking;
-  if (typeof input.apiKey === "string" && input.apiKey.trim()) {
-    if (input.apiKey.length > 512) return { ok: false, message: "That key is too long to be an API key." };
-    if (!safeStorage.isEncryptionAvailable()) throw new Error("Secure storage is unavailable on this computer, so the API key was not saved.");
-    s.apiKeyEnc = safeStorage.encryptString(input.apiKey.trim()).toString("base64");
-  }
   writeSettings(s);
   return { ok: true };
 });
@@ -1410,12 +1190,9 @@ bridge.onChange((s) => {
 });
 
 /** Gateways that return 200 on /models even for an invalid key, so the key must be tested with a real request. */
-const ANY_KEY_ON_MODELS = ["https://openrouter.ai/api/v1", "https://integrate.api.nvidia.com/v1"];
 const PROVIDER_TIMEOUT_MS = 20_000;
 /** A non-streaming recovery request must not become another indefinite wait. */
 const COMPLETION_FALLBACK_TIMEOUT_MS = 120_000;
-/** NVIDIA's hosted chat defaults to a 1,500-token completion; ask for room for a full Studio answer. */
-const NVIDIA_MAX_OUTPUT_TOKENS = 8192;
 
 /** Base URLs are checked before any key is sent, so a typo fails with a clear message. */
 function isHttpUrl(value: string): boolean {
@@ -1474,63 +1251,31 @@ function reachError(baseUrl: string, err: unknown): string {
   return `Can't reach ${host}. Check your connection, VPN or proxy, then try again.`;
 }
 
-/** Check a key against the provider's model list, without saving it. Returns only models that stream. */
-ipcMain.handle("provider:validate", async (_e, input: { baseUrl: string; apiKey: string }) => {
-  const baseUrl = cleanBaseUrl(input?.baseUrl);
-  const key = typeof input?.apiKey === "string" ? input.apiKey.trim() : "";
-  if (!Object.values(PROVIDER_URLS).includes(baseUrl)) {
-    return { ok: false, code: "url", message: "That provider address is not allowed." };
-  }
-  if (!key || key.length > 4096) return { ok: false, code: "auth", message: "Paste the API key first." };
-  try {
-    // Most providers reject a bad key on /models, so the key is checked there with auth.
-    const res = await fetch(`${baseUrl}/models`, { headers: { Authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(PROVIDER_TIMEOUT_MS) });
-    if (res.status === 401 || res.status === 403) return { ok: false, code: "auth", message: "The key was rejected. Check that it was copied completely, then try again." };
-    if (res.status === 402) return { ok: false, code: "credit", message: "This key's account has no credit left. Nothing was charged." };
-    if (res.status === 429) return { ok: false, code: "rate", message: "Rate limit reached. Wait a moment, then try again." };
-    if (res.status === 404 || res.status === 405) {
-      return { ok: false, code: "url", message: "This address has no model list. Check that the base URL is the provider's API root, usually ending in /v1." };
-    }
-    if (!res.ok) return { ok: false, code: "server", message: `The provider returned HTTP ${res.status}. Try again, or check the provider's status page.` };
-    const j = (await res.json()) as { data?: RawModel[] };
-    const models = normalizeReasoning("", mapModels(j.data ?? []));
-    if (models.length === 0) return { ok: false, code: "empty", message: "The key works, but the provider lists no models for it." };
-    // Some gateways (e.g. OpenRouter) answer /models for any key, so for those the key must also pass
-    // a one-token chat test. Elsewhere /models already rejects bad keys, and the chat test is only advisory.
-    const needsChatTest = ANY_KEY_ON_MODELS.includes(baseUrl);
-    if (needsChatTest) {
-      const probeModel = (models.find((m) => m.streaming) ?? models[0]).id;
-      const probe = await fetch(`${baseUrl}/chat/completions`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
-        body: JSON.stringify({ model: probeModel, messages: [{ role: "user", content: "Reply with OK." }], max_tokens: 1 }),
-        signal: AbortSignal.timeout(PROVIDER_TIMEOUT_MS),
-      });
-      // Only an auth or billing answer decides the key. A 404 or 400 means the probe model isn't served
-      // for chat on this account, not that the key is bad, so the key is still saved.
-      if (probe.status === 401 || probe.status === 403) return { ok: false, code: "auth", message: "The key was rejected by the chat endpoint." };
-      if (probe.status === 402) return { ok: false, code: "credit", message: "This key's account has no credit left. Nothing was charged." };
-      if (probe.status === 429) return { ok: false, code: "rate", message: "Rate limit reached. Wait a moment, then try again." };
-    }
-    return { ok: true, code: "ok", message: "Key accepted.", models };
-  } catch (err) {
-    return { ok: false, code: "network", message: reachError(baseUrl, err) };
-  }
-});
-
-/** List models for a provider using its saved key. Keys stay in the main process. */
+/** List models for a keyless provider. */
 ipcMain.handle("provider:models", async (_e, input: { baseUrl: string; providerId: string }) => {
   const providerId = typeof input?.providerId === "string" ? input.providerId : "";
   const baseUrl = fixedProviderUrl(providerId);
   if (!baseUrl) return { ok: false, code: "url", message: "Choose a supported provider." };
-  const key = getApiKey(providerId) ?? keylessToken(providerId);
-  if (!key && !isKeylessProvider(providerId)) return { ok: false, code: "auth", message: "Add a free API key for this provider first." };
+  // LLM7 accepts a non-secret public bearer value; every other keyless route sends none.
+  const key = keylessToken(providerId);
+  if (providerId === RELAY_PROVIDER_ID) {
+    const relay = await fetchRelayModels(baseUrl);
+    if (!relay.ok) return { ok: false, code: relay.code, message: relay.message, retrySeconds: relay.retrySeconds };
+    const listed = listableModels(providerId, rawModelList(relay.payload));
+    const models = mapModels(listed).map((m) => ({ ...m, free: true }));
+    return {
+      ok: true,
+      code: "ok",
+      message: "Loaded",
+      models: normalizeReasoning(models),
+    };
+  }
   try {
     const res = await fetch(`${baseUrl}/models`, {
       headers: key ? { Authorization: `Bearer ${key}` } : {},
       signal: AbortSignal.timeout(PROVIDER_TIMEOUT_MS),
     });
-    if (res.status === 401 || res.status === 403) return { ok: false, code: "auth", message: "The saved key was rejected. Replace it." };
+    if (res.status === 401 || res.status === 403) return { ok: false, code: "auth", message: "This free provider rejected the request. Pick another free provider." };
     if (res.status === 404) return { ok: false, code: "url", message: "This address has no model list (HTTP 404). Check the base URL." };
     if (res.status === 429) return { ok: false, code: "rate", message: "Rate limit reached while loading models. Wait a moment, then retry." };
     if (!res.ok) return { ok: false, code: "server", message: `The provider returned HTTP ${res.status}.` };
@@ -1538,16 +1283,15 @@ ipcMain.handle("provider:models", async (_e, input: { baseUrl: string; providerI
     // Accept both the OpenAI { data } envelope and a bare catalog array. LLM7 publishes paid
     // and free models together, so its keyless view is narrowed to the free turbo chat tier.
     const listed = listableModels(providerId, rawModelList(j));
-    // Every model reachable through a keyless path or a free-key tier is free on that path.
-    const freePath = isKeylessProvider(providerId) || FREE_KEY_PROVIDERS.has(providerId);
-    const models = mapModels(listed).map((m) => (freePath ? { ...m, free: true } : m));
+    // Every model in this build is reached through a keyless path, so it is free on that path.
+    const models = mapModels(listed).map((m) => ({ ...m, free: true }));
     // Some providers publish a human name; others only ship an id and the app formats it.
     // Some providers publish no capabilities; documented levels are added for exact model ids.
     return {
       ok: true,
       code: "ok",
       message: "Loaded",
-      models: normalizeReasoning(providerId, applyKnownReasoning(providerId, models)),
+      models: normalizeReasoning(models),
     };
   } catch (err) {
     return { ok: false, code: "network", message: reachError(baseUrl, err) };
@@ -1561,12 +1305,10 @@ ipcMain.handle("provider:test", async (_e, input?: { providerId?: string; baseUr
   const baseUrl = fixedProviderUrl(providerId);
   if (!baseUrl) return { ok: false, code: "url", message: "Choose a supported provider." };
   const model = typeof input?.model === "string" ? input.model.trim() : (s.model ?? "").trim();
-  const key = getApiKey(providerId) ?? keylessToken(providerId);
-  if (!key && !isKeylessProvider(providerId)) {
-    return { ok: false, code: "auth", message: "This provider needs a free API key. Choose a free no-key model, or add a key in Models." };
-  }
+  const key = keylessToken(providerId);
   if (!baseUrl) return { ok: false, message: "This provider needs a base URL first." };
   if (!model) return { ok: false, message: "Choose a model first." };
+  if (providerId === RELAY_PROVIDER_ID) return testRelayModel(baseUrl, model);
   try {
     const res = await fetch(`${baseUrl}/chat/completions`, {
       method: "POST",
@@ -1574,7 +1316,7 @@ ipcMain.handle("provider:test", async (_e, input?: { providerId?: string; baseUr
       body: JSON.stringify({ model, messages: [{ role: "user", content: "Reply with OK." }], max_tokens: 5 }),
       signal: AbortSignal.timeout(PROVIDER_TIMEOUT_MS),
     });
-    if (res.status === 401 || res.status === 403) return { ok: false, code: "auth", message: "The free API key was rejected (invalid or without access)." };
+    if (res.status === 401 || res.status === 403) return { ok: false, code: "auth", message: "This free provider rejected the request. Pick another free provider." };
     if (res.status === 402) {
       const detail = await res.text().catch(() => "");
       const retrySeconds = providerRetrySeconds(detail, res.headers.get("retry-after")) ?? undefined;
@@ -1583,8 +1325,8 @@ ipcMain.handle("provider:test", async (_e, input?: { providerId?: string; baseUr
         code: "credit",
         retrySeconds,
         message: retrySeconds
-          ? `This model is out of order. Try again in ${formatProviderWait(retrySeconds)}, or choose another model.`
-          : "This model is out of order. Choose another model.",
+          ? `This model is ${BUSY_OR_UNAVAILABLE}. Try again in ${formatProviderWait(retrySeconds)}, or choose ${FREE_MODEL_CHOICE}.`
+          : `This model is ${BUSY_OR_UNAVAILABLE}. Choose ${FREE_MODEL_CHOICE}.`,
       };
     }
     if (res.status === 429) {
@@ -1595,8 +1337,8 @@ ipcMain.handle("provider:test", async (_e, input?: { providerId?: string; baseUr
         code: "rate",
         retrySeconds,
         message: retrySeconds
-          ? `This model is busy. Try again in ${formatProviderWait(retrySeconds)}, or choose another model.`
-          : "This model is busy or out of order. Try again later, or choose another model.",
+          ? `This model is busy. Try again in ${formatProviderWait(retrySeconds)}, or choose ${FREE_MODEL_CHOICE}.`
+          : `This model is ${BUSY_OR_UNAVAILABLE}. Try again later, or choose ${FREE_MODEL_CHOICE}.`,
       };
     }
     if (res.status === 404 || res.status === 410) {
@@ -1614,7 +1356,7 @@ ipcMain.handle("provider:test", async (_e, input?: { providerId?: string; baseUr
         code: "server",
         message:
           res.status >= 500
-            ? `The provider is out of order (HTTP ${res.status}). Try again shortly, or choose another model.`
+            ? `The provider is ${BUSY_OR_UNAVAILABLE} (HTTP ${res.status}). Try again shortly, or choose ${FREE_MODEL_CHOICE}.`
             : `The provider rejected the test request (HTTP ${res.status}). Check the model and account, then try again.`,
       };
     }
@@ -1670,33 +1412,12 @@ ipcMain.handle("chat:send", async (e, messages: Array<{ role: string; content: s
   persistChatImages(messages);
   const requestedMode = normalizeChatMode(mode);
   const planMode = requestedMode === "Plan";
-  let key: string | null = null;
-  let keyLocked = false;
-  try {
-    key = getApiKey();
-  } catch {
-    // safeStorage can refuse after an OS account change or a copied profile. The turn must still answer.
-    keyLocked = true;
-  }
   let s = readSettings();
   // Some keyless gateways still require any bearer value; this is a public placeholder, not a secret.
-  if (!key) key = keylessToken(s.providerId);
+  let key = keylessToken(s.providerId) ?? "";
   const send = (payload: object) => {
     e.sender.send("chat:event", { requestId, ...payload });
   };
-  // Never silently switch models. If setup is incomplete, say exactly what is missing and let the
-  // reader choose a free no-key model from the menu.
-  if (!key && !isKeylessProvider(s.providerId)) {
-    return send({
-      type: "error",
-      code: "auth",
-      message: keyLocked
-        ? "The saved free API key could not be unlocked on this PC. Add it again in Models, or choose a free no-key model."
-        : `${s.modelName || "This provider"} needs a free API key. Choose a free no-key model, or add a key in Models.`,
-    });
-  }
-  // A keyless provider must be called with no Authorization header at all.
-  if (!key) key = "";
   if (!s.model) {
     return send({ type: "error", code: "model", message: "Choose a model from the model menu first." });
   }
@@ -1742,9 +1463,6 @@ ipcMain.handle("chat:send", async (e, messages: Array<{ role: string; content: s
   const toolNames = new Set([...available, "load_skill", "ask_user"]);
   // The model is told what it is and that the earlier turns are its own work, not a stranger's.
   const identity = `You are ${s.modelName || s.model}. Earlier messages in this conversation are yours; an assistant turn may include a [Studio steps this turn] record of what you did and how it ended. The latest user message is the request to carry out; skill and training text is guidance for it, not a replacement. Every reply must contain a tool call or visible text; hidden reasoning alone is not a reply. Say a Studio change is done only when a tool call in this turn made it, and never end a build request by describing work you have not done.`;
-  const stepFiveGuidance = !planMode && s.providerId === "nvidia" && s.model === "stepfun-ai/step-5-preview"
-    ? `\n\nStep 5 guidance (selected reasoning effort: ${s.thinking ?? "low"}): Take the shortest complete path to the requested result. Batch independent read-only inspections, then make the needed change directly instead of narrating a long plan. Keep the reply concise, and verify the affected Studio objects or scripts before claiming success; distinguish readback from a playtest. Do not stop after hidden reasoning: either call the needed tool now or write the visible answer.`
-    : "";
   // Max depth is an app-level mode on models without a published level above high.
   const depth =
     s.thinking === "max"
@@ -1787,7 +1505,7 @@ ipcMain.handle("chat:send", async (e, messages: Array<{ role: string; content: s
     ? "\n\nMesh import tool: insert_3d_model takes a saved .glb path and rebuilds it inside the open place as one real MeshPart in Workspace.GeneratedMeshes, from the model's own triangles and colours. Nothing is uploaded and no asset id or 3D Importer is involved. Use it after generate_3d_model, or for any .glb the user points at; it needs Edit mode. Before placing it, inspect the place (get_studio_state, inspect_instance or screen_capture) and decide the model's size, base point and facing direction from the surrounding ground, walkways, spawn and nearby props. Pass size, position [x, y, z] (bottom-centre, not centre) and rotation so it lands in a clear, reachable, intentional spot. Do not rely on the default grid when the user wants it in their game; use it only for a quick preview. Then verify the model exists and is clear of walls and other objects. It is a Studio write and follows the approval setting."
     : "";
   let convo: Array<Record<string, unknown>> = [
-    { role: "system", content: `${skillIndexPrompt(Boolean(studioTarget))}${localToolInstructions(defs)}${open ? `\n\n[Studio now] ${open}` : ""}${uiGuidance ? `\n\n${uiGuidance}` : ""}${trainingGuidance ? `\n\n${trainingGuidance}` : ""}${deviceGuidance ? `\n\n${deviceGuidance}` : ""}${aiMeshGuidance}${rigGuidance}${insertGuidance}${imageGuidance}${soundGuidance}${uiBuildGuidance}${planModeGuidance(requestedMode)}\n\n${identity}${depth}${contextPolicy}${stepFiveGuidance}` },
+    { role: "system", content: `${skillIndexPrompt(Boolean(studioTarget))}${localToolInstructions(defs)}${open ? `\n\n[Studio now] ${open}` : ""}${uiGuidance ? `\n\n${uiGuidance}` : ""}${trainingGuidance ? `\n\n${trainingGuidance}` : ""}${deviceGuidance ? `\n\n${deviceGuidance}` : ""}${aiMeshGuidance}${rigGuidance}${insertGuidance}${imageGuidance}${soundGuidance}${uiBuildGuidance}${planModeGuidance(requestedMode)}\n\n${identity}${depth}${contextPolicy}` },
     ...messages,
   ];
   const seen = new Map<string, { content: string; stamp: number }>();
@@ -1858,7 +1576,36 @@ ipcMain.handle("chat:send", async (e, messages: Array<{ role: string; content: s
       if (controller.signal.aborted) throw new Error("Stopped by the user.");
       if (studioTarget) bridge.assertTarget(studioTarget);
       const before = loop.progress;
-      const result = await streamRoundWithRetry(s, key, convo, controller.signal, send, toolNames, defs);
+      let result: StreamedRound;
+      try {
+        result = await streamRoundWithRetry(s, key, convo, controller.signal, send, toolNames, defs);
+      } catch (err) {
+        // The remaining providers are keyless. If the chosen remote route is unreachable, keep the
+        // turn alive on the other keyless route and say so. A busy 429, rejected model or local
+        // runtime never falls back: only a transport-level failure on the first round qualifies.
+        const fallback = round === 0 && !controller.signal.aborted ? keylessFallbackAfter(s.providerId, err) : null;
+        if (!fallback) throw err;
+        const previous = s.modelName || s.model;
+        send({
+          type: "notice",
+          message: `${previous} could not be reached — answering on ${fallback.modelName} (no key) for this reply instead.`,
+        });
+        s = {
+          ...s,
+          providerId: fallback.providerId,
+          baseUrl: fallback.baseUrl,
+          model: fallback.model,
+          modelName: fallback.modelName,
+          modelReasoning: undefined,
+          modelVision: undefined,
+        };
+        key = keylessToken(fallback.providerId) ?? "";
+        convo[0] = {
+          ...convo[0],
+          content: String(convo[0]?.content ?? "").replace(`You are ${previous}.`, `You are ${fallback.modelName}.`),
+        };
+        result = await streamRoundWithRetry(s, key, convo, controller.signal, send, toolNames, defs);
+      }
       if (studioTarget) bridge.assertTarget(studioTarget);
       const unknownToolNames = new Map<string, string>();
       let calls = expandEnvelopeCalls(result.toolCalls).map((c, i) => {
@@ -1929,8 +1676,8 @@ ipcMain.handle("chat:send", async (e, messages: Array<{ role: string; content: s
         return send({ type: "done" });
       }
       const assistantMessage: Record<string, unknown> = { role: "assistant", content: assistantText, tool_calls: calls };
-      // NVIDIA's hosted Step 5 rejects or degrades tool replay unless the assistant's
-      // reasoning text is sent back with its tool calls.
+      // Some providers reject or degrade tool replay unless the assistant's reasoning text is
+      // sent back with its tool calls.
       if (s.modelReasoning?.preserveReasoning && result.reasoning) assistantMessage.reasoning_content = result.reasoning;
       convo.push(assistantMessage);
       // Speed: the leading read-only calls of a round are independent, so fetch them together.
@@ -2440,11 +2187,15 @@ ipcMain.handle("chat:send", async (e, messages: Array<{ role: string; content: s
     }
     send({ type: "done" });
   } catch (err) {
-    if (controller.signal.aborted) send({ type: "stopped" });
-    else if (/fetch failed|ENOTFOUND|ECONNREFUSED|ECONNRESET|EAI_AGAIN|network|TimeoutError/i.test(errorText(err))) {
-      send({ type: "error", message: reachError(s.baseUrl, err) });
+    if (controller.signal.aborted) {
+      send({ type: "stopped" });
     } else {
-      send({ type: "error", message: err instanceof Error ? err.message : String(err) });
+      const message = /fetch failed|ENOTFOUND|ECONNREFUSED|ECONNRESET|EAI_AGAIN|network|TimeoutError/i.test(errorText(err))
+        ? reachError(s.baseUrl, err)
+        : err instanceof Error ? err.message : String(err);
+      // A busy provider keeps its retry wait so the renderer can show Busy · 47s instead of a
+      // generic failure. Every other error stays a message-only event.
+      send(chatErrorEvent(err, message));
     }
   } finally {
     for (const pending of approvals.values()) if (pending.requestId === requestId) pending.resolve(false);
@@ -2526,23 +2277,11 @@ class ProviderStartStall extends Error {
   }
 }
 
-/** The selected model is busy or out of order; the user decides whether to wait or switch. */
-class ProviderBusyError extends Error {
-  readonly retrySeconds?: number;
-  constructor(message: string, retrySeconds?: number) {
-    super(message);
-    this.name = "ProviderBusyError";
-    this.retrySeconds = retrySeconds;
-  }
-}
-
 /**
  * A shared keyless tier can queue a request before it sends headers. Twenty seconds cut off a
  * real Pollinations request that only started after 34 seconds, so keyless routes get more patience.
  */
 const KEYLESS_START_DEADLINE_MS = 60_000;
-/** Every request must begin within a bounded window. */
-const PROVIDER_START_DEADLINE_MS = 30_000;
 /** A local runtime may need to load model weights, but it still cannot wait forever. */
 const LOCAL_START_DEADLINE_MS = 120_000;
 /** A busy model gets one short same-model retry before the user is asked to choose another. */
@@ -2550,10 +2289,8 @@ const BUSY_RETRY_WAIT_MS = 5_000;
 
 /** A clear, actionable message for a model that is currently unusable. */
 function busyMessage(s: Stored, retrySeconds?: number): string {
-  const name = s.modelName || s.model || "This model";
-  return retrySeconds
-    ? `${name} is busy or out of order. Try again in ${formatProviderWait(retrySeconds)}, or choose another model.`
-    : `${name} is busy or out of order. Try again in a moment, or choose another model.`;
+  const name = s.providerId === RELAY_PROVIDER_ID ? "The shared relay" : s.modelName || s.model || "This model";
+  return providerBusyMessage(name, retrySeconds);
 }
 
 /**
@@ -2609,34 +2346,22 @@ async function streamRound(
     if (!baseUrl) throw new Error("The selected provider is not supported.");
     const url = `${baseUrl}/chat/completions`;
     const localProvider = s.providerId === "ollama" || s.providerId === "lmstudio" || s.providerId === "localai";
-    // Keyless routes keep the longer deadline because their shared queue can start after 20 seconds;
-    // a hosted provider that never starts is reported so the user can choose another model.
-    const keylessProvider = isKeylessProvider(s.providerId);
-    const startupMs = localProvider
-      ? LOCAL_START_DEADLINE_MS
-      : keylessProvider
-        ? KEYLESS_START_DEADLINE_MS
-        : PROVIDER_START_DEADLINE_MS;
+    // Keyless routes keep the longer deadline because their shared queue can start after 20 seconds.
+    const startupMs = localProvider ? LOCAL_START_DEADLINE_MS : KEYLESS_START_DEADLINE_MS;
     // Once the stream starts, readChatStream still guards a connection that goes silent mid-reply.
-    const idleMs = localProvider ? 120_000 : keylessProvider ? 45_000 : 90_000;
+    const idleMs = localProvider ? 120_000 : 45_000;
     // A model can also keep a stream alive with comments while producing no real reply. That is
     // different from a silent connection and needs its own, longer deadline.
     const progressMs = localProvider ? 180_000 : 120_000;
     // Optional fields are dropped on retry: some compatible servers reject parameters they do not implement.
     type Optional = { options: boolean; reasoning: boolean; stream: boolean; tools: boolean };
-    // NVIDIA's gateway defaults to 1,500 output tokens. Ask for more, but drop the request if a
-    // model on the shared endpoint does not accept that ceiling.
-    let outputLimit = s.providerId === "nvidia";
     const body = (o: Optional) =>
       JSON.stringify({
         model: s.model,
         messages: o.tools ? convo : toLocalChatMessages(convo),
         stream: o.stream,
-        // NVIDIA's hosted gateway can fail its stream while emitting terminal usage. Its
-        // non-streaming path still returns usage, so the request does not need this hint.
-        ...(o.options && o.stream && s.providerId !== "nvidia" ? { stream_options: { include_usage: true } } : {}),
+        ...(o.options && o.stream ? { stream_options: { include_usage: true } } : {}),
         ...(o.reasoning && effortFor(s) ? { reasoning_effort: effortFor(s) } : {}),
-        ...(outputLimit ? { max_tokens: NVIDIA_MAX_OUTPUT_TOKENS } : {}),
         ...(o.tools && toolDefs?.length ? { tools: toolDefs, tool_choice: "auto" } : {}),
       });
     const post = (o: Optional, requestSignal: AbortSignal = signal) =>
@@ -2644,7 +2369,9 @@ async function streamRound(
         url,
         {
           method: "POST",
-          headers: { "Content-Type": "application/json", ...(key ? { Authorization: `Bearer ${key}` } : {}) },
+          headers: s.providerId === RELAY_PROVIDER_ID
+            ? relayHeaders(o.stream)
+            : { "Content-Type": "application/json", ...(key ? { Authorization: `Bearer ${key}` } : {}) },
           body: body(o),
         },
         requestSignal,
@@ -2677,12 +2404,6 @@ async function streamRound(
         optionalFields = false;
         nativeTools = false;
         res = await post({ options: optionalFields, reasoning: optionalFields, stream: true, tools: nativeTools });
-        if (rejected(res) && outputLimit) {
-          // Some models on the shared NVIDIA endpoint may have a lower ceiling; retry with the
-          // provider default rather than failing the turn.
-          outputLimit = false;
-          res = await post({ options: optionalFields, reasoning: optionalFields, stream: true, tools: nativeTools });
-        }
         if (rejected(res)) {
           const again = await res.text().catch(() => "");
           throw new Error(`The provider rejected the chat request (HTTP ${res.status}). ${again.slice(0, 300)}`);
@@ -2951,21 +2672,21 @@ ipcMain.handle("chat:approve", (_e, approvalId: string, approved: boolean) => {
 });
 
 function httpMessage(status: number, detail: string): string {
-  if (status === 401 || status === 403) return "The free API key was rejected. Replace it in Models.";
+  if (status === 401 || status === 403) return "The free provider rejected the request. Pick another free model or provider.";
   if (status === 402) {
     const seconds = providerRetrySeconds(detail, null);
     return seconds === null
-      ? "This model is out of order. Choose another model."
-      : `This model is out of order. Try again in ${formatProviderWait(seconds)}, or choose another model.`;
+      ? `This model is ${BUSY_OR_UNAVAILABLE}. Choose ${FREE_MODEL_CHOICE}.`
+      : `This model is ${BUSY_OR_UNAVAILABLE}. Try again in ${formatProviderWait(seconds)}, or choose ${FREE_MODEL_CHOICE}.`;
   }
   if (status === 413) return "The request was too large for this model. Start a new chat, or pick a model with a larger context window.";
   if (status === 429) {
     const seconds = providerRetrySeconds(detail, null);
     return seconds === null
-      ? "This model is busy or out of order. Try again in a moment, or choose another model."
-      : `This model is busy. Try again in ${formatProviderWait(seconds)}, or choose another model.`;
+      ? `This model is ${BUSY_OR_UNAVAILABLE}. Try again in a moment, or choose ${FREE_MODEL_CHOICE}.`
+      : `This model is busy. Try again in ${formatProviderWait(seconds)}, or choose ${FREE_MODEL_CHOICE}.`;
   }
-  if (status >= 500) return "The provider is out of order. Try again shortly, or choose another model.";
+  if (status >= 500) return `The provider is ${BUSY_OR_UNAVAILABLE}. Try again shortly, or choose ${FREE_MODEL_CHOICE}.`;
   if (status === 404 || status === 410) return `This model is not available on this account any more. Choose another model. ${detail.slice(0, 160)}`.trim();
   if (status === 400) return `The provider rejected this request (HTTP 400). ${detail.slice(0, 180)}`.trim();
   return `Request failed (HTTP ${status}). ${detail.slice(0, 200)}`;
@@ -3054,7 +2775,7 @@ ipcMain.handle("localai:reveal", async () => {
 });
 
 app.whenReady().then(() => {
-  refreshKnownReasoning();
+  refreshReasoningLevels();
   createWindow();
   // Pull the public trained weights after the window paints. The bundled model remains the
   // offline fallback; only the learned payloads are downloaded, never the training assets.

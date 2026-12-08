@@ -313,7 +313,7 @@ export function SaveProgressDialog({
                 </div>
                 <div className="save-benefit">
                   <span className="save-benefit-icon"><Icon name="lock" size={15} /></span>
-                  <span><strong>Never uploaded</strong><small>API keys, models, training data or file paths.</small></span>
+                  <span><strong>Never uploaded</strong><small>Models, training data or file paths.</small></span>
                 </div>
               </div>
 

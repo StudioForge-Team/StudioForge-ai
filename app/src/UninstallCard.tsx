@@ -15,8 +15,8 @@ type ChoiceState = Record<DataChoice, boolean>;
 const OPTIONS: Array<{ id: DataChoice; title: string; note: string }> = [
   {
     id: "preferences",
-    title: "Settings, API keys & skills",
-    note: "Removes your model choices, saved provider keys, behavior preferences and custom skills.",
+    title: "Settings & skills",
+    note: "Removes your model choices, behavior preferences and custom skills.",
   },
   {
     id: "chats",

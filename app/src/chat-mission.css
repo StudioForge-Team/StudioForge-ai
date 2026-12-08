@@ -188,6 +188,7 @@
   color: var(--text);
 }
 .hud-btn:disabled { opacity: 0.35; cursor: default; }
+.hud-btn[aria-pressed="true"] { color: var(--accent); }
 .hud-btn:focus-visible,
 .find-btn:focus-visible,
 .bubble-action:focus-visible,

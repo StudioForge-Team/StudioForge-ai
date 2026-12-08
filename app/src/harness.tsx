@@ -26,11 +26,12 @@ const image = `data:image/svg+xml,${encodeURIComponent(
   `<svg xmlns="http://www.w3.org/2000/svg" width="640" height="400"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#ff8a4c"/><stop offset="1" stop-color="#ff2e6e"/></linearGradient></defs><rect width="640" height="400" fill="#0b1020"/><path d="M0 310 C90 210 150 360 240 260 S390 210 640 290 V400 H0Z" fill="url(#g)" opacity=".9"/><circle cx="480" cy="110" r="54" fill="#ffcf70" opacity=".9"/><text x="32" y="70" fill="#f8fbff" font-family="system-ui" font-size="28" font-weight="700">Lava Cavern</text><text x="32" y="104" fill="#aab8d8" font-family="system-ui" font-size="15">harness reference frame</text></svg>`,
 )}`;
 
+const isModelFlow = state === "flow" && flow === "models";
 const settings = {
-  baseUrl: "https://openrouter.ai/api/v1",
-  model: "anthropic/claude-sonnet-4",
-  modelName: "Claude Sonnet 4",
-  providerId: "openrouter",
+  baseUrl: isModelFlow ? "https://text.pollinations.ai/openai" : "https://openrouter.ai/api/v1",
+  model: isModelFlow ? "openai-fast" : "anthropic/claude-sonnet-4",
+  modelName: isModelFlow ? "OpenAI Fast" : "Claude Sonnet 4",
+  providerId: isModelFlow ? "pollinations" : "openrouter",
   thinking: "medium",
   modelReasoning: {
     supported: true,
@@ -214,6 +215,8 @@ type HarnessSend = { requestId: string; text: string; mode: string; messages: un
 const chatListeners = new Set<(event: HarnessChatEvent) => void>();
 const chatSends: HarnessSend[] = [];
 const chatStops: string[] = [];
+const failedProviders = new Set<string>();
+const settingsSelects: Array<{ providerId?: string; baseUrl?: string; model?: string; name?: string; vision?: boolean }> = [];
 const chatRequests = new Map<string, { cancelled: boolean }>();
 const flowMode = state === "flow";
 let failedOnce = false;
@@ -238,26 +241,53 @@ function chatContentText(content: unknown): string {
     .filter(Boolean)
     .join("\n");
 }
+let failSettingsSelect = false;
+let failNextSettingsGet = false;
 (window as unknown as { __chatHarness: unknown }).__chatHarness = {
   sends: chatSends,
   stops: chatStops,
+  selects: settingsSelects,
   listeners: chatListeners,
+  failProvider: (providerId: string, failed = true) => {
+    if (failed) failedProviders.add(providerId);
+    else failedProviders.delete(providerId);
+  },
+  failSettingsSelect: (failed = true) => {
+    failSettingsSelect = failed;
+  },
+  failNextSettingsGet: () => {
+    failNextSettingsGet = true;
+  },
 };
 const profile = { detail: "Balanced", maxTextureResolution: 2048, maxTextureBytes: 0, freeDiskBytes: 0, cores: 8, ramGb: 16, note: "harness" };
 const api = {
   admin: { onCommand: () => () => undefined },
   settings: {
-    get: async () => settings,
+    get: async () => {
+      if (failNextSettingsGet) {
+        failNextSettingsGet = false;
+        throw new Error("Harness settings refresh failed.");
+      }
+      return settings;
+    },
     save: empty,
     setDisplayName: async () => ({ ok: true, displayName: "Harness" }),
     setGuard: async () => ({ ok: true, askBeforeEdits: false }),
     setAiMeshTool: async () => ({ ok: true, allowAiMeshTool: false }),
     setTips: async () => ({ ok: true, showTips: false }),
     setPopup: async () => ({ ok: true }),
-    select: empty,
-    saveKey: async () => ({ ok: true }),
-    listKeys: async () => ({ active: "", items: [] }),
-    removeKey: async () => ({ ok: true }),
+    select: async (input: { providerId?: string; baseUrl?: string; model?: string; name?: string; vision?: boolean }) => {
+      if (failSettingsSelect) return { ok: false, message: "Harness select failed." };
+      settingsSelects.push(input);
+      if (input.providerId && input.model) {
+        settings.providerId = input.providerId;
+        settings.baseUrl = input.baseUrl ?? settings.baseUrl;
+        settings.model = input.model;
+        settings.modelName = input.name ?? input.model;
+        settings.imageInput = input.vision === true;
+      }
+      return { ok: true };
+    },
   },
   save: {
     status: async () => account,
@@ -324,8 +354,8 @@ const api = {
     answer: empty,
   },
   updates: {
-    status: async () => ({ state: "idle", currentVersion: "0.1.25" }),
-    check: async () => ({ state: "idle", currentVersion: "0.1.25" }),
+    status: async () => ({ state: "idle", currentVersion: "0.1.26" }),
+    check: async () => ({ state: "idle", currentVersion: "0.1.26" }),
     install: empty,
     log: async () => ({ path: "", lines: [] }),
     onStatus: () => () => undefined,
@@ -378,7 +408,30 @@ const api = {
   image: { open: empty, reveal: empty, preview: async () => ({ ok: false }) },
   provider: {
     test: async () => ({ ok: true, message: "Harness" }),
-    models: async () => ({ ok: true, message: "Harness", models: [] }),
+    models: async (request: { providerId?: string } = {}) => {
+      if (request.providerId && failedProviders.has(request.providerId)) {
+        return { ok: false, code: "network", message: "Harness provider is offline." };
+      }
+      const catalogues: Record<string, Array<{ id: string; name?: string; streaming: boolean; toolCalls: boolean; free?: boolean; vision?: boolean; trainsOnPrompts?: boolean }>> = {
+        pollinations: [{ id: "openai-fast", name: "OpenAI Fast", streaming: true, toolCalls: true, free: true }],
+        llm7: [
+          { id: "gemma4:31b", name: "Gemma 4 31B", streaming: true, toolCalls: true, free: true, vision: true },
+          { id: "gpt-oss:20b", name: "GPT OSS 20B", streaming: true, toolCalls: true, free: true },
+          { id: "mistral-Nemo-Instruct-2407", name: "Mistral Nemo", streaming: true, toolCalls: false, free: true },
+        ],
+        kilo: [
+          { id: "nvidia/nemotron-3-ultra-550b-a55b:free", name: "NVIDIA: Nemotron 3 Ultra (free)", streaming: true, toolCalls: true, free: true, trainsOnPrompts: true },
+          { id: "meta/muse-ember-1.1:free", name: "Meta: Muse Ember 1.1 (free)", streaming: true, toolCalls: true, free: true, vision: true, trainsOnPrompts: true },
+          { id: "nvidia/nemotron-3.5-super-vl:free", name: "NVIDIA: Nemotron 3.5 Super VL (free)", streaming: true, toolCalls: true, free: true, vision: true, trainsOnPrompts: true },
+          { id: "nvidia/nemotron-3.5-lightning:free", name: "NVIDIA: Nemotron 3.5 Lightning (free)", streaming: true, toolCalls: true, free: true, trainsOnPrompts: true },
+          { id: "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free", name: "NVIDIA: Nemotron 3 Nano Omni (free)", streaming: true, toolCalls: true, free: true, vision: true, trainsOnPrompts: true },
+          { id: "particle-ai/particle-1:free", name: "Particle AI: Particle-1 (free)", streaming: true, toolCalls: true, free: true, vision: true, trainsOnPrompts: true },
+          { id: "recursive/flint-v1.1:free", name: "Recursive: Flint 1.1 (free)", streaming: true, toolCalls: true, free: true, trainsOnPrompts: true },
+        ],
+        ollama: [{ id: "qwen3:8b", name: "Qwen 3 8B", streaming: true, toolCalls: true, free: true }],
+      };
+      return { ok: true, message: "Harness", models: catalogues[request.providerId ?? ""] ?? [] };
+    },
   },
   skills: {
     list: async () => ({ studio: [], training: [], custom: [], limits: { bodyMax: 10000, descriptionMax: 500 } }),

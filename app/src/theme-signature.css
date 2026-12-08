@@ -738,23 +738,8 @@
   :root[data-theme-id="studioforge-ember"],
   :root[data-theme-id="studioforge-nebula"],
   :root[data-theme-id="studioforge-aurum"]
-)[data-theme] .menu-head,
-:is(
-  :root[data-theme-id="studioforge-aurora"],
-  :root[data-theme-id="studioforge-ember"],
-  :root[data-theme-id="studioforge-nebula"],
-  :root[data-theme-id="studioforge-aurum"]
-)[data-theme] .menu-foot {
+)[data-theme] .menu-head {
   border-color: var(--sig-line);
-}
-
-:is(
-  :root[data-theme-id="studioforge-aurora"],
-  :root[data-theme-id="studioforge-ember"],
-  :root[data-theme-id="studioforge-nebula"],
-  :root[data-theme-id="studioforge-aurum"]
-)[data-theme] .menu-col.providers {
-  background: color-mix(in srgb, var(--bg) 58%, var(--panel));
 }
 
 /* ---- Signature gallery previews ---- */
