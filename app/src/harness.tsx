@@ -217,6 +217,7 @@ const chatSends: HarnessSend[] = [];
 const chatStops: string[] = [];
 const failedProviders = new Set<string>();
 const settingsSelects: Array<{ providerId?: string; baseUrl?: string; model?: string; name?: string; vision?: boolean }> = [];
+const thinkingSaves: string[] = [];
 const chatRequests = new Map<string, { cancelled: boolean }>();
 const flowMode = state === "flow";
 let failedOnce = false;
@@ -247,6 +248,7 @@ let failNextSettingsGet = false;
   sends: chatSends,
   stops: chatStops,
   selects: settingsSelects,
+  thinkingSaves,
   listeners: chatListeners,
   failProvider: (providerId: string, failed = true) => {
     if (failed) failedProviders.add(providerId);
@@ -268,9 +270,16 @@ const api = {
         failNextSettingsGet = false;
         throw new Error("Harness settings refresh failed.");
       }
-      return settings;
+      // IPC hands the renderer a fresh copy; do the same so React sees each settings update.
+      return { ...settings, modelReasoning: { ...settings.modelReasoning } };
     },
-    save: empty,
+    save: async (input: { thinking?: string; [key: string]: unknown } = {}) => {
+      if (input.thinking) {
+        settings.thinking = input.thinking;
+        thinkingSaves.push(input.thinking);
+      }
+      return { ok: true };
+    },
     setDisplayName: async () => ({ ok: true, displayName: "Harness" }),
     setGuard: async () => ({ ok: true, askBeforeEdits: false }),
     setAiMeshTool: async () => ({ ok: true, allowAiMeshTool: false }),
@@ -354,8 +363,8 @@ const api = {
     answer: empty,
   },
   updates: {
-    status: async () => ({ state: "idle", currentVersion: "0.1.26" }),
-    check: async () => ({ state: "idle", currentVersion: "0.1.26" }),
+    status: async () => ({ state: "idle", currentVersion: "0.1.27" }),
+    check: async () => ({ state: "idle", currentVersion: "0.1.27" }),
     install: empty,
     log: async () => ({ path: "", lines: [] }),
     onStatus: () => () => undefined,
@@ -412,21 +421,28 @@ const api = {
       if (request.providerId && failedProviders.has(request.providerId)) {
         return { ok: false, code: "network", message: "Harness provider is offline." };
       }
-      const catalogues: Record<string, Array<{ id: string; name?: string; streaming: boolean; toolCalls: boolean; free?: boolean; vision?: boolean; trainsOnPrompts?: boolean }>> = {
-        pollinations: [{ id: "openai-fast", name: "OpenAI Fast", streaming: true, toolCalls: true, free: true }],
+      type HarnessReasoning = {
+        supported: boolean;
+        efforts?: string[];
+        defaultEffort?: string;
+        source?: "provider" | "model";
+        mandatory?: boolean;
+      };
+      const catalogues: Record<string, Array<{ id: string; name?: string; streaming: boolean; toolCalls: boolean; free?: boolean; vision?: boolean; trainsOnPrompts?: boolean; reasoning?: HarnessReasoning }>> = {
+        pollinations: [{ id: "openai-fast", name: "OpenAI Fast", streaming: true, toolCalls: true, free: true, reasoning: { supported: true, efforts: ["low", "medium", "high"], defaultEffort: "medium", source: "provider" } }],
         llm7: [
-          { id: "gemma4:31b", name: "Gemma 4 31B", streaming: true, toolCalls: true, free: true, vision: true },
+          { id: "gemma4:31b", name: "Gemma 4 31B", streaming: true, toolCalls: true, free: true, vision: true, reasoning: { supported: true, efforts: ["low", "medium", "high"], defaultEffort: "medium", source: "model" } },
           { id: "gpt-oss:20b", name: "GPT OSS 20B", streaming: true, toolCalls: true, free: true },
           { id: "mistral-Nemo-Instruct-2407", name: "Mistral Nemo", streaming: true, toolCalls: false, free: true },
         ],
         kilo: [
-          { id: "nvidia/nemotron-3-ultra-550b-a55b:free", name: "NVIDIA: Nemotron 3 Ultra (free)", streaming: true, toolCalls: true, free: true, trainsOnPrompts: true },
+          { id: "nvidia/nemotron-3-ultra-550b-a55b:free", name: "NVIDIA: Nemotron 3 Ultra (free)", streaming: true, toolCalls: true, free: true, trainsOnPrompts: true, reasoning: { supported: true, efforts: ["low", "medium", "high"], defaultEffort: "medium", source: "provider" } },
           { id: "meta/muse-ember-1.1:free", name: "Meta: Muse Ember 1.1 (free)", streaming: true, toolCalls: true, free: true, vision: true, trainsOnPrompts: true },
           { id: "nvidia/nemotron-3.5-super-vl:free", name: "NVIDIA: Nemotron 3.5 Super VL (free)", streaming: true, toolCalls: true, free: true, vision: true, trainsOnPrompts: true },
-          { id: "nvidia/nemotron-3.5-lightning:free", name: "NVIDIA: Nemotron 3.5 Lightning (free)", streaming: true, toolCalls: true, free: true, trainsOnPrompts: true },
-          { id: "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free", name: "NVIDIA: Nemotron 3 Nano Omni (free)", streaming: true, toolCalls: true, free: true, vision: true, trainsOnPrompts: true },
+          { id: "nvidia/nemotron-3.5-lightning:free", name: "NVIDIA: Nemotron 3.5 Lightning (free)", streaming: true, toolCalls: true, free: true, trainsOnPrompts: true, reasoning: { supported: true, efforts: ["low", "medium", "high"], defaultEffort: "low", source: "provider" } },
+          { id: "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free", name: "NVIDIA: Nemotron 3 Nano Omni (free)", streaming: true, toolCalls: true, free: true, vision: true, trainsOnPrompts: true, reasoning: { supported: true, efforts: ["low", "medium", "high"], defaultEffort: "medium", source: "provider" } },
           { id: "particle-ai/particle-1:free", name: "Particle AI: Particle-1 (free)", streaming: true, toolCalls: true, free: true, vision: true, trainsOnPrompts: true },
-          { id: "recursive/flint-v1.1:free", name: "Recursive: Flint 1.1 (free)", streaming: true, toolCalls: true, free: true, trainsOnPrompts: true },
+          { id: "recursive/flint-v1.1:free", name: "Recursive: Flint 1.1 (free)", streaming: true, toolCalls: true, free: true, trainsOnPrompts: true, reasoning: { supported: true, efforts: ["low", "medium", "high"], defaultEffort: "medium", source: "provider" } },
         ],
         ollama: [{ id: "qwen3:8b", name: "Qwen 3 8B", streaming: true, toolCalls: true, free: true }],
       };

@@ -711,7 +711,7 @@ async function runFlow(win, scenario, checks) {
       rows: document.querySelectorAll('.model-picker .picker-row').length,
       current: document.querySelector('.model-picker .picker-row.on')?.textContent ?? '',
       refresh: Boolean(document.querySelector('.model-picker .picker-refresh')),
-      freeBar: Boolean(document.querySelector('.model-picker .picker-free-bar')),
+      slider: Boolean(document.querySelector('.model-picker .picker-thinking .think-slider')),
       text: document.querySelector('.model-picker')?.textContent ?? '',
     }))()`);
     assert(checks, first.rows >= 12, `every good free model is listed (${first.rows})`);
@@ -722,9 +722,40 @@ async function runFlow(win, scenario, checks) {
     assert(checks, first.text.includes("LLM7") && first.text.includes("Kilo"), "both free gateways' models are visible");
     assert(checks, first.emptyGroups.some((text) => text.includes("LM Studio")), "a running empty provider still appears with a label");
     assert(checks, first.refresh, "the directory has a Refresh action");
-    assert(checks, first.freeBar && first.text.includes("No key"), "the free, no-key promise is visible");
+    assert(checks, first.slider && first.text.includes("No key"), "the picker slider keeps the free, no-key promise visible");
+    assert(checks, first.text.includes("Thinking") && first.text.includes("Medium"), "the picker shows the current thinking level");
     assert(checks, first.text.includes("may train on prompts"), "a free route that trains on prompts says so before a request");
     assert(checks, first.current.includes("OpenAI Fast"), `the saved model is marked current (${first.current})`);
+
+    // The top of the picker is the thinking level slider, and moving it saves the level.
+    const pickerThinking = await page(win, `(() => {
+      const input = document.querySelector('.model-picker .picker-thinking input[type="range"]');
+      return {
+        exists: Boolean(input),
+        label: input?.getAttribute('aria-valuetext') ?? '',
+        max: input?.max ?? '',
+        ends: [...document.querySelectorAll('.model-picker .picker-thinking .think-slider-ends span')].map((el) => el.textContent ?? ''),
+        title: document.querySelector('.model-picker .picker-thinking .think-slider')?.getAttribute('title') ?? '',
+      };
+    })()`);
+    assert(checks, pickerThinking.label.includes("Medium"), `the picker slider shows the saved level (${pickerThinking.label})`);
+    assert(checks, pickerThinking.ends.some((text) => text.includes("Low")) && pickerThinking.ends.some((text) => text.includes("High")), "the picker slider shows its end levels");
+    assert(checks, pickerThinking.max === "2", `the picker slider has one stop per level (${pickerThinking.max})`);
+    assert(checks, pickerThinking.title.includes("OpenAI Fast"), `the picker slider names its model (${pickerThinking.title})`);
+    await page(win, `(() => {
+      const input = document.querySelector('.model-picker .picker-thinking input[type="range"]');
+      if (!input) return false;
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+      setter?.call(input, '2');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+      input.dispatchEvent(new PointerEvent('pointerup', { bubbles: true }));
+      return true;
+    })()`);
+    await waitFor(win, "window.__chatHarness?.thinkingSaves?.includes('high')", "the picker thinking level to save");
+    await waitFor(win, "document.querySelector('.model-picker .picker-thinking .think-slider-value')?.textContent?.includes('High')", "the picker slider to show the saved level");
+    await waitFor(win, "document.querySelector('.model-picker .picker-thinking input[type=\"range\"]')?.getAttribute('aria-valuetext')?.includes('High')", "the picker slider's accessible value");
+    await sleep(220);
     await capture(win, `${scenario.name}-picker`);
 
     // The active model leads the Powerful section; one arrow-down reaches the next strongest free model.
@@ -751,6 +782,9 @@ async function runFlow(win, scenario, checks) {
     assert(checks, keyboard?.providerId === "kilo", `arrow + Enter switched provider (${keyboard?.providerId})`);
     assert(checks, keyboard?.model === "nvidia/nemotron-3-ultra-550b-a55b:free", `arrow + Enter picked the next Powerful model (${keyboard?.model})`);
     await waitFor(win, "!document.querySelector('.model-picker')", "the picker to close after selection");
+
+    // The level sliders stay in the picker; the composer only has the model button.
+    assert(checks, !(await page(win, "Boolean(document.querySelector('.composer .think-slider'))")), "thinking is not duplicated in the composer");
 
     // Reopening keeps the newly selected model current at the head of its quality section.
     await openPicker();
@@ -995,7 +1029,7 @@ async function runFlow(win, scenario, checks) {
     await waitFor(win, "document.activeElement?.classList.contains('select')", "focus to return after the failed refresh");
     await waitFor(
       win,
-      "document.querySelector('.picker-wrap .pill.select')?.textContent?.includes('Gemma 4 31B')",
+      "document.querySelector('.picker-wrap .pill.select')?.getAttribute('aria-label')?.includes('Gemma 4 31B')",
       "closing to recover the active model after the failed refresh",
     );
 
@@ -1052,8 +1086,8 @@ async function runFlow(win, scenario, checks) {
     assert(checks, savedFallback.text.includes("Gemma 4 31B"), `the saved model stays visible when its catalogue fails (${savedFallback.text})`);
     assert(checks, savedFallback.text.includes("Saved earlier") && savedFallback.text.includes("free access not confirmed"), "the saved row explains that its free access is unconfirmed");
     assert(checks, savedFallback.right.includes("Saved"), "the saved row carries a Saved marker even while active");
-    const freeBarLabel = await page(win, "document.querySelector('.model-page .picker-free-bar')?.getAttribute('aria-label') ?? ''");
-    assert(checks, freeBarLabel.includes("saved row is not confirmed"), `the free bar qualifies its promise when a saved row is shown (${freeBarLabel})`);
+    const pickerPromise = await page(win, "document.querySelector('.model-page .picker-subtitle')?.textContent ?? ''");
+    assert(checks, pickerPromise.includes("No keys"), `the full-page picker keeps the no-key promise on screen (${pickerPromise})`);
     await capture(win, `${scenario.name}-saved-fallback`);
     await page(win, "window.__chatHarness.failProvider('llm7', false)");
     await page(win, "document.querySelector('.model-page .picker-refresh')?.click()");

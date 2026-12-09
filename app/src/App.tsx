@@ -18,7 +18,6 @@ import { Onboarding } from "./Onboarding";
 import { ContributionPrompt } from "./ContributionPrompt";
 import { AskCard, type AskQuestion } from "./AskCard";
 import { PROVIDERS } from "./providers";
-import { thinkingView } from "./thinking";
 import { Icon } from "./icons";
 import { MeshPreview } from "./MeshPreview";
 import { SponsorPrompt } from "./Sponsor";
@@ -1734,7 +1733,7 @@ export function App() {
   const changeThinking = async (thinking: string) => {
     if (!settings) return;
     await sf.settings.save({ baseUrl: settings.baseUrl, model: settings.model, thinking });
-    reload();
+    await reload();
   };
 
   const resetChat = (persistCurrent: boolean) => {
@@ -2455,8 +2454,6 @@ export function App() {
   const liveTool = liveTurn?.tools?.find((t) => t.status === "running") ?? liveTurn?.tools?.[liveTurn.tools.length - 1];
   const liveElapsed = liveTurn?.startedAt ? (liveTurn.endedAt ?? now) - liveTurn.startedAt : 0;
   const liveSeconds = liveElapsed >= 1000 ? formatDuration(liveElapsed) : null;
-  // The composer's thinking control follows the selected model's published capability.
-  const think = thinkingView(settings?.modelReasoning, settings?.thinking);
   // A preview is only insertable while it still describes the current prompt and detail.
   const meshIsStale = !!meshResult && (meshResult.prompt !== meshPrompt || meshResult.detail !== effectiveModelDetail || meshResult.style !== meshStyle || meshResult.engine !== meshEngine || meshResult.referenceIds !== meshReferenceSignature || meshResult.textureRequested !== meshTexture);
   const robloxClass = meshResult?.insertAs === "tool" ? "Tool" : meshResult?.insertAs === "accessory" ? "Accessory" : "Model";
@@ -2744,6 +2741,7 @@ export function App() {
               onRetry={reload}
               onClose={closeModels}
               onSelected={reload}
+              onThinking={changeThinking}
             />
           </>
         )}
@@ -3674,7 +3672,7 @@ export function App() {
                         aria-label={settings?.model ? `Choose model, currently ${modelLabel}` : "Choose model"}
                         title={settings?.model || undefined}
                       >
-                        {modelLabel} ▾
+                        Model ▾
                       </button>
                       {showPicker && settings && (
                         <ModelDirectory
@@ -3682,6 +3680,7 @@ export function App() {
                           model={settings.model}
                           modelName={settings.modelName}
                           reasoning={settings.modelReasoning}
+                          thinking={settings.thinking}
                           vision={settings.imageInput}
                           availability={{
                             relayAvailable: settings.relayAvailable,
@@ -3690,26 +3689,13 @@ export function App() {
                           onClose={closeModelPicker}
                           onManage={() => openModels()}
                           onSelected={reload}
+                          onThinking={changeThinking}
                         />
                       )}
                     </div>
                   </div>
 
                   <div className="composer-run">
-                  <select
-                    className={`pill select think-select ${think.unknown ? "unverified" : ""}`}
-                    aria-label="Thinking level"
-                    title={think.note}
-                    value={think.value}
-                    disabled={!settings?.model || think.disabled}
-                    onChange={(e) => void changeThinking(e.target.value)}
-                  >
-                    {think.options.map((o) => (
-                      <option key={o.value} value={o.value}>
-                        {o.label}
-                      </option>
-                    ))}
-                  </select>
                   {messages.length > 0 && (
                     <ContextPopover
                       summary={`context ≈${tokenCount(contextTokenEstimate)}`}

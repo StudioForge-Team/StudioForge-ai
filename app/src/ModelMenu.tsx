@@ -18,12 +18,14 @@ export function ModelMenu({
   onRetry,
   onClose,
   onSelected,
+  onThinking,
 }: {
   settings: ModelSelectionSettings | null;
   settingsError: string | null;
   onRetry: () => Promise<unknown>;
   onClose: () => void;
   onSelected: () => Promise<void> | void;
+  onThinking: (thinking: string) => Promise<void>;
 }) {
   const [retrying, setRetrying] = useState(false);
   const loadingRef = useRef<HTMLDivElement>(null);
@@ -65,6 +67,7 @@ export function ModelMenu({
           model={settings.model}
           modelName={settings.modelName}
           reasoning={settings.modelReasoning}
+          thinking={settings.thinking}
           vision={settings.imageInput}
           availability={{
             relayAvailable: settings.relayAvailable,
@@ -72,6 +75,7 @@ export function ModelMenu({
           }}
           onClose={onClose}
           onSelected={onSelected}
+          onThinking={onThinking}
         />
       ) : (
         <>

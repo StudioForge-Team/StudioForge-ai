@@ -2,7 +2,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { PROVIDERS } from "./providers";
 import { RECOMMENDED, infoFor } from "./modelInfo";
 import { cleanModelName, modelLabel, prettyModel } from "./modelNames";
-import { levelLabel, type ReasoningCapability } from "./thinking";
+import { thinkingView, type ReasoningCapability } from "./thinking";
+import { ThinkingControl } from "./ThinkingControl";
 import { isLocalProvider } from "./chat/modelQuality";
 import { Icon } from "./icons";
 import {
@@ -30,6 +31,7 @@ export type ModelSelectionSettings = {
   model: string;
   modelName?: string;
   modelReasoning?: ReasoningCapability;
+  thinking?: string;
   imageInput?: boolean;
   relayAvailable?: boolean;
   localAIInstalled?: boolean;
@@ -114,6 +116,7 @@ type Props = {
   model: string;
   modelName?: string;
   reasoning?: ReasoningCapability;
+  thinking?: string;
   vision?: boolean;
   availability?: Availability;
   onClose: () => void;
@@ -121,6 +124,8 @@ type Props = {
   onManage?: () => void;
   /** Called after a successful settings write, before the directory closes. */
   onSelected: () => Promise<void> | void;
+  /** Save a thinking level without changing the selected model or closing the directory. */
+  onThinking: (thinking: string) => Promise<void>;
   /** The full-page variant of the same directory, mounted by ModelMenu. */
   variant?: "popover" | "page";
 };
@@ -136,11 +141,13 @@ export function ModelDirectory({
   model,
   modelName,
   reasoning,
+  thinking,
   vision,
   availability,
   onClose,
   onManage,
   onSelected,
+  onThinking,
   variant = "popover",
 }: Props) {
   const [catalog, setCatalog] = useState<Record<string, ListedModel[]>>({});
@@ -207,7 +214,6 @@ export function ModelDirectory({
 
   const shown = useMemo(() => filterModelChoices(choices, query), [choices, query]);
   const groups = useMemo(() => groupModelChoices(shown), [shown]);
-  const hasSavedFallback = useMemo(() => shown.some((choice) => choice.savedFallback), [shown]);
   // Kilo marks its free routes as training on prompts; say so before a code-heavy request.
   const trainingProviders = useMemo(
     () => [...new Set(shown.filter((choice) => choice.model.trainsOnPrompts).map((choice) => choice.providerLabel))],
@@ -347,6 +353,7 @@ export function ModelDirectory({
 
   const failed = Object.entries(errors);
   const page = variant === "page";
+  const think = thinkingView(reasoning, thinking);
 
   return (
     <>
@@ -368,16 +375,13 @@ export function ModelDirectory({
           <button className="icon-btn picker-x" onClick={onClose} aria-label="Close">×</button>
         </div>
 
-        <div
-          className="picker-free-bar"
-          role="note"
-          aria-label={hasSavedFallback
-            ? "Listed free models need no API key; the saved row is not confirmed"
-            : "Every model here is free and needs no API key"}
-        >
-          <span className="picker-free-name">Free</span>
-          <span className="picker-free-dots" aria-hidden="true"><i /><i /><i /></span>
-          <span className="picker-free-chip">No key</span>
+        <div className="picker-thinking">
+          <ThinkingControl
+            view={think}
+            model={modelName || prettyModel(model)}
+            disabled={!model}
+            onSelect={onThinking}
+          />
         </div>
 
         {trainingProviders.length > 0 && (

@@ -800,10 +800,10 @@
     gap: 6px;
     min-width: 0;
   }
+  .composer-tools { flex-wrap: wrap; }
   .composer-tools .picker-wrap { flex: 1 1 auto; min-width: 0; }
   .composer-tools .pill.select { width: 100%; max-width: none; }
   .composer-run .grow { flex: 1; }
-  .composer-run .think-select { flex: none; max-width: 96px; }
   .composer-run .ctx-wrap { flex: none; }
   .hud-btn { width: 32px; height: 32px; padding: 0; }
   .hud-btn span { display: none; }
