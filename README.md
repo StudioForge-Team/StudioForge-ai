@@ -139,7 +139,7 @@ on macOS.
 - **Windows installer:** `StudioForge.Installer.exe` (351,287,840 bytes)
 - **SHA-256 (Windows):** `1d107165ea637f75e1b36557b05dad00c3d7f13ed98e2595992d02eca39dba73`
 - **Windows portable:** `StudioForge-0.1.27-win-x64-portable.zip` (431,254,179 bytes) — unzip and run `win-unpacked\StudioForge AI.exe`; no installation
-- **macOS:** `StudioForge-0.1.27-arm64.dmg` and `StudioForge-0.1.27-x64.dmg`, plus matching `.zip` files for the updater
+- **macOS:** `StudioForge-0.1.27-arm64.dmg` (198,434,749 bytes) and `StudioForge-0.1.27-x64.dmg` (202,489,118 bytes), plus matching `.zip` files (193,892,782 and 197,943,475 bytes) for the updater
 - **Checksums:** [SHA256SUMS.txt](SHA256SUMS.txt) covers the Windows installer, portable zip and `latest.yml`; `latest.yml` and
   `latest-mac.yml` carry sha512 hashes for every file they list
 - **Both platforms:** the Windows installer and the macOS disk images are attached to the
