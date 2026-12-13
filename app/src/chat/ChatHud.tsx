@@ -1,5 +1,6 @@
 import { Icon } from "../icons";
 import { shortcutText } from "../shortcutText";
+import { FORGE_CHAT_NAME } from "./forgeChatModel";
 import type { CopyState } from "../useCopyFeedback";
 
 type AgentState = { tone: string; label: string };
@@ -34,7 +35,7 @@ export function ChatHud({
   return (
     <div className="chat-hud">
       <div className="chat-hud-copy">
-        <span className="chat-hud-kicker">Active mission</span>
+        <span className="chat-hud-kicker">{FORGE_CHAT_NAME} · Active mission</span>
         <h1 className="chat-hud-title" title={title}>{title}</h1>
       </div>
       <div className="chat-hud-meta">

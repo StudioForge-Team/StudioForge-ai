@@ -7,19 +7,19 @@ import { devicePassHint } from "./devicePass";
 
 /** What a strong Roblox interface is made of. Sent only on UI turns to protect the context budget. */
 export const UI_PLAYBOOK = `Roblox UI playbook — apply this rather than improvising
-Tokens first. One ModuleScript holds colors, spacing, radius, fonts and the type scale (e.g. ReplicatedStorage/UI/Theme). Screens read from it; never scatter Color3.fromRGB or magic offsets through scripts. A usable dark palette: bg #0E1116, surface #151A21, raised #1B222C, border #232A33, text #E6EAF0, muted #98A2B3, accent #5B8CFF, danger #F0616B, success #3FBF7F. Spacing 4/8/12/16/24/32, radius 6/10/14, type 12/14/16/20/28.
+Tokens first. Inspect the open place for its existing theme. Reuse its colors, fonts, spacing and radius. If none exists, derive one from the game's genre, name and the request, then put it in one ModuleScript that every screen reads. Do not paste a stock palette. Do not reuse a layout because it worked for another request.
 
 Structure
 - ScreenGui: ResetOnSpawn = false for a persistent HUD, ZIndexBehavior = Sibling, DisplayOrder by layer (HUD 10, menus 20, modals 40).
 - One full-size Root frame (Size UDim2.fromScale(1, 1)), then sections inside it. Position children with UIListLayout + UIPadding, not hand-placed offsets.
 - Size structure with scale; use offsets only for hairlines, icons and minimum widths. A frame pinned by offsets breaks on a 360px phone and looks tiny on 4K.
 - AnchorPoint is the pivot: centre with (0.5, 0.5) at Position (0.5, 0, 0.5, 0); a bottom bar uses (0, 1) at (0, 0, 1, 0).
-- Cards: Frame (BackgroundColor3 surface, BorderSizePixel 0) + UICorner radius 10 + UIStroke 1px border. Do not add drop shadows unless the project already has them.
-- Dense lists: UIListLayout with SortOrder = LayoutOrder and Padding = UDim.new(0, 8). Grids: UIGridLayout with an offset CellSize and AutomaticSize on the parent.
+- Cards: Frame (BackgroundColor3 from the theme, BorderSizePixel 0) + the theme's UICorner radius + a 1px UIStroke border. Do not add drop shadows unless the project already has them.
+- Dense lists: UIListLayout with SortOrder = LayoutOrder and the theme's gap. Grids: UIGridLayout with an offset CellSize and AutomaticSize on the parent.
 - Scrolling content: ScrollingFrame with AutomaticCanvasSize = Y, CanvasSize (0, 0) and a UIListLayout inside. A list taller than its frame that cannot scroll is a defect, not a style choice.
 
 Text
-- One font family, already used by the project. Body 14, secondary 12 muted, heading 20, title 28.
+- One font family, already used by the project. Body, secondary, heading and title sizes live in the theme; do not hard-code a separate scale in every screen.
 - TextWrapped for prose. TextTruncate = AtEnd only for single-line labels in tight rows (names, counts) — never truncate a value the player needs, such as a price or a timer.
 - Avoid TextScaled for body copy; sizes jump between devices. TextScaled + UITextSizeConstraint is fine for one short headline.
 - AutomaticSize = Y on labels holding variable text, so nothing clips.
@@ -165,5 +165,5 @@ export function uiForTurn(userTexts: Array<string | null | undefined>): boolean 
 /** The system-prompt block for a UI turn. Empty for anything else, so other tasks stay cheap. */
 export function uiPromptBlock(isUiTask: boolean): string {
   if (!isUiTask) return "";
-  return `${UI_PLAYBOOK}\n\n${UI_WORKFLOW}\n\n${UI_QUALITY}\n\n${UI_EXAMPLE}\n\n${devicePassHint()}`;
+  return `${UI_PLAYBOOK}\n\n${UI_WORKFLOW}\n\n${UI_QUALITY}\n\n${devicePassHint()}`;
 }

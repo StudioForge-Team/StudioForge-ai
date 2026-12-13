@@ -1,37 +1,18 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
+import { ForgeCard } from "./ForgeCard";
 import { LocalReferenceCard } from "./LocalReferenceCard";
 import { ModelImportCard } from "./ModelImportCard";
 import { ThemesCard } from "./ThemesCard";
 import { UninstallCard } from "./UninstallCard";
 import { UpdateCard } from "./UpdateCard";
 import { Icon } from "./icons";
+import { FORGE_3D_NAME } from "../electron/modelBrand";
 import type { ThemeId } from "./themes";
 
-type LocalModelId = "qwen3b" | "qwen7b";
-type Progress = { stage: string; percent: number; message: string; received?: number; total?: number };
 type AiToolState = { allowed: boolean; available: boolean; saving: boolean };
-type Status = {
-  supported: boolean;
-  installed: boolean;
-  running: boolean;
-  starting: boolean;
-  modelId: string | null;
-  modelName: string | null;
-  alias: string | null;
-  baseUrl: string;
-  dir: string;
-  bytes: number;
-  progress: Progress | null;
-  message: string | null;
-  models: Array<{ id: LocalModelId; name: string; summary: string; bytes: number; note: string }>;
-};
 
 const sf = window.sf;
-
-function gb(bytes: number): string {
-  return `${(bytes / 1_073_741_824).toFixed(bytes >= 10_737_418_240 ? 0 : 1)} GB`;
-}
 
 function errorText(err: unknown): string {
   const text = err instanceof Error ? err.message : String(err ?? "");
@@ -51,23 +32,11 @@ export function SettingsPanel({ onClose, onChanged, accountSignedIn, theme, them
   onAppearanceChange: (appearance: "dark" | "light") => void;
 }) {
   const [tab, setTab] = useState<"settings" | "themes" | "addons" | "uninstall">("settings");
-  const [status, setStatus] = useState<Status | null>(null);
-  const [choice, setChoice] = useState<LocalModelId>("qwen3b");
-  const [busy, setBusy] = useState<"install" | "use" | "start" | "stop" | "remove" | null>(null);
-  const [progress, setProgress] = useState<Progress | null>(null);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
-  const [confirmRemove, setConfirmRemove] = useState(false);
   const [aiTool, setAiTool] = useState<AiToolState | null>(null);
   const [tips, setTips] = useState<boolean | null>(null);
   // Nested dialogs capture Escape themselves; Settings must not close underneath them.
   const [releaseLogOpen, setReleaseLogOpen] = useState(false);
-
-  const refresh = async () => {
-    const next = await sf.localAI.status();
-    setStatus(next);
-    if (next.modelId === "qwen3b" || next.modelId === "qwen7b") setChoice(next.modelId);
-    return next;
-  };
 
   const refreshTips = async () => {
     const prefs = await sf.settings.get() as { showTips?: boolean };
@@ -95,13 +64,8 @@ export function SettingsPanel({ onClose, onChanged, accountSignedIn, theme, them
   };
 
   useEffect(() => {
-    void refresh().catch((err) => setMsg({ ok: false, text: errorText(err) }));
     void refreshAiTool().catch(() => setAiTool({ allowed: false, available: false, saving: false }));
     void refreshTips().catch(() => setTips(null));
-    return sf.localAI.onProgress((p) => {
-      setProgress(p);
-      if (p.stage === "done" || p.stage === "error" || p.stage === "cancelled") void refresh();
-    });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -109,66 +73,20 @@ export function SettingsPanel({ onClose, onChanged, accountSignedIn, theme, them
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape" || releaseLogOpen) return;
       e.stopPropagation();
-      if (busy !== "install") onClose();
+      onClose();
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [onClose, busy, releaseLogOpen]);
+  }, [onClose, releaseLogOpen]);
 
-  const chosen = useMemo(() => status?.models.find((m) => m.id === choice), [status, choice]);
-  // A data folder copied from a Windows install can leave model files behind; they are not
-  // usable on a platform without the bundled server, so do not offer controls for them.
-  const installed = status?.installed === true && status.supported !== false;
-  const running = status?.running === true;
-  const switching = installed && status?.modelId !== null && status?.modelId !== choice;
-  const active = progress ?? status?.progress ?? null;
   const title = tab === "settings" ? "Settings" : tab === "themes" ? "Themes" : tab === "addons" ? "Add-ons" : "Uninstall";
   const subtitle = tab === "settings"
-    ? "The 3D model and the tools chat may use. Training lives in Training monitor."
+    ? "Forge V1.0 is the default chat model. Forge 3D and the optional tools are below."
     : tab === "themes"
       ? "Choose a preset. Dark and light are appearances of the selected theme."
       : tab === "addons"
-        ? "Optional extras. Nothing here needs an account."
+        ? `Optional extras. ${FORGE_3D_NAME} is the app's own local model.`
         : "Remove StudioForge AI and choose which local data goes with it.";
-
-  const install = async () => {
-    setBusy("install");
-    setMsg(null);
-    setConfirmRemove(false);
-    setProgress({ stage: "runtime", percent: 0, message: "Preparing the download…" });
-    try {
-      const r = await sf.localAI.install(choice);
-      setMsg({ ok: r.ok, text: r.message });
-      if (r.ok) onChanged();
-    } catch (err) {
-      setMsg({ ok: false, text: errorText(err) });
-    } finally {
-      setBusy(null);
-      setProgress(null);
-      await refresh().catch(() => undefined);
-    }
-  };
-
-  const act = async (kind: "use" | "start" | "stop" | "remove") => {
-    setBusy(kind);
-    setMsg(null);
-    try {
-      const r = await sf.localAI[kind]();
-      setMsg({ ok: r.ok, text: r.message });
-      if (r.ok && (kind === "use" || kind === "remove")) onChanged();
-      if (kind === "remove") setConfirmRemove(false);
-    } catch (err) {
-      setMsg({ ok: false, text: errorText(err) });
-    } finally {
-      setBusy(null);
-      await refresh().catch(() => undefined);
-    }
-  };
-
-  const cancel = async () => {
-    await sf.localAI.cancel();
-    setMsg({ ok: true, text: "Cancelling. The part already downloaded is kept so a retry can resume." });
-  };
 
   const setAiToolEnabled = async (enabled: boolean) => {
     setAiTool((current) => current ? { ...current, allowed: enabled, saving: true } : current);
@@ -182,14 +100,14 @@ export function SettingsPanel({ onClose, onChanged, accountSignedIn, theme, them
   };
 
   return createPortal(
-    <div className="menu-backdrop" onClick={() => busy !== "install" && onClose()}>
+    <div className="menu-backdrop" onClick={onClose}>
       <div className="menu skills-menu settings-menu" role="dialog" aria-label="Settings" onClick={(e) => e.stopPropagation()}>
         <div className="menu-head">
           <div>
             <div className="menu-title">{title}</div>
             <div className="muted menu-sub">{subtitle}</div>
           </div>
-          <button className="icon-btn" onClick={onClose} aria-label="Close" disabled={busy === "install"}>
+          <button className="icon-btn" onClick={onClose} aria-label="Close">
             ×
           </button>
         </div>
@@ -246,183 +164,18 @@ export function SettingsPanel({ onClose, onChanged, accountSignedIn, theme, them
               onAppearanceChange={onAppearanceChange}
             />
           )}
-          {tab !== "uninstall" && tab !== "themes" && !status && (
-            <div className="turn-skeleton" aria-label="Reading add-ons" role="status">
-              <span />
-              <span />
-              <span />
+
+          {tab === "addons" && (
+            <div>
+              <div className="section-head"><Icon name="layers" size={14} />Add-ons</div>
+              <ForgeCard onChanged={onChanged} />
+              <LocalReferenceCard />
             </div>
           )}
 
-          {tab !== "uninstall" && tab !== "themes" && status && (
-            <>
-              <div hidden={tab !== "addons"}>
-              <div className="section-head"><Icon name="layers" size={14} />Add-ons</div>
-              <LocalReferenceCard />
-              <section className={`localai-card ${installed ? "installed" : ""}`} aria-labelledby="localai-title">
-                <div className="localai-head">
-                  <div className="localai-mark" aria-hidden="true">AI</div>
-                  <div className="grow-min">
-                    <div className="localai-title-row">
-                      <h3 id="localai-title" className="localai-title">Local AI</h3>
-                      <span className={`chip ${running ? "free" : installed ? "rec" : ""}`}>
-                        {running ? "Running" : installed ? "Installed" : "Not installed"}
-                      </span>
-                    </div>
-                    <p className="localai-sub">
-                      {status.supported
-                        ? "Runs on this PC. No key, account, or prompts sent anywhere."
-                        : "The built-in Local AI server is available in the Windows x64 build."}
-                    </p>
-                  </div>
-                </div>
-
-                {!status.supported && (
-                  <div className="localai-note error-text">This add-on is available on Windows x64.</div>
-                )}
-
-                {status.supported && (
-                <div className="localai-models" role="radiogroup" aria-label="Local model">
-                  {status.models.map((m) => {
-                    const isCurrent = installed && status.modelId === m.id;
-                    return (
-                      <label key={m.id} className={`localai-model ${choice === m.id ? "on" : ""} ${isCurrent ? "current" : ""}`}>
-                        <input
-                          type="radio"
-                          name="localai-model"
-                          value={m.id}
-                          checked={choice === m.id}
-                          disabled={busy === "install" || !status.supported}
-                          onChange={() => {
-                            setChoice(m.id);
-                            setConfirmRemove(false);
-                          }}
-                        />
-                        <span className="localai-model-main">
-                          <span className="localai-model-name">
-                            {m.name}
-                            {isCurrent && <span className="chip free">Installed</span>}
-                          </span>
-                          <span className="muted small">{m.summary}</span>
-                        </span>
-                        <span className="localai-model-size">{gb(m.bytes)}</span>
-                      </label>
-                    );
-                  })}
-                </div>
-                )}
-
-                {status.supported && (
-                  <div className="localai-meta muted small">
-                    {chosen?.note} · GitHub + Hugging Face downloads. Remove deletes both.
-                  </div>
-                )}
-
-                {active && busy === "install" && (
-                  <div className={`localai-progress-wrap stage-${active.stage}`}>
-                    <div className="localai-progress-head">
-                      <span className="grow-min">{active.message}</span>
-                      <span>{Math.max(0, Math.min(100, active.percent))}%</span>
-                    </div>
-                    <div
-                      className="localai-progress"
-                      role="progressbar"
-                      aria-label={active.message}
-                      aria-valuemin={0}
-                      aria-valuemax={100}
-                      aria-valuenow={active.percent}
-                    >
-                      <span style={{ width: `${Math.max(0, Math.min(100, active.percent))}%` }} />
-                    </div>
-                    <div className="localai-progress-foot">
-                      <span className="muted small">
-                        {active.received && active.total
-                          ? `${gb(active.received)} of ${gb(active.total)}`
-                          : "The first install is the only large download."}
-                      </span>
-                      <button className="btn ghost small-btn" onClick={() => void cancel()}>
-                        <Icon name="x" size={13} />Cancel
-                      </button>
-                    </div>
-                  </div>
-                )}
-
-                {status.message && !active && <div className="localai-note error-text">{status.message}</div>}
-                {msg && (
-                  <div className={msg.ok ? "ok-text small" : "error-text small"} role="status">
-                    {msg.text}
-                  </div>
-                )}
-
-                <div className="localai-actions">
-                  {!installed && status.supported && (
-                    <button
-                      className="btn primary"
-                      onClick={() => void install()}
-                      disabled={!status.supported || busy !== null}
-                      title={status.supported ? `Download and install ${chosen?.name ?? "the model"}` : "Windows x64 only"}
-                    >
-                      <Icon name={busy === "install" ? "loader" : "download"} size={14} />{busy === "install" ? "Installing…" : `Install ${chosen?.name ?? "Local AI"}`}
-                    </button>
-                  )}
-
-                  {installed && (
-                    <>
-                      <button
-                        className="btn primary"
-                        onClick={() => void act("use")}
-                        disabled={busy !== null || status.starting}
-                        title="Make this the model chat uses"
-                      >
-                        <Icon name={busy === "use" ? "loader" : "play"} size={14} />{busy === "use" ? "Starting…" : running ? "Use for chat" : "Start and use"}
-                      </button>
-                      {!running && (
-                        <button className="btn" onClick={() => void act("start")} disabled={busy !== null || status.starting}>
-                          <Icon name={busy === "start" || status.starting ? "loader" : "play"} size={14} />{busy === "start" || status.starting ? "Starting…" : "Start"}
-                        </button>
-                      )}
-                      {running && (
-                        <button className="btn" onClick={() => void act("stop")} disabled={busy !== null}>
-                          <Icon name="stop" size={14} />Stop
-                        </button>
-                      )}
-                      {switching && (
-                        <button className="btn" onClick={() => void install()} disabled={busy !== null}>
-                          <Icon name={busy === "install" ? "loader" : "download"} size={14} />Install {chosen?.name} instead
-                        </button>
-                      )}
-                      {confirmRemove ? (
-                        <>
-                          <button className="btn danger" onClick={() => void act("remove")} disabled={busy !== null}>
-                            <Icon name={busy === "remove" ? "loader" : "trash"} size={14} />{busy === "remove" ? "Removing…" : "Delete the files"}
-                          </button>
-                          <button className="btn ghost" onClick={() => setConfirmRemove(false)} disabled={busy !== null}>
-                            <Icon name="check" size={14} />Keep it
-                          </button>
-                        </>
-                      ) : (
-                        <button className="btn ghost" onClick={() => setConfirmRemove(true)} disabled={busy !== null}>
-                          <Icon name="trash" size={14} />Remove
-                        </button>
-                      )}
-                      <button className="btn ghost small-btn" onClick={() => void sf.localAI.reveal()}>
-                        <Icon name="folder" size={13} />Open folder
-                      </button>
-                    </>
-                  )}
-                </div>
-
-                {installed && (
-                  <div className="localai-meta muted small">
-                    {status.modelName} · {gb(status.bytes)} on disk · served only on 127.0.0.1
-                  </div>
-                )}
-              </section>
-
-              </div>
-
-              <div hidden={tab !== "settings"}>
-              <div className="section-head"><Icon name="cube" size={14} />3D model</div>
+          {tab === "settings" && (
+            <div>
+              <div className="section-head"><Icon name="cube" size={14} />{FORGE_3D_NAME}</div>
               <ModelImportCard onChanged={onChanged} />
 
               <div className="section-head"><Icon name="download" size={14} />App updates</div>
@@ -493,13 +246,12 @@ export function SettingsPanel({ onClose, onChanged, accountSignedIn, theme, them
                 </p>
               </section>
 
+              {msg && <p className={`localai-sub ${msg.ok ? "" : "danger"}`}>{msg.text}</p>}
+
               <div className="localai-footer muted small">
-                {status.supported
-                  ? "Local AI is free and offline. For long Studio jobs, switch to another keyless provider in Models. No paid APIs."
-                  : "The built-in Local AI is Windows x64 only; the online keyless providers work here. No API keys or paid APIs."}
+                {FORGE_3D_NAME} runs on this PC. The online keyless providers work in Models; no paid APIs are required.
               </div>
-              </div>
-            </>
+            </div>
           )}
         </div>
       </div>

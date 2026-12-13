@@ -112,7 +112,7 @@ export function explainError(message: string, retrySeconds?: number): ErrorCause
     };
   }
   if (/API key was rejected|HTTP 401|HTTP 403|needs a free API key/i.test(m)) {
-    return { cause: "The free provider rejected the request", source: "provider", next: "Try another free model or provider. No API key is needed." };
+    return { cause: "The free provider rejected the request", source: "provider", next: "Try another free model or provider." };
   }
   if (/no credit|HTTP 402/i.test(m)) {
     return { cause: "The free provider refused this request", source: "provider", next: `Nothing was charged. Come back in a bit, or pick ${FREE_MODEL_CHOICE}.` };
@@ -129,8 +129,19 @@ export function explainError(message: string, retrySeconds?: number): ErrorCause
   if (/not available on this account|HTTP 404|HTTP 410/i.test(m)) {
     return { cause: "This model is not available from this provider", source: "provider", next: "Choose another free model." };
   }
-  if (/too large|HTTP 413|Start a new chat/i.test(m)) {
-    return { cause: "The conversation is too long for this model", source: "app", next: "Start a new chat, or choose a model with a larger context window." };
+  if (/payload_too_large|free classic api|characters max|counting messages and tools/i.test(m)) {
+    return {
+      cause: "This free route has a very small request limit",
+      source: "provider",
+      next: "Choose another free model with a larger context window.",
+    };
+  }
+  if (/newest message is too large|too large for this model|conversation is too long|context (?:length|window)|HTTP 413|Start a new chat/i.test(m)) {
+    return {
+      cause: "The newest message is too large for this model",
+      source: "app",
+      next: "The app shortens older chat automatically. Shorten the newest message, or choose a model with a larger context window.",
+    };
   }
   if (/rejected the tool-enabled request|Choose a model that supports tool calling/i.test(m)) {
     return { cause: "This model does not support the Studio tools", source: "provider", next: "Choose a model that supports tool calling." };

@@ -1,3 +1,5 @@
+import { ASSISTANT_NAME } from "./assistantIdentity";
+
 /**
  * Pure transcript helpers shared by the chat UI and its tests. Search covers answers, reasoning,
  * failures, attachment names and tool records, not only the visible answer text.
@@ -279,18 +281,25 @@ export function chatTitleFromMessages(
   return titleFrom(firstUser?.content.trim() || firstUser?.image?.name || fallback);
 }
 
+/** The plain-text attachment marker used by every copy path. */
+export const imageLabel = (name: string) => `[Image: ${name}]`;
+
 /** A plain-text copy of the conversation, for docs, bug reports and handoffs. */
 export function transcriptText(messages: readonly TranscriptMessage[]): string {
   return messages.map((message) => {
-    const who = message.role === "user" ? "You" : "StudioForge";
+    const who = message.role === "user" ? "You" : ASSISTANT_NAME;
+    // An image-only prompt is a complete message; it must not be copied as a missing reply.
     const body = message.content.trim()
-      || (message.errorMessage ? `[Request failed: ${message.errorMessage}]` : "[No reply]");
-    const attachment = message.role === "user" && message.image ? `[Image: ${message.image.name}]\n` : "";
+      || (message.role === "assistant"
+        ? message.errorMessage ? `[Request failed: ${message.errorMessage}]` : "[No reply]"
+        : "");
+    const attachment = message.role === "user" && message.image ? imageLabel(message.image.name) : "";
     const steps = message.role === "assistant" && (message.tools?.length ?? 0) > 0
       ? `\n\n[Steps]\n${(message.tools ?? [])
         .map((tool) => `- ${tool.label ?? tool.name}:${tool.detail ? ` ${tool.detail.slice(0, 220)}` : ""}`)
         .join("\n")}`
       : "";
-    return `${who}:\n${attachment}${body}${steps}`;
+    const head = [attachment, body].filter(Boolean).join("\n");
+    return `${who}:\n${head}${steps}`;
   }).join("\n\n");
 }

@@ -175,7 +175,7 @@ async function main() {
   assert.equal(unreachable.code, "network");
   assert.equal(relayFallbackEligible("relay", new Error(unreachable.message)), true);
   assert.equal(relayFallbackEligible("relay", new Error("This model is busy or out of order. Try again in 11 hours.")), false);
-  console.log("   PASS unreachable relay selects the existing keyless Pollinations fallback");
+  console.log("   PASS unreachable relay selects the Pollinations keyless fallback");
 
   assert.equal(seen.auth.every((value) => value === `Bearer ${OWNER_KEY}`), true);
   assert.equal(JSON.stringify(nonStreamBody).includes(OWNER_KEY), false);

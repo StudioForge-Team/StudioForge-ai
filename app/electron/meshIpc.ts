@@ -288,7 +288,7 @@ export function registerMeshIpc(settings: MeshSettings, studio: MeshStudioBridge
       title: "Import a trained 3D model",
       defaultPath: fs.existsSync(paths.export) ? paths.export : paths.dir,
       properties: ["openFile"],
-      filters: [{ name: "StudioForge model", extensions: ["json", "ts"] }],
+      filters: [{ name: "Forge 3D model", extensions: ["json", "ts"] }],
     };
     const picked = window ? await dialog.showOpenDialog(window, options) : await dialog.showOpenDialog(options);
     if (picked.canceled || !picked.filePaths.length) return { ok: false as const, canceled: true, status: modelStatus() };

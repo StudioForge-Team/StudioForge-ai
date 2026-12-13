@@ -123,7 +123,7 @@ export function TrainingCard() {
     <section className="training-card">
       <header>
         <div>
-          <h2>StudioForge model</h2>
+          <h2>Forge 3D</h2>
           <p className="muted">
             {status?.weights
               ? `Trained on this machine family: ${Math.round(status.weights.iou * 100)}% held-out IoU · ${status.weights.epochs} epochs.`

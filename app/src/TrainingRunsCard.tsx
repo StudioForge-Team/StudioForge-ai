@@ -79,7 +79,7 @@ export function TrainingRunsCard({ onChanged }: { onChanged?: () => void }) {
         <div className="localai-mark" aria-hidden="true">GPU</div>
         <div className="grow-min">
           <div className="localai-title-row">
-            <h3 id="training-runs-title" className="localai-title">Training runs</h3>
+            <h3 id="training-runs-title" className="localai-title">Trainer runs</h3>
             <span className="chip">{runs.length}</span>
           </div>
           <p className="localai-sub">

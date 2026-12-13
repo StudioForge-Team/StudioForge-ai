@@ -41,7 +41,7 @@ export function Onboarding({ model, providerName, studio, onChooseModel, onConne
             <div className="muted small">
               {modelDone
                 ? `${providerName} · ${model}`
-                : "Start keyless with Pollinations, LLM7, Kilo or the shared relay. Ollama and LM Studio run on this PC; Local AI is available on Windows x64. No API keys, paid APIs or billing."}
+                : "Start keyless with Pollinations, LLM7, Kilo or the shared relay. No API keys, paid APIs or billing."}
             </div>
             {!modelDone && (
               <div className="onboard-actions">

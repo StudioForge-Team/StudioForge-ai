@@ -72,7 +72,7 @@ export function TrainingDataCard() {
         <div className="localai-mark" aria-hidden="true">DA</div>
         <div className="grow-min">
           <div className="localai-title-row">
-            <h3 id="training-data-title" className="localai-title">Training data</h3>
+            <h3 id="training-data-title" className="localai-title">Trainer data</h3>
             <span className={`chip ${status?.running ? "free" : ""}`}>
               {status?.running ? "Importing" : status?.waiting ? `${status.waiting} waiting` : "Auto-import"}
             </span>

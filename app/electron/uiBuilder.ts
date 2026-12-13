@@ -281,7 +281,7 @@ function luaValue(value: unknown): string {
 
 function safeScreenName(kind: UiKind, title: string): string {
   const cleaned = title.replace(/[^A-Za-z0-9 ]+/g, "").trim().replace(/\s+/g, "_").slice(0, 32);
-  return `StudioForge_${cleaned || UI_KIND_LABELS[kind]}`;
+  return cleaned || UI_KIND_LABELS[kind];
 }
 
 const LUA_TEMPLATE = String.raw`-- StudioForge high-quality UI builder. This creates real instances in StarterGui.
@@ -1483,7 +1483,7 @@ else
 end
 
 local localScript = Instance.new("LocalScript")
-localScript.Name = "StudioForgeBehaviour"
+localScript.Name = "UIBehaviour"
 localScript.Source = __SCRIPT__
 localScript.Parent = screen
 screen.Parent = StarterGui

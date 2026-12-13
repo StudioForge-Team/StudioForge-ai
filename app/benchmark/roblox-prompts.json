@@ -1,0 +1,135 @@
+[
+  {
+    "id": "gui-claim",
+    "title": "GUI claim button on phone and PC",
+    "request": "Build a mobile and PC GUI claim button for my Roblox game. A LocalScript in StarterPlayerScripts must create a TextButton with an Activated handler that asks the server to claim. A server Script in ServerScriptService must handle the claim and add 10 Coins to leaderstats, creating the folder and value if needed. Return both complete scripts. Do not grant Coins on the client.",
+    "required": [
+      {
+        "role": "client",
+        "pathHint": "StarterPlayer",
+        "className": "LocalScript",
+        "label": "LocalScript in StarterPlayerScripts",
+        "behaviors": [
+          { "label": "creates a TextButton", "pattern": "Instance\\.new\\s*\\(\\s*[\"']TextButton[\"']" },
+          { "label": "uses Activated for mouse, touch and gamepad", "pattern": "\\bActivated\\s*:\\s*Connect\\s*\\(" },
+          { "label": "asks the server with FireServer or InvokeServer", "pattern": "\\b(?:FireServer|InvokeServer)\\s*\\(" },
+          { "label": "does not grant Coins locally", "absent": "(?:\\bcoins?\\s*\\.\\s*Value\\s*=|\\bCoins?\\s*\\.\\s*Value\\s*=|\\.Coins\\s*\\.\\s*Value\\s*=)" }
+        ]
+      },
+      {
+        "role": "server",
+        "pathHint": "ServerScriptService",
+        "className": "Script",
+        "label": "server Script in ServerScriptService",
+        "behaviors": [
+          { "label": "handles OnServerEvent or OnServerInvoke", "pattern": "(?:\\bOnServerEvent\\s*:\\s*Connect\\s*\\(|\\bOnServerInvoke\\s*=)" },
+          { "label": "creates leaderstats", "pattern": "[\"']leaderstats[\"']" },
+          { "label": "creates a Coins value", "pattern": "[\"']Coins[\"']|\\bCoins\\b" },
+          { "label": "grants 10 Coins on the server", "pattern": "Value\\s*(?:=\\s*[^\\n]*\\+\\s*(?:10|REWARD)|\\+=\\s*(?:10|REWARD))\\b" },
+          { "label": "defines the reward as 10", "pattern": "\\bREWARD\\s*=\\s*10\\b|\\+[=]?\\s*10\\b" },
+          { "label": "does not read LocalPlayer on the server", "absent": "\\bPlayers\\s*\\.\\s*LocalPlayer\\b" }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "combat-remote",
+    "title": "Server-authoritative melee attack",
+    "request": "Build a server-authoritative melee attack. A LocalScript in StarterPlayerScripts must bind mouse, touch and gamepad input with ContextActionService and only call FireServer. A server Script in ServerScriptService must handle OnServerEvent, enforce a cooldown, raycast in front of the character within range, filter out the attacker, and apply damage on the server. Return both complete scripts.",
+    "required": [
+      {
+        "role": "client",
+        "pathHint": "StarterPlayer",
+        "className": "LocalScript",
+        "label": "LocalScript in StarterPlayerScripts",
+        "behaviors": [
+          { "label": "binds ContextActionService", "pattern": "\\bContextActionService\\b" },
+          { "label": "only asks the server", "pattern": "\\bFireServer\\s*\\(" },
+          { "label": "does not apply damage on the client", "absent": "\\bTakeDamage\\s*\\(" }
+        ]
+      },
+      {
+        "role": "server",
+        "pathHint": "ServerScriptService",
+        "className": "Script",
+        "label": "server Script in ServerScriptService",
+        "behaviors": [
+          { "label": "handles OnServerEvent", "pattern": "\\bOnServerEvent\\s*:\\s*Connect\\s*\\(" },
+          { "label": "uses a raycast", "pattern": "\\bRaycast\\s*\\(" },
+          { "label": "enforces a cooldown", "pattern": "\\bos\\.clock\\s*\\(|\\bCOOLDOWN\\b|\\bcooldown\\b" },
+          { "label": "applies server damage", "pattern": "\\bTakeDamage\\s*\\(" },
+          { "label": "excludes the attacker", "pattern": "FilterDescendantsInstances" }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "datastore-save",
+    "title": "DataStore save and load",
+    "request": "Build one server Script in ServerScriptService that loads and saves each player's Coins with DataStore. Use pcall, create leaderstats.Coins on join, save on PlayerRemoving, and save all players in game:BindToClose. Return the complete script.",
+    "required": [
+      {
+        "role": "server",
+        "pathHint": "ServerScriptService",
+        "className": "Script",
+        "label": "server Script in ServerScriptService",
+        "behaviors": [
+          { "label": "contains pcall and a DataStore call", "pattern": "\\bpcall\\s*\\([\\s\\S]{0,400}?(?:GetAsync|SetAsync|UpdateAsync)\\s*\\(" },
+          { "label": "loads with GetAsync", "pattern": "\\bGetAsync\\s*\\(" },
+          { "label": "writes with SetAsync or UpdateAsync", "pattern": "\\b(?:SetAsync|UpdateAsync)\\s*\\(" },
+          { "label": "handles PlayerAdded", "pattern": "PlayerAdded\\s*:\\s*Connect\\s*\\(" },
+          { "label": "handles PlayerRemoving", "pattern": "PlayerRemoving\\s*:\\s*Connect\\s*\\(" },
+          { "label": "saves on BindToClose", "pattern": "BindToClose\\s*\\(" },
+          { "label": "creates leaderstats", "pattern": "[\"']leaderstats[\"']" },
+          { "label": "stores Coins", "pattern": "[\"']Coins[\"']|\\bCoins\\b" }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "shop-economy",
+    "title": "Server-authoritative shop",
+    "request": "Build one server Script in ServerScriptService for a secure shop. It creates a BuyItem RemoteEvent, listens for OnServerEvent(player, itemName), validates that itemName is a string and in the PRICES table (Sword = 50), checks the player's leaderstats.Coins, checks that the player does not already own the item, charges 50, and grants a BoolValue named Sword under Inventory. Return the complete script.",
+    "required": [
+      {
+        "role": "server",
+        "pathHint": "ServerScriptService",
+        "className": "Script",
+        "label": "server Script in ServerScriptService",
+        "behaviors": [
+          { "label": "handles OnServerEvent", "pattern": "\\bOnServerEvent\\s*:\\s*Connect\\s*\\(" },
+          { "label": "creates a RemoteEvent", "pattern": "Instance\\.new\\s*\\(\\s*[\"']RemoteEvent[\"']" },
+          { "label": "uses a price table", "pattern": "\\bPRICES\\b|\\bprice\\b" },
+          { "label": "uses the Sword price 50", "pattern": "\\bSword\\s*=\\s*50\\b" },
+          { "label": "checks ownership", "pattern": "FindFirstChild\\s*\\(" },
+          { "label": "checks the coin balance", "pattern": "coins\\s*\\.\\s*Value\\s*[<>=]|\\bprice\\b" },
+          { "label": "charges the server-owned price", "pattern": "Value\\s*(?:=\\s*[^\\n]*-\\s*(?:price|50)|-=\\s*(?:price|50))\\b" },
+          { "label": "grants a BoolValue or Tool item", "pattern": "BoolValue|Tool" },
+          { "label": "does not read LocalPlayer on the server", "absent": "\\bPlayers\\s*\\.\\s*LocalPlayer\\b" }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "touch-coin",
+    "title": "Touch and mobile coin",
+    "request": "Build one server Script in ServerScriptService for a coin part in Workspace. When a character touches it, use GetPlayerFromCharacter to find the player, enforce a one-second per-player cooldown, and add 10 Coins to leaderstats, creating it if needed. Return the complete script.",
+    "required": [
+      {
+        "role": "server",
+        "pathHint": "ServerScriptService",
+        "className": "Script",
+        "label": "server Script in ServerScriptService",
+        "behaviors": [
+          { "label": "connects Touched", "pattern": "\\.Touched\\s*:\\s*Connect\\s*\\(" },
+          { "label": "finds the player from the character", "pattern": "\\bGetPlayerFromCharacter\\s*\\(" },
+          { "label": "enforces a per-player cooldown", "pattern": "\\bos\\.clock\\s*\\(|\\btick\\s*\\(|\\bCOOLDOWN|\\bcooldown\\b|\\bdebounce\\b" },
+          { "label": "grants 10 Coins", "pattern": "Value\\s*(?:=\\s*[^\\n]*\\+\\s*(?:10|GRANT|COIN_AMOUNT)|\\+=\\s*(?:10|GRANT|COIN_AMOUNT))\\b" },
+          { "label": "defines the grant as 10", "pattern": "\\b(?:GRANT|COIN_AMOUNT|AMOUNT)\\s*=\\s*10\\b|\\+[=]?\\s*10\\b" },
+          { "label": "creates leaderstats", "pattern": "[\"']leaderstats[\"']" },
+          { "label": "does not read LocalPlayer on the server", "absent": "\\bPlayers\\s*\\.\\s*LocalPlayer\\b" }
+        ]
+      }
+    ]
+  }
+]

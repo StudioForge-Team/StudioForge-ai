@@ -37,6 +37,7 @@ test("every relay request shape is keyless", async () => {
   assert.equal(models.ok, true);
   assert.equal(calls[0].url, "http://127.0.0.1:8787/models");
   assert.equal(calls[0].headers.Authorization, undefined);
+  assert.equal(calls[0].headers["x-studioforge-relay"], undefined, "the empty test build has no app token");
 
   const tested = await testRelayModel("http://127.0.0.1:8787", "shared/good-model", fetcher);
   assert.equal(tested.ok, true);
@@ -56,6 +57,7 @@ test("every relay request shape is keyless", async () => {
   assert.equal(relayModelsUrl("http://relay/v1/"), "http://relay/v1/models");
   assert.equal(relayChatUrl("http://relay/v1/"), "http://relay/v1/chat/completions");
   assert.equal(relayHeaders(false).Authorization, undefined);
+  assert.equal(relayHeaders(false)["x-studioforge-relay"], undefined);
 });
 
 test("relay 429s become the existing busy state with retry seconds", async () => {
@@ -78,7 +80,7 @@ test("only relay transport failures qualify for the keyless fallback", () => {
   assert.equal(isRelayUnreachable(new Error("ProviderStartStall: did not start responding")), true);
   assert.equal(relayFallbackEligible("relay", new Error("fetch failed")), true);
   assert.equal(relayFallbackEligible("relay", new Error("This model is busy. Try again in 11 hours.")), false);
-  assert.equal(relayFallbackEligible("groq", new Error("fetch failed")), false);
+  assert.equal(relayFallbackEligible("kilo", new Error("fetch failed")), false);
   assert.equal(RELAY_KEYLESS_FALLBACK.providerId, "pollinations");
   assert.equal(RELAY_KEYLESS_FALLBACK.model, "openai-fast");
 });

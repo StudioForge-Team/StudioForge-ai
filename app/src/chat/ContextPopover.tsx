@@ -65,7 +65,7 @@ export function ContextPopover({
         <div className="ctx-pop-row"><span>Draft</span><b>{draftLabel}</b></div>
         <div className="ctx-pop-row"><span>Mode</span><b>{mode}</b></div>
         <div className="ctx-pop-row"><span>Studio</span><b>{studioOk ? "Linked" : "Not linked"}</b></div>
-        <p>Images are counted by the provider; this estimate covers text and step records. Older turns trim automatically if the model's window runs out.</p>
+        <p>Images are counted by the provider; this estimate covers text and step records. The request also carries tool instructions, so the real size is a little larger. Older tool results and turns are compacted automatically to fit the model's window.</p>
       </div>
     </details>
   );

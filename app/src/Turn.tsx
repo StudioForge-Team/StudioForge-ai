@@ -5,6 +5,7 @@ import { useCopyFeedback } from "./useCopyFeedback";
 import { errorTitle, explainError, type ErrorCause } from "../electron/errorCause";
 import { FindExcerpt, MarkedText } from "./chat/FindExcerpt";
 import type { MessageMatch } from "./chat/chatTranscript";
+import { ASSISTANT_NAME } from "./chat/assistantIdentity";
 
 const SOURCE_LABEL: Record<ErrorCause["source"], string> = {
   provider: "Model provider",
@@ -421,7 +422,7 @@ function TurnInner({ data, streaming, now, onRetry, onSwitchModel, onBranch, mes
         >
           <span className="turn-mark" aria-hidden="true"><Icon name="sparkles" size={13} /></span>
           <span className="turn-title">
-            {verb}
+            {ASSISTANT_NAME} · {verb}
             {durationText}
             {steps > 0 ? ` · ${steps} step${steps === 1 ? "" : "s"}` : ""}
           </span>

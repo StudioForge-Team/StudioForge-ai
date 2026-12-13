@@ -39,8 +39,8 @@ export function LeaderboardCard({ signedIn }: { signedIn: boolean }) {
   return (
     <LeaderboardBoard
       id="training-board-title"
-      title="Training"
-      subtitle="Most training steps behind the shared model · top 3 when the month closes earn Artisan."
+      title="Forge 3D training"
+      subtitle="Most Forge 3D training steps · top 3 when the month closes earn Artisan."
       badge={
         <span className={`tm-chip ${rank ? "on" : ""}`}>
           {rank ? `You're #${rank}` : signedIn ? "No passes yet" : "Sign in to join"}
@@ -51,7 +51,7 @@ export function LeaderboardCard({ signedIn }: { signedIn: boolean }) {
       emptyText={signedIn
         ? "No contributor files found yet. A finished contribution pass writes one to the app's private contribution folder."
         : "Sign in from Account, then finish a contribution pass to appear here."}
-      note={`Ranked by the newest model each PC has trained. ${signedIn ? "Your account profile is shown on this PC's row." : "Signed-out PCs are not listed."} Shared run-status.json files from Downloads join automatically.`}
+      note={`Ranked by total Forge 3D steps across every run. ${signedIn ? "Your account profile is shown on this PC's row." : "Signed-out PCs are not listed."} Shared run-status.json files from Downloads join automatically.`}
     />
   );
 }

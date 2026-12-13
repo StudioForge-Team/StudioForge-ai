@@ -158,6 +158,23 @@ export function parseToolArguments(text: string, allowEmpty = false): { ok: true
 
 type Span = { start: number; end: number };
 
+function xmlText(value: string): string {
+  return value
+    .replace(/&quot;/gi, '"')
+    .replace(/&apos;/gi, "'")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&amp;/gi, "&");
+}
+
+/** Remove orphaned XML-style tool tags so they never appear as assistant prose. */
+function stripProtocolNoise(value: string): string {
+  return value
+    .replace(/<\/?(?:antml:)?(?:invoke|parameter|function|tool_call|tool_calls|tool_use|tool_result)\b[^>]*>/gi, "")
+    .replace(/<\|[a-z_]+\|>/gi, "")
+    .trim();
+}
+
 /** Returns the index of the closing brace/paren, or -1 when the text is unterminated. */
 function closeOf(text: string, start: number): number {
   const open = text[start];
@@ -278,6 +295,24 @@ export function extractTextToolCalls(text: string, allowed: Set<string>): { call
     }
   }
 
+  // Format 1c: XML-style invoke blocks used by some substitute models.
+  const invokePattern = /<invoke\s+name=["']([^"']+)["']\s*>([\s\S]*?)<\/invoke>/gi;
+  for (let m = invokePattern.exec(text); m; m = invokePattern.exec(text)) {
+    const name = normalizeToolName(m[1], allowed);
+    if (!name) continue;
+    const args: Record<string, unknown> = {};
+    const parameterPattern = /<parameter\s+name=["']([^"']+)["']\s*>([\s\S]*?)<\/parameter>/gi;
+    for (let p = parameterPattern.exec(m[2]); p; p = parameterPattern.exec(m[2])) {
+      const raw = xmlText(p[2].trim());
+      let value: unknown = raw;
+      if (/^[{[]/.test(raw)) {
+        try { value = JSON.parse(raw) as unknown; } catch { /* keep the raw text */ }
+      }
+      args[p[1]] = value;
+    }
+    add({ name, arguments: JSON.stringify(args) }, m.index, m.index + m[0].length);
+  }
+
   // Format 2: a JSON object/array carrying the call, often inside a ```json fence.
   let depthGuard = 0;
   for (let i = 0; i < text.length && depthGuard < 120; i++) {
@@ -293,7 +328,7 @@ export function extractTextToolCalls(text: string, allowed: Set<string>): { call
     }
   }
 
-  if (calls.length === 0) return { calls, cleaned: text };
+  if (calls.length === 0) return { calls, cleaned: stripProtocolNoise(text) };
   spans.sort((a, b) => a.start - b.start);
   let cleaned = "";
   let cursor = 0;
@@ -303,6 +338,6 @@ export function extractTextToolCalls(text: string, allowed: Set<string>): { call
     cursor = span.end;
   }
   cleaned += text.slice(cursor);
-  // Channel markers such as <|channel|>commentary are protocol noise, not reply text.
-  return { calls, cleaned: cleaned.replace(/<\|[a-z_]+\|>/gi, "").replace(/```(?:json|luau|lua)?\s*```/gi, "").trim() };
+  // Channel markers and orphaned tool tags are protocol noise, not reply text.
+  return { calls, cleaned: stripProtocolNoise(cleaned.replace(/```(?:json|luau|lua)?\s*```/gi, "")) };
 }

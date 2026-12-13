@@ -34,7 +34,8 @@ test("starting an edit backs up the real draft and loads the old prompt", () => 
   assert.equal(state.input, "old prompt");
   assert.equal(state.pendingImage, null);
   assert.deepEqual(state.editBackup, { text: "unfinished draft", image });
-  assert.deepEqual(state.missionRestore, []);
+  // The kept draft tray is hidden while editing, but it must survive a cancel.
+  assert.deepEqual(state.missionRestore, [{ text: "older", image: null }]);
   assert.equal(state.editAcknowledged, false);
 });
 
@@ -68,6 +69,19 @@ test("cancelling an edit restores the draft and image exactly", () => {
   assert.equal(state.editBackup, null);
   assert.equal(state.input, "real draft");
   assert.deepEqual(state.pendingImage, image);
+});
+
+test("cancelling an edit keeps the kept draft tray", () => {
+  let state = reduce(createChatSession("chat-a"), { type: "input", value: "my own prompt" });
+  state = reduce(state, { type: "mission", prompt: "starter brief" });
+  state = reduce(state, {
+    type: "startEdit", index: 0, content: "old prompt", image: null, streaming: false,
+  });
+  assert.deepEqual(state.missionRestore, [{ text: "my own prompt", image: null }]);
+
+  state = reduce(state, { type: "cancelEdit" });
+  assert.equal(state.input, "starter brief");
+  assert.deepEqual(state.missionRestore, [{ text: "my own prompt", image: null }]);
 });
 
 test("replacing an edited message clears the edit and its draft", () => {

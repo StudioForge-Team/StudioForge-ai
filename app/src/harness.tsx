@@ -27,12 +27,14 @@ const image = `data:image/svg+xml,${encodeURIComponent(
 )}`;
 
 const isModelFlow = state === "flow" && flow === "models";
+const savedLocal = isModelFlow && params.get("current") === "local";
 const settings = {
-  baseUrl: isModelFlow ? "https://text.pollinations.ai/openai" : "https://openrouter.ai/api/v1",
-  model: isModelFlow ? "openai-fast" : "anthropic/claude-sonnet-4",
-  modelName: isModelFlow ? "OpenAI Fast" : "Claude Sonnet 4",
-  providerId: isModelFlow ? "pollinations" : "openrouter",
-  thinking: "medium",
+  baseUrl: savedLocal ? "http://127.0.0.1:11434/v1" : isModelFlow ? "https://ai-gateway.kilo.ai/api/v1" : "https://openrouter.ai/api/v1",
+  model: savedLocal ? "qwen3:8b" : isModelFlow ? "nvidia/nemotron-3.5-super-vl:free" : "anthropic/claude-sonnet-4",
+  modelName: savedLocal ? "Qwen 3 8B" : isModelFlow ? "Nemotron 3.5 Super VL" : "Claude Sonnet 4",
+  providerId: savedLocal ? "ollama" : isModelFlow ? "kilo" : "openrouter",
+  thinking: "high",
+  modelContext: 1_048_576,
   modelReasoning: {
     supported: true,
     efforts: ["low", "medium", "high"],
@@ -212,11 +214,18 @@ const emptyList = async () => ({ entries: [] });
 
 type HarnessChatEvent = { requestId: string; type: string; [key: string]: unknown };
 type HarnessSend = { requestId: string; text: string; mode: string; messages: unknown[] };
+type HarnessReasoning = {
+  supported: boolean;
+  efforts?: string[];
+  defaultEffort?: string;
+  source?: "provider" | "model";
+  mandatory?: boolean;
+};
 const chatListeners = new Set<(event: HarnessChatEvent) => void>();
 const chatSends: HarnessSend[] = [];
 const chatStops: string[] = [];
 const failedProviders = new Set<string>();
-const settingsSelects: Array<{ providerId?: string; baseUrl?: string; model?: string; name?: string; vision?: boolean }> = [];
+const settingsSelects: Array<{ providerId?: string; baseUrl?: string; model?: string; name?: string; vision?: boolean; context?: number; reasoning?: HarnessReasoning }> = [];
 const thinkingSaves: string[] = [];
 const chatRequests = new Map<string, { cancelled: boolean }>();
 const flowMode = state === "flow";
@@ -285,7 +294,7 @@ const api = {
     setAiMeshTool: async () => ({ ok: true, allowAiMeshTool: false }),
     setTips: async () => ({ ok: true, showTips: false }),
     setPopup: async () => ({ ok: true }),
-    select: async (input: { providerId?: string; baseUrl?: string; model?: string; name?: string; vision?: boolean }) => {
+    select: async (input: { providerId?: string; baseUrl?: string; model?: string; name?: string; vision?: boolean; context?: number; reasoning?: HarnessReasoning }) => {
       if (failSettingsSelect) return { ok: false, message: "Harness select failed." };
       settingsSelects.push(input);
       if (input.providerId && input.model) {
@@ -294,6 +303,8 @@ const api = {
         settings.model = input.model;
         settings.modelName = input.name ?? input.model;
         settings.imageInput = input.vision === true;
+        settings.modelContext = input.context ?? 0;
+        settings.modelReasoning = (input.reasoning ?? { supported: false }) as typeof settings.modelReasoning;
       }
       return { ok: true };
     },
@@ -344,6 +355,14 @@ const api = {
       } else if (/fail once/i.test(text) && !failedOnce) {
         failedOnce = true;
         chatLater(requestId, 180, () => emitChat({ requestId, type: "error", message: "Provider returned 503: the free model is temporarily unavailable." }));
+      } else if (/substitute/i.test(text)) {
+        chatLater(requestId, 90, () => emitChat({
+          requestId,
+          type: "notice",
+          message: "BlockRun was busy and answered with nvidia/nemotron-3-nano-omni-30b-a3b-reasoning, not MiniMax M3.1 Flash. Retry if you need the selected model.",
+        }));
+        chatLater(requestId, 180, () => emitChat({ requestId, type: "delta", text: "Streamed reply from the harness." }));
+        chatLater(requestId, 700, () => emitChat({ requestId, type: "done" }));
       } else {
         chatLater(requestId, 90, () => emitChat({ requestId, type: "reasoning", text: "Reading the harness transcript." }));
         chatLater(requestId, 180, () => emitChat({ requestId, type: "delta", text: "Streamed reply from the harness." }));
@@ -421,28 +440,34 @@ const api = {
       if (request.providerId && failedProviders.has(request.providerId)) {
         return { ok: false, code: "network", message: "Harness provider is offline." };
       }
-      type HarnessReasoning = {
-        supported: boolean;
-        efforts?: string[];
-        defaultEffort?: string;
-        source?: "provider" | "model";
-        mandatory?: boolean;
-      };
-      const catalogues: Record<string, Array<{ id: string; name?: string; streaming: boolean; toolCalls: boolean; free?: boolean; vision?: boolean; trainsOnPrompts?: boolean; reasoning?: HarnessReasoning }>> = {
-        pollinations: [{ id: "openai-fast", name: "OpenAI Fast", streaming: true, toolCalls: true, free: true, reasoning: { supported: true, efforts: ["low", "medium", "high"], defaultEffort: "medium", source: "provider" } }],
+      const catalogues: Record<string, Array<{ id: string; name?: string; streaming: boolean; toolCalls: boolean; free?: boolean; vision?: boolean; contextWindow?: number; trainsOnPrompts?: boolean; reasoning?: HarnessReasoning }>> = {
         llm7: [
-          { id: "gemma4:31b", name: "Gemma 4 31B", streaming: true, toolCalls: true, free: true, vision: true, reasoning: { supported: true, efforts: ["low", "medium", "high"], defaultEffort: "medium", source: "model" } },
-          { id: "gpt-oss:20b", name: "GPT OSS 20B", streaming: true, toolCalls: true, free: true },
-          { id: "mistral-Nemo-Instruct-2407", name: "Mistral Nemo", streaming: true, toolCalls: false, free: true },
+          { id: "gemma4:31b", name: "Gemma 4 31B", streaming: true, toolCalls: true, free: true, vision: true, contextWindow: 256_000, reasoning: { supported: true, efforts: ["low", "medium", "high"], defaultEffort: "medium", source: "model" } },
+          { id: "gpt-oss:20b", name: "GPT OSS 20B", streaming: true, toolCalls: true, free: true, contextWindow: 128_000 },
+          { id: "mistral-Nemo-Instruct-2407", name: "Mistral Nemo", streaming: true, toolCalls: false, free: true, contextWindow: 128_000 },
         ],
         kilo: [
-          { id: "nvidia/nemotron-3-ultra-550b-a55b:free", name: "NVIDIA: Nemotron 3 Ultra (free)", streaming: true, toolCalls: true, free: true, trainsOnPrompts: true, reasoning: { supported: true, efforts: ["low", "medium", "high"], defaultEffort: "medium", source: "provider" } },
-          { id: "meta/muse-ember-1.1:free", name: "Meta: Muse Ember 1.1 (free)", streaming: true, toolCalls: true, free: true, vision: true, trainsOnPrompts: true },
-          { id: "nvidia/nemotron-3.5-super-vl:free", name: "NVIDIA: Nemotron 3.5 Super VL (free)", streaming: true, toolCalls: true, free: true, vision: true, trainsOnPrompts: true },
-          { id: "nvidia/nemotron-3.5-lightning:free", name: "NVIDIA: Nemotron 3.5 Lightning (free)", streaming: true, toolCalls: true, free: true, trainsOnPrompts: true, reasoning: { supported: true, efforts: ["low", "medium", "high"], defaultEffort: "low", source: "provider" } },
-          { id: "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free", name: "NVIDIA: Nemotron 3 Nano Omni (free)", streaming: true, toolCalls: true, free: true, vision: true, trainsOnPrompts: true, reasoning: { supported: true, efforts: ["low", "medium", "high"], defaultEffort: "medium", source: "provider" } },
+          { id: "reflection/beam-contributor", name: "Reflection: Beam 1.0 Contributor", streaming: true, toolCalls: true, free: true, contextWindow: 1_048_576, trainsOnPrompts: true, reasoning: { supported: true, source: "provider" } },
+          { id: "nvidia/nemotron-3-ultra-550b-a55b:free", name: "NVIDIA: Nemotron 3 Ultra (free)", streaming: true, toolCalls: true, free: true, contextWindow: 1_000_000, trainsOnPrompts: true, reasoning: { supported: true, efforts: ["low", "medium", "high"], defaultEffort: "medium", source: "provider" } },
+          { id: "meta/muse-ember-1.1:free", name: "Meta: Muse Ember 1.1 (free)", streaming: true, toolCalls: true, free: true, vision: true, contextWindow: 1_048_576, trainsOnPrompts: true },
+          { id: "nvidia/nemotron-3.5-super-vl:free", name: "NVIDIA: Nemotron 3.5 Super VL (free)", streaming: true, toolCalls: true, free: true, vision: true, contextWindow: 1_000_000, trainsOnPrompts: true },
+          { id: "nvidia/nemotron-3.5-lightning:free", name: "NVIDIA: Nemotron 3.5 Lightning (free)", streaming: true, toolCalls: true, free: true, contextWindow: 1_000_000, trainsOnPrompts: true, reasoning: { supported: true, efforts: ["low", "medium", "high"], defaultEffort: "low", source: "provider" } },
+          { id: "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free", name: "NVIDIA: Nemotron 3 Nano Omni (free)", streaming: true, toolCalls: true, free: true, vision: true, contextWindow: 256_000, trainsOnPrompts: true, reasoning: { supported: true, efforts: ["low", "medium", "high"], defaultEffort: "medium", source: "provider" } },
           { id: "particle-ai/particle-1:free", name: "Particle AI: Particle-1 (free)", streaming: true, toolCalls: true, free: true, vision: true, trainsOnPrompts: true },
-          { id: "recursive/flint-v1.1:free", name: "Recursive: Flint 1.1 (free)", streaming: true, toolCalls: true, free: true, trainsOnPrompts: true, reasoning: { supported: true, efforts: ["low", "medium", "high"], defaultEffort: "medium", source: "provider" } },
+          { id: "recursive/flint-v1.1:free", name: "Recursive: Flint 1.1 (free)", streaming: true, toolCalls: true, free: true, contextWindow: 262_144, trainsOnPrompts: true, reasoning: { supported: true, efforts: ["low", "medium", "high"], defaultEffort: "medium", source: "provider" } },
+        ],
+        ovh: [
+          { id: "DeepSeek-V4.1-Flash-1017", name: "DeepSeek V4.1 Flash 1017", streaming: true, toolCalls: true, free: true, contextWindow: 1_048_576 },
+          { id: "Qwen3.8-27B", name: "Qwen3.8 27B", streaming: true, toolCalls: true, free: true, contextWindow: 262_144, reasoning: { supported: true, source: "model" } },
+          { id: "Qwen3.6-27B", name: "Qwen3.6 27B", streaming: true, toolCalls: true, free: true, contextWindow: 262_144 },
+          { id: "qwen3.6-35b-a3b", name: "Qwen3.6 35B A3B", streaming: true, toolCalls: true, free: true, contextWindow: 262_144 },
+          { id: "gpt-oss-120b", name: "GPT OSS 120B", streaming: true, toolCalls: true, free: true, contextWindow: 131_072 },
+        ],
+        blockrun: [
+          { id: "stepfun/step-5-preview", name: "StepFun: Step 5 Preview (Free)", streaming: true, toolCalls: true, free: true, vision: true, contextWindow: 1_048_576, trainsOnPrompts: true, reasoning: { supported: true, source: "model" } },
+          { id: "thinkingmachines/inkling-2-small", name: "Thinking Machines: Inkling 2 Small (Free)", streaming: true, toolCalls: true, free: true, vision: true, contextWindow: 1_048_576, trainsOnPrompts: true, reasoning: { supported: true, source: "model" } },
+          { id: "nvidia/minimax-m3.1-flash", name: "MiniMax: MiniMax M3.1 Flash (Free)", streaming: true, toolCalls: true, free: true, contextWindow: 1_048_576, trainsOnPrompts: true, reasoning: { supported: true, source: "model" } },
+          { id: "nvidia/nemotron-3.5-bolt", name: "NVIDIA: Nemotron 3.5 Bolt (Free)", streaming: true, toolCalls: true, free: true, vision: true, contextWindow: 131_072, trainsOnPrompts: true },
         ],
         ollama: [{ id: "qwen3:8b", name: "Qwen 3 8B", streaming: true, toolCalls: true, free: true }],
       };
@@ -457,16 +482,16 @@ const api = {
     readTraining: async () => ({ ok: true, text: "" }),
     setTraining: async () => ({ ok: true, message: "Harness" }),
   },
-  localAI: {
-    status: async () => ({ supported: false, installed: false, running: false, starting: false, modelId: null, modelName: null, alias: null, baseUrl: "", dir: "", bytes: 0, progress: null, message: null, models: [] }),
-    install: empty,
-    cancel: empty,
-    start: empty,
-    stop: empty,
+  forge: {
+    status: async () => ({ supported: true, installed: true, enabled: true, active: true, folder: "", modelId: "bundled", modelName: "Forge 3D", modelSteps: 0, modelScenes: 0, imageIou: null, textIou: null, corpusScenes: 0, files: 0, scenes: 0, lastImportAt: "", lastSource: "", message: "" }),
+    pick: empty,
     use: empty,
-    remove: empty,
     reveal: empty,
-    onProgress: () => () => undefined,
+    chatStatus: async () => ({ folder: "", examples: 8, chatLessons: 0, coding: 2, planning: 2, speech: 3, building: 1, files: 0, selectedFiles: 0, contributedFiles: 0, trainedAt: "", lastSource: "", quality: 0, smartsHistory: [], previousQuality: 0, checks: 0, message: "" }),
+    retrainChat: empty,
+    learnChats: async () => ({ folder: "", examples: 8, chatLessons: 0, coding: 2, planning: 2, speech: 3, building: 1, files: 0, selectedFiles: 0, contributedFiles: 0, trainedAt: "", lastSource: "", quality: 0, smartsHistory: [], previousQuality: 0, checks: 0, message: "" }),
+    onChatChange: () => () => undefined,
+    onChange: () => () => undefined,
   },
   localReference: {
     status: async () => ({ state: "idle" }),

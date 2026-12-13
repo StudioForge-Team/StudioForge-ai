@@ -1,12 +1,14 @@
 import { BUSY_OR_UNAVAILABLE, FREE_MODEL_CHOICE, formatProviderWait, providerRetrySeconds } from "./providerRetry";
+import { RELAY_TOKEN, RELAY_URL } from "./relay.local";
 
 /**
- * The shared relay is an owner-run service. The desktop only needs its URL; the relay holds the
- * owner's upstream key. A build can bake a URL in here, while a development run can set
- * STUDIOFORGE_RELAY_URL. An empty value keeps the relay provider out of the picker entirely.
+ * The shared relay is an owner-run service. The desktop only needs its URL and a public app token;
+ * the relay holds the owner's upstream keys. A build can bake both in here, while a development run
+ * can set STUDIOFORGE_RELAY_URL. An empty URL keeps the relay out of the picker entirely.
  */
 export const RELAY_PROVIDER_ID = "relay";
-export const BUILT_IN_RELAY_URL = "";
+export const BUILT_IN_RELAY_URL = RELAY_URL && RELAY_TOKEN ? RELAY_URL : "";
+const BUILT_IN_RELAY_TOKEN = RELAY_TOKEN;
 /** The app's existing keyless route, used only when the shared relay is unreachable. */
 export const RELAY_KEYLESS_FALLBACK = {
   providerId: "pollinations",
@@ -47,12 +49,14 @@ export function relayChatUrl(baseUrl: string): string {
   return `${baseUrl.replace(/\/+$/, "")}/chat/completions`;
 }
 
-/** The relay protocol never carries a client key. There is deliberately no Authorization field. */
+/** The relay protocol never carries an upstream key. The public app token identifies the build. */
 export function relayHeaders(stream = false): Record<string, string> {
-  return {
+  const headers: Record<string, string> = {
     "Content-Type": "application/json",
     Accept: stream ? "text/event-stream" : "application/json",
   };
+  if (BUILT_IN_RELAY_TOKEN) headers["x-studioforge-relay"] = BUILT_IN_RELAY_TOKEN;
+  return headers;
 }
 
 function relayReachError(baseUrl: string, err: unknown): string {

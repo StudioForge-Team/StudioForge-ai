@@ -2,6 +2,7 @@ import { useCallback } from "react";
 import { Icon } from "../icons";
 import { useCopyFeedback } from "../useCopyFeedback";
 import { MarkedText } from "./FindExcerpt";
+import { imageLabel } from "./chatTranscript";
 import type { MessageMatch } from "./chatTranscript";
 
 export type UserMessageView = {
@@ -25,7 +26,10 @@ export function UserBubble({
   highlighted?: boolean;
   findMatch?: MessageMatch;
 }) {
-  const resolve = useCallback(() => message.content, [message.content]);
+  const resolve = useCallback(
+    () => message.content.trim() || (message.image ? imageLabel(message.image.name) : ""),
+    [message.content, message.image?.name],
+  );
   const { state: copied, copy } = useCopyFeedback(resolve);
 
   return (

@@ -369,7 +369,7 @@ export function buildRobloxRig(mesh: RobloxStudioMesh, kind: RigKind): RobloxRig
       `Split from the welded ${mesh.subject} sculpt into ${parts.length} MeshParts.`,
       `Every part keeps the original vertex colours; ${joints.length} Motor6D joints drive the pivot points.`,
       "Each part uses the dominant Roblox material of its source sculpt sections, so armor, cloth and glow details keep their distinct finish.",
-      "A client-side StudioForgePreview script gives the rig a procedural idle and walk cycle without needing an uploaded animation asset.",
+      "A client-side RigPreview script gives the rig a procedural idle and walk cycle without needing an uploaded animation asset.",
       kind === "humanoid"
         ? "R6-style Torso, Head, Left/Right Arm and Left/Right Leg names are used so standard Humanoid animation tracks can target the rig."
         : "Body, Head, Tail and four leg parts are joined by Motor6D joints under an AnimationController.",
@@ -403,7 +403,7 @@ function luaVec(values: RigVec3): string {
 
 function instanceName(subject: string): string {
   const clean = subject.replace(/[^A-Za-z0-9_ ]+/g, "").trim().replace(/\s+/g, "_").slice(0, 36);
-  return `StudioForge_Rig_${clean || "Character"}`;
+  return clean || "Character";
 }
 
 const MATERIALS = new Set([
@@ -415,7 +415,7 @@ const MATERIALS = new Set([
  * Emits Luau that creates the segmented MeshParts, wires the Motor6D joints, gives humanoids a
  * Humanoid + Animator and creatures an AnimationController + Animator, then selects the result.
  */
-export function buildStudioRigCode(rig: RobloxRig, prompt = "StudioForge rig"): string {
+export function buildStudioRigCode(rig: RobloxRig, prompt = "Character"): string {
   if (!RIG_KINDS.includes(rig.kind)) throw new Error("The rig payload has an unknown kind.");
   if (rig.parts.length < 2) throw new Error("A rig needs at least two parts.");
   if (rig.joints.length < 1) throw new Error("A rig needs at least one Motor6D joint.");
@@ -697,7 +697,7 @@ end)
 ]==]
 
 local preview = Instance.new("Script")
-preview.Name = "StudioForgePreview"
+preview.Name = "RigPreview"
 local previewReady = pcall(function()
     preview.RunContext = Enum.RunContext.Client
     preview.Source = previewSource

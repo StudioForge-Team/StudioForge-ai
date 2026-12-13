@@ -69,9 +69,10 @@ export function ModelMenu({
           reasoning={settings.modelReasoning}
           thinking={settings.thinking}
           vision={settings.imageInput}
+          contextWindow={settings.modelContext}
           availability={{
             relayAvailable: settings.relayAvailable,
-            localAIInstalled: settings.localAIInstalled,
+            keyedProviders: settings.keyedProviders,
           }}
           onClose={onClose}
           onSelected={onSelected}
@@ -91,9 +92,9 @@ export function ModelMenu({
             <div className="picker-head">
               <div className="picker-heading">
                 <span className="picker-title">Free models</span>
-                <span className="picker-subtitle">No keys. No accounts. Just pick one.</span>
+                <span className="picker-subtitle">Free models. No paid plans.</span>
               </div>
-              <span className="picker-meta"><span>No key needed</span></span>
+              <span className="picker-meta"><span>Free to use</span></span>
               <button className="icon-btn picker-x" onClick={onClose} aria-label="Close" autoFocus>×</button>
             </div>
             <div className="picker-models">

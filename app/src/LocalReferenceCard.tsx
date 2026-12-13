@@ -96,14 +96,16 @@ export function LocalReferenceCard() {
         <div className="localai-mark" aria-hidden="true">REF</div>
         <div className="grow-min">
           <div className="localai-title-row">
-            <h3 id="reference-model-title" className="localai-title">On-PC reference model</h3>
+            <h3 id="reference-model-title" className="localai-title">SDXS reference painter</h3>
             <span className={`chip ${installed ? "free" : ""}`}>
               {installed ? "Installed" : busy === "download" ? "Downloading" : "Not installed"}
             </span>
           </div>
           <p className="localai-sub">
-            Paints the front reference for text-only 3D builds on this PC. The {size(status.totalBytes)} model is
-            left out of the installer; download it once here if you want the offline painter.
+            SDXS-512-DreamShaper is the optional reference model. It is a small one-step image model that
+            paints the front reference for text-only 3D builds on this PC. It is not Forge 3D and it does
+            not train Forge 3D. The {size(status.totalBytes)} download is left out of the installer;
+            install it once here if you want the offline painter.
           </p>
         </div>
       </div>

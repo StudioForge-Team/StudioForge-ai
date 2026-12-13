@@ -1,9 +1,18 @@
-import { classifyModel, isQualityFreeModel, modelTierMeta, qualityRank, type ModelTier } from "./modelQuality";
+import { classifyModel, isLocalProvider, isQualityFreeModel, modelTierMeta, qualityRank, type ModelTier } from "./modelQuality";
+import {
+  FORGE_CHAT_MODEL,
+  FORGE_CHAT_REQUEST_CONTEXT,
+  FORGE_CHAT_NAME,
+  FORGE_CHAT_PROVIDER,
+  FORGE_CHAT_REASONING,
+} from "./forgeChatModel";
 
 /** Published model facts supplied by the renderer. Kept local so this module stays test-buildable. */
 export type ModelFacts = {
   /** The one fact the directory shows under a model's name. */
   strengths?: string;
+  /** The free route answered in under a second in a live start probe. */
+  quickStart?: boolean;
 };
 
 /** The reasoning shape the catalogue returns, kept local so this module stays test-buildable. */
@@ -28,8 +37,8 @@ export type ListedModel = {
   vision?: boolean;
   reasoning?: ModelReasoning;
   facts?: ModelFacts;
-  /** The provider says its free route may train on the prompts it receives. */
-  trainsOnPrompts?: boolean;
+  /** The published input window in tokens, when the provider reports it. */
+  contextWindow?: number;
 };
 
 export type ModelCatalog = Readonly<Record<string, readonly ListedModel[] | undefined>>;
@@ -40,8 +49,8 @@ export type ModelProvider = {
   name: string;
   description: string;
   recommendedModel?: string;
-  /** The provider's free lane may train on prompts; used when its catalogue cannot be read. */
-  trainsOnPrompts?: boolean;
+  /** The app owner supplies this provider's free key; the reader supplies nothing. */
+  keyed?: boolean;
 };
 
 export type ModelChoice = {
@@ -58,8 +67,12 @@ export type ModelChoice = {
   facts?: ModelFacts;
   /** This row is the saved model, shown because its catalogue could not confirm it. */
   savedFallback?: boolean;
+  /** This row uses a free route the app owner supplied. */
+  appKey?: boolean;
   /** Lower-cased fields used by the directory search. */
   searchText: string;
+  /** The published input window, shown on the row and used by the chat compactor. */
+  contextWindow?: number;
 };
 
 export type ModelGroup = {
@@ -69,8 +82,21 @@ export type ModelGroup = {
   choices: ModelChoice[];
 };
 
+/** A short list is easier to choose from; the saved model always stays visible. */
+export const MODEL_DIRECTORY_LIMIT = 5;
+
+/** Forge AI is its own row, so the other free routes keep four places in the short list. */
+const FORGE_ROUTE_LIMIT = MODEL_DIRECTORY_LIMIT - 1;
+
 export function modelChoiceKey(providerId: string, modelId: string): string {
   return `${providerId}\u0000${modelId}`;
+}
+
+/** "1M context", "262K context" or "128K context" for a published token window. */
+export function contextLabel(tokens: number | undefined): string {
+  if (!tokens || !Number.isFinite(tokens) || tokens < 4_096) return "";
+  if (tokens >= 1_000_000) return `${Math.round(tokens / 1_000_000)}M context`;
+  return `${Math.round(tokens / 1_000)}K context`;
 }
 
 /** "LLM7 (free)" → "LLM7"; "Ollama (local, free)" → "Ollama". */
@@ -79,7 +105,7 @@ export function providerLabel(name: string): string {
 }
 
 function choiceFor(provider: ModelProvider, model: ListedModel): ModelChoice {
-  const label = model.name?.trim() || model.id;
+  const label = model.name?.trim() ?? model.id;
   const recommended = provider.recommendedModel === model.id;
   const tier = classifyModel(provider.id, model);
   const tierMeta = modelTierMeta(tier);
@@ -94,7 +120,9 @@ function choiceFor(provider: ModelProvider, model: ListedModel): ModelChoice {
     recommended,
     tier,
     rank: qualityRank(provider.id, model),
+    ...(model.contextWindow ? { contextWindow: model.contextWindow } : {}),
     ...(model.facts ? { facts: model.facts } : {}),
+    ...(provider.keyed ? { appKey: true } : {}),
     searchText: [
       shortName,
       provider.name,
@@ -103,43 +131,122 @@ function choiceFor(provider: ModelProvider, model: ListedModel): ModelChoice {
       label,
       model.id,
       tierMeta.label,
-      tier === "local" ? "local on this pc" : "free keyless",
-      model.trainsOnPrompts ? "may train on prompts" : "",
+      tier === "local" ? "local on this pc" : provider.keyed ? "free app key" : "free keyless",
+      contextLabel(model.contextWindow),
       model.facts?.strengths ?? "",
     ].join(" ").toLowerCase(),
   };
 }
 
+
+/** One stable key for a model family, so two free routes cannot list the same model twice. */
+export function modelFamilyKey(id: string): string {
+  return id
+    .toLowerCase()
+    .replace(/^[^/]+\//, "")
+    // NVIDIA publishes the full parameter count on the model Kilo lists without it.
+    .replace(/^(nemotron-3\.5-super-vl)-\d+b-a\d+b$/i, "$1")
+    .replace(/^(nemotron-3\.5-lightning)-\d+b-a\d+b$/i, "$1")
+    .replace(/(?::free|\/free)$/i, "")
+    .replace(/[-_.: ]?it$/i, "")
+    .replace(/[^a-z0-9.]/g, "");
+}
+
+function compareChoices(
+  a: ModelChoice,
+  b: ModelChoice,
+  current: { providerId: string; model: string },
+): number {
+  const byTier = modelTierMeta(a.tier).order - modelTierMeta(b.tier).order;
+  if (byTier !== 0) return byTier;
+  const aCurrent = a.providerId === current.providerId && a.model.id === current.model ? 1 : 0;
+  const bCurrent = b.providerId === current.providerId && b.model.id === current.model ? 1 : 0;
+  if (aCurrent !== bCurrent) return bCurrent - aCurrent;
+  if (a.rank !== b.rank) return b.rank - a.rank;
+  if (a.recommended !== b.recommended) return a.recommended ? -1 : 1;
+  return a.label.localeCompare(b.label);
+}
+
 /**
- * Build the Freebuff-style free-model directory.
+ * Build the free cloud-model directory.
  *
- * Every provider's models are collected first, then sorted into quality sections. Inside a
- * section the active model leads, followed by the strongest free models, then the provider's
- * recommendation, then names. The derivation is stable: opening the directory twice without a
- * catalogue change produces the same rows.
+ * Every remote provider's models are collected first, then sorted into quality sections. Inside
+ * a section the active model leads, followed by the strongest free models, then the provider's
+ * recommendation, then names. Local runtimes are kept out of this directory, and duplicate
+ * families keep only the best route. The derivation is stable: opening the directory twice
+ * without a catalogue change produces the same rows.
  */
 export function buildModelChoices(
   providers: readonly ModelProvider[],
   catalog: ModelCatalog,
   current: { providerId: string; model: string },
+  options?: { brandForge?: boolean },
 ): ModelChoice[] {
   const choices: ModelChoice[] = [];
   for (const provider of providers) {
-    // Only real, good free chat models reach a row. Local runtimes keep their installed models.
+    // The free directory is remote-only; local runtimes stay in Settings.
+    if (isLocalProvider(provider.id)) continue;
+    // Only real, good free chat models with Studio tools reach a row.
     const models = [...(catalog[provider.id] ?? [])]
       .filter((model) => Boolean(model.id) && isQualityFreeModel(provider.id, model));
     for (const model of models) choices.push(choiceFor(provider, model));
   }
-  return choices.sort((a, b) => {
-    const byTier = modelTierMeta(a.tier).order - modelTierMeta(b.tier).order;
-    if (byTier !== 0) return byTier;
-    const aCurrent = a.providerId === current.providerId && a.model.id === current.model ? 1 : 0;
-    const bCurrent = b.providerId === current.providerId && b.model.id === current.model ? 1 : 0;
-    if (aCurrent !== bCurrent) return bCurrent - aCurrent;
-    if (a.rank !== b.rank) return b.rank - a.rank;
-    if (a.recommended !== b.recommended) return a.recommended ? -1 : 1;
-    return a.label.localeCompare(b.label);
-  });
+  const sorted = choices.sort((a, b) => compareChoices(a, b, current));
+  // Keep one route per family, preferring the stronger route. The directory marks a family as
+  // active when its best route is shown, so a weaker saved duplicate cannot hide it.
+  const families = new Map<string, ModelChoice>();
+  for (const choice of sorted) {
+    const family = modelFamilyKey(choice.model.id);
+    const existing = families.get(family);
+    if (!existing) {
+      families.set(family, choice);
+      continue;
+    }
+    // A configured owner key is the more reliable route for the same model, so it wins a tie.
+    if (choice.rank > existing.rank
+      || (choice.rank === existing.rank && choice.appKey === true && existing.appKey !== true)
+      || (choice.rank === existing.rank && choice.appKey === existing.appKey
+        && choice.recommended && !existing.recommended)) {
+      families.set(family, choice);
+    }
+  }
+  const sortedFamilies = [...families.values()].sort((a, b) => compareChoices(a, b, current));
+  const currentKey = modelChoiceKey(current.providerId, current.model);
+  const family = modelFamilyKey(current.model);
+  const saved = sortedFamilies.find((choice) =>
+    choice.key === currentKey || modelFamilyKey(choice.model.id) === family,
+  );
+  const limit = options?.brandForge ? FORGE_ROUTE_LIMIT : MODEL_DIRECTORY_LIMIT;
+  const kept = sortedFamilies.slice(0, limit);
+  if (saved && !kept.includes(saved)) kept[kept.length - 1] = saved;
+  const ranked = kept.sort((a, b) => compareChoices(a, b, current));
+  if (!options?.brandForge) return ranked;
+  // Forge AI is its own model, not a renamed third-party row. The main process maps this model
+  // id to one declared local engine; Forge owns the name, voice and memory.
+  return [
+    {
+      key: modelChoiceKey(FORGE_CHAT_PROVIDER, FORGE_CHAT_MODEL),
+      providerId: FORGE_CHAT_PROVIDER,
+      providerName: "Forge AI",
+      providerLabel: "Forge AI",
+      model: {
+        id: FORGE_CHAT_MODEL,
+        name: FORGE_CHAT_NAME,
+        streaming: true,
+        toolCalls: true,
+        free: true,
+        reasoning: { ...FORGE_CHAT_REASONING, efforts: [...FORGE_CHAT_REASONING.efforts] },
+        contextWindow: FORGE_CHAT_REQUEST_CONTEXT,
+      },
+      label: FORGE_CHAT_NAME,
+      recommended: false,
+      tier: "powerful",
+      rank: 1_000,
+      contextWindow: FORGE_CHAT_REQUEST_CONTEXT,
+      searchText: "forge v1.0 forge chat forge ai v1.0 forge ai app model free local qwen2.5 coder powerful 5m local memory 16k request context thinking",
+    },
+    ...ranked,
+  ];
 }
 
 /**
@@ -164,6 +271,7 @@ export function fallbackModelChoice(
   facts?: ModelFacts,
   reasoning?: ModelReasoning,
   vision?: boolean,
+  contextWindow?: number,
 ): ModelChoice {
   const model: ListedModel = {
     id: modelId,
@@ -175,7 +283,7 @@ export function fallbackModelChoice(
     ...(facts ? { facts } : {}),
     ...(reasoning ? { reasoning } : {}),
     ...(vision !== undefined ? { vision } : {}),
-    ...(provider.trainsOnPrompts ? { trainsOnPrompts: true } : {}),
+    ...(contextWindow ? { contextWindow } : {}),
   };
   return { ...choiceFor(provider, model), savedFallback: true };
 }
@@ -187,7 +295,7 @@ export function filterModelChoices(choices: readonly ModelChoice[], query: strin
   return choices.filter((choice) => terms.every((term) => choice.searchText.includes(term)));
 }
 
-/** Contiguous quality sections: Powerful, Standard, On this PC. */
+/** Contiguous quality sections: Powerful, Standard. */
 export function groupModelChoices(choices: readonly ModelChoice[]): ModelGroup[] {
   const groups: ModelGroup[] = [];
   for (const choice of choices) {
@@ -217,7 +325,11 @@ export function modelCursorFor(
   current: { providerId: string; model: string },
 ): number {
   const index = choices.findIndex((choice) => choice.key === modelChoiceKey(current.providerId, current.model));
-  return index >= 0 ? index : 0;
+  if (index >= 0) return index;
+  // A weaker saved duplicate still points at its family's best visible route.
+  const family = modelFamilyKey(current.model);
+  const familyIndex = choices.findIndex((choice) => modelFamilyKey(choice.model.id) === family);
+  return familyIndex >= 0 ? familyIndex : 0;
 }
 
 export function modelChoiceAt(choices: readonly ModelChoice[], at: number): ModelChoice | undefined {

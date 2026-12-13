@@ -51,7 +51,7 @@ import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-from torch.utils.data import ConcatDataset, DataLoader
+from torch.utils.data import ConcatDataset, DataLoader, WeightedRandomSampler
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import train_anywhere as data  # noqa: E402
@@ -446,6 +446,32 @@ def stable_validation_split(identities, fraction: float, cap: int, seed: int, fr
     return val_indices, train_indices, signature
 
 
+TRAINING_TARGETS = ("modeler", "forge")
+
+
+def scene_source(identity: str) -> str:
+    """Forge packs use a forge: prefix; everything else is 3D-modeler data."""
+    return "forge" if str(identity).startswith("forge:") else "modeler"
+
+
+def parse_targets(value: str) -> list[str]:
+    """Read --targets without letting a typo silently train nothing."""
+    targets = [part.strip().lower() for part in str(value).split(",") if part.strip()]
+    unknown = [target for target in targets if target not in TRAINING_TARGETS]
+    if unknown:
+        raise SystemExit(f"unknown training target(s): {', '.join(unknown)}; use modeler,forge")
+    if not targets:
+        raise SystemExit("at least one training target is required")
+    return list(dict.fromkeys(targets))
+
+
+def source_counts(identities, indices) -> dict[str, int]:
+    counts = {target: 0 for target in TRAINING_TARGETS}
+    for index in indices:
+        counts[scene_source(identities[int(index)])] += 1
+    return counts
+
+
 def load_focus_pack(path: str, prompt: str, frame: str = data.FRAME_LEGACY) -> tuple[np.ndarray, np.ndarray]:
     """Read the planner target the app wrote for this exact prompt."""
     with open(path, encoding="utf8") as handle:
@@ -538,6 +564,8 @@ def main() -> int:
     parser.add_argument("--steps", type=int, default=12000)
     parser.add_argument("--batch", type=int, default=8)
     parser.add_argument("--lr", type=float, default=8e-4)
+    parser.add_argument("--targets", default="modeler,forge",
+                        help="comma-separated training data: modeler, forge, or both; both are balanced per batch")
     parser.add_argument("--val-fraction", type=float, default=0.05)
     parser.add_argument("--eval-every", type=int, default=500)
     parser.add_argument("--threads", type=int, default=max(1, (os.cpu_count() or 4) - 2))
@@ -590,6 +618,8 @@ def main() -> int:
     parser.add_argument("--test-max-colour", type=float, default=0.30)
     parser.add_argument("--freeze-non-image", action="store_true",
                         help="train only the silhouette tower; every text/decoder weight keeps the value it resumed with")
+    parser.add_argument("--freeze-text", action="store_true",
+                        help="keep the text encoder and word embeddings fixed; the shared decoder can still learn Roblox geometry")
     parser.add_argument("--grid", type=int, default=32,
                         help="occupancy resolution; 64 is the high-detail model")
     parser.add_argument("--frame", choices=["auto", "centred", "legacy"], default="auto",
@@ -721,6 +751,8 @@ def main() -> int:
             "smooth": round(float(loss_value), 4) if loss_value is not None and math.isfinite(loss_value) else None,
             "block": None,
             "scenes": int(scenes),
+            "targets": list(targets),
+            "sourceCounts": dict(selected_counts),
             "rate": round(float(rate_value), 2),
             "batch": int(args.batch),
             "samplesPerSec": round(float(rate_value) * args.batch, 1),
@@ -749,19 +781,62 @@ def main() -> int:
     print(f"scenes {scenes:,} · grid {GRID}³ · device {device} · gpu {gpu_name} · threads {args.threads}", flush=True)
 
     rng = np.random.default_rng(args.seed)
+    summary = None
     if store is not None:
         try:
-            identities = [str(text) for text in data.cache_summary(args.cache)["texts"]]
+            summary = data.cache_summary(args.cache)
         except Exception:
-            identities = []
-    else:
-        identities = [str(text) for text in texts]
+            summary = None
+    caption_texts = [str(text) for text in (summary["texts"] if summary else texts)]
+    # Split and report by source identity, not by caption. Many Roblox scenes share a caption
+    # such as "a green bush"; using the caption made them one identity and hid their held-out
+    # rows. The caption list stays separate for short-prompt augmentation.
+    identities = [str(value) for value in (summary["ids"] if summary else [])]
     if len(identities) != scenes:
-        # A header that disagrees with its rows must not silently reshuffle every scene's side.
-        identities = [str(index) for index in range(scenes)]
+        identities = caption_texts if len(caption_texts) == scenes else [str(index) for index in range(scenes)]
     val_indices, train_indices, val_signature = stable_validation_split(
         identities, args.val_fraction, 512, args.seed, frame)
-    print(f"validation {len(val_indices):,} held out of {scenes:,} · split {val_signature}", flush=True)
+    targets = parse_targets(args.targets)
+    available_counts = source_counts(identities, np.concatenate([train_indices, val_indices]))
+    # A fresh install has modeler scenes before the first Roblox import. Do not block all
+    # training because one requested source is empty; say so and train the sources that exist.
+    empty_targets = [target for target in targets if available_counts[target] == 0]
+    if empty_targets:
+        targets = [target for target in targets if target not in empty_targets]
+        print(
+            f"no scenes for {', '.join(empty_targets)} yet; training {', '.join(targets) or 'nothing'}",
+            flush=True,
+        )
+    if not targets:
+        raise SystemExit(
+            "the selected training targets have no scenes; add data in Settings → Add-ons or enable another target"
+        )
+    # Filter by the source id before building the data sets. Forge and modeler rows share one
+    # corpus and one U-Net, so these switches select data, not a second model.
+    train_indices = np.asarray(
+        [index for index in train_indices if scene_source(identities[int(index)]) in targets],
+        dtype=np.int64,
+    )
+    val_indices = np.asarray(
+        [index for index in val_indices if scene_source(identities[int(index)]) in targets],
+        dtype=np.int64,
+    )
+    selected_counts = source_counts(identities, np.concatenate([train_indices, val_indices]))
+    missing = [target for target in targets if selected_counts[target] == 0]
+    if missing:
+        raise SystemExit(
+            f"no training scenes for {', '.join(missing)}; add data in Settings → Add-ons or enable another target"
+        )
+    scenes = len(train_indices) + len(val_indices)
+    print(
+        f"validation {len(val_indices):,} held out of {scenes:,} selected scenes · split {val_signature} · "
+        f"targets {','.join(targets)}",
+        flush=True,
+    )
+    print(
+        f"selected data · modeler {selected_counts['modeler']:,} · forge {selected_counts['forge']:,}",
+        flush=True,
+    )
     # The planned target must be trained on, never used as a general validation scene.
     if focus_index is not None:
         val_indices = val_indices[val_indices != focus_index]
@@ -828,12 +903,37 @@ def main() -> int:
         print(f"focus train {len(focus_train_indices):,} scenes (+{rehearsal_count:,} rehearsal)", flush=True)
     else:
         train_data = data.Scenes(occupancy, colour, tokeniser, 8, train_indices, None, blocks=False, store=store,
-                                 captions=identities, short_prompt=args.short_prompt)
+                                 captions=caption_texts, short_prompt=args.short_prompt)
 
     val_data = data.Scenes(occupancy, colour, tokeniser, 1, val_indices, None, blocks=False, store=store)
     pin_memory = backend == "cuda"
-    train_loader = DataLoader(train_data, batch_size=args.batch, shuffle=True, drop_last=True,
-                              num_workers=0, pin_memory=pin_memory)
+    sampler = None
+    if not focus_prompt and len(targets) > 1 and len(train_data) > 0:
+        # One shared U-Net, two data sets. Weight each item by the inverse of its source count so
+        # an epoch gives each enabled target the same number of samples. The sampler draws with
+        # replacement; the pass already stops on time, so coverage matters less than balance.
+        per_source = {target: max(1, selected_counts[target]) for target in targets}
+        aug = max(1, len(train_data) // max(1, len(train_indices)))
+        weights = []
+        for position in range(len(train_indices)):
+            source = scene_source(identities[int(train_indices[position])])
+            weights.extend([1.0 / per_source[source]] * aug)
+        sampler = WeightedRandomSampler(
+            weights=torch.as_tensor(weights, dtype=torch.double),
+            num_samples=len(train_data),
+            replacement=True,
+            generator=torch.Generator().manual_seed(args.seed),
+        )
+        print(f"balanced loader · {len(targets)} targets · batch {args.batch} · 50/50 target duty", flush=True)
+    train_loader = DataLoader(
+        train_data,
+        batch_size=args.batch,
+        sampler=sampler,
+        shuffle=sampler is None,
+        drop_last=True,
+        num_workers=0,
+        pin_memory=pin_memory,
+    )
     # Validation has no backward pass, so a larger batch amortizes the 3D convolution setup and
     # shortens the pause between training steps.
     val_batch = max(1, min(max(args.batch, 16), max(1, len(val_indices))))
@@ -914,6 +1014,18 @@ def main() -> int:
         trainable_count = sum(p.numel() for p in model.parameters() if p.requires_grad)
         print(f"frozen text/decoder · {frozen:,} fixed weights · "
               f"{trainable_count:,} trainable image weights", flush=True)
+    elif args.freeze_text:
+        # Roblox captions are short and repetitive. Freezing the word/text encoder stops those
+        # rows from erasing the broad Cap3D vocabulary while the decoder learns their geometry.
+        frozen = 0
+        for name, parameter in model.named_parameters():
+            trainable = not name.startswith(("embedding.", "attention.", "text."))
+            parameter.requires_grad_(trainable)
+            if not trainable:
+                frozen += parameter.numel()
+        trainable_count = sum(p.numel() for p in model.parameters() if p.requires_grad)
+        print(f"frozen text encoder · {frozen:,} fixed weights · "
+              f"{trainable_count:,} trainable decoder weights", flush=True)
 
     if backend == "cpu":
         use_channels_last_3d(model)
@@ -1084,6 +1196,8 @@ def main() -> int:
             "imageIou": image_iou,
             "valLoss": round(1.0 - image_iou, 4),
             "scenes": scenes,
+            "targets": list(targets),
+            "sourceCounts": dict(selected_counts),
             "ema": ema,
             "seed": args.seed,
             "valSignature": val_signature,
@@ -1116,8 +1230,14 @@ def main() -> int:
             image,
         )
 
+    last_forge_text: float | None = None
+    last_forge_image: float | None = None
+    last_modeler_text: float | None = None
+    last_modeler_image: float | None = None
+
     @torch.no_grad()
     def evaluate_weights(weights=None) -> tuple[float, float]:
+        nonlocal last_forge_text, last_forge_image, last_modeler_text, last_modeler_image
         backup = None
         if weights is not None:
             backup = {name: tensor.detach().clone() for name, tensor in model.state_dict().items()}
@@ -1125,8 +1245,19 @@ def main() -> int:
         model.eval()
         ious: list[float] = []
         image_ious: list[float] = []
+        forge_text: list[float] = []
+        forge_image: list[float] = []
+        modeler_text: list[float] = []
+        modeler_image: list[float] = []
+        val_offset = 0
         for batch in val_loader:
             tokens, truth, _colour_truth, image = unpack(batch)
+            batch_size = int(truth.shape[0])
+            source_flags = [
+                scene_source(identities[int(val_indices[val_offset + index])])
+                for index in range(batch_size)
+                if val_offset + index < len(val_indices)
+            ]
             for use_image in (False, True):
                 with torch.autocast(device_type=autocast_device, dtype=amp_dtype, enabled=amp_enabled):
                     logits, _ = model(
@@ -1136,11 +1267,26 @@ def main() -> int:
                 predicted = torch.sigmoid(logits) > 0.5
                 intersection = (predicted & (truth > 0.5)).sum((1, 2, 3, 4)).float()
                 union = (predicted | (truth > 0.5)).sum((1, 2, 3, 4)).float()
-                score = (intersection / union.clamp(min=1)).mean().item()
+                per_scene = (intersection / union.clamp(min=1))
+                score = per_scene.mean().item()
                 (image_ious if use_image else ious).append(score)
+                forge_target = forge_image if use_image else forge_text
+                modeler_target = modeler_image if use_image else modeler_text
+                for index, source in enumerate(source_flags):
+                    target = forge_target if source == "forge" else modeler_target
+                    target.append(per_scene[index].item())
+            val_offset += batch_size
         if backup is not None:
             model.load_state_dict(backup)
         model.train()
+        last_forge_text = float(np.mean(forge_text)) if forge_text else None
+        last_forge_image = float(np.mean(forge_image)) if forge_image else None
+        last_modeler_text = float(np.mean(modeler_text)) if modeler_text else None
+        last_modeler_image = float(np.mean(modeler_image)) if modeler_image else None
+        if last_forge_text is not None:
+            print(f"  held-out Forge AI · text IoU {last_forge_text:.4f} · image+text IoU {last_forge_image:.4f}", flush=True)
+        if last_modeler_text is not None:
+            print(f"  held-out 3D modeler · text IoU {last_modeler_text:.4f} · image+text IoU {last_modeler_image:.4f}", flush=True)
         return float(np.mean(ious)), float(np.mean(image_ious))
 
     @torch.no_grad()
@@ -1191,6 +1337,11 @@ def main() -> int:
 
     def consider(text_iou: float, image_iou: float, weights, ema: bool, focus_iou: float | None = None) -> bool:
         nonlocal best_iou, best_focus, best_text, best_combined, best_state, best_step, best_ema
+        # The floor is the accepted checkpoint this pass started from, not the best intermediate
+        # score. A later step may trade 0.4% text for a much larger image gain and still be better
+        # than the model the app already ships; comparing to the best intermediate point rejected
+        # exactly that kind of improvement.
+        text_floor = resumed_text if resumed_text > 0 else 0.0
         if focus_prompt:
             # A focused pass is selected by the prompt score, but never at the price of damaging
             # general generation. The guard matches the model store's validation tolerance.
@@ -1199,12 +1350,12 @@ def main() -> int:
             if resumed_score is not None and image_iou < resumed_score - max(0.0, args.focus_guard):
                 return False
             best_focus = focus_iou
-        elif best_text > 0 and text_iou < best_text - max(0.0, args.text_guard):
+        elif text_floor > 0 and text_iou < text_floor - max(0.0, args.text_guard):
             # The modeler builds from the prompt alone far more often than from reference views.
             # A checkpoint that wins on image+text by getting worse at the caption would ship a
-            # model that regressed in the common case, so text fidelity is a hard floor.
+            # model that regressed in the common case, so the starting text score is a hard floor.
             print(f"  skipped image+text {image_iou:.4f}: text IoU {text_iou:.4f} "
-                  f"below {best_text:.4f} - {args.text_guard:g}", flush=True)
+                  f"below the starting {text_floor:.4f} - {args.text_guard:g}", flush=True)
             return False
         else:
             combined = (1.0 - select_text_weight) * image_iou + select_text_weight * text_iou

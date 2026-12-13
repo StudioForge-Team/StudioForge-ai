@@ -108,8 +108,9 @@ Tagged ${tag} and pushed.
 
   macOS      GitHub Actions builds both architectures and attaches the .dmg, .zip and
              latest-mac.yml to the rolling "studioforge" release.
-  Windows    Run \`npm run package\`, then upload StudioForge.Installer.exe to the same
-             release. Windows builds have no update feed.
+  Windows    Build the secure relay installer locally: \`cd app && npm run relay:build\`
+             then \`npm run package\`. Do not run keys:free or upload an owner-key build.
+             Windows builds have no update feed.
 
 The "studioforge" release is published, so uploaded assets are live immediately.
 `);

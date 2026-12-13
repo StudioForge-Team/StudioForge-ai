@@ -1,8 +1,9 @@
 /**
- * "Training on this PC": an automatic, user-sized training loop that runs while StudioForge is
- * open. Turning the switch on starts passes immediately and queues the next one after each pass;
- * turning it off stops the current pass and the queue. The slider is an average share of the
- * machine, spent as a duty cycle so the trainer never pins a core or spins the fans.
+ * Trainer: an automatic, user-sized training loop that trains the shared 3D U-Net from the 3D
+ * modeler and Forge 3D data sets. Turning the switch on starts passes immediately and queues the
+ * next one after each pass; turning it off stops the current pass and the queue. When both data
+ * sets are on, each batch is balanced 50/50. The slider is an average share of the machine, spent
+ * as a duty cycle so the trainer never pins a core or spins the fans.
  *
  * The packaged trainer uses its own CPU PyTorch runtime, so this works on a clean PC. If a
  * system Python already has CUDA torch or torch-directml, the same trainer uses that GPU instead.
@@ -20,6 +21,15 @@ import { savedDisplayName } from "./profile";
 import { buildFocusScene, normalizeFocusPrompt, type FocusScene } from "./focusScene";
 import { contributeDir, trainerDir } from "./storagePaths";
 import { parseTrainerStepLine } from "./trainerOutput";
+import {
+  DEFAULT_TRAINING_TARGETS,
+  normalizeTrainingTargets,
+  trainingTargetArg,
+  trainingTargetLabel,
+  trainingTargetShares,
+  type TrainingTargets,
+  type TrainingTargetShares,
+} from "./trainingTargets";
 
 export type TrainingDeviceMode = "auto" | "gpu" | "cuda" | "directml" | "cpu";
 export type ContributionSettings = {
@@ -35,9 +45,11 @@ export type ContributionSettings = {
   gpuMemoryShare: number;
   /** 0 uses the GPU/CPU default; otherwise a fixed training batch size. */
   batchSize: number;
+  /** Which data sets the shared U-Net learns from; both are balanced per batch. */
+  targets: TrainingTargets;
 };
 export type ContributionState = "off" | "starting" | "training" | "waiting" | "paused" | "blocked" | "background";
-export type ContributionPoint = { at: number; step: number; loss: number };
+export type ContributionPoint = { at: number; step: number; loss: number; run?: string };
 export type ContributionValidation = {
   at: number;
   step: number;
@@ -87,6 +99,8 @@ export type ContributionStatus = ContributionSettings & {
   focusSubject: string;
   focusFamily: string;
   focusRecognised: boolean;
+  /** Equal pass duty for the enabled data sets, in percent. */
+  targetShare: TrainingTargetShares;
 };
 
 // 10% of the machine is enough for a pass to make steady progress and still be invisible in Task
@@ -100,6 +114,7 @@ const DEFAULTS: ContributionSettings = {
   cpuThreadsOverride: 0,
   gpuMemoryShare: 80,
   batchSize: 0,
+  targets: { ...DEFAULT_TRAINING_TARGETS },
 };
 const MAX_SHARE = 80;
 /** The packaged trainer, its Python runtime and the Contribute launcher are Windows-only. */
@@ -158,6 +173,7 @@ let status: ContributionStatus = {
   focusSubject: "",
   focusFamily: "",
   focusRecognised: false,
+  targetShare: trainingTargetShares(DEFAULT_TRAINING_TARGETS),
 };
 
 type FocusRequest = FocusScene & { requestedAt: number };
@@ -274,6 +290,7 @@ function load() {
       cpuThreadsOverride: normalizeCpuThreads(parsed.cpuThreadsOverride),
       gpuMemoryShare: normalizeGpuMemory(parsed.gpuMemoryShare),
       batchSize: normalizeBatchSize(parsed.batchSize),
+      targets: normalizeTrainingTargets(parsed.targets),
     };
   } catch {
     settings = { ...DEFAULTS };
@@ -426,7 +443,7 @@ export async function startRun() {
 /**
  * Policy A: a pass inherits only the best accepted checkpoint, never an unfinished
  * experiment. Snapshot that checkpoint first so a bad pass, a crash or a corrupted write can
- * always be rolled back. The three newest snapshots are kept.
+ * always be rolled back. The newest snapshot is kept.
  */
 function snapshotRecoveryCheckpoint(checkpoint: string): void {
   try {
@@ -438,7 +455,7 @@ function snapshotRecoveryCheckpoint(checkpoint: string): void {
       .filter((name) => name.endsWith(".pt"))
       .sort()
       .reverse();
-    for (const stale of snapshots.slice(3)) fs.rmSync(path.join(folder, stale), { force: true });
+    for (const stale of snapshots.slice(1)) fs.rmSync(path.join(folder, stale), { force: true });
   } catch {
     // A recovery copy is insurance; a read-only trainer folder must not stop the pass.
   }
@@ -472,6 +489,8 @@ async function runPass(epoch: number) {
   const focus = focusRequest && !preparing ? focusRequest : null;
   if (focus) focusRequest = null;
   const passSteps = focus ? Math.min(unetSteps, 1_200) : unetSteps;
+  const targets = normalizeTrainingTargets(settings.targets);
+  const targetLabel = trainingTargetLabel(targets);
   const outDir = contributeDir();
   fs.mkdirSync(outDir, { recursive: true });
   // A stale marker from a previous quit must never stop the next pass before it starts.
@@ -573,6 +592,9 @@ async function runPass(epoch: number) {
           "--focus-file", focus.file,
           "--focus-scenes", "96",
         ] : []),
+        // Both data sets feed the same U-Net. The trainer balances batches 50/50 when both are on;
+        // a single selected target owns every batch.
+        "--targets", trainingTargetArg(targets),
         // A pass is a fixed, quiet slice of the day. Closing the app drops this marker; the
         // trainer stops at the next step, validates and saves instead of being killed mid-pass.
         "--stop-file", stopFile,
@@ -622,7 +644,7 @@ async function runPass(epoch: number) {
       ? `preparing the first training corpus on ${gpu ? runtime?.gpuName ?? "GPU" : budget.label}`
       : focus
         ? `prompt training · ${focus.prompt} · ${passSteps.toLocaleString()} steps · ${deviceBudget.label} · batch ${batch}`
-        : `training the spatial U-Net · ${passSteps.toLocaleString()} steps · ${deviceBudget.label} · batch ${batch}`,
+        : `training ${targetLabel} · ${passSteps.toLocaleString()} steps · ${deviceBudget.label} · batch ${batch}`,
     lastModel: preparing ? "" : out,
     focusPrompt: focus?.prompt ?? "",
     focusMatches: 0,
@@ -765,8 +787,8 @@ async function runPass(epoch: number) {
       // well made the watcher parse two identical models after every pass, which stalled the UI.
       const exported = fs.existsSync(out) && fs.statSync(out).mtimeMs > exportBefore + 500;
       status.message = exported
-        ? "spatial U-Net improved; the model is installing now"
-        : "spatial U-Net pass finished; kept the better checkpoint";
+        ? "Trainer improved the model; the model is installing now"
+        : "Trainer pass finished; kept the better checkpoint";
     } else {
       if (gpu) {
         gpuDisabled = true;
@@ -819,7 +841,7 @@ export function registerContribution() {
   applyLoginItem();
   if (!TRAINER_SUPPORTED) {
     status.state = "off";
-    status.message = "Training on this PC is available on Windows only.";
+    status.message = "Trainer is available on Windows only.";
     return;
   }
   // Enabled training is active for as long as StudioForge is open, not only after a button.
@@ -834,7 +856,12 @@ export function registerContribution() {
 }
 
 export function contributionStatus(): ContributionStatus {
-  return { ...status, ...settings, supported: TRAINER_SUPPORTED };
+  return {
+    ...status,
+    ...settings,
+    supported: TRAINER_SUPPORTED,
+    targetShare: trainingTargetShares(settings.targets),
+  };
 }
 
 /**
@@ -844,7 +871,7 @@ export function contributionStatus(): ContributionStatus {
  */
 export async function startFocusTraining(rawPrompt: string): Promise<ContributionStatus> {
   if (!TRAINER_SUPPORTED) {
-    status.message = "Training on this PC is available on Windows only.";
+    status.message = "Trainer is available on Windows only.";
     return contributionStatus();
   }
   const prompt = normalizeFocusPrompt(rawPrompt);
@@ -889,7 +916,7 @@ export async function startFocusTraining(rawPrompt: string): Promise<Contributio
 
 export function saveContribution(next: Partial<ContributionSettings>): ContributionStatus {
   if (next.enabled === true && !TRAINER_SUPPORTED) {
-    status.message = "Training on this PC is available on Windows only.";
+    status.message = "Trainer is available on Windows only.";
     return contributionStatus();
   }
   const wasEnabled = settings.enabled;
@@ -907,6 +934,7 @@ export function saveContribution(next: Partial<ContributionSettings>): Contribut
       ? settings.gpuMemoryShare
       : normalizeGpuMemory(next.gpuMemoryShare),
     batchSize: next.batchSize === undefined ? settings.batchSize : normalizeBatchSize(next.batchSize),
+    targets: next.targets === undefined ? settings.targets : normalizeTrainingTargets(next.targets),
   };
   // A GPU failure disables GPU passes for the session so the next pass can finish on CPU. Choosing
   // a different explicit device is a user request to retry; do not keep the old failure stuck.

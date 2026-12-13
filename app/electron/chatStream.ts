@@ -7,6 +7,8 @@ export type StreamResult = {
   toolCalls: StreamedToolCall[];
   /** The provider stopped at its output limit; the text is a valid partial reply. */
   truncated?: boolean;
+  /** The model the provider says actually served the reply, when it reports one. */
+  model?: string;
 };
 
 /** Finish reasons that mean the reply ended normally enough to use its tool calls. */
@@ -134,7 +136,8 @@ export function readChatCompletion(payload: any, send: (payload: object) => void
     throw new Error(`The model stopped with finish reason ${finishReason}. No pending tools were run.`);
   }
   if (payload?.usage) send({ type: "usage", usage: payload.usage });
-  return { text, reasoning, toolCalls, ...(truncated ? { truncated: true } : {}) };
+  const servedModel = typeof payload?.model === "string" ? payload.model.trim() : "";
+  return { text, reasoning, toolCalls, ...(truncated ? { truncated: true } : {}), ...(servedModel ? { model: servedModel } : {}) };
 }
 
 /** Streaming failures that a provider's ordinary completion response can recover from. */
@@ -174,8 +177,14 @@ export async function readChatStream(
   let completed = false;
   let completedAt = 0;
   let finishReason: string | null = null;
+  let servedModel = "";
   let lastProgressAt = Date.now();
-  const noteProgress = () => { lastProgressAt = Date.now(); };
+  // Some compatible gateways mark the stream finished on an early event, then keep sending the
+  // answer. A new piece of text is real progress, so restart the short drain window.
+  const noteProgress = () => {
+    lastProgressAt = Date.now();
+    if (completedAt) completedAt = Date.now();
+  };
   const calls = new Map<number, StreamedToolCall>();
   // Some models write their thinking inside the reply as <think>…</think>. That belongs in the
   // reasoning channel, not the chat, so the tags are routed here as the text streams in.
@@ -257,6 +266,7 @@ export async function readChatStream(
       const detail = typeof event.error === "string" ? event.error : event.error.message;
       throw new Error(`The model stream failed${typeof detail === "string" ? `: ${detail}` : "."} No pending tools were run.`);
     }
+    if (!servedModel && typeof event?.model === "string" && event.model.trim()) servedModel = event.model.trim();
     const choice = event?.choices?.[0];
     if (typeof choice?.finish_reason === "string") {
       finishReason = choice.finish_reason;
@@ -346,7 +356,7 @@ export async function readChatStream(
     if (finishReason && !COMPLETE_FINISH_REASONS.includes(finishReason) && !truncated) {
       throw new Error(`The model stopped with finish reason ${finishReason}; its response may be incomplete and no pending tools were run.`);
     }
-    return { text, reasoning, toolCalls, ...(truncated ? { truncated: true } : {}) };
+    return { text, reasoning, toolCalls, ...(truncated ? { truncated: true } : {}), ...(servedModel ? { model: servedModel } : {}) };
   } finally {
     try {
       // A timed-out read is still pending; cancel first so releasing the lock cannot throw.

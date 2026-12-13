@@ -8,13 +8,13 @@
  * expressions still work because the helper returns them unchanged.
  */
 
-const HELPER_NAME = "__studioforge_cframe";
+const HELPER_NAME = "__cframe_or_vector";
 
-const HELPER = `-- StudioForge: CFrame properties accept a CFrame, not a Vector3.
+const HELPER = `-- CFrame properties accept a CFrame, not a Vector3.
 local function ${HELPER_NAME}(value)
     if typeof(value) == "CFrame" then return value end
     if typeof(value) == "Vector3" then return CFrame.new(value) end
-    error("StudioForge: expected a CFrame or Vector3, got " .. typeof(value), 2)
+    error("Expected a CFrame or Vector3, got " .. typeof(value), 2)
 end`;
 
 const CFrame_PROPERTIES = ["CFrame", "WorldCFrame", "WorldPivot", "C0", "C1", "Grip"];
@@ -71,6 +71,14 @@ function expressionEnd(code: string, start: number): number {
     if (depth === 0 && (character === ";" || character === "\n" || character === "\r")) return index;
   }
   return code.length;
+}
+
+/**
+ * The end of an assignment expression, stopping before a comment, newline or semicolon at
+ * depth zero. Exported so the chat preflight shares one string/comment-aware scanner.
+ */
+export function luauExpressionEnd(code: string, start: number): number {
+  return expressionEnd(code, start);
 }
 
 /** Finds the matching close parenthesis for an opening one, skipping strings/comments. */

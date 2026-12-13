@@ -100,7 +100,7 @@ button, input, textarea, select { font: inherit; color: inherit; }
 .rail-btn:hover { background: #161a23; color: var(--text); }
 .rail-btn.active { background: #1d2230; color: var(--text); }
 
-.sidebar { position: relative; z-index: var(--z-nav); background: var(--panel); border-right: 1px solid var(--border); padding: 12px 10px; display: flex; flex-direction: column; gap: 4px; overflow: hidden; }
+.sidebar { position: relative; z-index: var(--z-nav); background: var(--panel); border-right: 1px solid var(--border); padding: 12px 10px; display: flex; flex-direction: column; gap: 4px; overflow: hidden; min-height: 0; }
 .side-label { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: 0.8px; padding: 14px 8px 4px; }
 .side-item { text-align: left; background: transparent; border: 0; border-radius: 6px; padding: 7px 10px; color: var(--text); cursor: pointer; display: flex; align-items: center; gap: 8px; }
 .side-item:hover { background: #1a1f2b; }
@@ -169,7 +169,9 @@ button, input, textarea, select { font: inherit; color: inherit; }
 .seg button:disabled { opacity: 0.4; cursor: default; }
 .pad-x { padding: 4px 8px; }
 
-.chat-list { display: flex; flex-direction: column; gap: 2px; overflow-y: auto; min-height: 0; }
+.chat-list { display: flex; flex-direction: column; gap: 2px; flex: 0 1 auto; overflow-y: auto; min-height: 0; overscroll-behavior: contain; }
+/* Keep the navigation sections fixed so a long chat list uses the remaining height and scrolls. */
+.sidebar > :not(.chat-list) { flex: 0 0 auto; }
 .chat-item { display: flex; align-items: center; border-radius: 6px; }
 .chat-item:hover { background: #1a1f2b; }
 .chat-item.on { background: #1f2636; }

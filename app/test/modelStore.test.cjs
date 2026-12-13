@@ -164,10 +164,11 @@ test("the header rejects a checkpoint the full loader cannot run", () => {
   badSubwords.subwords = 0;
   write(path.join(importsDir, "bad-subwords.json"), badSubwords);
 
-  const names = store.listModels().models.map((model) => model.name);
-  assert.equal(names.includes("Bad hidden"), false);
-  assert.equal(names.includes("Bad vocab"), false);
-  assert.equal(names.includes("Bad subwords"), false);
+  const models = store.listModels().models;
+  assert.equal(models.every((model) => model.name === "Forge 3D"), true);
+  assert.equal(models.some((model) => model.steps === 70_000), false);
+  assert.equal(models.some((model) => model.steps === 71_000), false);
+  assert.equal(models.some((model) => model.steps === 72_000), false);
   assert.equal(store.adoptDownloadedModel(), null);
   assert.equal(getActiveModel().grid, 64);
 });
@@ -188,14 +189,14 @@ test("a model downloaded before launch is selected at startup", () => {
   assert.equal(store.modelStatus().steps, 50_000);
 });
 
-test("a 32³ scene-library checkpoint is installed and loaded first-class", () => {
+test("a 32³ Forge 3D checkpoint is installed and loaded first-class", () => {
   reset();
   write(installedFile, library());
   store.loadInstalledModel();
 
   const status = store.modelStatus();
   assert.equal(status.grid, 32);
-  assert.equal(status.name, "Scene library model");
+  assert.equal(status.name, "Forge 3D");
   assert.equal(status.steps, 32_204);
   assert.equal(getActiveModel().grid, 32);
 
@@ -206,7 +207,7 @@ test("a 32³ scene-library checkpoint is installed and loaded first-class", () =
   assert.equal(listing.activeId, entry.id);
 });
 
-test("Settings can switch between the library and high-detail models, and the choice survives a restart", () => {
+test("Settings can switch between 32³ and 64³ Forge 3D models, and the choice survives a restart", () => {
   reset();
   write(exportFile, library());
   store.loadInstalledModel();
@@ -216,6 +217,7 @@ test("Settings can switch between the library and high-detail models, and the ch
   const trainer = listing.models.find((model) => model.id === "trainer");
   assert.ok(bundled, "the bundled 64³ model is listed");
   assert.ok(trainer, "the 32³ training export is listed");
+  assert.equal(listing.models.every((model) => model.name === "Forge 3D"), true);
   assert.equal(bundled.grid, 64);
   assert.equal(bundled.modelRevision, 4);
   assert.equal(trainer.grid, 32);
@@ -267,14 +269,14 @@ test("automatic mode adopts a newer export and rejects a worse one", () => {
   assert.equal(upgraded.mode, "auto");
 });
 
-test("a manually imported 32³ file installs, pins and survives a restart", () => {
+test("a manually imported 32³ file installs as Forge 3D, pins and survives a restart", () => {
   reset();
   const file = path.join(importsDir, "library-32.json");
   write(file, checkpoint({ steps: 50_000, name: "My library" }));
 
   const status = store.importModelFile(file);
   assert.equal(status.grid, 32);
-  assert.equal(status.name, "My library");
+  assert.equal(status.name, "Forge 3D", "an imported file cannot rename the local model");
   assert.equal(status.mode, "pinned");
   assert.equal(status.selectionId, "installed");
   store.loadInstalledModel();
@@ -293,7 +295,7 @@ test("a pinned export cannot replace the installed checkpoint with a worse run o
   assert.equal(getActiveModel().grid, 32);
 });
 
-test("removing the installed copy pins the built-in high-detail model", () => {
+test("removing the installed copy pins the built-in Forge 3D model", () => {
   reset();
   write(installedFile, library());
   store.loadInstalledModel();

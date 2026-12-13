@@ -17,7 +17,7 @@ const list = (values: number[]): string => values.join(", ");
 /** A name Roblox will accept, independent of the user's punctuation. */
 function instanceName(subject: string): string {
   const clean = subject.replace(/[^A-Za-z0-9_ ]+/g, "").trim().replace(/\s+/g, "_").slice(0, 40);
-  return `StudioForge_${clean || "Mesh"}`;
+  return clean || "Mesh";
 }
 
 const MATERIALS = new Set([

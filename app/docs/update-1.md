@@ -1,3 +1,5 @@
+> **Security notice:** these are historical 0.1.16 notes. The installer links are the old owner-key build; do not publish or download them. The secure relay installer is not posted yet.
+
 **StudioForge is an AI game maker for Roblox Studio.** Describe the game, system, interface or asset you want. StudioForge plans it, writes the Luau, builds it in Studio, generates assets locally, and verifies the result — inside the place you already have open.
 
 ## Update 1
@@ -27,7 +29,7 @@ The installer is unsigned, so Windows SmartScreen may warn on first run. Choose 
 3. macOS blocks the first launch because the build is unsigned. In Finder, right-click (or Control-click) **StudioForge AI**, choose **Open**, then confirm **Open**. You only need to do this once per install.
 4. Open Roblox Studio, enable the MCP bridge, and connect from StudioForge.
 
-Without an Apple Developer ID certificate and notarization, Squirrel.Mac refuses to apply an update, so a new version means downloading the new `.dmg` and replacing the app in Applications; chats, settings and cloud saves stay in place. Local training needs the bundled Windows Python runtime; the packaged SDXS reference-texture model stays Windows-only, and the built-in Local AI server is Windows x64 only; mesh building, procedural texture painting, image and sound generation work on macOS. The Studio bridge, Luau editing, playtests, interface building and cloud saves also work on macOS.
+Without an Apple Developer ID certificate and notarization, Squirrel.Mac refuses to apply an update, so a new version means downloading the new `.dmg` and replacing the app in Applications; chats, settings and cloud saves stay in place. Local training needs the bundled Windows Python runtime; the packaged SDXS reference-texture model stays Windows-only, and Forge 3D local training is Windows x64 only; mesh building, procedural texture painting, image and sound generation work on macOS. The Studio bridge, Luau editing, playtests, interface building and cloud saves also work on macOS.
 
 ### Requirements
 

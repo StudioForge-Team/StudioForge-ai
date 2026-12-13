@@ -15,6 +15,7 @@ import {
   validateModel,
   validationAllows,
 } from "./modelFile";
+import { FORGE_3D_NAME } from "./modelBrand";
 import { getActiveModel, setActiveModel, type OwnModel } from "./ownVoxelModel";
 import { SPATIAL_UNET } from "./ownUnetWeights";
 import { contributeDir, downloadsDir, importsDir, trainerDir } from "./storagePaths";
@@ -50,8 +51,8 @@ Drop a trained model file here (own-model.json, or a legacy own-model.ts) and th
 The newest valid local export wins. A model from another PC is installed when it is at
 least 500 steps newer, so a half-finished run cannot replace a better one.
 
-Both the 32³ scene-library model and the 64³ high-detail model are supported. Switch
-between every model in Settings -> 3D model; the choice is remembered across restarts.
+Every 32³ and 64³ checkpoint is a Forge 3D model. Switch
+between them in Settings -> Forge 3D; the choice is remembered across restarts.
 
 Contribution exports and the trainer's own folder are watched too.
 
@@ -126,7 +127,7 @@ export type ModelStatus = {
   installed: boolean;
   /** True when a removable installed copy exists on disk (even if the built-in model is active). */
   hasInstalledCopy: boolean;
-  /** Friendly name of the active checkpoint, e.g. "Scene library model". */
+  /** Friendly name of the active checkpoint. Every local checkpoint is called Forge 3D. */
   name: string;
   grid: number;
   mode: "auto" | "pinned";
@@ -387,20 +388,10 @@ function kindLabel(kind: ModelKind): string {
   }
 }
 
-function fileStem(file: string): string {
-  if (!file) return "";
-  return path.basename(file).replace(/\.(json|ts)$/i, "").replace(/[-_]+/g, " ").trim();
-}
-
-function nameFor(grid: number, scenes: number, declared: unknown, file = ""): string {
-  if (typeof declared === "string" && declared.trim()) return declared.trim();
-  if (grid >= 64) return "High-detail model";
-  if (scenes >= 1_000) return "Scene library model";
-  const stem = fileStem(file);
-  if (stem && !/^own model$/i.test(stem)) {
-    return stem.replace(/\b[a-z]/g, (letter) => letter.toUpperCase());
-  }
-  return grid <= 32 ? "Compact model" : "StudioForge model";
+function nameFor(): string {
+  // The user asked for one name for every local 3D checkpoint. The row's grid, step count and
+  // kind still separate two Forge 3D models; a file or trainer cannot inject another name.
+  return FORGE_3D_NAME;
 }
 
 function descriptorFromHead(
@@ -415,7 +406,7 @@ function descriptorFromHead(
   const scenes = Number(head.meta.scenes ?? 0) || 0;
   return {
     id,
-    name: nameFor(head.grid, scenes, head.meta.name, file),
+    name: nameFor(),
     kind,
     file,
     fingerprint: fingerprintOfHead(head),
@@ -525,7 +516,7 @@ export function modelStatus(): ModelStatus {
   return {
     installed: hasWeights,
     hasInstalledCopy: Boolean(installedStat && installedStat.size > 0),
-    name: nameFor(grid, scenes, model.meta?.name),
+    name: nameFor(),
     grid,
     mode: selection?.mode === "pinned" ? "pinned" : "auto",
     selectionId: selection?.id ?? "",
@@ -942,7 +933,7 @@ export function useAutoModel(): ModelStatus {
   return modelStatus();
 }
 
-/** Remove the installed copy and pin the bundled high-detail model. */
+/** Remove the installed copy and pin the bundled 64³ Forge 3D model. */
 export function removeInstalledModel(): ModelStatus {
   installedModelError = "";
   const file = installedPath();

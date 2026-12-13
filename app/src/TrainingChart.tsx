@@ -1,94 +1,116 @@
-import { useId, useMemo } from "react";
+import { useState } from "react";
 import type { ContributionPoint } from "../electron/contribute";
+import type { ForgeChatSmartsPoint } from "../electron/forgeTypes";
+import { FORGE_CHAT_NAME } from "./chat/forgeChatModel";
 
-type Props = { history: ContributionPoint[]; live?: boolean; enabled?: boolean | null };
+type Tab = "modeler" | "chat";
 
-const WIDTH = 760;
-const HEIGHT = 238;
-const PAD = { left: 46, right: 18, top: 18, bottom: 28 };
+type Props = {
+  history: ContributionPoint[];
+  live?: boolean;
+  enabled?: boolean | null;
+  chatHistory?: ForgeChatSmartsPoint[];
+  chatExamples?: number;
+  chatLessons?: number;
+  modelerTotal?: number | null;
+};
 
-function pointsFor(history: ContributionPoint[]): ContributionPoint[] {
-  return history
-    .filter((point) => Number.isFinite(point.step) && Number.isFinite(point.loss) && point.loss >= 0)
-    .slice(-180);
+function Tabs({ tab, setTab }: { tab: Tab; setTab: (next: Tab) => void }) {
+  return (
+    <div className="tm-chart-tabs" role="tablist" aria-label="Training model">
+      <button type="button" role="tab" aria-selected={tab === "modeler"} className={tab === "modeler" ? "on" : ""} onClick={() => setTab("modeler")}>
+        Forge 3D
+      </button>
+      <button type="button" role="tab" aria-selected={tab === "chat"} className={tab === "chat" ? "on" : ""} onClick={() => setTab("chat")}>
+        {FORGE_CHAT_NAME}
+      </button>
+    </div>
+  );
 }
 
-/** A small, dependency-free SVG chart of the current pass's training loss. Lower is better. */
-export function TrainingChart({ history, live = false, enabled = null }: Props) {
-  const id = useId().replace(/[^a-zA-Z0-9_-]/g, "");
-  const points = useMemo(() => pointsFor(history), [history]);
+function Sparkline({ points }: { points: number[] }) {
+  const width = 230;
+  const height = 76;
+  const values = points.length ? [0, ...points.slice(-40)] : [0, 0];
+  const max = Math.max(1, ...values);
+  const x = (index: number) => 4 + (index / Math.max(1, values.length - 1)) * (width - 8);
+  const y = (value: number) => height - 5 - (value / max) * (height - 12);
+  const line = values.map((value, index) => `${index === 0 ? "M" : "L"}${x(index).toFixed(1)} ${y(value).toFixed(1)}`).join(" ");
+  const lastX = x(values.length - 1);
+  const lastY = y(values[values.length - 1]);
+  return (
+    <svg className="tm-smarts-spark" viewBox={`0 0 ${width} ${height}`} aria-hidden="true">
+      <path d={line} fill="none" stroke="var(--accent)" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" />
+      <circle cx={lastX} cy={lastY} r="4.5" fill="var(--text)" />
+    </svg>
+  );
+}
 
-  if (points.length < 2) {
-    const title = enabled === false
-      ? "Training is off"
-      : enabled === true
-        ? (live ? "Waiting for the first loss point" : "Waiting for the next pass")
-        : "Reading training state…";
-    const copy = enabled === false
-      ? "Turn on Training on this PC above. Each pass draws its loss here."
-      : enabled === true
-        ? (live
-          ? "The trainer reports its loss every 100 steps. This updates while a pass runs."
-          : "The next pass will draw its loss here. The switch stays on between passes.")
-        : "The graph appears as soon as the app reads the saved training setting.";
+function SmartsHero({ name, label, value, points, copy }: { name: string; label: string; value: number; points: number[]; copy: string }) {
+  const shown = Math.max(0, Math.round(value));
+  return (
+    <div className="tm-smarts" role="status" aria-label={`${name} ${label} ${shown.toLocaleString()}`}>
+      <span className="tm-smarts-label">{label}</span>
+      <div className="tm-smarts-main">
+        <strong className="tm-smarts-number">{shown}</strong>
+        <Sparkline points={points} />
+      </div>
+      <p className="tm-smarts-copy">{copy}</p>
+    </div>
+  );
+}
+
+/** One card, two tabs, and one measured quality score for each model. */
+export function TrainingChart({
+  history,
+  live = false,
+  enabled = null,
+  chatHistory = [],
+  modelerTotal = null,
+  chatExamples = 0,
+  chatLessons = 0,
+}: Props) {
+  const [tab, setTab] = useState<Tab>("modeler");
+
+  if (tab === "chat") {
+    const copy = [
+      `${FORGE_CHAT_NAME} grows with chat practice and a local lookup check. Starts near zero.`,
+      `${chatExamples.toLocaleString()} example${chatExamples === 1 ? "" : "s"}`,
+      chatLessons > 0 ? `· ${chatLessons.toLocaleString()} chat lesson${chatLessons === 1 ? "" : "s"}` : "",
+    ].filter(Boolean).join(" ");
+    const smarts = (point: ForgeChatSmartsPoint) =>
+      Math.round(point.smarts * point.chatLessons / (point.chatLessons + 9));
+    const history = chatHistory.map(smarts);
+    const value = history.length ? history[history.length - 1] : 0;
     return (
-      <div className="tm-chart-empty">
-        <span className="tm-chart-empty-mark" aria-hidden="true">∿</span>
-        <div>
-          <strong>{title}</strong>
-          <p className="muted small">{copy}</p>
-        </div>
+      <div className="tm-chart-wrap">
+        <Tabs tab={tab} setTab={setTab} />
+        <SmartsHero name={FORGE_CHAT_NAME} label="SMARTS" value={value} points={history} copy={copy} />
       </div>
     );
   }
 
-  let min = Math.min(...points.map((point) => point.loss));
-  let max = Math.max(...points.map((point) => point.loss));
-  const span = Math.max(0.02, max - min);
-  min -= span * 0.12;
-  max += span * 0.12;
-  const y = (value: number) => PAD.top + ((max - value) / (max - min)) * (HEIGHT - PAD.top - PAD.bottom);
-  const x = (index: number) => PAD.left + (index / Math.max(1, points.length - 1)) * (WIDTH - PAD.left - PAD.right);
-  const line = points.map((point, index) => `${index === 0 ? "M" : "L"}${x(index).toFixed(1)} ${y(point.loss).toFixed(1)}`).join(" ");
-  const area = `${line} L${x(points.length - 1).toFixed(1)} ${HEIGHT - PAD.bottom} L${PAD.left} ${HEIGHT - PAD.bottom} Z`;
-  const ticks = [0, 0.25, 0.5, 0.75, 1].map((fraction) => {
-    const value = max - fraction * (max - min);
-    return { value, y: y(value) };
-  });
-  const firstStep = points[0].step;
-  const lastStep = points[points.length - 1].step;
+  const points = history.filter((point) => Number.isFinite(point.step) && point.step >= 0).slice(-180);
+  const latestByRun = new Map<string, number>();
+  const steps: number[] = [];
+  for (const point of points) {
+    const key = point.run || "current";
+    latestByRun.set(key, Math.max(latestByRun.get(key) ?? 0, point.step));
+    steps.push([...latestByRun.values()].reduce((sum, value) => sum + value, 0));
+  }
+  const total = modelerTotal ?? (steps.length ? steps[steps.length - 1] : 0);
+  const value = total;
+  const line = modelerTotal !== null && modelerTotal > 0 ? [...steps, modelerTotal] : steps;
+  const copy = enabled === false
+    ? "Training is off. Turn on Trainer above."
+    : enabled === true && steps.length === 0
+      ? "Waiting for the first training step."
+      : `Training steps. Each pass adds steps.${live ? " Updating live." : ""}`;
 
   return (
     <div className="tm-chart-wrap">
-      <div className="tm-chart-legend">
-        <span><i style={{ background: "var(--accent)" }} /> training loss</span>
-        <span className="grow" />
-        <span className="muted">{points.length} points · step {lastStep.toLocaleString()}</span>
-      </div>
-      <svg
-        className="tm-chart"
-        viewBox={`0 0 ${WIDTH} ${HEIGHT}`}
-        role="img"
-        aria-label={`Training loss for this pass, step ${firstStep} to ${lastStep}`}
-        preserveAspectRatio="none"
-      >
-        <defs>
-          <linearGradient id={`tm-area-${id}`} x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor="var(--accent)" stopOpacity="0.28" />
-            <stop offset="100%" stopColor="var(--accent)" stopOpacity="0" />
-          </linearGradient>
-        </defs>
-        {ticks.map((tick) => (
-          <g key={tick.y}>
-            <line x1={PAD.left} y1={tick.y} x2={WIDTH - PAD.right} y2={tick.y} className="tm-chart-grid" />
-            <text x={PAD.left - 8} y={tick.y + 4} textAnchor="end" className="tm-chart-axis">{tick.value.toFixed(2)}</text>
-          </g>
-        ))}
-        <text x={PAD.left} y={HEIGHT - 8} className="tm-chart-axis">step {firstStep.toLocaleString()}</text>
-        <text x={WIDTH - PAD.right} y={HEIGHT - 8} textAnchor="end" className="tm-chart-axis">step {lastStep.toLocaleString()}</text>
-        <path d={area} fill={`url(#tm-area-${id})`} />
-        <path d={line} className="tm-chart-line tm-chart-line-loss" />
-      </svg>
+      <Tabs tab={tab} setTab={setTab} />
+      <SmartsHero name="Forge 3D" label="STEPS" value={value} points={line} copy={copy} />
     </div>
   );
 }

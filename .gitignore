@@ -77,3 +77,20 @@ auth-mailer.env
 # Sponsor code signing key
 app/.sponsor-key.json
 .sponsor-key.json
+
+# Owner-supplied free provider keys
+app/free-keys.local.json
+app/electron/freeKeys.local.ts
+
+# Owner-run public relay. The upstream provider keys stay on the relay.
+app/relay.local.json
+app/electron/relay.local.ts
+app/src/relay.local.ts
+
+# Local agent memory and generated benchmark reports
+AGENTS.md
+app/benchmark-results/
+
+# Generated modeler evidence and site previews
+app/docs/modeler-evidence/
+app/site/_shot.html

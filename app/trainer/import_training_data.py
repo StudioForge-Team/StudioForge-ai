@@ -143,7 +143,16 @@ def merge(cache, incoming, keep=0):
         )
     dropped = total - final_count
     grid = new_occ.shape[1]
-    colour_shape = tuple(new_col.shape[1:])
+    new_colour_shape = tuple(int(v) for v in new_col.shape[1:])
+    # The spatial U-Net's colour head is 16³ at a 32³ grid (half the occupancy side).
+    # A Forge pack is authored at 32³ colour, so matching the old cache's colour grid,
+    # or the model's half-grid for a brand-new cache, keeps training compatible.
+    colour_shape = (
+        tuple(int(v) for v in summary["colour_shape"])
+        if summary
+        else (grid // 2, grid // 2, grid // 2, 3)
+    )
+    old_colour_shape = tuple(int(v) for v in summary["colour_shape"]) if summary else colour_shape
     packed_bytes = int(np.ceil(grid ** 3 / 8))
     if not kept_new and not dropped:
         return {"added": 0, "dropped": 0, "scenes": old_count,
@@ -169,7 +178,7 @@ def merge(cache, incoming, keep=0):
                 "col",
                 (final_count, *colour_shape),
                 "<f2",
-                _colour_rows(cache, start, kept_old, new_col, kept_new),
+                _colour_rows(cache, start, kept_old, new_col, kept_new, old_colour_shape, new_colour_shape, colour_shape),
             )
             writer.rows(
                 "views",
@@ -197,11 +206,34 @@ def _occupancy_rows(cache, start, kept_old, packed, new_occ, kept_new):
         yield np.packbits(new_occ[index].reshape(-1).astype(np.uint8)).tobytes()
 
 
-def _colour_rows(cache, start, kept_old, new_col, kept_new):
+def _resize_colour_row(data, source_shape, target_shape):
+    """Match an old cache's colour grid (often 16³) to the incoming pack's grid (32³).
+
+    A byte-for-byte copy with a new header used to corrupt every colour row after the
+    merge: the header said 32³ while the old rows were still 16³. Repeat integer
+    factors and fall back to nearest-neighbour for any other shape.
+    """
+    if tuple(source_shape) == tuple(target_shape):
+        return data
+    colour = np.frombuffer(data, dtype=np.float16).reshape(tuple(int(v) for v in source_shape))
+    for axis, (source, target) in enumerate(zip(colour.shape, tuple(int(v) for v in target_shape))):
+        if source == target:
+            continue
+        if source > 0 and target % source == 0:
+            colour = np.repeat(colour, target // source, axis=axis)
+        else:
+            indexes = (np.arange(target) * source // max(1, target)).clip(0, source - 1)
+            colour = np.take(colour, indexes, axis=axis)
+    return np.ascontiguousarray(colour, dtype=np.float16).tobytes()
+
+
+def _colour_rows(cache, start, kept_old, new_col, kept_new, old_shape, new_shape, target_shape):
     if kept_old:
-        yield from iter_colours(cache, skip=start, take=kept_old)
+        for row in iter_colours(cache, skip=start, take=kept_old):
+            yield _resize_colour_row(row, old_shape, target_shape)
     for index in kept_new:
-        yield new_col[index].astype(np.float16).tobytes()
+        row = np.ascontiguousarray(new_col[index], dtype=np.float16).tobytes()
+        yield _resize_colour_row(row, new_shape, target_shape)
 
 
 def _render_legacy_rows(cache, start, kept_old, packed, grid):

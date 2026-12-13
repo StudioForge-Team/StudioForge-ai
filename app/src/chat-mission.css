@@ -821,6 +821,8 @@
 
 @container (max-width: 420px) {
   .mission-grid { grid-template-columns: 1fr; }
+  .composer .seg button { padding-inline: 6px; }
+  .composer .seg button .icon { display: none; }
 }
 
 @media (max-width: 1400px) {

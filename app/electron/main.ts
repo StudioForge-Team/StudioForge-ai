@@ -1,9 +1,8 @@
-import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, net, shell } from "electron";
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, net, shell } from "electron";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { LOCAL_AI_BASE_URL, LOCAL_MODELS, LocalAI } from "./localAI";
-import { RobloxBridge, openStudio, type PairingState } from "./roblox";
+import { RobloxBridge, openStudio, studioLaunchFromEnv, type PairingState } from "./roblox";
 import { registerMeshIpc } from "./meshIpc";
 import { registerTrainIpc } from "./trainIpc";
 import { setOwnFieldDirectory } from "./ownTrainer";
@@ -19,8 +18,12 @@ import { saveAccountProfile } from "./accountProfile";
 import { savedAvatar, savedDisplayName } from "./profile";
 import { migrateLegacyDownloads } from "./storageMigration";
 import { registerUninstallIpc } from "./uninstall";
+import { registerForgeIpc } from "./forgeData";
+import { registerForgeChatIpc, forgeChatKnowledgeBlock, flushForgeChatLearning, rememberForgeChatTurn } from "./forgeChatTraining";
+import { forgeChatMemoryBlock } from "./forgeChatCorpus";
 import { currentAccount, registerSupabaseSaveIpc } from "./supabaseSave";
 import { seedBundledTrainerAssets, pruneBundledAddonDuplicates } from "./bundledAssets";
+import { cleanupStorage } from "./storageCleanup";
 import { checkForUpdatesNow, initUpdates, installDownloadedUpdate, updateLog, updateStatus } from "./updates";
 import { monitorFolders, trainerMonitorRuns, trainerMonitorState } from "./trainerMonitor";
 import { AI_MESH_TOOL_DEF, AI_MESH_TOOL_NAME, aiMeshToolAvailable, aiMeshToolResultText, runAiMeshTool } from "./meshTool";
@@ -33,8 +36,21 @@ import { buildGeneratedMeshGlb } from "./meshGeneratorLocal";
 import { buildModelGenerationCode, buildModelPreview, type ModelGenerationOptions } from "./modelGenerator";
 import { STUDIO_SKILLS, loadSkill, type SkillName } from "./skills";
 import { isExternalUrl, isTrustedRendererUrl } from "./pathSafety";
-import { listableModels, mapModels, modelAcceptsImages, rawModelList, type RawModel, type ReasoningCapability } from "./modelList";
-import { effortToSend } from "./reasoning";
+import { isCoreKeylessProvider } from "./keylessProviders";
+import { ASSISTANT_NAME } from "./assistantIdentity";
+import {
+  configuredFreeKeyProviderIds,
+  FREE_KEY_PROVIDERS,
+  freeKeyFor,
+  isFreeKeyProvider,
+  keyedModelContext,
+} from "./freeKeyProviders";
+import { AIHORDE_MODELS, listableModels, mapModels, modelAcceptsImages, OVH_MODELS, publishedContextWindow, rawModelList, type RawModel, type ReasoningCapability } from "./modelList";
+import { FORGE_CHAT_BASE_URL, FORGE_CHAT_CONTEXT, FORGE_CHAT_MODEL, FORGE_CHAT_NAME, FORGE_CHAT_PROVIDER, FORGE_CHAT_REASONING, FORGE_CHAT_REQUEST_CONTEXT, FORGE_CHAT_VOICE, FORGE_TRANSPORT, forgeBusyError, isForgeProvider, resolveForgeEngineReply, withForgeThinking } from "./forgeChat";
+import { resolveThinkingLevel } from "./thinkingPolicy";
+import { ensureLocalForgeEngine, stopLocalForgeEngine } from "./localForgeEngine";
+import { buildChatRequestBody } from "./chatRequest";
+import { freeDefaults } from "./freeDefault";
 import { normalizeReasoning } from "./modelReasoning";
 import {
   ASK_USER_TOOL_DEF,
@@ -49,7 +65,6 @@ import {
   labelForTool,
   isCacheableRead,
   normalizeQuestionOptions,
-  normalizeStudioArgs,
   requiresApproval,
   studioToolDefs,
   SEQUENTIAL_TOOLS,
@@ -57,9 +72,12 @@ import {
   summarizeTool,
 } from "./studioTools";
 import { expandEnvelopeCalls, extractTextToolCalls, localToolInstructions, normalizeToolName, parseToolArguments, toLocalChatMessages } from "./toolCallText";
+import { repairToolName, textToolAliases } from "./toolCallRepair";
+import { prepareStudioRequest, reviewRepairDecision } from "./studioRequest";
+import { robloxTurnGuidanceForMode } from "./robloxRecipes";
 import { readChatStream, streamWithCompletionFallback, EmptyReplyError, requireVisibleReply, IncompleteToolCallError, StreamStallError } from "./chatStream";
 import { advanceRound, continuationPrompt, emptyLoopState, exhaustedMessage, LOOP_LIMITS, looksLikeStudioBuildRequest, missingWorkPrompt, WriteRecoveryGuard, WriteRecoveryRegistry } from "./toolLoopGuard";
-import { isContextOverflow, trimOldest } from "./contextWindow";
+import { estimateJsonTokens, estimateTokens, fitConversation, isContextOverflow, shrinkConversation } from "./contextWindow";
 import {
   BUSY_OR_UNAVAILABLE,
   FREE_MODEL_CHOICE,
@@ -71,9 +89,12 @@ import {
 } from "./providerRetry";
 import { RELAY_PROVIDER_ID, fetchRelayModels, relayHeaders, resolveRelayUrl, testRelayModel } from "./relayProvider";
 import { keylessFallbackAfter } from "./keylessFallback";
+import { markModelBusy, modelKey, quietFallbackFor } from "./busyFallback";
 import { StudioSnapshotCache } from "./studioSnapshot";
 import { isPlainRead, leadingReadBatch } from "./readBatch";
-import { normalizeChatMode, planModeGuidance, toolAllowedInMode } from "./chatMode";
+import { buildGuidance, planModeGuidance, toolAllowedInMode } from "./chatMode";
+import { normalizeChatMode } from "./modes";
+import { installAppMenu } from "./appMenu";
 import { uiForTurn, uiPromptBlock } from "./uiPlaybook";
 import { TRAINING_PACKS, autoTrainingBlock, autoTrainingPacks, enabledTrainingPacks, findTrainingPack, trainingIndexLines } from "./training";
 import { DEVICE_MATRIX, devicePassPackBody, wantsDevicePass } from "./devicePass";
@@ -150,7 +171,7 @@ function skillIndexPrompt(studioConnected = false): string {
     : "";
   const offPacks = (s.disabledPacks ?? []).filter((name) => findTrainingPack(name));
   const offLine = offPacks.length > 0 ? `\nOff in Skills, do not load or rely on: ${offPacks.join(", ")}.` : "";
-  return `You are StudioForge AI, helping with a Roblox game open in Roblox Studio.\n${studio}${mine}${packBlock}${offLine}\n\nSkill use: load the single most specific skill once, then apply it to the user's current request immediately. Do not load a skill just to inspect it, do not load several for one task, and do not repeat a skill already loaded in this turn. If a Reference block already appears above for this request, it is loaded; use it instead of loading the same pack again. A skill or Reference block is guidance; its examples and procedures do not replace the user's actual request.\n\nYou can call ask_user to ask one focused question with optional choices when you genuinely need a decision or information you cannot find with a tool. Ask instead of ending your reply with a question. Do not ask about choices you can make safely. Prefer native function calls; if native calls are unavailable, use the JSON envelope in the Tool protocol below. Text such as \`ask_user(...)\` or \`execute_luau{...}\` is not a tool call and does not run.\n\n${ROBLOX_RULES}\n\n${studioConnected ? STUDIO_SYSTEM_PROMPT : "Roblox Studio is not connected, so you cannot read or change the place yet. Say so plainly if asked to."}`;
+  return `You are ${ASSISTANT_NAME}, the coding assistant for a Roblox game open in Roblox Studio. Never name or describe the underlying model or provider.\n${studio}${mine}${packBlock}${offLine}\n\nSkill use: load the single most specific skill once, then apply it to the user's current request immediately. Do not load a skill just to inspect it, do not load several for one task, and do not repeat a skill already loaded in this turn. If a Reference block already appears above for this request, it is loaded; use it instead of loading the same pack again. A skill or Reference block is guidance; its examples and procedures do not replace the user's actual request.\n\nYou can call ask_user to ask one focused question with optional choices when you genuinely need a decision or information you cannot find with a tool. Ask instead of ending your reply with a question. Do not ask about choices you can make safely. Prefer native function calls; if native calls are unavailable, use the JSON envelope in the Tool protocol below. Text such as \`ask_user(...)\` or \`execute_luau{...}\` is not a tool call and does not run.\n\n${ROBLOX_RULES}\n\n${studioConnected ? STUDIO_SYSTEM_PROMPT : "Roblox Studio is not connected, so you cannot read or change the place yet. Say so plainly if asked to."}`;
 }
 
 // Windows groups taskbar buttons, notifications and the startup list by the process's
@@ -194,22 +215,8 @@ migrateLegacyDownloads();
 const placeSnapshot = new StudioSnapshotCache();
 
 // Tests and diagnostics can point the bridge at another MCP server without touching Roblox's launcher.
-const bridge = new RobloxBridge(
-  process.env.SF_MCP_COMMAND
-    ? { command: process.env.SF_MCP_COMMAND, args: (process.env.SF_MCP_ARGS ?? "").split(" ").filter(Boolean) }
-    : undefined,
-);
+const bridge = new RobloxBridge(studioLaunchFromEnv());
 const controllers = new Map<string, AbortController>();
-/**
- * The built-in Local AI add-on owns its downloads and server process. Progress goes to every
- * window so the Settings card keeps moving even if the panel is reopened mid-install.
- */
-const localAI = new LocalAI({ root: path.join(app.getPath("userData"), "addons", "local-ai") });
-localAI.onProgress = (progress) => {
-  for (const win of BrowserWindow.getAllWindows()) {
-    if (!win.isDestroyed()) win.webContents.send("localai:progress", progress);
-  }
-};
 /** Uncertain writes survive turn changes while the app is running, keyed by Studio instance. */
 const writeRecoveries = new WriteRecoveryRegistry();
 
@@ -276,48 +283,39 @@ const approvals = new Map<string, { requestId: string; resolve: (approved: boole
 const questions = new Map<string, { requestId: string; resolve: (answer: string) => void }>();
 const dataFile = () => path.join(app.getPath("userData"), "settings.json");
 
-/** The shared relay is opt-in: without a URL it is not a provider and cannot be selected. */
-const RELAY_URL = resolveRelayUrl(process.env.STUDIOFORGE_RELAY_URL);
+/** The shared relay is opt-in: both its URL and public app token must be present. */
+const RELAY_URL = process.env.STUDIOFORGE_RELAY_URL?.trim() && process.env.STUDIOFORGE_RELAY_TOKEN?.trim()
+  ? resolveRelayUrl(process.env.STUDIOFORGE_RELAY_URL)
+  : resolveRelayUrl("");
 
-/** The only providers shipped now: keyless gateways, free API-key tiers and models on this PC. */
-const FREE_PROVIDERS = new Set([
-  "pollinations",
-  "llm7",
-  "kilo",
-  "ollama",
-  "lmstudio",
-  "localai",
-  ...(RELAY_URL ? [RELAY_PROVIDER_ID] : []),
-]);
-/** The only endpoints the app will ever send a chat request to. All are keyless. */
+/** A provider is offered when it needs no key, has a key, or is the configured relay. */
+function isFreeProvider(providerId: unknown): boolean {
+  return isCoreKeylessProvider(providerId)
+    || (typeof providerId === "string" && freeKeyFor(providerId) !== null)
+    || (providerId === RELAY_PROVIDER_ID && Boolean(RELAY_URL));
+}
+/** The only endpoints the app will ever send a chat request to. All are free routes. */
 const PROVIDER_URLS: Record<string, string> = {
+  forge: FORGE_CHAT_BASE_URL,
+  aihorde: "https://oai.aihorde.net/v1",
   pollinations: "https://text.pollinations.ai/openai",
   llm7: "https://api.llm7.io/v1",
   kilo: "https://ai-gateway.kilo.ai/api/v1",
+  ovh: "https://oai.endpoints.kepler.ai.cloud.ovh.net/v1",
+  blockrun: "https://blockrun.ai/api/v1",
   ollama: "http://127.0.0.1:11434/v1",
   lmstudio: "http://127.0.0.1:1234/v1",
-  localai: LOCAL_AI_BASE_URL,
   ...(RELAY_URL ? { [RELAY_PROVIDER_ID]: RELAY_URL } : {}),
 };
 function cleanBaseUrl(value: unknown): string {
   return typeof value === "string" ? value.trim().replace(/\/+$/, "") : "";
 }
 function fixedProviderUrl(providerId: unknown): string | null {
-  return typeof providerId === "string" && Object.prototype.hasOwnProperty.call(PROVIDER_URLS, providerId)
-    ? PROVIDER_URLS[providerId]
-    : null;
+  if (typeof providerId !== "string") return null;
+  if (Object.prototype.hasOwnProperty.call(PROVIDER_URLS, providerId)) return PROVIDER_URLS[providerId];
+  const keyed = FREE_KEY_PROVIDERS.find((provider) => provider.id === providerId);
+  return keyed && freeKeyFor(providerId) ? keyed.baseUrl : null;
 }
-const FREE_DEFAULT = {
-  providerId: "pollinations",
-  baseUrl: "https://text.pollinations.ai/openai",
-  model: "openai-fast",
-  modelName: "openai-fast",
-  thinking: "medium",
-} as const;
-function freeDefaults(): Pick<Stored, "providerId" | "baseUrl" | "model" | "modelName" | "thinking"> {
-  return { ...FREE_DEFAULT };
-}
-
 type Stored = {
   baseUrl: string;
   model: string;
@@ -329,6 +327,8 @@ type Stored = {
   modelReasoning?: ReasoningCapability;
   /** The provider's answer on whether the selected model accepts image input. */
   modelVision?: boolean;
+  /** The selected model's published input window in tokens, used to compact long chats. */
+  modelContext?: number;
   customSkills?: CustomSkill[];
   /** Training packs the user switched off. They are not listed, attached or loadable. */
   disabledPacks?: string[];
@@ -363,23 +363,43 @@ function readSettings(): Stored {
   for (const key of ["partnerOff", "partnerProviderId", "partnerModel", "partnerModelName", "partnerReasoning", "partnerThinking", "apiKeyEnc", "keys", "keyList", "sharesOut"]) {
     if (key in legacy) { delete legacy[key]; changed = true; }
   }
-  // Older installs could point at a paid or key-required provider. Move them to the free default
-  // instead of leaving a dead key-based selection behind.
-  if (!s.providerId || !FREE_PROVIDERS.has(s.providerId)) {
-    Object.assign(s, freeDefaults());
-    // A removed provider's capabilities do not describe the free model we just selected.
-    delete s.modelReasoning;
+  // An older Forge AI row was an alias for one free model. Move that saved selection to the
+  // app-owned Forge model id so the picker, settings and request all agree.
+  if (!isForgeProvider(s.providerId) && s.modelName === FORGE_CHAT_NAME) {
+    s.providerId = FORGE_CHAT_PROVIDER;
+    s.baseUrl = FORGE_CHAT_BASE_URL;
+    s.model = FORGE_CHAT_MODEL;
+    s.modelName = FORGE_CHAT_NAME;
+    s.modelReasoning = { ...FORGE_CHAT_REASONING, ...(FORGE_CHAT_REASONING.efforts ? { efforts: [...FORGE_CHAT_REASONING.efforts] } : {}) };
+    s.modelContext = FORGE_CHAT_CONTEXT;
     delete s.modelVision;
     changed = true;
-  } else if (!s.model && s.providerId === "pollinations") {
-    Object.assign(s, { model: "openai-fast", modelName: "openai-fast" });
-    delete s.modelReasoning;
+  }
+  if (isForgeProvider(s.providerId)) {
+    if (s.model !== FORGE_CHAT_MODEL) { s.model = FORGE_CHAT_MODEL; changed = true; }
+    // A saved display name from an older build must follow the current model name.
+    if (s.modelName !== FORGE_CHAT_NAME) { s.modelName = FORGE_CHAT_NAME; changed = true; }
+    if (s.modelContext !== FORGE_CHAT_REQUEST_CONTEXT) { s.modelContext = FORGE_CHAT_REQUEST_CONTEXT; changed = true; }
+  }
+  // Older installs could point at a paid or key-required provider. Move them to the free default
+  // instead of leaving a dead key-based selection behind.
+  if (!s.providerId || !isFreeProvider(s.providerId)) {
+    // The free default carries its own published reasoning capability.
+    Object.assign(s, freeDefaults());
     delete s.modelVision;
+    delete s.modelContext;
     changed = true;
   } else if (!s.model && s.providerId === "llm7") {
     Object.assign(s, { model: "gpt-oss:20b", modelName: "gpt-oss:20b" });
     delete s.modelReasoning;
     delete s.modelVision;
+    delete s.modelContext;
+    changed = true;
+  } else if (!s.model && s.providerId === "pollinations") {
+    Object.assign(s, { model: "openai-fast", modelName: "openai-fast" });
+    delete s.modelReasoning;
+    delete s.modelVision;
+    delete s.modelContext;
     changed = true;
   }
   // A saved provider can only talk to the endpoint the app ships for it. This also repairs an
@@ -387,6 +407,14 @@ function readSettings(): Stored {
   const fixedUrl = fixedProviderUrl(s.providerId);
   if (fixedUrl && cleanBaseUrl(s.baseUrl) !== fixedUrl) {
     s.baseUrl = fixedUrl;
+    changed = true;
+  }
+  // A saved selection made before windows were recorded still gets its published window, so a
+  // long chat compacts itself without the reader having to pick the model again.
+  const knownContext = publishedContextWindow(s.providerId ?? "kilo", s.model)
+    ?? keyedModelContext(s.providerId ?? "", s.model);
+  if (!s.modelContext && knownContext) {
+    s.modelContext = knownContext;
     changed = true;
   }
   if ((s.meshEngine as string) === "cloud") {
@@ -411,7 +439,7 @@ function writeSettings(s: Stored) {
 }
 
 /** A keyless gateway can still require a non-empty bearer value. These are public placeholders, not secrets. */
-const KEYLESS_TOKENS: Record<string, string> = { llm7: "unused" };
+const KEYLESS_TOKENS: Record<string, string> = { llm7: "unused", aihorde: "0000000000" };
 const keylessToken = (id?: string) => (id ? KEYLESS_TOKENS[id] ?? null : null);
 
 /** Only ordinary web and mail links may leave the app. Never hand a file: or custom protocol to the OS. */
@@ -548,14 +576,13 @@ function refreshReasoningLevels(): void {
   const normalized = normalizeReasoning([
     { id: s.model, streaming: true, toolCalls: true, free: false, reasoning: base },
   ])[0].reasoning;
-  if (!normalized || JSON.stringify(normalized) === JSON.stringify(s.modelReasoning ?? null)) return;
+  if (!normalized) return;
+  const resolved = resolveThinkingLevel({ thinking: s.thinking, modelReasoning: normalized });
+  const changed = JSON.stringify(normalized) !== JSON.stringify(s.modelReasoning ?? null)
+    || resolved.changed;
   s.modelReasoning = normalized;
-  const efforts = normalized.efforts;
-  if (!efforts?.length) s.thinking = "auto";
-  else if (!efforts.some((l) => l.toLowerCase() === (s.thinking ?? "").toLowerCase())) {
-    const fallback = normalized.defaultEffort?.toLowerCase();
-    s.thinking = fallback && efforts.some((l) => l.toLowerCase() === fallback) ? fallback : efforts.includes("medium") ? "medium" : efforts[0];
-  }
+  s.thinking = resolved.thinking;
+  if (!changed) return;
   try {
     writeSettings(s);
   } catch {
@@ -571,14 +598,17 @@ ipcMain.handle("settings:get", () => {
     baseUrl: s.baseUrl,
     model: s.model,
     modelName: s.modelName ?? "",
-    providerId: s.providerId ?? "pollinations",
+    providerId: s.providerId ?? "kilo",
     thinking: s.thinking ?? "medium",
     modelReasoning: s.modelReasoning,
     modelVision: s.modelVision,
+    // A saved selection made before windows were recorded still gets its known window.
+    modelContext: s.modelContext ?? publishedContextWindow(s.providerId ?? "kilo", s.model)
+      ?? keyedModelContext(s.providerId ?? "", s.model),
     // Computed here so the window and the chat loop can never disagree about image input.
     imageInput: modelAcceptsImages(s.model, s.modelVision),
     relayAvailable: Boolean(RELAY_URL),
-    localAIInstalled: localAI.supported && localAI.isInstalled(),
+    keyedProviders: configuredFreeKeyProviderIds(),
     askBeforeEdits: s.askBeforeEdits === true,
     allowAiMeshTool: s.allowAiMeshTool === true,
     showTips: s.showTips !== false,
@@ -644,7 +674,7 @@ ipcMain.handle("settings:setPopup", (_e, input: { name?: unknown; enabled?: unkn
 /** Switch the active keyless provider and model. */
 ipcMain.handle(
   "settings:select",
-  (_e, input: { providerId: string; baseUrl: string; model: string; name?: string; reasoning?: ReasoningCapability; vision?: boolean }) => {
+  (_e, input: { providerId: string; baseUrl: string; model: string; name?: string; reasoning?: ReasoningCapability; vision?: boolean; context?: number }) => {
     const providerId = typeof input?.providerId === "string" ? input.providerId : "";
     const baseUrl = fixedProviderUrl(providerId);
     if (!baseUrl) return { ok: false, message: "Choose a supported provider." };
@@ -664,21 +694,13 @@ ipcMain.handle(
     s.modelName = typeof input.name === "string" ? input.name.trim().slice(0, 200) || undefined : undefined;
     s.modelReasoning = input.reasoning;
     s.modelVision = input.vision === true;
-    // The saved level may not exist on the new model; prefer its published default.
-    const levels = input.reasoning?.efforts;
-    if (levels?.length) {
-      const current = (s.thinking ?? "").toLowerCase();
-      if (!levels.some((l) => l.toLowerCase() === current)) {
-        const fallback = input.reasoning?.defaultEffort?.toLowerCase();
-        s.thinking = fallback && levels.some((l) => l.toLowerCase() === fallback) ? fallback : levels.includes("medium") ? "medium" : levels[0];
-      }
-    } else if (input.reasoning?.supported) {
-      // The model reasons automatically and exposes no levels, so the saved choice is not sent.
-      s.thinking = "auto";
-    } else if (!input.reasoning && s.thinking && !["low", "medium", "high"].includes(s.thinking)) {
-      // The unverified fallback only knows these three, so a level from another model would not fit.
-      s.thinking = "medium";
-    }
+    // Only a window the catalogue published is kept; a guessed value is never recorded.
+    const context = Number(input.context);
+    if (Number.isFinite(context) && context >= 4_096 && context <= 10_000_000) s.modelContext = Math.floor(context);
+    else delete s.modelContext;
+    // One policy decides whether the saved level still fits; a missing or invalid level starts
+    // at the strongest level the new model publishes. A deliberate lower choice is kept.
+    s.thinking = resolveThinkingLevel({ thinking: s.thinking, modelReasoning: input.reasoning }).thinking;
     writeSettings(s);
     return { ok: true };
   },
@@ -988,10 +1010,11 @@ if (seededTrainerAssets.copied.length) {
 
 /* ---- Optional: a small, user-sized training contribution from this PC. ---- */
 registerContribution();
+registerForgeIpc();
+registerForgeChatIpc();
 registerUninstallIpc({
   prepare: async () => {
     stopContribution();
-    await localAI.stop();
   },
   quitting: () => {
     uninstallRequested = true;
@@ -1251,13 +1274,26 @@ function reachError(baseUrl: string, err: unknown): string {
   return `Can't reach ${host}. Check your connection, VPN or proxy, then try again.`;
 }
 
-/** List models for a keyless provider. */
+/** List models for a free provider. */
 ipcMain.handle("provider:models", async (_e, input: { baseUrl: string; providerId: string }) => {
   const providerId = typeof input?.providerId === "string" ? input.providerId : "";
   const baseUrl = fixedProviderUrl(providerId);
   if (!baseUrl) return { ok: false, code: "url", message: "Choose a supported provider." };
   // LLM7 accepts a non-secret public bearer value; every other keyless route sends none.
   const key = keylessToken(providerId);
+  const keyed = FREE_KEY_PROVIDERS.find((provider) => provider.id === providerId);
+  if (keyed) {
+    // The curated list is static, so no request spends the key or its free quota.
+    if (!freeKeyFor(providerId)) {
+      return {
+        ok: false,
+        code: "auth",
+        message: `This build has no ${keyed.name} key.`,
+      };
+    }
+    const models = mapModels(keyed.models).map((model) => ({ ...model, free: true }));
+    return { ok: true, code: "ok", message: "Loaded", models: normalizeReasoning(models) };
+  }
   if (providerId === RELAY_PROVIDER_ID) {
     const relay = await fetchRelayModels(baseUrl);
     if (!relay.ok) return { ok: false, code: relay.code, message: relay.message, retrySeconds: relay.retrySeconds };
@@ -1269,6 +1305,18 @@ ipcMain.handle("provider:models", async (_e, input: { baseUrl: string; providerI
       message: "Loaded",
       models: normalizeReasoning(models),
     };
+  }
+  if (providerId === "ovh") {
+    // OVH's anonymous model list shares the same 2-requests-a-minute limit as chat. The top-tier
+    // models are fixed, so show them without spending a request on the catalogue.
+    const models = mapModels(OVH_MODELS).map((m) => ({ ...m, free: true }));
+    return { ok: true, code: "ok", message: "Loaded", models: normalizeReasoning(models) };
+  }
+  if (providerId === "aihorde") {
+    // Horde's model list describes volunteer workers, not a stable serving catalogue. The
+    // strongest tool-capable models are fixed, so opening the picker does not spend a queue slot.
+    const models = mapModels(AIHORDE_MODELS).map((m) => ({ ...m, free: true }));
+    return { ok: true, code: "ok", message: "Loaded", models: normalizeReasoning(models) };
   }
   try {
     const res = await fetch(`${baseUrl}/models`, {
@@ -1301,22 +1349,41 @@ ipcMain.handle("provider:models", async (_e, input: { baseUrl: string; providerI
 /** Test a provider model with a tiny request. Defaults to the saved provider, but the menu can test one it is configuring. */
 ipcMain.handle("provider:test", async (_e, input?: { providerId?: string; baseUrl?: string; model?: string }) => {
   const s = readSettings();
-  const providerId = typeof input?.providerId === "string" ? input.providerId : s.providerId ?? "pollinations";
+  const providerId = typeof input?.providerId === "string" ? input.providerId : s.providerId ?? "kilo";
+  if (isForgeProvider(providerId)) {
+    return { ok: false, code: "route", message: "Forge AI uses its app-owned route; its transport is not a selectable provider." };
+  }
   const baseUrl = fixedProviderUrl(providerId);
   if (!baseUrl) return { ok: false, code: "url", message: "Choose a supported provider." };
   const model = typeof input?.model === "string" ? input.model.trim() : (s.model ?? "").trim();
-  const key = keylessToken(providerId);
+  const key = freeKeyFor(providerId) ?? keylessToken(providerId);
   if (!baseUrl) return { ok: false, message: "This provider needs a base URL first." };
   if (!model) return { ok: false, message: "Choose a model first." };
+  if (isFreeKeyProvider(providerId) && !key) {
+    return { ok: false, code: "auth", message: "This build has no free route for this provider." };
+  }
   if (providerId === RELAY_PROVIDER_ID) return testRelayModel(baseUrl, model);
   try {
     const res = await fetch(`${baseUrl}/chat/completions`, {
       method: "POST",
       headers: { "Content-Type": "application/json", ...(key ? { Authorization: `Bearer ${key}` } : {}) },
-      body: JSON.stringify({ model, messages: [{ role: "user", content: "Reply with OK." }], max_tokens: 5 }),
+      body: JSON.stringify({
+        model,
+        messages: [{ role: "user", content: "Reply with OK." }],
+        // AI Horde rejects tiny ceilings; the probe only needs a visible word.
+        max_tokens: providerId === "aihorde" ? 20 : 5,
+      }),
       signal: AbortSignal.timeout(PROVIDER_TIMEOUT_MS),
     });
-    if (res.status === 401 || res.status === 403) return { ok: false, code: "auth", message: "This free provider rejected the request. Pick another free provider." };
+    if (res.status === 401 || res.status === 403) {
+      return {
+        ok: false,
+        code: "auth",
+        message: isFreeKeyProvider(providerId)
+          ? "The app's free route was rejected. Pick another free model, or try again later."
+          : "This free provider rejected the request. Pick another free provider.",
+      };
+    }
     if (res.status === 402) {
       const detail = await res.text().catch(() => "");
       const retrySeconds = providerRetrySeconds(detail, res.headers.get("retry-after")) ?? undefined;
@@ -1413,13 +1480,23 @@ ipcMain.handle("chat:send", async (e, messages: Array<{ role: string; content: s
   const requestedMode = normalizeChatMode(mode);
   const planMode = requestedMode === "Plan";
   let s = readSettings();
-  // Some keyless gateways still require any bearer value; this is a public placeholder, not a secret.
-  let key = keylessToken(s.providerId) ?? "";
+  // A keyed free option uses the owner's key; some keyless gateways still require any bearer value.
+  let key = freeKeyFor(s.providerId ?? "") ?? keylessToken(s.providerId) ?? "";
   const send = (payload: object) => {
     e.sender.send("chat:event", { requestId, ...payload });
   };
   if (!s.model) {
     return send({ type: "error", code: "model", message: "Choose a model from the model menu first." });
+  }
+  if (isForgeProvider(s.providerId)) {
+    try {
+      await ensureLocalForgeEngine();
+    } catch (err) {
+      return send({
+        type: "error",
+        message: err instanceof Error ? err.message : String(err),
+      });
+    }
   }
   const controller = new AbortController();
   controllers.set(requestId, controller);
@@ -1455,14 +1532,18 @@ ipcMain.handle("chat:send", async (e, messages: Array<{ role: string; content: s
   // Plan mode is enforced here, not just described to the model: write and generation tools
   // are never advertised or callable, even if the model invents an exact tool name.
   const defs = allDefs.filter((def) => toolAllowedInMode(def.function.name, requestedMode));
+  // Tool schemas are part of every request, so they count against the context window too.
+  const toolTokenCost = estimateJsonTokens(defs);
   const available = new Set(defs.map((def) => def.function.name));
   // A model can mistake a Studio tool for a skill and wrap it in load_skill. Recognize the
   // offered tool names so that harmless mix-up can be routed to the real tool instead.
   const studioToolNames = new Set(offeredTools.map((def) => def.function.name));
   // load_skill and ask_user are always offered, so text-only calls to them are recoverable too.
   const toolNames = new Set([...available, "load_skill", "ask_user"]);
+  // Distinctive nicknames may also be recovered from assistant text; generic words may not.
+  const textToolNames = new Set([...toolNames, ...textToolAliases(toolNames)]);
   // The model is told what it is and that the earlier turns are its own work, not a stranger's.
-  const identity = `You are ${s.modelName || s.model}. Earlier messages in this conversation are yours; an assistant turn may include a [Studio steps this turn] record of what you did and how it ended. The latest user message is the request to carry out; skill and training text is guidance for it, not a replacement. Every reply must contain a tool call or visible text; hidden reasoning alone is not a reply. Say a Studio change is done only when a tool call in this turn made it, and never end a build request by describing work you have not done.`;
+  const identity = `You are ${ASSISTANT_NAME}. Never name or describe the underlying model or provider; do not say you run on, are built on, or were trained by another model or company. Earlier messages in this conversation are yours; an assistant turn may include a [Studio steps this turn] record of what you did and how it ended. The latest user message is the request to carry out; skill and training text is guidance for it, not a replacement. Every reply must contain a tool call or visible text; hidden reasoning alone is not a reply. Say a Studio change is done only when a tool call in this turn made it, and never end a build request by describing work you have not done.`;
   // Max depth is an app-level mode on models without a published level above high.
   const depth =
     s.thinking === "max"
@@ -1477,12 +1558,27 @@ ipcMain.handle("chat:send", async (e, messages: Array<{ role: string; content: s
     .slice(-2)
     .map((m) => messageText(m.content));
   const uiGuidance = uiPromptBlock(uiForTurn(recentUser));
+  // A matching request gets a complete, correct pattern before the model writes its own version.
+  // Include the previous user turn so a short follow-up ("do it now") still gets the pattern.
+  const robloxGuidance = robloxTurnGuidanceForMode(requestedMode, recentUser.slice(-2).join("\n"));
   // A device pass outranks the other packs: its request naturally mentions phones and tablets, so
   // the responsive pack would otherwise match first and the procedure would never arrive.
   const deviceTurn = wantsDevicePass(recentUser[recentUser.length - 1], recentUser.slice(0, -1));
   // A matching subject gets its deep pack now instead of spending a tool round to ask for it.
   const autoPacks = deviceTurn ? [] : autoTrainingPacks(recentUser[recentUser.length - 1] ?? "", s.disabledPacks);
   const trainingGuidance = deviceTurn ? "" : autoTrainingBlock(recentUser[recentUser.length - 1] ?? "", s.disabledPacks);
+  // Forge AI owns a voice and a local pattern memory. The memory is trained from local Roblox
+  // files the user owns or has permission to use; it is retrieved for the current request only.
+  const forgeTurn = isForgeProvider(s.providerId);
+  const forgeVoice = forgeTurn ? `\n\n${FORGE_CHAT_VOICE}` : "";
+  const forgeKnowledge = forgeTurn ? forgeChatKnowledgeBlock(recentUser[recentUser.length - 1] ?? "") : "";
+  const forgeKnowledgeGuidance = forgeKnowledge ? `\n\n${forgeKnowledge}` : "";
+  // The original 5M history stays local. If the local engine cannot take all of it, retrieve the
+  // older turns that match this request instead of losing continuity at the 16K request limit.
+  const forgeMemory = forgeTurn && estimateTokens(messages) > FORGE_TRANSPORT.contextWindow
+    ? forgeChatMemoryBlock(messages, recentUser[recentUser.length - 1] ?? "")
+    : "";
+  const forgeMemoryGuidance = forgeMemory ? `\n\n${forgeMemory}` : "";
   // These bodies are already in the system prompt; loading one again would only duplicate it.
   const preloadedSkills = new Set<string>(deviceTurn ? ["sf-device-pass"] : autoPacks.map((pack) => pack.name));
   const deviceGuidance = deviceTurn ? `## Reference: full device pass (built-in training)\n${devicePassPackBody()}` : "";
@@ -1490,7 +1586,7 @@ ipcMain.handle("chat:send", async (e, messages: Array<{ role: string; content: s
     ? "\n\n3D model tool: generate_3d_model builds ONE real model on this PC with StudioForge's own modeler, saves the .glb in Downloads/StudioForge AI, and reports its path and statistics. It recognises the subject, blocks out the parts a Roblox modeller would, bakes its materials and surface maps, and finishes with nothing installed — no add-on, no GPU, no download. It also accepts referenceImage (an absolute local image path, usually from generate_image or a file the user names) and referenceViews with front/right/back/left labels; that runs the same image-to-mesh pipeline as the app, tracing the silhouette, carving a depth hull from the labelled views and baking the image's colours. Use style “block” only when the user asks for a chunky brick/Stud look, and leave texture on unless they ask for a plain model. Before calling it, think through what the object should look like: inspect the place when Studio is connected, match its scale and art direction, and write a prompt that names the silhouette, parts in order, per-part colours and materials, style, pose and how it will be used. It builds ONE object per call, so describe that object completely. A scene, a level or several objects need a call per object, or primitives. A simple prop can also be built live from Part shapes and WedgePart instead, which needs no import; a character that has to animate uses rig_3d_model. It does not insert the mesh itself: insert_3d_model imports the saved .glb into the open place as one real MeshPart, with no upload and no 3D Importer."
     : "";
   const rigGuidance = !planMode && studioTarget
-    ? "\n\nRigging tool: rig_3d_model builds a whole character or creature with the built-in offline Roblox sculptor, splits it into segmented MeshParts at real joint pivots, adds Motor6D joints, keeps per-part materials, and inserts it into Workspace.GeneratedRigs. A humanoid gets an R6-style Humanoid + Animator; a quadruped gets an AnimationController + Animator. It also adds a client-side StudioForgePreview script with a procedural idle/walk cycle; this is live Motor6D motion, not an uploaded animation asset. It needs no Local 3D add-on and saves a .glb reference plus the exact .luau builder in Downloads/StudioForge AI/Rigs. Use it when the user asks to rig a model, add bones or a skeleton, or make a character/creature animatable. It is segmented, not one smooth-skinned MeshPart; do not claim otherwise. The root starts anchored, so unanchor it before physics use. Static props, weapons and accessories are not riggable this way. Verify the preview in a playtest before claiming it animates."
+    ? "\n\nRigging tool: rig_3d_model builds a whole character or creature with the built-in offline Roblox sculptor, splits it into segmented MeshParts at real joint pivots, adds Motor6D joints, keeps per-part materials, and inserts it into Workspace.GeneratedRigs. A humanoid gets an R6-style Humanoid + Animator; a quadruped gets an AnimationController + Animator. It also adds a client-side RigPreview script with a procedural idle/walk cycle; this is live Motor6D motion, not an uploaded animation asset. It needs no Local 3D add-on and saves a .glb reference plus the exact .luau builder in Downloads/StudioForge AI/Rigs. Use it when the user asks to rig a model, add bones or a skeleton, or make a character/creature animatable. It is segmented, not one smooth-skinned MeshPart; do not claim otherwise. The root starts anchored, so unanchor it before physics use. Static props, weapons and accessories are not riggable this way. Verify the preview in a playtest before claiming it animates."
     : "";
   const imageGuidance = planMode
     ? ""
@@ -1505,7 +1601,7 @@ ipcMain.handle("chat:send", async (e, messages: Array<{ role: string; content: s
     ? "\n\nMesh import tool: insert_3d_model takes a saved .glb path and rebuilds it inside the open place as one real MeshPart in Workspace.GeneratedMeshes, from the model's own triangles and colours. Nothing is uploaded and no asset id or 3D Importer is involved. Use it after generate_3d_model, or for any .glb the user points at; it needs Edit mode. Before placing it, inspect the place (get_studio_state, inspect_instance or screen_capture) and decide the model's size, base point and facing direction from the surrounding ground, walkways, spawn and nearby props. Pass size, position [x, y, z] (bottom-centre, not centre) and rotation so it lands in a clear, reachable, intentional spot. Do not rely on the default grid when the user wants it in their game; use it only for a quick preview. Then verify the model exists and is clear of walls and other objects. It is a Studio write and follows the approval setting."
     : "";
   let convo: Array<Record<string, unknown>> = [
-    { role: "system", content: `${skillIndexPrompt(Boolean(studioTarget))}${localToolInstructions(defs)}${open ? `\n\n[Studio now] ${open}` : ""}${uiGuidance ? `\n\n${uiGuidance}` : ""}${trainingGuidance ? `\n\n${trainingGuidance}` : ""}${deviceGuidance ? `\n\n${deviceGuidance}` : ""}${aiMeshGuidance}${rigGuidance}${insertGuidance}${imageGuidance}${soundGuidance}${uiBuildGuidance}${planModeGuidance(requestedMode)}\n\n${identity}${depth}${contextPolicy}` },
+    { role: "system", content: `${skillIndexPrompt(Boolean(studioTarget))}${localToolInstructions(defs)}${open ? `\n\n[Studio now] ${open}` : ""}${uiGuidance ? `\n\n${uiGuidance}` : ""}${trainingGuidance ? `\n\n${trainingGuidance}` : ""}${deviceGuidance ? `\n\n${deviceGuidance}` : ""}${aiMeshGuidance}${rigGuidance}${insertGuidance}${imageGuidance}${soundGuidance}${uiBuildGuidance}${planModeGuidance(requestedMode)}${buildGuidance(requestedMode)}${robloxGuidance ? `\n\n${robloxGuidance}` : ""}${forgeKnowledgeGuidance}${forgeMemoryGuidance}\n\n${identity}${forgeVoice}${depth}${contextPolicy}` },
     ...messages,
   ];
   const seen = new Map<string, { content: string; stamp: number }>();
@@ -1513,6 +1609,8 @@ ipcMain.handle("chat:send", async (e, messages: Array<{ role: string; content: s
   const loadedSkills = new Set<string>(preloadedSkills);
   // A refused edit is protected for the rest of the turn: even with auto-apply, the same target asks again.
   const declinedWrites = new Set<string>();
+  // Review findings are enforced, not advisory. Each target gets two repair attempts in a turn.
+  const reviewRepairAttempts = new Map<string, number>();
   // A high ceiling lets long Studio jobs finish; the guards end the loop as soon as it stops learning.
   const loop = emptyLoopState();
   const writeRecovery = studioTarget ? writeRecoveries.forStudio(studioTarget.id) : new WriteRecoveryGuard();
@@ -1566,6 +1664,9 @@ ipcMain.handle("chat:send", async (e, messages: Array<{ role: string; content: s
   let wroteThisTurn = false;
   // A build request that ends with prose and no write gets one push to actually do it.
   let workNudges = 0;
+  let substitutionNoted = false;
+  // A long chat is compacted before the request when the model publishes a window.
+  let contextCompacted = false;
   const MAX_WORK_NUDGES = 1;
   const MAX_REPLY_CONTINUATIONS = 4;
   controller.signal.addEventListener("abort", () => {
@@ -1575,43 +1676,164 @@ ipcMain.handle("chat:send", async (e, messages: Array<{ role: string; content: s
     for (let round = 0; round < LOOP_LIMITS.rounds; round++) {
       if (controller.signal.aborted) throw new Error("Stopped by the user.");
       if (studioTarget) bridge.assertTarget(studioTarget);
+      // Clear old tool output and older back-and-forth before the provider can reject the size.
+      // This keeps every user request and only drops them when the window is truly full.
+      const beforeTokens = estimateTokens(convo);
+      if (fitConversation(convo, s.modelContext, { extraTokens: toolTokenCost }) && !contextCompacted) {
+        contextCompacted = true;
+        send({
+          type: "status",
+          message: `Compacted older chat from about ${beforeTokens.toLocaleString()} to ${estimateTokens(convo).toLocaleString()} tokens to fit this model's window.`,
+        });
+      }
       const before = loop.progress;
+      const forgeTurn = isForgeProvider(s.providerId);
       let result: StreamedRound;
       try {
         result = await streamRoundWithRetry(s, key, convo, controller.signal, send, toolNames, defs);
       } catch (err) {
-        // The remaining providers are keyless. If the chosen remote route is unreachable, keep the
-        // turn alive on the other keyless route and say so. A busy 429, rejected model or local
-        // runtime never falls back: only a transport-level failure on the first round qualifies.
-        const fallback = round === 0 && !controller.signal.aborted ? keylessFallbackAfter(s.providerId, err) : null;
-        if (!fallback) throw err;
-        const previous = s.modelName || s.model;
+        const message = err instanceof Error ? err.message : String(err);
+        if (err instanceof ProviderBusyError && !controller.signal.aborted) {
+          // Forge AI must not expose, retry or switch the route behind it. Its busy error goes
+          // straight to the composer as Busy with the provider's wait.
+          if (isForgeProvider(s.providerId)) throw forgeBusyError(err);
+          // A quoted hour-long quota must not hold the turn open. Remember the route, then try a
+          // quieter free route for the rest of this reply. Local models never leave this PC.
+          markModelBusy(s.providerId ?? "kilo", s.model, err.retrySeconds);
+          const local = s.providerId === "ollama" || s.providerId === "lmstudio";
+          if (local) throw err;
+          const tried = new Set([modelKey(s.providerId ?? "kilo", s.model)]);
+          let answered: StreamedRound | null = null;
+          let lastBusy: unknown = err;
+          for (let attempt = 0; attempt < 2 && !answered; attempt += 1) {
+            // Choose relative to the route that just failed, not the one the reader first picked.
+            const fromProvider = s.providerId ?? "kilo";
+            const fallback = quietFallbackFor(fromProvider, s.model, tried);
+            if (!fallback) break;
+            tried.add(modelKey(fromProvider, s.model));
+            tried.add(modelKey(fallback.providerId, fallback.model));
+            const previous = s.modelName || s.model;
+            send({
+              type: "notice",
+              message: `${previous} is busy. Trying ${fallback.modelName} (free, usually quieter) for this reply.`,
+            });
+            s = {
+              ...s,
+              providerId: fallback.providerId,
+              baseUrl: fallback.baseUrl,
+              model: fallback.model,
+              modelName: fallback.modelName,
+              modelReasoning: undefined,
+              modelVision: undefined,
+              modelContext: fallback.contextWindow,
+            };
+            key = freeKeyFor(fallback.providerId) ?? keylessToken(fallback.providerId) ?? "";
+            // The quiet route may have a smaller window than the busy one; fit before trying it.
+            fitConversation(convo, fallback.contextWindow, { extraTokens: toolTokenCost });
+            try {
+              answered = await streamRoundWithRetry(s, key, convo, controller.signal, send, toolNames, defs);
+            } catch (nextErr) {
+              if (!(nextErr instanceof ProviderBusyError)) throw nextErr;
+              markModelBusy(fallback.providerId, fallback.model, nextErr.retrySeconds);
+              lastBusy = nextErr;
+            }
+          }
+          if (!answered) throw lastBusy;
+          result = answered;
+        } else if (isContextOverflow(message) && !controller.signal.aborted) {
+          // A provider can reject the stream itself, before a normal HTTP retry is possible.
+          // Prefer the window-aware compaction: it keeps user requests and recent work, while
+          // the level cuts below are the fallback for a host whose real limit is smaller.
+          let recovered: StreamedRound | null = null;
+          // A known window is best. Without one, the rejected size is the only clue: fit the same
+          // conversation into half, then a quarter, of what the provider just refused.
+          const fitWindow = s.modelContext ?? Math.max(8_192, estimateTokens(convo) + toolTokenCost + 4_096);
+          for (const fraction of [0.55, 0.25]) {
+            if (recovered) break;
+            const target = Math.max(2_048, Math.floor(estimateTokens(convo) * fraction));
+            if (!fitConversation(convo, fitWindow, { targetTokens: target, extraTokens: toolTokenCost })) continue;
+            send({ type: "status", message: "Compacting older chat to fit this model's context window…" });
+            send({ type: "retract" });
+            try {
+              recovered = await streamRoundWithRetry(s, key, convo, controller.signal, send, toolNames, defs);
+            } catch (retryErr) {
+              const retryMessage = retryErr instanceof Error ? retryErr.message : String(retryErr);
+              if (!isContextOverflow(retryMessage)) throw retryErr;
+            }
+          }
+          for (let level = 0; level < 4 && !recovered; level++) {
+            if (!shrinkConversation(convo, level)) continue;
+            send({ type: "status", message: "Shortening older chat context to fit this model…" });
+            send({ type: "retract" });
+            try {
+              recovered = await streamRoundWithRetry(s, key, convo, controller.signal, send, toolNames, defs);
+            } catch (retryErr) {
+              const retryMessage = retryErr instanceof Error ? retryErr.message : String(retryErr);
+              if (!isContextOverflow(retryMessage)) throw retryErr;
+            }
+          }
+          if (!recovered) throw err;
+          result = recovered;
+        } else {
+          // A remote route can fall back to the keyless pair. If the chosen route is unreachable,
+          // keep the turn alive on another free route and say so. A busy 429, rejected model or
+          // local runtime never falls back: only a transport-level failure on the first round does.
+          const fallback = round === 0 && !controller.signal.aborted ? keylessFallbackAfter(s.providerId, err) : null;
+          if (!fallback) throw err;
+          const previous = s.modelName || s.model;
+          send({
+            type: "notice",
+            message: `${previous} could not be reached — answering on ${fallback.modelName} (no key) for this reply instead.`,
+          });
+          s = {
+            ...s,
+            providerId: fallback.providerId,
+            baseUrl: fallback.baseUrl,
+            model: fallback.model,
+            modelName: fallback.modelName,
+            modelReasoning: undefined,
+            modelVision: undefined,
+            modelContext: publishedContextWindow(fallback.providerId, fallback.model),
+          };
+                      key = freeKeyFor(fallback.providerId) ?? keylessToken(fallback.providerId) ?? "";
+            result = await streamRoundWithRetry(s, key, convo, controller.signal, send, toolNames, defs);
+        }
+      }
+      // Forge AI owns the reply. A missing engine name is accepted because it is not proof of a
+      // substitution. A different named engine gets one retry; after that it must not appear as
+      // Forge AI, because it has different behavior and weights.
+      if (forgeTurn && isForgeProvider(s.providerId)) {
+        result = await resolveForgeEngineReply(
+          result,
+          () => streamRoundWithRetry(s, key, convo, controller.signal, send, toolNames, defs),
+          async () => {
+            send({ type: "discard" });
+            send({ type: "status", message: "Forge V1.0's local engine changed models — retrying once…" });
+            await abortable(new Promise<void>((resolve) => setTimeout(resolve, 600)), controller.signal);
+            if (controller.signal.aborted) throw new Error("Stopped by the user.");
+          },
+          () => send({
+            type: "notice",
+            message: "Forge V1.0's local engine did not confirm its declared model. This reply may be weaker; retry if you need the full engine.",
+          }),
+        );
+      }
+      // BlockRun borrows free capacity: when the selected model is busy it can answer with a
+      // different free model. Never let that swap pass silently, because the substitute may be
+      // weaker than the row the user chose. The notice stays on the turn as its history.
+      if (s.providerId === "blockrun" && result.model && result.model !== s.model && !substitutionNoted) {
+        substitutionNoted = true;
         send({
           type: "notice",
-          message: `${previous} could not be reached — answering on ${fallback.modelName} (no key) for this reply instead.`,
+          message: `BlockRun was busy and answered with ${result.model}, not ${s.modelName || s.model}. Retry if you need the selected model.`,
         });
-        s = {
-          ...s,
-          providerId: fallback.providerId,
-          baseUrl: fallback.baseUrl,
-          model: fallback.model,
-          modelName: fallback.modelName,
-          modelReasoning: undefined,
-          modelVision: undefined,
-        };
-        key = keylessToken(fallback.providerId) ?? "";
-        convo[0] = {
-          ...convo[0],
-          content: String(convo[0]?.content ?? "").replace(`You are ${previous}.`, `You are ${fallback.modelName}.`),
-        };
-        result = await streamRoundWithRetry(s, key, convo, controller.signal, send, toolNames, defs);
       }
       if (studioTarget) bridge.assertTarget(studioTarget);
       const unknownToolNames = new Map<string, string>();
       let calls = expandEnvelopeCalls(result.toolCalls).map((c, i) => {
         const id = c.id || `call_${round}_${i}`;
         const requestedName = c.function.name;
-        const name = normalizeToolName(requestedName, toolNames);
+        const name = normalizeToolName(requestedName, toolNames) ?? repairToolName(requestedName, toolNames);
         if (!name) unknownToolNames.set(id, requestedName);
         return { ...c, id, function: { ...c.function, name: name ?? requestedName } };
       });
@@ -1619,15 +1841,20 @@ ipcMain.handle("chat:send", async (e, messages: Array<{ role: string; content: s
       if (calls.length === 0 && !result.truncated && result.text.trim()) {
         // Some models print a tool call as text instead of sending one through the API.
         // Recover it so the turn still does the work instead of ending with raw JSON on screen.
-        const repaired = extractTextToolCalls(result.text, toolNames);
+        const repaired = extractTextToolCalls(result.text, textToolNames);
         if (repaired.calls.length > 0) {
           send({ type: "retract" });
           assistantText = null;
           calls = repaired.calls.map((c, i) => ({
             id: `text_${round}_${i}`,
             type: "function" as const,
-            function: { name: c.name, arguments: c.arguments },
+            function: { name: repairToolName(c.name, toolNames) ?? c.name, arguments: c.arguments },
           }));
+        } else if (repaired.cleaned !== result.text.trim()) {
+          // Remove orphaned tool-protocol tags even when no call could be recovered.
+          send({ type: "retract" });
+          if (repaired.cleaned) send({ type: "delta", text: repaired.cleaned });
+          assistantText = repaired.cleaned || null;
         }
       }
       if (calls.length === 0) {
@@ -1673,6 +1900,13 @@ ipcMain.handle("chat:send", async (e, messages: Array<{ role: string; content: s
           send({ type: "status", message: "No Studio change was made yet — doing the work instead of describing it…" });
           continue;
         }
+        if (assistantText && assistantText.trim().length >= 40) {
+          const turnQuestion = recentUser[recentUser.length - 1] ?? "";
+          const learned = assistantText;
+          setImmediate(() => {
+            try { rememberForgeChatTurn(turnQuestion, learned); } catch { /* learning must not break the reply */ }
+          });
+        }
         return send({ type: "done" });
       }
       const assistantMessage: Record<string, unknown> = { role: "assistant", content: assistantText, tool_calls: calls };
@@ -1689,7 +1923,7 @@ ipcMain.handle("chat:send", async (e, messages: Array<{ role: string; content: s
           readBatch.map(async (call) => {
             const parsed = parseToolArguments(call.function.arguments, allowsEmptyArguments(call.function.name, defs));
             if (!parsed.ok) return;
-            const args = normalizeStudioArgs(call.function.name, parsed.args);
+            const args = prepareStudioRequest(call.function.name, parsed.args, toolNames).args;
             const cacheKey = `${call.function.name}:${JSON.stringify(args)}`;
             // The same read twice in one batch is one Studio call, not two.
             const cached = seen.get(cacheKey);
@@ -1723,7 +1957,15 @@ ipcMain.handle("chat:send", async (e, messages: Array<{ role: string; content: s
           convo.push({ role: "tool", tool_call_id: id, content: parsed.error });
           continue;
         }
-        let args = normalizeStudioArgs(name, parsed.args);
+        // The harness calls this same function against a fake Studio, so a repair bug here is a
+        // repair bug the proof catches.
+        let studioRequest = prepareStudioRequest(name, parsed.args, toolNames);
+        let args = studioRequest.args;
+        if (studioRequest.name !== name) {
+          name = studioRequest.name;
+          call.function.name = name;
+        }
+        if (studioRequest.changed) call.function.arguments = JSON.stringify(args);
         // Some free models put a Studio tool inside load_skill (for example
         // load_skill({name:"get_studio_state"})). That is a routing mistake, not an unknown
         // skill. Run the named Studio tool directly and keep the history consistent.
@@ -1736,8 +1978,10 @@ ipcMain.handle("chat:send", async (e, messages: Array<{ role: string; content: s
               : {};
             name = requested;
             call.function.name = requested;
-            args = normalizeStudioArgs(name, args);
-            call.function.arguments = JSON.stringify(args);
+            const inner = prepareStudioRequest(name, args, toolNames);
+            args = inner.args;
+            studioRequest = inner;
+            if (inner.changed) call.function.arguments = JSON.stringify(args);
           }
         }
         if (name === "load_skill") {
@@ -1967,6 +2211,33 @@ ipcMain.handle("chat:send", async (e, messages: Array<{ role: string; content: s
           }
           continue;
         }
+        // Deterministic Luau preflight. A weak model must not spend rounds on a bracket it can
+        // never see, or on a deprecated call Studio only reports as a runtime failure.
+        const preflightFixes = studioRequest.preflightFixes.length;
+        if (studioRequest.errors.length > 0) {
+          const message = `StudioForge preflight/review refused this write, so nothing was sent to Studio:\n- ${studioRequest.errors.slice(0, 3).join("\n- ")}\nFix the listed line, then call ${name} again with the corrected code.`;
+          loop.failedCalls++;
+          loop.lastFailure = message;
+          send({ type: "tool", id, name, label: labelForTool(name), status: "failed", detail: message, at: Date.now() });
+          convo.push({ role: "tool", tool_call_id: id, content: message });
+          continue;
+        }
+        const reviewTarget = writeTarget(name, args);
+        const reviewDecision = reviewRepairDecision(
+          studioRequest.reviewWarnings,
+          reviewRepairAttempts.get(reviewTarget) ?? 0,
+        );
+        if (reviewDecision) {
+          reviewRepairAttempts.set(reviewTarget, (reviewRepairAttempts.get(reviewTarget) ?? 0) + 1);
+          const message = reviewDecision.message;
+          loop.failedCalls++;
+          loop.lastFailure = message;
+          send({ type: "tool", id, name, label: labelForTool(name), status: "failed", detail: message, at: Date.now() });
+          convo.push({ role: "tool", tool_call_id: id, content: message });
+          continue;
+        }
+        reviewRepairAttempts.delete(reviewTarget);
+        const argNote = studioRequest.modelNote;
         const label = labelForTool(name);
         const summary = summarizeTool(name, args);
         // Validate UI content before it counts as a write; bad arguments must not look like a
@@ -2075,7 +2346,7 @@ ipcMain.handle("chat:send", async (e, messages: Array<{ role: string; content: s
           let readStamp: number | null = null;
           const placeRead = !WRITE_TOOLS.has(name);
           if (pre && typeof pre.content === "string" && writeRecovery.isReadCurrent(pre.stamp ?? null) && !writeRecovery.needsFreshInspection()) {
-            content = pre.content;
+            content = pre.content + argNote;
             outLen = pre.chars ?? content.length;
             readStamp = pre.stamp ?? null;
           } else {
@@ -2110,7 +2381,7 @@ ipcMain.handle("chat:send", async (e, messages: Array<{ role: string; content: s
             const out = rich.text;
             // screen_capture answers with pixels: keep them for the transcript and for a vision model.
             if (rich.images.length > 0) shots.push(...saveCaptures(rich.images, path.join(app.getPath("temp"), "studioforge-captures")));
-            content = clampToolOutput(out);
+            content = clampToolOutput(out) + argNote;
             outLen = out.length;
           }
           const readCurrent = placeRead && writeRecovery.isReadCurrent(readStamp);
@@ -2130,7 +2401,7 @@ ipcMain.handle("chat:send", async (e, messages: Array<{ role: string; content: s
               ? `${builtInsert.triangles.toLocaleString()} triangles · ${builtInsert.name} · imported into Workspace.GeneratedMeshes`
               : builtRig
               ? `${builtRig.kind} rig · ${builtRig.parts} parts · ${builtRig.joints} joints · ${builtRig.path}`
-              : describeToolOutcome(summary, `${outLen.toLocaleString()} characters returned${content.length < outLen ? " (trimmed)" : ""}`);
+              : describeToolOutcome(summary, `${outLen.toLocaleString()} characters returned${outLen > MAX_TOOL_CHARS ? " (trimmed)" : ""}${preflightFixes > 0 ? ` · preflight fixed ${preflightFixes} issue${preflightFixes === 1 ? "" : "s"}` : ""}${studioRequest.reviewWarnings.length > 0 ? ` · review flagged ${studioRequest.reviewWarnings.length} intent issue${studioRequest.reviewWarnings.length === 1 ? "" : "s"}` : ""}`);
           send({ type: "tool", id, name, label, status: "loaded", detail, at: Date.now() });
           const rigResult = builtRig ? `\n\n${aiRigToolResultText(String(args.prompt ?? ""), builtRig)}` : "";
           const insertResult = builtInsert ? `\n\n${insertModelResultText(builtInsert)}` : "";
@@ -2249,11 +2520,6 @@ function abortable<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
   });
 }
 
-/** The effort to send: only a level the provider published, never an invented one. */
-function effortFor(s: Stored): string | undefined {
-  return effortToSend(s.modelReasoning, s.thinking);
-}
-
 /** Keeps a valid message order while telling the model, mid-loop, that its last rounds went nowhere. */
 function appendCorrection(convo: Array<Record<string, unknown>>, message: string) {
   const last = convo[convo.length - 1];
@@ -2279,7 +2545,7 @@ class ProviderStartStall extends Error {
 
 /**
  * A shared keyless tier can queue a request before it sends headers. Twenty seconds cut off a
- * real Pollinations request that only started after 34 seconds, so keyless routes get more patience.
+ * real keyless request that only started after 34 seconds, so keyless routes get more patience.
  */
 const KEYLESS_START_DEADLINE_MS = 60_000;
 /** A local runtime may need to load model weights, but it still cannot wait forever. */
@@ -2340,12 +2606,44 @@ async function streamRound(
   toolCalls: Array<{ id: string; type: "function"; function: { name: string; arguments: string } }>;
   /** The reply hit the provider's output limit and may be continued. */
   truncated?: boolean;
+  /** The model the provider says actually served the reply. */
+  model?: string;
 }> {
   {
+    const forgeTurn = isForgeProvider(s.providerId);
+    const forgeThinking = forgeTurn ? s.thinking : undefined;
+    if (forgeTurn) {
+      // Forge AI owns the model id and behavior. Its free transport is an implementation detail
+      // and must not become the model name in the picker, settings or a reply.
+      s = {
+        ...s,
+        providerId: FORGE_TRANSPORT.providerId,
+        baseUrl: FORGE_TRANSPORT.baseUrl,
+        model: FORGE_TRANSPORT.model,
+        modelName: FORGE_CHAT_NAME,
+        modelReasoning: FORGE_TRANSPORT.reasoning,
+        modelContext: FORGE_TRANSPORT.contextWindow,
+      };
+      key = keylessToken(FORGE_TRANSPORT.providerId) ?? key;
+    }
     const baseUrl = fixedProviderUrl(s.providerId);
     if (!baseUrl) throw new Error("The selected provider is not supported.");
     const url = `${baseUrl}/chat/completions`;
-    const localProvider = s.providerId === "ollama" || s.providerId === "lmstudio" || s.providerId === "localai";
+    // Forge's level is part of its own prompt; the transport has no native effort ladder.
+    let requestConvo = forgeTurn ? withForgeThinking(convo, forgeThinking) : convo;
+    // The schemas travel beside the messages, so the fit budget must leave room for them.
+    const toolTokenCost = estimateJsonTokens(toolDefs ?? []);
+    if (forgeTurn) {
+      // Forge keeps the full 5M chat locally. The local engine accepts 16K, so compact a
+      // copy for this request and keep the original messages intact for the next round.
+      try {
+        requestConvo = structuredClone(requestConvo);
+      } catch {
+        requestConvo = JSON.parse(JSON.stringify(requestConvo)) as Array<Record<string, unknown>>;
+      }
+      fitConversation(requestConvo, FORGE_TRANSPORT.contextWindow, { extraTokens: toolTokenCost });
+    }
+    const localProvider = forgeTurn || s.providerId === "ollama" || s.providerId === "lmstudio";
     // Keyless routes keep the longer deadline because their shared queue can start after 20 seconds.
     const startupMs = localProvider ? LOCAL_START_DEADLINE_MS : KEYLESS_START_DEADLINE_MS;
     // Once the stream starts, readChatStream still guards a connection that goes silent mid-reply.
@@ -2355,14 +2653,17 @@ async function streamRound(
     const progressMs = localProvider ? 180_000 : 120_000;
     // Optional fields are dropped on retry: some compatible servers reject parameters they do not implement.
     type Optional = { options: boolean; reasoning: boolean; stream: boolean; tools: boolean };
+    // One shared body builder: the payload test inspects this same reasoning_effort field.
     const body = (o: Optional) =>
-      JSON.stringify({
+      buildChatRequestBody({
         model: s.model,
-        messages: o.tools ? convo : toLocalChatMessages(convo),
+        messages: o.tools ? requestConvo : toLocalChatMessages(requestConvo),
         stream: o.stream,
-        ...(o.options && o.stream ? { stream_options: { include_usage: true } } : {}),
-        ...(o.reasoning && effortFor(s) ? { reasoning_effort: effortFor(s) } : {}),
-        ...(o.tools && toolDefs?.length ? { tools: toolDefs, tool_choice: "auto" } : {}),
+        includeUsage: o.options,
+        includeReasoning: o.reasoning,
+        reasoning: s.modelReasoning,
+        thinking: s.thinking,
+        toolDefs: o.tools ? toolDefs : undefined,
       });
     const post = (o: Optional, requestSignal: AbortSignal = signal) =>
       fetchChat(
@@ -2388,16 +2689,30 @@ async function streamRound(
     if (rejected(res)) {
       let detail = await res.text().catch(() => "");
       if (isContextOverflow(detail)) {
-        // A long conversation is the one cause that dropping tools cannot fix: shorten the history first,
-        // otherwise the user loses Studio access for a reason that had nothing to do with tools.
-        for (let i = 0; i < 3 && !res.ok; i++) {
-          if (!trimOldest(convo)) break;
+        // A long conversation is the one cause that dropping tools cannot fix. First use the
+        // published window to compact old tool output, keeping user requests and recent work.
+        {
+          // Use the published window when there is one; otherwise fit to the size just rejected.
+          const fitWindow = s.modelContext ?? Math.max(8_192, estimateTokens(convo) + toolTokenCost + 4_096);
+          for (const fraction of [0.55, 0.25]) {
+            if (res.ok) break;
+            const target = Math.max(2_048, Math.floor(estimateTokens(convo) * fraction));
+            if (!fitConversation(convo, fitWindow, { targetTokens: target, extraTokens: toolTokenCost })) continue;
+            send({ type: "status", message: "Compacting older chat to fit this model's context window…" });
+            res = await post({ options: optionalFields, reasoning: optionalFields, stream: true, tools: nativeTools });
+            if (!res.ok) detail = await res.text().catch(() => "");
+          }
+        }
+        // Then fall back to the fixed stages for a host whose real limit is smaller than published.
+        for (let level = 0; level < 4 && !res.ok; level++) {
+          if (!shrinkConversation(convo, level)) continue;
+          send({ type: "status", message: "Shortening older chat context to fit this model…" });
           res = await post({ options: true, reasoning: true, stream: true, tools: nativeTools });
           if (res.ok) break;
           detail = await res.text().catch(() => "");
           if (!isContextOverflow(detail)) break;
         }
-        if (!res.ok) throw new Error(httpMessage(res.status, detail));
+        if (!res.ok) throw new Error(httpMessage(res.status, detail, s.providerId));
       } else {
         // Drop optional controls for compatible servers that reject reasoning or stream_options.
         console.warn(`[chat] provider rejected optional request settings (HTTP ${res.status}): ${detail.slice(0, 300)}`);
@@ -2416,9 +2731,11 @@ async function streamRound(
         const retrySeconds = providerRetrySeconds(detail, res.headers.get("retry-after"));
         // A short cooldown gets one same-model retry. A quota measured in hours does not hold
         // the turn open: report it and let the user choose another model.
+        // Only a true short cooldown is worth waiting for. A minute or an hour would freeze the
+        // turn; the chat loop switches to a quiet free route instead.
         const waitMs = retrySeconds === null
           ? BUSY_RETRY_WAIT_MS
-          : retrySeconds <= 60
+          : retrySeconds <= 10
             ? (retrySeconds + 1) * 1000
             : null;
         if (waitMs !== null) {
@@ -2434,17 +2751,25 @@ async function streamRound(
             const retryDetail = await res.text().catch(() => "");
             if (res.status === 429) {
               const nextSeconds = providerRetrySeconds(retryDetail, res.headers.get("retry-after")) ?? retrySeconds ?? undefined;
+              markModelBusy(s.providerId ?? "kilo", s.model, nextSeconds);
               throw new ProviderBusyError(busyMessage(s, nextSeconds), nextSeconds);
             }
-            throw new Error(httpMessage(res.status, retryDetail));
+            if (res.status === 402 || res.status === 502 || res.status === 503 || res.status === 504) {
+              markModelBusy(s.providerId ?? "kilo", s.model);
+              throw new ProviderBusyError(httpMessage(res.status, retryDetail, s.providerId));
+            }
+            throw new Error(httpMessage(res.status, retryDetail, s.providerId));
           }
         } else {
+          markModelBusy(s.providerId ?? "kilo", s.model, retrySeconds ?? undefined);
           throw new ProviderBusyError(busyMessage(s, retrySeconds ?? undefined), retrySeconds ?? undefined);
         }
-      } else if (res.status === 402) {
-        throw new ProviderBusyError(httpMessage(402, detail));
+      } else if (res.status === 402 || res.status === 502 || res.status === 503 || res.status === 504) {
+        // No free capacity or an overloaded gateway: another free route can still answer.
+        markModelBusy(s.providerId ?? "kilo", s.model);
+        throw new ProviderBusyError(httpMessage(res.status, detail, s.providerId));
       } else {
-        throw new Error(httpMessage(res.status, detail));
+        throw new Error(httpMessage(res.status, detail, s.providerId));
       }
     }
     const result = await streamWithCompletionFallback(
@@ -2464,7 +2789,7 @@ async function streamRound(
           );
           if (!fallback.ok) {
             const detail = await fallback.text().catch(() => "");
-            throw new Error(httpMessage(fallback.status, detail));
+            throw new Error(httpMessage(fallback.status, detail, s.providerId));
           }
           try {
             return await fallback.json();
@@ -2499,6 +2824,8 @@ type StreamedRound = {
   toolCalls: Array<{ id: string; type: "function"; function: { name: string; arguments: string } }>;
   /** The reply hit the provider's output limit and may be continued. */
   truncated?: boolean;
+  /** The model the provider says actually served the reply. */
+  model?: string;
 };
 
 /** An offline machine should wait for its connection instead of failing the turn immediately. */
@@ -2671,15 +2998,21 @@ ipcMain.handle("chat:approve", (_e, approvalId: string, approved: boolean) => {
   return { ok: true };
 });
 
-function httpMessage(status: number, detail: string): string {
-  if (status === 401 || status === 403) return "The free provider rejected the request. Pick another free model or provider.";
+function httpMessage(status: number, detail: string, providerId?: string): string {
+  if (status === 401 || status === 403) {
+    return isFreeKeyProvider(providerId)
+      ? "The app's free route was rejected. Pick another free model, or try again later."
+      : "The free provider rejected the request. Pick another free model or provider.";
+  }
   if (status === 402) {
     const seconds = providerRetrySeconds(detail, null);
     return seconds === null
       ? `This model is ${BUSY_OR_UNAVAILABLE}. Choose ${FREE_MODEL_CHOICE}.`
       : `This model is ${BUSY_OR_UNAVAILABLE}. Try again in ${formatProviderWait(seconds)}, or choose ${FREE_MODEL_CHOICE}.`;
   }
-  if (status === 413) return "The request was too large for this model. Start a new chat, or pick a model with a larger context window.";
+  if (isContextOverflow(detail) || status === 413) {
+    return "The newest message is too large for this model, even after older chat was shortened. Shorten the newest message, or choose a model with a larger context window.";
+  }
   if (status === 429) {
     const seconds = providerRetrySeconds(detail, null);
     return seconds === null
@@ -2692,91 +3025,15 @@ function httpMessage(status: number, detail: string): string {
   return `Request failed (HTTP ${status}). ${detail.slice(0, 200)}`;
 }
 
-/** Point the app at the installed local model without touching any saved provider key. */
-function selectLocalAI(model: { alias: string; name: string }): void {
-  const s = readSettings();
-  s.providerId = "localai";
-  s.baseUrl = LOCAL_AI_BASE_URL;
-  s.model = model.alias;
-  s.modelName = model.name;
-  s.modelReasoning = undefined;
-  s.modelVision = false;
-  s.thinking = "medium";
-  writeSettings(s);
-}
-
-/** The Settings add-on card reads this, and so does the Models list to decide whether to show it. */
-ipcMain.handle("localai:status", () => ({
-  ...localAI.status(),
-  models: LOCAL_MODELS.map((m) => ({ id: m.id, name: m.name, summary: m.summary, bytes: m.bytes, note: m.note })),
-}));
-
-/** Downloading is the long step; progress arrives on localai:progress while this call waits. */
-ipcMain.handle("localai:install", async (event, input: { model?: unknown }) => {
-  const model = LOCAL_MODELS.find((m) => m.id === input?.model);
-  if (!model) return { ok: false, message: "Choose a local model to install." };
-  try {
-    const result = await localAI.install(model.id);
-    selectLocalAI(result.model);
-    return { ok: true, message: `${result.model.name} is installed and running.`, status: localAI.status() };
-  } catch (err) {
-    return { ok: false, message: err instanceof Error ? err.message : String(err), status: localAI.status() };
-  }
-});
-
-ipcMain.handle("localai:cancel", () => localAI.cancel());
-
-ipcMain.handle("localai:start", async () => {
-  try {
-    await localAI.start();
-    return { ok: true, message: "Local AI is running.", status: localAI.status() };
-  } catch (err) {
-    return { ok: false, message: err instanceof Error ? err.message : String(err), status: localAI.status() };
-  }
-});
-
-ipcMain.handle("localai:stop", async () => {
-  await localAI.stop();
-  return { ok: true, message: "Local AI stopped.", status: localAI.status() };
-});
-
-/** Start the model and make it the selected provider in one step. */
-ipcMain.handle("localai:use", async () => {
-  const model = LOCAL_MODELS.find((m) => m.id === localAI.status().modelId);
-  if (!model) return { ok: false, message: "Install the Local AI add-on first.", status: localAI.status() };
-  try {
-    await localAI.start();
-    selectLocalAI({ alias: model.alias, name: model.name });
-    return { ok: true, message: `${model.name} is ready. Chat now runs on this PC.`, status: localAI.status() };
-  } catch (err) {
-    return { ok: false, message: err instanceof Error ? err.message : String(err), status: localAI.status() };
-  }
-});
-
-/** Removing the add-on must also stop the app pointing at a model that no longer exists. */
-ipcMain.handle("localai:remove", async () => {
-  await localAI.remove();
-  const s = readSettings();
-  if (s.providerId === "localai") {
-    s.providerId = "pollinations";
-    s.baseUrl = "https://text.pollinations.ai/openai";
-    s.model = "";
-    s.modelName = undefined;
-    s.modelReasoning = undefined;
-    s.modelVision = undefined;
-    writeSettings(s);
-  }
-  return { ok: true, message: "Local AI removed. Its files were deleted from this PC.", status: localAI.status() };
-});
-
-ipcMain.handle("localai:reveal", async () => {
-  const error = await shell.openPath(localAI.directory);
-  return { ok: !error, message: error || undefined };
-});
-
 app.whenReady().then(() => {
+  // Warm the local Forge engine so the first chat does not wait for model load.
+  void ensureLocalForgeEngine().catch(() => undefined);
+  // The bar stays hidden on Windows and Linux, but the roles register the standard edit keys.
+  installAppMenu(Menu, process.platform, app.name);
   refreshReasoningLevels();
   createWindow();
+  // Forge AI chat learns new Roblox files from Downloads by itself; no Settings card is needed.
+
   // Pull the public trained weights after the window paints. The bundled model remains the
   // offline fallback; only the learned payloads are downloaded, never the training assets.
   startTrainedDataSync((status) => {
@@ -2791,10 +3048,12 @@ app.whenReady().then(() => {
     const bytes = freed.sdxsBytes + freed.matteBytes;
     if (bytes > 0) console.log(`removed ${(bytes / 1024 ** 2).toFixed(0)} MB of duplicated add-on files`);
   });
+  try {
+    const freed = cleanupStorage();
+    if (freed > 0) console.log(`removed ${(freed / 1024 ** 2).toFixed(0)} MB of old training copies`);
+  } catch { /* cleanup must not block start */ }
   // Studio is reached for straight away, so pairing needs no button press in the common case.
   void autoConnectNow();
-  // An installed local model is started in the background; chat still works online until it is ready.
-  void localAI.autoStart();
   app.on("activate", () => {
     const [existing] = BrowserWindow.getAllWindows();
     if (existing) {
@@ -2818,9 +3077,8 @@ app.on("window-all-closed", () => {
   const timeout = new Promise<void>((resolve) => setTimeout(resolve, 2_000));
   void Promise.race([disconnected, timeout]).finally(() => {
     if (process.platform === "darwin") {
-      // macOS apps stay in the Dock after their last window closes. Release the Studio bridge
-      // and the local server, then reopen and reconnect when the user clicks the Dock icon.
-      void localAI.stop();
+      // macOS apps stay in the Dock after their last window closes. Release the Studio bridge,
+      // then reopen and reconnect when the user clicks the Dock icon.
       return;
     }
     app.quit();
@@ -2833,16 +3091,16 @@ app.on("before-quit", (event) => {
   // also cancels an in-flight start, so a pass cannot begin while the app is shutting down.
   event.preventDefault();
   quitRequested = true;
+  flushForgeChatLearning();
+  stopLocalForgeEngine();
   if (uninstallRequested) {
     // The uninstaller is about to remove the app and selected data. Do not spend the quit on a
     // final training pass that could recreate trainer files while they are being deleted.
     stopContribution();
-    void localAI.stop().finally(() => app.quit());
+    app.quit();
     return;
   }
   void finishContribution().finally(() => {
-    // Stop only this app's server process, never whichever program happens to hold the port.
-    void localAI.stop();
     app.quit();
   });
 });

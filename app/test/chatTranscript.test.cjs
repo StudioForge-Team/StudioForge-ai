@@ -1,5 +1,7 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
 const {
   branchTitleFrom,
   chatTitleFromMessages,
@@ -20,6 +22,7 @@ const {
   transcriptText,
   withPendingText,
 } = require("../dist-chat/chatTranscript.js");
+const { ASSISTANT_NAME, ASSISTANT_VERSION } = require("../dist-chat/assistantIdentity.js");
 
 const messages = [
   { role: "user", content: "The lava cave kills players twice", image: { name: "cavern-reference.png" } },
@@ -265,9 +268,37 @@ test("quick-switcher Enter resolves the highlighted row and stays in bounds afte
   assert.equal(stepChatSearchCursor(afterDelete.length, 99, 1), 1);
 });
 
+test("copied transcripts label assistant replies Forge V1.0", () => {
+  assert.equal(ASSISTANT_NAME, "Forge V1.0");
+  assert.equal(ASSISTANT_VERSION, "V1.0");
+  assert.match(transcriptText(messages), /^Forge V1\.0:/m);
+  assert.doesNotMatch(transcriptText(messages), /^StudioForge:/m);
+  assert.doesNotMatch(transcriptText(messages), /Mr\. Forge/);
+});
+
+test("the renderer and Electron builds use the same assistant names", () => {
+  const electron = fs.readFileSync(path.join(__dirname, "../electron/assistantIdentity.ts"), "utf8");
+  assert.match(electron, new RegExp(`ASSISTANT_NAME = "${ASSISTANT_NAME}"`));
+  assert.match(electron, new RegExp(`ASSISTANT_VERSION = "${ASSISTANT_VERSION}"`));
+  assert.doesNotMatch(electron, /ASSISTANT_SELF_NAME|Mr\. Forge/);
+});
+
+test("the system prompt calls the assistant Forge V1.0 and hides its base model", () => {
+  const main = fs.readFileSync(path.join(__dirname, "../electron/main.ts"), "utf8");
+  assert.match(main, /You are \$\{ASSISTANT_NAME\}/);
+  assert.match(main, /Never name or describe the underlying model or provider/);
+  assert.doesNotMatch(main, /ASSISTANT_SELF_NAME|Mr\. Forge|running on \$\{s\.modelName/);
+});
+
 test("a copied transcript keeps roles, attachments and step records", () => {
   const text = transcriptText(messages);
   assert.match(text, /^You:\n\[Image: cavern-reference\.png\]\nThe lava cave/);
-  assert.match(text, /StudioForge:\nI moved the cooldown/);
+  assert.match(text, /Forge V1\.0:\nI moved the cooldown/);
   assert.match(text, /\[Steps\]\n- Edit script: Updated CaveController cooldown/);
+});
+
+test("an image-only prompt is copied as an attachment, not a missing reply", () => {
+  const text = transcriptText([{ role: "user", content: "", image: { name: "screenshot.png" } }]);
+  assert.equal(text, "You:\n[Image: screenshot.png]");
+  assert.doesNotMatch(text, /No reply/);
 });

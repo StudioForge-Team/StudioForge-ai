@@ -10,8 +10,13 @@ import fs from "node:fs";
 import path from "node:path";
 import { trainerDir } from "./storagePaths";
 
-const bundledRoot = (): string =>
-  process.env.SF_RESOURCES_PATH || process.resourcesPath || path.join(process.cwd(), "build", "bundle");
+const bundledRoot = (): string => {
+  if (process.env.SF_RESOURCES_PATH) return process.env.SF_RESOURCES_PATH;
+  // In `electron .` and `npm start`, process.resourcesPath points inside the Electron
+  // package, not at this checkout's build/bundle folder. Packaged builds have no defaultApp.
+  if (process.defaultApp) return path.join(process.cwd(), "build", "bundle");
+  return process.resourcesPath || path.join(process.cwd(), "build", "bundle");
+};
 
 export function bundledAssetPath(...parts: string[]): string {
   return path.join(bundledRoot(), ...parts);

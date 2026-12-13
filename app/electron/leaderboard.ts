@@ -52,7 +52,9 @@ const isNewer = (candidate: string, current: string): boolean => {
 
 export function contributionLeaderboard(): { entries: LeaderboardEntry[] } {
   const root = downloadsDir();
-  const best = new Map<string, LeaderboardEntry>();
+  const totals = new Map<string, LeaderboardEntry>();
+  const runs = new Map<string, { id: string; name: string; avatar: string; gpu: string; steps: number; updated: string; me: boolean }>();
+  const seen = new Set<string>();
   const localDirs = myRunDirs();
   const signedIn = currentAccount() !== null;
 
@@ -71,6 +73,9 @@ export function contributionLeaderboard(): { entries: LeaderboardEntry[] } {
         continue;
       }
       if (entry.name.toLowerCase() !== "run-status.json") continue;
+      const fileKey = normalizedPath(full);
+      if (seen.has(fileKey)) continue;
+      seen.add(fileKey);
       try {
         const parsed = JSON.parse(fs.readFileSync(full, "utf8")) as Record<string, unknown>;
         const steps = Number(parsed.steps ?? 0);
@@ -87,11 +92,19 @@ export function contributionLeaderboard(): { entries: LeaderboardEntry[] } {
         const id = me ? "this-pc" : chosenName ? `name:${name.toLowerCase()}` : `file:${full.toLowerCase()}`;
         const gpu = String(parsed.gpu ?? "unknown GPU");
         const updated = String(parsed.updated ?? "");
-        const current = best.get(id);
-        // This PC's newest pass wins even when an older imported run had more steps. Remote entries
-        // still compare by steps, which is the leaderboard's actual ranking rule.
-        if (!current || (me ? isNewer(updated, current.updated) : steps > current.steps)) {
-          best.set(id, { id, name, avatar, gpu, steps, updated, me });
+        // A copied status file has the same run start. Count the run once, at its highest step.
+        const started = String(parsed.started ?? "");
+        const runKey = `${id}|${started || full.toLowerCase()}`;
+        const known = runs.get(runKey);
+        if (!known) {
+          runs.set(runKey, { id, name, avatar, gpu, steps, updated, me });
+        } else {
+          const newer = isNewer(updated, known.updated);
+          known.steps = Math.max(known.steps, steps);
+          if (newer) {
+            known.updated = updated;
+            known.gpu = gpu;
+          }
         }
       } catch {
         // A half-written status file is skipped; the next poll reads it again.
@@ -101,16 +114,24 @@ export function contributionLeaderboard(): { entries: LeaderboardEntry[] } {
 
   walk(root, 3);
   for (const dir of [importsDir(), contributeDir(), trainerDir()]) walk(dir, 0);
-  const entries = [...best.values()];
-  // A freshly installed model may not have a run-status file yet, and an old status file can
-  // predate the model it is meant to describe. Show the model's own step count when it is newer,
-  // so the board never ranks this PC by a stale pass.
-  const local = localModelEntry();
-  if (local) {
-    const current = entries.find((entry) => entry.me);
-    if (!current) entries.push(local);
-    else if (isNewer(local.updated, current.updated)) entries[entries.indexOf(current)] = local;
+  for (const run of runs.values()) {
+    const current = totals.get(run.id);
+    // The board shows all training a contributor did, so each distinct run adds its steps.
+    if (!current) {
+      totals.set(run.id, { ...run });
+    } else {
+      current.steps += run.steps;
+      if (isNewer(run.updated, current.updated)) {
+        current.updated = run.updated;
+        current.gpu = run.gpu;
+      }
+    }
   }
+  const entries = [...totals.values()];
+  // A freshly installed model may not have a run-status file yet. Show the model's own step
+  // count only when there is no run total to show.
+  const local = localModelEntry();
+  if (local && !entries.some((entry) => entry.me)) entries.push(local);
   return { entries: entries.sort((a, b) => b.steps - a.steps) };
 }
 

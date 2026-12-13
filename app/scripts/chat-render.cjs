@@ -71,7 +71,7 @@ for (const width of [1100, 1300, 1600]) {
 }
 // End-to-end chat flows use the scripted transport in harness.tsx. They run once at the real
 // workspace width instead of multiplying the visual matrix.
-for (const flow of ["send", "stop", "error", "history", "switch"]) {
+for (const flow of ["send", "stop", "error", "history", "switch", "notice"]) {
   scenarios.push({
     name: `flow-${flow}`,
     width: 1600,
@@ -96,6 +96,24 @@ for (const theme of ["dark", "light", "classic"]) {
     themeId: THEME_IDS[theme],
     flow: "models",
   });
+}
+// A saved local model must not leave a local Thinking control above the cloud directory.
+scenarios.push({
+  name: "flow-models-local-saved",
+  width: 1600,
+  height: 900,
+  state: "flow",
+  theme: "dark",
+  appearance: "dark",
+  themeId: THEME_IDS.dark,
+  flow: "models",
+  savedLocal: true,
+});
+const onlyScenario = process.env.CHAT_SCENARIO?.trim();
+if (onlyScenario) {
+  const match = scenarios.filter((scenario) => scenario.name === onlyScenario);
+  if (match.length === 0) throw new Error(`Unknown CHAT_SCENARIO: ${onlyScenario}`);
+  scenarios.splice(0, scenarios.length, ...match);
 }
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -129,10 +147,11 @@ async function settle(win) {
 const setInput = (selector, value) => `(() => {
   const el = document.querySelector(${JSON.stringify(selector)});
   if (!el) return false;
+  // Focus first, as a reader does, so a field-level undo history starts on the old value.
+  el.focus();
   const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
   Object.getOwnPropertyDescriptor(proto, "value").set.call(el, ${JSON.stringify(value)});
   el.dispatchEvent(new Event("input", { bubbles: true }));
-  el.focus();
   return true;
 })()`;
 
@@ -379,7 +398,7 @@ async function createWindow(width, height) {
 }
 
 async function runScenario(win, scenario) {
-  const url = `${BASE}?state=${scenario.state}&theme=${scenario.appearance ?? scenario.theme}&themeId=${encodeURIComponent(scenario.themeId)}${scenario.flow ? `&flow=${encodeURIComponent(scenario.flow)}` : ""}`;
+  const url = `${BASE}?state=${scenario.state}&theme=${scenario.appearance ?? scenario.theme}&themeId=${encodeURIComponent(scenario.themeId)}${scenario.flow ? `&flow=${encodeURIComponent(scenario.flow)}` : ""}${scenario.savedLocal ? "&current=local" : ""}`;
   try {
     await win.loadURL(url);
   } catch (error) {
@@ -621,8 +640,39 @@ async function runFlow(win, scenario, checks) {
     );
     await settle(win);
   };
+  // Scroll to the bottom, hover a row that is out of view, and prove the list stays put.
+  const hoverScrollProbe = () => page(win, `(async () => {
+    const list = document.querySelector('.model-picker .picker-models');
+    const rows = [...document.querySelectorAll('.model-picker .picker-row')];
+    if (!list || rows.length < 3) return null;
+    list.scrollTop = list.scrollHeight;
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    const before = list.scrollTop;
+    rows[2].dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+    await new Promise((resolve) => setTimeout(resolve, 260));
+    const middle = list.scrollTop;
+    const cursor = rows[2].classList.contains('cursor');
+    rows[0].dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    const after = list.scrollTop;
+    list.scrollTop = 0;
+    return { before, middle, after, cursor };
+  })()`);
 
   if (scenario.flow === "send") {
+    // The controlled composer keeps its own undo history, so Ctrl+Z and Ctrl+Y must work.
+    await page(win, setInput(".composer-input", "undo this text"));
+    await settle(win);
+    await page(win, "document.querySelector('.composer-input')?.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true, cancelable: true }))");
+    await settle(win);
+    const undone = await page(win, "document.querySelector('.composer-input')?.value ?? ''");
+    assert(checks, undone === "", `Ctrl+Z undoes the typed draft (${JSON.stringify(undone)})`);
+    await page(win, "document.querySelector('.composer-input')?.dispatchEvent(new KeyboardEvent('keydown', { key: 'y', ctrlKey: true, bubbles: true, cancelable: true }))");
+    await settle(win);
+    const redone = await page(win, "document.querySelector('.composer-input')?.value ?? ''");
+    assert(checks, redone === "undo this text", `Ctrl+Y redoes the draft (${JSON.stringify(redone)})`);
+    await page(win, setInput(".composer-input", ""));
+    await settle(win);
     await sendPrompt("Stream a short harness reply");
     await waitFor(win, "document.querySelector('.thread')?.getAttribute('aria-busy') === 'true'", "the streaming state");
     const live = await page(win, PROBE);
@@ -643,8 +693,28 @@ async function runFlow(win, scenario, checks) {
     assert(checks, done.toolRows >= 1, `the completed tool step is rendered (${done.toolRows})`);
     assert(checks, await page(win, "Boolean(document.querySelector('.run.ok'))"), "the completed tool step shows success");
     assert(checks, await page(win, "!document.querySelector('.run.failed')"), "no step is left failed after a successful turn");
+    // The app-wide controller must cover ordinary fields too, not only the composer.
+    await page(win, "const search = document.querySelector('.chat-search'); search?.focus(); search?.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', bubbles: true }))");
+    await page(win, setInput(".chat-search", "undo search"));
+    await settle(win);
+    await page(win, "document.querySelector('.chat-search')?.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true, cancelable: true }))");
+    await settle(win);
+    const searchUndone = await page(win, "document.querySelector('.chat-search')?.value ?? ''");
+    assert(checks, searchUndone === "", `Ctrl+Z works in the chat search field (${JSON.stringify(searchUndone)})`);
     await capture(win, scenario.name);
     return { probe: done, checks };
+  }
+
+  if (scenario.flow === "notice") {
+    await sendPrompt("Show the substitute notice");
+    await waitFor(win, "document.querySelector('.turn-notice')", "the substitute notice");
+    await waitIdle();
+    await waitFor(win, "[...document.querySelectorAll('.turn-text')].some((el) => el.textContent?.includes('Streamed reply from the harness'))", "the answer under the notice");
+    const notice = await page(win, "document.querySelector('.turn-notice')?.textContent ?? ''");
+    assert(checks, notice.includes("BlockRun was busy") && notice.includes("nvidia/nemotron-3-nano"), `the reply names the model that actually answered (${notice})`);
+    assert(checks, notice.includes("Retry if you need the selected model"), "the notice tells the reader how to get the selected model");
+    await capture(win, scenario.name);
+    return { probe: await page(win, PROBE), checks };
   }
 
   if (scenario.flow === "stop") {
@@ -703,29 +773,91 @@ async function runFlow(win, scenario, checks) {
     return { probe: restored, checks };
   }
 
+  if (scenario.flow === "models" && scenario.savedLocal) {
+    await openPicker();
+    const localSaved = await page(win, `(() => ({
+      groups: [...document.querySelectorAll('.model-picker .picker-group-label')].map((el) => el.textContent ?? ''),
+      rows: document.querySelectorAll('.model-picker .picker-row').length,
+      thinking: Boolean(document.querySelector('.model-picker .picker-thinking')),
+      composerLabel: document.querySelector('.picker-wrap .pill.select')?.textContent ?? '',
+      notice: document.querySelector('.model-picker .picker-privacy')?.textContent ?? '',
+      text: document.querySelector('.model-picker')?.textContent ?? '',
+    }))()`);
+    assert(checks, localSaved.rows === 5, `the cloud directory lists 5 models (${localSaved.rows})`);
+    assert(checks, localSaved.composerLabel.includes("Qwen 3 8B") && !localSaved.composerLabel.includes("Medium") && !localSaved.composerLabel.includes("Max"), `the composer shows a local model without a thinking level (${localSaved.composerLabel})`);
+    assert(checks, localSaved.groups.length >= 1, `the cloud directory keeps its quality section (${localSaved.groups.length})`);
+    assert(checks, !localSaved.thinking, "a saved local model does not show its thinking control");
+    assert(checks, localSaved.notice.includes("Local models are hidden"), `the picker explains why the Thinking control is gone (${localSaved.notice})`);
+    assert(checks, !localSaved.text.includes("Qwen 3 8B"), "the saved local model name is not repeated in the cloud directory");
+    await capture(win, scenario.name);
+    return { probe: await page(win, PROBE), checks };
+  }
+
   if (scenario.flow === "models") {
     await openPicker();
     const first = await page(win, `(() => ({
       groups: [...document.querySelectorAll('.model-picker .picker-group-label')].map((el) => el.textContent ?? ''),
       emptyGroups: [...document.querySelectorAll('.model-picker .picker-group-empty .picker-group-label')].map((el) => el.textContent ?? ''),
       rows: document.querySelectorAll('.model-picker .picker-row').length,
+      groupCounts: [...document.querySelectorAll('.model-picker .picker-group-count')].map((el) => el.textContent ?? ''),
+      gemmas: [...document.querySelectorAll('.model-picker .picker-row')].filter((el) => /gemma/i.test(el.textContent ?? '')).length,
+      fast: document.querySelectorAll('.model-picker .picker-status.picker-fast').length,
       current: document.querySelector('.model-picker .picker-row.on')?.textContent ?? '',
       refresh: Boolean(document.querySelector('.model-picker .picker-refresh')),
       slider: Boolean(document.querySelector('.model-picker .picker-thinking .think-slider')),
+      rail: Boolean(document.querySelector('.model-picker .picker-thinking .think-slider-track')),
+      thumb: Boolean(document.querySelector('.model-picker .picker-thinking .think-slider-thumb')),
+      ticks: document.querySelectorAll('.model-picker .picker-thinking .think-slider-tick').length,
+      railStyle: (() => {
+        const slider = document.querySelector('.model-picker .picker-thinking .think-slider');
+        return slider ? getComputedStyle(slider).getPropertyValue('--think-rail').trim() : '';
+      })(),
+      accent: (() => {
+        const slider = document.querySelector('.model-picker .picker-thinking .think-slider');
+        return slider ? getComputedStyle(slider).getPropertyValue('--accent').trim() : '';
+      })(),
+      composerLabel: document.querySelector('.picker-wrap .pill.select')?.textContent ?? '',
+      composerTitle: document.querySelector('.picker-wrap .pill.select')?.getAttribute('title') ?? null,
       text: document.querySelector('.model-picker')?.textContent ?? '',
     }))()`);
-    assert(checks, first.rows >= 12, `every good free model is listed (${first.rows})`);
-    assert(checks, first.groups.length >= 3, `the directory has quality sections (${first.groups.length})`);
+    assert(checks, first.rows === 15, `every good free model is listed once (${first.rows})`);
+    assert(checks, first.composerLabel.includes("Nemotron 3.5 Super VL") && first.composerLabel.includes("Medium"), `the composer names the model and thinking level (${first.composerLabel})`);
+    assert(checks, first.composerTitle === null, "the composer model control has no hover tooltip to flicker at the window edge");
+    assert(checks, first.text.includes("5 models") && first.text.includes("No paid plans"), "the picker shows the short, no-paid list");
+    assert(checks, !first.text.includes("Paid plan") && !first.text.includes("Particle") && !first.text.includes("Flint") && !first.text.includes("Nano") && !first.text.includes("GPT-6 Luna"), "paid, weak, and capped rows never appear");
+    assert(checks, first.groups.length >= 1, `the directory has its quality section (${first.groups.length})`);
+    assert(checks, first.groupCounts.reduce((sum, count) => sum + Number(count), 0) === 5, `the directory shows 5 models (${first.groupCounts.join("/")})`);
+    assert(checks, first.text.includes("Forge V1.0"), "the branded Forge V1.0 model leads the list");
+    assert(checks, first.text.includes("Step 5 Preview") && first.text.includes("MiniMax M3.1 Flash"), "the top free models are listed");
+    assert(checks, first.fast >= 0, `fast badges render without breaking the list (${first.fast})`);
+    assert(checks, first.gemmas === 0, `the weak Gemma route is gone (${first.gemmas})`);
+    assert(checks, first.text.includes("DeepSeek V4.1 Flash 1017") && first.text.includes("Qwen3.6 27B") && first.text.includes("GPT OSS 120B"), "the top-tier OVHcloud models, including the newer Qwen3.6, are listed");
     assert(checks, first.groups.some((text) => text.includes("Powerful")), "the strongest free models lead the directory");
     assert(checks, first.groups.some((text) => text.includes("Standard")), "good everyday free models have their own section");
-    assert(checks, first.groups.some((text) => text.includes("On this PC")), "local models have their own section");
-    assert(checks, first.text.includes("LLM7") && first.text.includes("Kilo"), "both free gateways' models are visible");
-    assert(checks, first.emptyGroups.some((text) => text.includes("LM Studio")), "a running empty provider still appears with a label");
+    assert(checks, !first.groups.some((text) => text.includes("On this PC")), "local models are not listed");
+    assert(checks, first.text.includes("LLM7") && first.text.includes("Kilo") && first.text.includes("OVHcloud") && first.text.includes("BlockRun"), "every free gateway's models are visible");
+    assert(checks, !first.text.includes("another free model"), "the old BlockRun busy-model warning is gone");
+    assert(checks, first.emptyGroups.length === 0, "local provider placeholders are not listed");
+    assert(checks, !first.text.includes("Ollama") && !first.text.includes("LM Studio"), "local providers are not listed or reported");
+    assert(checks, !first.text.includes("Mistral Nemo") && !first.text.includes("No Studio tools"), "chat-only models are not offered");
     assert(checks, first.refresh, "the directory has a Refresh action");
     assert(checks, first.slider && first.text.includes("No key"), "the picker slider keeps the free, no-key promise visible");
+    assert(checks, first.rail && first.thumb && first.ticks >= 2, `the picker slider draws its rail, thumb and level ticks (${first.ticks} ticks)`);
+    const oldRainbow = ["#a855f7", "#7b5cff", "#2f6bff", "#4f8cff"];
+    assert(checks, first.railStyle.startsWith("linear-gradient") && oldRainbow.every((color) => !first.railStyle.includes(color)) && (scenario.theme === "classic" || first.railStyle.includes(first.accent)), `the picker rail uses the theme accent, not a rainbow (${first.railStyle})`);
     assert(checks, first.text.includes("Thinking") && first.text.includes("Medium"), "the picker shows the current thinking level");
-    assert(checks, first.text.includes("may train on prompts"), "a free route that trains on prompts says so before a request");
-    assert(checks, first.current.includes("OpenAI Fast"), `the saved model is marked current (${first.current})`);
+    assert(checks, !first.text.includes("may train on prompts"), "the old training warning is gone");
+    assert(checks, !first.text.includes("2 requests a minute"), "the old OVHcloud limit is gone");
+    assert(checks, !first.text.includes("prototyping only") && !first.text.includes("records prompts"), "the old NVIDIA warning is gone");
+    assert(checks, !first.text.includes("use the app's free route") && !first.text.includes("Don't paste secrets"), "the old app route warning is gone");
+    assert(checks, first.current.includes("Nemotron 3.5 Super VL"), `the saved model is marked current (${first.current})`);
+
+    // Hovering a row must never scroll the list under the pointer. At the bottom of the menu that
+    // would move a new row under the cursor and start a scroll loop.
+    const hoverScroll = await hoverScrollProbe();
+    assert(checks, hoverScroll && hoverScroll.before > 0, `the picker list has room to scroll (${hoverScroll?.before})`);
+    assert(checks, hoverScroll && hoverScroll.middle === hoverScroll.before && hoverScroll.after === hoverScroll.before, `hovering rows does not scroll the list (${hoverScroll?.before} -> ${hoverScroll?.middle} -> ${hoverScroll?.after})`);
+    assert(checks, hoverScroll?.cursor === true, "a hovered row becomes the keyboard cursor");
 
     // The top of the picker is the thinking level slider, and moving it saves the level.
     const pickerThinking = await page(win, `(() => {
@@ -734,19 +866,23 @@ async function runFlow(win, scenario, checks) {
         exists: Boolean(input),
         label: input?.getAttribute('aria-valuetext') ?? '',
         max: input?.max ?? '',
-        ends: [...document.querySelectorAll('.model-picker .picker-thinking .think-slider-ends span')].map((el) => el.textContent ?? ''),
+        step: input?.step ?? '',
+        endsHidden: (() => {
+          const ends = document.querySelector('.model-picker .picker-thinking .think-slider-ends');
+          return ends ? getComputedStyle(ends).display === 'none' : false;
+        })(),
         title: document.querySelector('.model-picker .picker-thinking .think-slider')?.getAttribute('title') ?? '',
       };
     })()`);
     assert(checks, pickerThinking.label.includes("Medium"), `the picker slider shows the saved level (${pickerThinking.label})`);
-    assert(checks, pickerThinking.ends.some((text) => text.includes("Low")) && pickerThinking.ends.some((text) => text.includes("High")), "the picker slider shows its end levels");
-    assert(checks, pickerThinking.max === "2", `the picker slider has one stop per level (${pickerThinking.max})`);
-    assert(checks, pickerThinking.title.includes("OpenAI Fast"), `the picker slider names its model (${pickerThinking.title})`);
+    assert(checks, pickerThinking.endsHidden, "the picker slider keeps its end labels out of the compact rail");
+    assert(checks, pickerThinking.max === "100" && pickerThinking.step === "1", `the picker slider has a continuous track (${pickerThinking.max}/${pickerThinking.step})`);
+    assert(checks, pickerThinking.title.includes("Nemotron 3.5 Super VL"), `the picker slider names its model (${pickerThinking.title})`);
     await page(win, `(() => {
       const input = document.querySelector('.model-picker .picker-thinking input[type="range"]');
       if (!input) return false;
       const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
-      setter?.call(input, '2');
+      setter?.call(input, '100');
       input.dispatchEvent(new Event('input', { bubbles: true }));
       input.dispatchEvent(new Event('change', { bubbles: true }));
       input.dispatchEvent(new PointerEvent('pointerup', { bubbles: true }));
@@ -755,8 +891,35 @@ async function runFlow(win, scenario, checks) {
     await waitFor(win, "window.__chatHarness?.thinkingSaves?.includes('high')", "the picker thinking level to save");
     await waitFor(win, "document.querySelector('.model-picker .picker-thinking .think-slider-value')?.textContent?.includes('High')", "the picker slider to show the saved level");
     await waitFor(win, "document.querySelector('.model-picker .picker-thinking input[type=\"range\"]')?.getAttribute('aria-valuetext')?.includes('High')", "the picker slider's accessible value");
-    await sleep(220);
+    await sleep(350);
+    // A thinking save reloads settings and rebuilds the same list. Hover must still not scroll it.
+    const hoverAfterThinking = await hoverScrollProbe();
+    assert(checks, hoverAfterThinking && hoverAfterThinking.before > 0, `the picker still has room to scroll after a thinking change (${hoverAfterThinking?.before})`);
+    assert(checks, hoverAfterThinking && hoverAfterThinking.middle === hoverAfterThinking.before && hoverAfterThinking.after === hoverAfterThinking.before, `a settings reload does not arm hover scrolling (${hoverAfterThinking?.before} -> ${hoverAfterThinking?.middle} -> ${hoverAfterThinking?.after})`);
+    assert(checks, hoverAfterThinking?.cursor === true, "a hovered row still becomes the cursor after a thinking change");
     await capture(win, `${scenario.name}-picker`);
+
+    // The custom thumb must move continuously, not jump between the saved levels.
+    const thumbPositions = await page(win, `(async () => {
+      const input = document.querySelector('.model-picker .picker-thinking input[type="range"]');
+      const thumb = document.querySelector('.model-picker .picker-thinking .think-slider-thumb');
+      if (!input || !thumb) return null;
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+      const set = (value) => {
+        setter?.call(input, String(value));
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        input.dispatchEvent(new Event('change', { bubbles: true }));
+      };
+      const read = () => parseFloat(getComputedStyle(thumb).left);
+      set(0); await new Promise((resolve) => setTimeout(resolve, 240)); const low = read();
+      set(50); await new Promise((resolve) => setTimeout(resolve, 240)); const middle = read();
+      const middleLabel = input.getAttribute('aria-valuetext') ?? '';
+      set(100); await new Promise((resolve) => setTimeout(resolve, 240)); const high = read();
+      return { low, middle, high, middleLabel };
+    })()`);
+    assert(checks, thumbPositions && thumbPositions.low < thumbPositions.middle && thumbPositions.middle < thumbPositions.high, `the custom thumb moves continuously (${thumbPositions?.low} / ${thumbPositions?.middle} / ${thumbPositions?.high})`);
+    assert(checks, thumbPositions && Math.abs(thumbPositions.middle - (thumbPositions.low + thumbPositions.high) / 2) < 2, `the custom thumb reaches the midpoint (${thumbPositions?.middle})`);
+    assert(checks, thumbPositions?.middleLabel.includes("Medium"), `the midpoint shows the nearest level (${thumbPositions?.middleLabel})`);
 
     // The active model leads the Powerful section; one arrow-down reaches the next strongest free model.
     await page(win, `(() => {
@@ -779,9 +942,13 @@ async function runFlow(win, scenario, checks) {
     })()`);
     await waitFor(win, "window.__chatHarness?.selects.length === 1", "the keyboard model selection");
     const keyboard = await page(win, "window.__chatHarness?.selects[0] ?? null");
-    assert(checks, keyboard?.providerId === "kilo", `arrow + Enter switched provider (${keyboard?.providerId})`);
-    assert(checks, keyboard?.model === "nvidia/nemotron-3-ultra-550b-a55b:free", `arrow + Enter picked the next Powerful model (${keyboard?.model})`);
-    await waitFor(win, "!document.querySelector('.model-picker')", "the picker to close after selection");
+    assert(checks, keyboard?.providerId === "blockrun", `arrow + Enter switched provider (${keyboard?.providerId})`);
+    assert(checks, keyboard?.model === "nvidia/minimax-m3.1-flash", `arrow + Enter picked the next Powerful model (${keyboard?.model})`);
+    assert(checks, await page(win, "Boolean(document.querySelector('.model-picker'))"), "the menu stays open after a pick");
+    await waitFor(win, "document.querySelector('.model-picker .picker-row.on')?.textContent?.includes('MiniMax M3.1 Flash')", "the picked row to become active");
+    await page(win, "window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))");
+    await waitFor(win, "!document.querySelector('.model-picker')", "Escape to close the menu after the pick");
+    await waitFor(win, "document.activeElement?.classList.contains('select')", "focus to return after the first pick");
 
     // The level sliders stay in the picker; the composer only has the model button.
     assert(checks, !(await page(win, "Boolean(document.querySelector('.composer .think-slider'))")), "thinking is not duplicated in the composer");
@@ -791,9 +958,14 @@ async function runFlow(win, scenario, checks) {
     const reopened = await page(win, `(() => ({
       firstGroup: document.querySelector('.model-picker .picker-group-label')?.textContent ?? '',
       current: document.querySelector('.model-picker .picker-row.on')?.textContent ?? '',
+      thinking: document.querySelector('.model-picker .picker-thinking')?.textContent ?? '',
+      slider: Boolean(document.querySelector('.model-picker .picker-thinking input[type="range"]')),
+      composerLabel: document.querySelector('.picker-wrap .pill.select')?.textContent ?? '',
     }))()`);
     assert(checks, reopened.firstGroup.includes("Powerful"), `the Powerful section leads (${reopened.firstGroup})`);
-    assert(checks, reopened.current.includes("Nemotron 3 Ultra"), `the selected model is current (${reopened.current})`);
+    assert(checks, reopened.current.includes("MiniMax M3.1 Flash"), `the selected model is current (${reopened.current})`);
+    assert(checks, reopened.thinking.includes("Automatic") && !reopened.slider, `the always-on model shows a static thinking state (${reopened.thinking})`);
+    assert(checks, reopened.composerLabel.includes("MiniMax M3.1 Flash") && reopened.composerLabel.includes("Automatic"), `the composer names the model and its automatic thinking (${reopened.composerLabel})`);
 
     // Arrow keys work after focus leaves the search field and lands on a row.
     await page(win, "document.querySelector('.model-picker .picker-row')?.focus()");
@@ -804,27 +976,37 @@ async function runFlow(win, scenario, checks) {
       "the focused row's arrow movement",
     );
 
-    await page(win, setInput(".model-picker .picker-search", "gemma"));
+    await page(win, setInput(".model-picker .picker-search", "llm7"));
     await waitFor(win, "document.querySelectorAll('.model-picker .picker-row').length === 1", "the filtered model row");
     const filtered = await page(win, "document.querySelector('.model-picker .picker-row')?.textContent ?? ''");
-    assert(checks, filtered.includes("Gemma 4 31B"), `search found the free Gemma model (${filtered})`);
+    assert(checks, filtered.includes("GPT OSS 20B"), `search found LLM7's remaining free model (${filtered})`);
     await page(win, "document.querySelector('.model-picker .picker-row')?.click()");
     await waitFor(win, "window.__chatHarness?.selects.length === 2", "the searched model selection");
     const searched = await page(win, "window.__chatHarness?.selects[1] ?? null");
-    assert(checks, searched?.providerId === "llm7" && searched?.model === "gemma4:31b", "the searched row selected Gemma 4 31B");
-    await waitFor(win, "!document.querySelector('.model-picker')", "the picker to close after the searched pick");
+    assert(checks, searched?.providerId === "llm7" && searched?.model === "gpt-oss:20b", "the searched row selected GPT OSS 20B");
+    assert(checks, await page(win, "Boolean(document.querySelector('.model-picker'))"), "the menu stays open after the searched pick");
+    await waitFor(win, "document.querySelector('.model-picker .picker-row.on')?.textContent?.includes('GPT OSS 20B')", "the searched row to become active");
 
-    // A local provider remains selectable from the same directory.
-    await openPicker();
-    await page(win, setInput(".model-picker .picker-search", "qwen"));
-    await waitFor(win, "document.querySelectorAll('.model-picker .picker-row').length === 1", "the local model row");
+    // A third cloud pick still selects normally, and local rows never appear.
+    await page(win, setInput(".model-picker .picker-search", "super vl"));
+    await waitFor(win, "document.querySelectorAll('.model-picker .picker-row').length === 1", "the Super row");
     await page(win, "document.querySelector('.model-picker .picker-row')?.click()");
-    await waitFor(win, "window.__chatHarness?.selects.length === 3", "the local model selection");
-    const local = await page(win, "window.__chatHarness?.selects[2] ?? null");
-    assert(checks, local?.providerId === "ollama" && local?.model === "qwen3:8b", "the directory selected the local Ollama model");
-    await waitFor(win, "!document.querySelector('.model-picker')", "the picker to close after the local pick");
+    await waitFor(win, "window.__chatHarness?.selects.length === 3", "the third cloud model selection");
+    const third = await page(win, "window.__chatHarness?.selects[2] ?? null");
+    assert(checks, third?.providerId === "kilo" && third?.model === "nvidia/nemotron-3.5-super-vl:free", "the directory selected the strong Super route");
+    assert(checks, await page(win, "Boolean(document.querySelector('.model-picker'))"), "the menu stays open after the third pick");
+    await page(win, "window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))");
+    await waitFor(win, "!document.querySelector('.model-picker')", "Escape to close the menu after the third pick");
     await waitFor(win, "document.activeElement?.classList.contains('select')", "focus to return to the model button");
     await capture(win, scenario.name);
+
+    // Local runtime names never surface a row.
+    await openPicker();
+    await page(win, setInput(".model-picker .picker-search", "qwen3:8b"));
+    await waitFor(win, "document.querySelectorAll('.model-picker .picker-row').length === 0", "no local model rows");
+    assert(checks, await page(win, "document.querySelectorAll('.model-picker .picker-row').length === 0"), "local models are not searchable");
+    await page(win, "window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))");
+    await waitFor(win, "!document.querySelector('.model-picker')", "the picker to close after the local search");
 
     // The full-page surface is the same all-provider directory. Search across providers without
     // changing the stored selection, then pick one row and prove that pick is the only write.
@@ -840,21 +1022,24 @@ async function runFlow(win, scenario, checks) {
     const manageSurface = await page(win, `(() => ({
       groups: [...document.querySelectorAll('.model-page .picker-group-label')].map((el) => el.textContent ?? ''),
       rows: document.querySelectorAll('.model-page .picker-row').length,
+      gemmas: [...document.querySelectorAll('.model-page .picker-row')].filter((el) => /gemma/i.test(el.textContent ?? '')).length,
       emptyGroups: [...document.querySelectorAll('.model-page .picker-group-empty .picker-group-label')].map((el) => el.textContent ?? ''),
       manageAction: Boolean(document.querySelector('.model-page .picker-action')),
       current: document.querySelector('.model-page .picker-row.on')?.textContent ?? '',
       activeCursor: document.querySelector('.model-page .picker-row.on')?.classList.contains('cursor') ?? false,
       pageBackground: getComputedStyle(document.querySelector('.model-page')).backgroundColor,
-      mistral: [...document.querySelectorAll('.model-page .picker-row')].find((el) => el.textContent?.includes('Mistral Nemo'))?.textContent ?? '',
+      text: document.querySelector('.model-page')?.textContent ?? '',
     }))()`);
-    assert(checks, manageSurface.groups.length >= 3, `the full-page directory groups every quality section (${manageSurface.groups.length})`);
-    assert(checks, manageSurface.rows >= 12, `the full-page directory lists every free model (${manageSurface.rows})`);
-    assert(checks, manageSurface.emptyGroups.some((text) => text.includes("LM Studio")), "the full-page directory keeps an empty provider visible");
+    assert(checks, manageSurface.groups.length >= 1, `the full-page directory keeps its quality section (${manageSurface.groups.length})`);
+    assert(checks, manageSurface.rows === 15, `the full-page directory lists every free model once (${manageSurface.rows})`);
+    assert(checks, manageSurface.gemmas === 0, `the full-page directory no longer lists Gemma (${manageSurface.gemmas})`);
+    assert(checks, manageSurface.emptyGroups.length === 0, "the full-page directory keeps no local provider placeholders");
     assert(checks, !manageSurface.manageAction, "the full-page directory does not link to itself");
-    assert(checks, manageSurface.current.includes("Qwen 3 8B"), `the full-page directory marks the active model (${manageSurface.current})`);
+    assert(checks, manageSurface.current.includes("Nemotron 3.5 Super VL"), `the full-page directory marks the active model (${manageSurface.current})`);
     assert(checks, manageSurface.activeCursor, "the active model owns the keyboard cursor after the sections load");
     assert(checks, manageSurface.pageBackground !== "rgba(0, 0, 0, 0)", `the full-page directory has its own background (${manageSurface.pageBackground})`);
-    assert(checks, manageSurface.mistral.includes("No Studio tools"), `the chat-only free model says so in its row (${manageSurface.mistral})`);
+    assert(checks, !manageSurface.text.includes("Mistral Nemo") && !manageSurface.text.includes("No Studio tools"), "the full-page directory hides chat-only models");
+    assert(checks, !manageSurface.text.includes("Ollama") && !manageSurface.text.includes("LM Studio"), "the full-page directory hides local providers");
     await capture(win, `${scenario.name}-manage`);
     // Tab wraps inside the full-page dialog in both directions instead of escaping behind it.
     const trap = await page(win, `(() => {
@@ -905,9 +1090,9 @@ async function runFlow(win, scenario, checks) {
       rows: document.querySelectorAll('.model-page .picker-row').length,
       text: document.querySelector('.model-page')?.textContent ?? '',
     }))()`);
-    assert(checks, failureState.rows >= 9, `a failed provider leaves the other free models visible (${failureState.rows})`);
-    assert(checks, !failureState.text.includes("Gemma 4 31B") && !failureState.text.includes("GPT OSS 20B"), "the failed provider's rows are gone, not silently stale");
-    assert(checks, failureState.text.includes("OpenAI Fast") && failureState.text.includes("Nemotron 3 Ultra"), "other free providers stay visible through the failure");
+    assert(checks, failureState.rows === 14, `a failed provider leaves the other free models visible (${failureState.rows})`);
+    assert(checks, !failureState.text.includes("GPT OSS 20B"), "the failed provider's row is gone, not silently stale");
+    assert(checks, failureState.text.includes("Nemotron 3.5 Super VL") && failureState.text.includes("Nemotron 3 Ultra"), "other free providers stay visible through the failure");
     await page(win, "window.__chatHarness.failProvider('llm7', false)");
     await page(win, "document.querySelector('.model-page .picker-refresh')?.click()");
     await waitFor(win, "!document.querySelector('.model-page .picker-errors')", "the provider error to clear after Refresh");
@@ -921,19 +1106,13 @@ async function runFlow(win, scenario, checks) {
       text: document.querySelector('.model-page')?.textContent ?? '',
       empties: [...document.querySelectorAll('.model-page .picker-group-empty .picker-group-label')].map((el) => el.textContent ?? ''),
     }))()`);
-    assert(checks, recoveredState.rows >= 12, `Refresh restores the failed provider's models (${recoveredState.rows})`);
-    assert(checks, recoveredState.text.includes("Gemma 4 31B") && recoveredState.text.includes("GPT OSS 20B"), "the failed provider's models return after Refresh");
-    assert(
-      checks,
-      recoveredState.empties.some((text) => text.includes("LM Studio")),
-      "the empty provider stays visible through failure and recovery",
-    );
+    assert(checks, recoveredState.rows === 15, `Refresh restores the failed provider's models (${recoveredState.rows})`);
+    assert(checks, recoveredState.text.includes("GPT OSS 20B"), "the failed provider's model returns after Refresh");
+    assert(checks, recoveredState.empties.length === 0, "no local provider placeholder appears through failure and recovery");
     const activeBeforeBrowse = await page(win, "window.sf.settings.get().then((s) => ({ providerId: s.providerId, model: s.model }))");
     const selectsBeforeBrowse = await page(win, "window.__chatHarness?.selects.length ?? 0");
     await page(win, setInput(".model-page .picker-search", "llm7"));
-    await waitFor(win, "document.querySelectorAll('.model-page .picker-row').length === 3", "the browsed LLM7 provider rows");
-    await page(win, setInput(".model-page .picker-search", "qwen"));
-    await waitFor(win, "document.querySelectorAll('.model-page .picker-row').length === 1", "the browsed local provider rows");
+    await waitFor(win, "document.querySelectorAll('.model-page .picker-row').length === 1", "the browsed LLM7 provider row");
     const activeAfterBrowse = await page(win, "window.sf.settings.get().then((s) => ({ providerId: s.providerId, model: s.model }))");
     assert(
       checks,
@@ -947,7 +1126,7 @@ async function runFlow(win, scenario, checks) {
     );
     // A rejected selection surfaces its error, keeps the directory open, and changes nothing.
     await page(win, "window.__chatHarness.failSettingsSelect(true)");
-    await page(win, setInput(".model-page .picker-search", "gemma"));
+    await page(win, setInput(".model-page .picker-search", "llm7"));
     await waitFor(win, "document.querySelectorAll('.model-page .picker-row').length === 1", "the full-page searched model row");
     await page(win, "document.querySelector('.model-page .picker-row')?.click()");
     await waitFor(
@@ -986,17 +1165,17 @@ async function runFlow(win, scenario, checks) {
     );
     assert(
       checks,
-      await page(win, "document.querySelector('.model-page .picker-row.on')?.textContent?.includes('Gemma 4 31B')"),
+      await page(win, "document.querySelector('.model-page .picker-row.on')?.textContent?.includes('GPT OSS 20B')"),
       "the saved row becomes active even when the refresh fails",
     );
     const activeAfterSaved = await page(win, "window.sf.settings.get().then((s) => ({ providerId: s.providerId, model: s.model }))");
     assert(
       checks,
-      activeAfterSaved.providerId === "llm7" && activeAfterSaved.model === "gemma4:31b",
+      activeAfterSaved.providerId === "llm7" && activeAfterSaved.model === "gpt-oss:20b",
       "the failed refresh did not undo the saved model",
     );
-    // This is the exact selectedChoice fallback: the pick saved Gemma, the settings read failed
-    // (so the model prop is still Qwen), and now Gemma's catalogue disappears.
+    // This is the exact selectedChoice fallback: the pick saved GPT OSS 20B, the settings read
+    // failed (so the model prop is still the compact Nemotron), and now LLM7's catalogue disappears.
     await page(win, "window.__chatHarness.failProvider('llm7')");
     await page(win, "document.querySelector('.model-page .picker-refresh')?.click()");
     await waitFor(
@@ -1013,7 +1192,7 @@ async function runFlow(win, scenario, checks) {
       const row = document.querySelector('.model-page .picker-row.on');
       return { text: row?.textContent ?? '', right: row?.querySelector('.picker-right')?.textContent ?? '' };
     })()`);
-    assert(checks, pickedFallback.text.includes("Gemma 4 31B"), `the picked model stays active through the catalogue failure (${pickedFallback.text})`);
+    assert(checks, pickedFallback.text.includes("GPT OSS 20B"), `the picked model stays active through the catalogue failure (${pickedFallback.text})`);
     assert(checks, pickedFallback.text.includes("Saved earlier") && pickedFallback.text.includes("free access not confirmed"), "the picked fallback says its free access is unconfirmed");
     assert(checks, pickedFallback.right.includes("Saved"), "the picked fallback carries the Saved marker");
     await page(win, "window.__chatHarness.failProvider('llm7', false)");
@@ -1029,7 +1208,7 @@ async function runFlow(win, scenario, checks) {
     await waitFor(win, "document.activeElement?.classList.contains('select')", "focus to return after the failed refresh");
     await waitFor(
       win,
-      "document.querySelector('.picker-wrap .pill.select')?.getAttribute('aria-label')?.includes('Gemma 4 31B')",
+      "document.querySelector('.picker-wrap .pill.select')?.getAttribute('aria-label')?.includes('GPT OSS 20B')",
       "closing to recover the active model after the failed refresh",
     );
 
@@ -1042,16 +1221,16 @@ async function runFlow(win, scenario, checks) {
       "document.querySelector('.model-page .model-picker')?.getAttribute('aria-busy') === 'false'",
       "the ordinary full-page directory to settle",
     );
-    await page(win, setInput(".model-page .picker-search", "gemma"));
+    await page(win, setInput(".model-page .picker-search", "llm7"));
     await waitFor(win, "document.querySelectorAll('.model-page .picker-row').length === 1", "the ordinary searched model row");
     await page(win, "document.querySelector('.model-page .picker-row')?.click()");
     await waitFor(win, "window.__chatHarness?.selects.length === 5", "the ordinary full-page model selection");
     const managed = await page(win, "window.__chatHarness?.selects[4] ?? null");
-    assert(checks, managed?.providerId === "llm7" && managed?.model === "gemma4:31b", "the full-page directory selected the model across providers");
+    assert(checks, managed?.providerId === "llm7" && managed?.model === "gpt-oss:20b", "the full-page directory selected the model across providers");
     const activeAfterPick = await page(win, "window.sf.settings.get().then((s) => ({ providerId: s.providerId, model: s.model }))");
     assert(
       checks,
-      activeAfterPick.providerId === "llm7" && activeAfterPick.model === "gemma4:31b",
+      activeAfterPick.providerId === "llm7" && activeAfterPick.model === "gpt-oss:20b",
       "picking a row is the only step that changes the stored active model",
     );
     await waitFor(win, "!document.querySelector('.model-page')", "the full-page directory to close after selecting");
@@ -1083,11 +1262,11 @@ async function runFlow(win, scenario, checks) {
       const row = document.querySelector('.model-page .picker-row.on');
       return { text: row?.textContent ?? '', right: row?.querySelector('.picker-right')?.textContent ?? '' };
     })()`);
-    assert(checks, savedFallback.text.includes("Gemma 4 31B"), `the saved model stays visible when its catalogue fails (${savedFallback.text})`);
+    assert(checks, savedFallback.text.includes("GPT OSS 20B"), `the saved model stays visible when its catalogue fails (${savedFallback.text})`);
     assert(checks, savedFallback.text.includes("Saved earlier") && savedFallback.text.includes("free access not confirmed"), "the saved row explains that its free access is unconfirmed");
     assert(checks, savedFallback.right.includes("Saved"), "the saved row carries a Saved marker even while active");
     const pickerPromise = await page(win, "document.querySelector('.model-page .picker-subtitle')?.textContent ?? ''");
-    assert(checks, pickerPromise.includes("No keys"), `the full-page picker keeps the no-key promise on screen (${pickerPromise})`);
+    assert(checks, pickerPromise.includes("No paid plans"), `the full-page picker keeps the free-only promise on screen (${pickerPromise})`);
     await capture(win, `${scenario.name}-saved-fallback`);
     await page(win, "window.__chatHarness.failProvider('llm7', false)");
     await page(win, "document.querySelector('.model-page .picker-refresh')?.click()");

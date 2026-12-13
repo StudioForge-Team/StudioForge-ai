@@ -139,6 +139,16 @@ export function studioExe(): string | null {
 }
 
 /**
+ * The bridge launch named by SF_MCP_COMMAND / SF_MCP_ARGS. The app and the checked-in harness
+ * both use this, so a fake MCP server is reached by the same code path as a real one.
+ */
+export function studioLaunchFromEnv(env: NodeJS.ProcessEnv = process.env): LaunchConfig | undefined {
+  const command = (env.SF_MCP_COMMAND ?? "").trim();
+  if (!command) return undefined;
+  return { command, args: (env.SF_MCP_ARGS ?? "").split(" ").filter(Boolean) };
+}
+
+/**
  * Opens Roblox Studio for the user. Studio's own launcher wins when present; the
  * roblox-studio: protocol is the fallback when the install lives elsewhere.
  */

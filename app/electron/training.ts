@@ -14,13 +14,13 @@ export type TrainingPack = {
   triggers: RegExp;
 };
 
-export const TRAINING_PACKS: TrainingPack[] = [
+const ALL_TRAINING_PACKS: TrainingPack[] = [
   {
     name: "sf-data",
     summary: "DataStore saves, session locks, retries, budgets, migrations and leaderboards",
     short: "DataStore, locks",
     triggers:
-      /\b(data ?store|data ?stores|datastore|saving|save data|player data|leaderboard|ordered ?data|session lock|messaging ?service|memory ?store|profile|data loss)\b/i,
+      /\b(data ?store|data ?stores|datastore|save|saves|saving|saved|save data|player data|leaderboard|ordered ?data|session lock|messaging ?service|memory ?store|profile|data loss)\b/i,
     body: `Saving player data that survives
 
 Start here: name the one server that owns each player's record, then make every write idempotent. If two servers can write the same key, an UpdateAsync lock is not optional.
@@ -377,7 +377,7 @@ Ship check
     summary: "Lighting, terrain, map flow, atmosphere and StreamingEnabled",
     short: "lighting, terrain",
     triggers:
-      /\b(terrain|lighting|atmosphere|biomes?|worldbuild\w*|map|skybox|fog|water|landscape|environment|streaming ?enabled)\b/i,
+      /\b(terrain|lighting|atmosphere|biomes?|worldbuild\w*|map|platforms?|skybox|fog|water|landscape|environment|streaming ?enabled)\b/i,
     body: `Worlds that read clearly and survive StreamingEnabled
 
 Start here: stand at spawn and name the first landmark, the route and the destination. A beautiful map that gives no readable next step is still a confusing map.
@@ -447,7 +447,7 @@ Start here: separate state from presentation. Locomotion, action and reaction ea
 - R15 characters use an Animator under the Humanoid. Load Animation objects onto the Animator, keep the tracks you need, and stop or fade them when state changes. Humanoid:LoadAnimation is deprecated.
 - Use AnimationTrack priorities deliberately: Core for locomotion, Action for attacks and tools, and short fades for transitions. Do not stack several Action tracks that move the same limbs.
 - Animation markers are good for effects and hit windows, but the server must still validate the active window and range. A client can fire a marker at any time. Keep the visual and the gameplay decision separate.
-- A custom rig needs an AnimationController and Animator, plus Motor6D joints with correct Part0 and Part1. Use rig_3d_model when the request needs a new rig built too; its StudioForgePreview script is a live procedural starting point, while this pack covers replacing it with authored tracks afterward.
+- A custom rig needs an AnimationController and Animator, plus Motor6D joints with correct Part0 and Part1. Use rig_3d_model when the request needs a new rig built too; its RigPreview script is a live procedural starting point, while this pack covers replacing it with authored tracks afterward.
 - Test the rig in isolation before adding it to a character. A broken joint often looks like a broken animation, and debugging both at once wastes time.
 - IKControl is useful for foot placement and hand targets, but it costs work every frame. Enable it only while the character is near the surface or target, set a sensible weight, and disable it when the state ends.
 - Root motion is not automatic. Move the character or camera with code and treat the animation as presentation. Do not let an animation move a server-owned hitbox on its own.
@@ -587,6 +587,23 @@ Ship check
 - Keyboard, gamepad and touch each complete the driving loop.`,
   },
 ];
+
+/**
+ * These three packs overlap the UI playbook and each other. Keeping them on the automatic
+ * path made every interface request read the same card, motion and responsive recipes, so the
+ * model often produced the same screen shape. The UI playbook still carries the structural
+ * rules and the device pass still carries verification; the retired style packs do not appear
+ * in the skill index, the Skills panel or load_skill.
+ */
+const RETIRED_TRAINING_PACKS = new Set([
+  "sf-ui-components",
+  "sf-ui-motion",
+  "sf-ui-responsive",
+]);
+
+export const TRAINING_PACKS: TrainingPack[] = ALL_TRAINING_PACKS.filter(
+  (pack) => !RETIRED_TRAINING_PACKS.has(pack.name),
+);
 
 export function findTrainingPack(name: string): TrainingPack | undefined {
   return TRAINING_PACKS.find((pack) => pack.name === name);

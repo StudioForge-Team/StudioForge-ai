@@ -40,7 +40,7 @@ function rememberPrompt(): void {
 function errorText(error: unknown): string {
   const text = error instanceof Error ? error.message : String(error ?? "");
   return text.replace(/^Error invoking remote method '[^']+': (Error: )?/, "").trim()
-    || "Training could not be started. Try again from Training monitor.";
+    || "Training could not be started. Try again from Trainer.";
 }
 
 /**
@@ -255,7 +255,7 @@ export function ContributionPrompt({
 
         <p className="contribution-popup-foot">
           This is optional. Review the budget or stop training anytime in{" "}
-          <button type="button" className="link-btn" onClick={review}>Training monitor</button>.
+          <button type="button" className="link-btn" onClick={review}>Trainer</button>.
         </p>
       </section>
     </div>,

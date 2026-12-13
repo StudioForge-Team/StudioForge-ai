@@ -4,10 +4,15 @@ import { ModelMenu } from "./ModelMenu";
 import { TrainingCard } from "./TrainingCard";
 import { ModelDirectory, modelIpcMessage, type ModelSelectionSettings } from "./ModelDirectory";
 import { prettyModel } from "./modelNames";
+import { thinkingSummary, thinkingView } from "./thinking";
+import { CHAT_MODES, type ChatMode } from "../electron/modes";
+import { isLocalProvider } from "./chat/modelQuality";
+import { contextLabel } from "./chat/modelChoices";
 import { SkillsPanel } from "./SkillsPanel";
 import { SettingsPanel } from "./SettingsPanel";
 import { UpdateBanner } from "./UpdateBanner";
 import { TrainingMonitor } from "./TrainingMonitor";
+import { FORGE_3D_NAME } from "../electron/modelBrand";
 import { Turn, formatDuration, type TurnData, type Usage } from "./Turn";
 import { Resizer } from "./Resizer";
 import { Shortcuts } from "./Shortcuts";
@@ -32,9 +37,12 @@ import { MeshBriefCard, type MeshBriefData } from "./MeshBriefCard";
 import { SAVE_REQUEST, SAVE_SYNC, reportSave, type SaveStatus } from "./saveEvents";
 import { mergeTombstones, type CloudChat, type CloudPayload, type CloudTombstone } from "../electron/saveData";
 import { branchTitleFrom, chatTitleFromMessages, clampChatSearchCursor, EMPTY_CHAT_SEARCH, isAutoChatTitle, recoverStoredMessages, resolveChatSearchHit, searchChats, stepChatSearchCursor, transcriptText, withPendingText } from "./chat/chatTranscript";
+import { ASSISTANT_NAME } from "./chat/assistantIdentity";
 import { cloudChatToChat, planCloudAdoption } from "./chat/cloudChats";
 import { composerDraftLabel, hasSendableMessage, outgoingContent } from "./chat/chatComposer";
+import { chatImageProblem, isChatImageFile } from "./chat/chatImage";
 import { useChatSession } from "./chat/useChatSession";
+import { installTextUndo } from "./chat/textUndo";
 import { useChatFind } from "./chat/useChatFind";
 import { useCopyFeedback } from "./useCopyFeedback";
 import { ChatHud } from "./chat/ChatHud";
@@ -49,7 +57,7 @@ import studioforgeIcon from "./assets/studioforge-icon.png";
 type ModelDetail = "Balanced" | "Game-ready" | "Detailed";
 type MeshEngine = "offline";
 type MeshProgress = { progress: number; message: string };
-type Mode = "Build" | "Plan";
+type Mode = ChatMode;
 const MODEL_CATEGORIES = ["Auto", "House", "Vehicle", "Tree", "Sword", "Robot", "Mushroom", "Crate", "Chair", "Prop"] as const;
 type ModelCategory = (typeof MODEL_CATEGORIES)[number];
 type Msg = { role: "user" | "assistant"; image?: { name: string; dataUrl: string } } & TurnData;
@@ -182,6 +190,25 @@ function readMeshReferenceFile(file: File): Promise<{ name: string; dataUrl: str
     reader.readAsDataURL(file);
   });
 }
+/** Read a chat image after the caller has validated it. */
+function readChatImage(file: File): Promise<{ name: string; dataUrl: string }> {
+  return readMeshReferenceFile(file);
+}
+
+/** The first image in a paste, including browsers that expose it only as an item. */
+function pastedImage(data: DataTransfer | null): File | null {
+  if (!data) return null;
+  const files = Array.from(data.files);
+  if (files.length === 0) {
+    for (const item of Array.from(data.items)) {
+      if (item.kind !== "file") continue;
+      const file = item.getAsFile();
+      if (file) files.push(file);
+    }
+  }
+  return files.find(isChatImageFile) ?? null;
+}
+const IMAGE_MODEL_NOTICE = "The selected model does not accept images. Choose a model with image input or remove the image.";
 type Approval = { approvalId: string; tool: string; label: string; summary: string };
 /** A message written while a reply was streaming. It is sent the moment that reply finishes. */
 type QueuedMessage = { id: string; text: string; image?: Attachment; mode: Mode };
@@ -415,9 +442,9 @@ function outgoing(messages: Msg[]) {
   });
 }
 
-/** Rough size of the next request at four characters per token, plus a little per message. */
+/** Rough size of the next request. Code needs about 3.5 characters per token and images cost more. */
 function contextTokens(messages: Msg[]): number {
-  return Math.ceil(messages.reduce((n, m) => n + withSteps(m).length + 8, 0) / 4);
+  return Math.ceil(messages.reduce((n, m) => n + (withSteps(m).length + 8) / 3.5 + (m.image?.dataUrl ? 1_500 : 0), 0));
 }
 
 function tokenCount(n: number): string {
@@ -510,8 +537,6 @@ function timeAgo(ts: number): string {
   if (s < 604_800) return `${Math.floor(s / 86_400)}d`;
   return new Date(ts).toLocaleDateString();
 }
-const MODES: Mode[] = ["Build", "Plan"];
-
 type ShellPrefs = {
   sidebarW: number;
   studioW: number;
@@ -540,6 +565,31 @@ function loadShell(): ShellPrefs {
 // Models whose image input has been verified against the provider. Empty until verified.
 
 export function App() {
+  // Standard Ctrl+Z/Y for every plain text field. The composer keeps its own per-chat history.
+  useEffect(() => installTextUndo(), []);
+  // Chats saved before automatic learning still contain useful practice. Send each complete
+  // user/assistant pair once; the main process skips a lesson it already has.
+  useEffect(() => {
+    const turns: Array<{ user: string; assistant: string }> = [];
+    for (const chat of initialChats) {
+      for (let index = 0; index < chat.messages.length - 1; index += 1) {
+        const question = chat.messages[index];
+        const answer = chat.messages[index + 1];
+        if (
+          question.role === "user"
+          && answer.role === "assistant"
+          && answer.error !== true
+          && answer.stopped !== true
+          && answer.content.trim()
+        ) {
+          turns.push({ user: question.content, assistant: answer.content });
+        }
+      }
+    }
+    if (turns.length > 0) {
+      void window.sf.forge.learnChats(turns.slice(-200)).catch(() => undefined);
+    }
+  }, []);
   const [mode, setMode] = useState<Mode>("Build");
   const [queue, setQueue] = useState<QueuedMessage[]>([]);
   // Stop pauses the queue instead of firing the next message at a user who asked for quiet.
@@ -560,6 +610,8 @@ export function App() {
     missionRestore,
     editBackup,
     setInput,
+    undoInput,
+    redoInput,
     setPendingImage,
     acknowledgeEdit,
     startEdit: startSessionEdit,
@@ -575,6 +627,8 @@ export function App() {
     forgetDraft,
   } = session;
   const chatCopy = useCopyFeedback(() => transcriptText(messages));
+  const [composerNotice, setComposerNotice] = useState("");
+  const [chatDragActive, setChatDragActive] = useState(false);
   const threadRef = useRef<HTMLDivElement>(null);
   const {
     open: findOpen,
@@ -598,6 +652,14 @@ export function App() {
   const [questions, setQuestions] = useState<AskQuestion[]>([]);
   const [settings, setSettings] = useState<Settings | null>(null);
   const [settingsError, setSettingsError] = useState<string | null>(null);
+  // Image input follows the provider's answer for the selected model, computed in the main process.
+  const imageInput = settings?.imageInput === true;
+  // An image can outlive a switch to a model without image input; block the send with a reason.
+  const imageBlocked = !!pendingImage && !imageInput;
+  useEffect(() => {
+    if (!imageBlocked) return;
+    setComposerNotice(IMAGE_MODEL_NOTICE);
+  }, [imageBlocked, settings?.model]);
   const [view, setView] = useState<"chat" | "models" | "skills" | "generator" | "training" | "donations" | "leaderboards" | "account" | "settings">("chat");
   const [accountStatus, setAccountStatus] = useState<SaveStatus | null>(null);
   const [awardTick, setAwardTick] = useState(0);
@@ -974,6 +1036,7 @@ export function App() {
   const deletedChatsRef = useRef<CloudTombstone[]>(initialTombstones);
   const shellRef = useRef(shell);
   const cloudReady = useRef(false);
+  const cloudShellDone = useRef(false);
   const lastPullAt = useRef(0);
   useEffect(() => { chatsRef.current = chats; }, [chats]);
   useEffect(() => { pinnedRef.current = pinnedChats; }, [pinnedChats]);
@@ -990,6 +1053,8 @@ export function App() {
   }, [input, pendingImage, editAt, missionRestore]);
   useEffect(() => {
     writeStorage(ACTIVE_CHAT_KEY, activeChat);
+    // A validation note belongs to the chat where it was raised, not the next one.
+    setComposerNotice("");
   }, [activeChat]);
   // Drives the live "Working for …" timer while a reply streams.
   const [now, setNow] = useState(Date.now());
@@ -1069,6 +1134,8 @@ export function App() {
     }
     const deletedIds = new Set(deletedChatsRef.current.map((entry) => entry.id));
     const localChats = chatsRef.current;
+    // Check a fresh PC before the merge replaces the list; a first cloud pull may bring chats.
+    const freshPc = localChats.length === 0;
     const local = localChats.filter((chat) => !deletedIds.has(chat.id));
     const remote = payload.chats.filter((chat) => !deletedIds.has(chat.id));
     const merged = mergeCloudChats(local, remote);
@@ -1108,6 +1175,8 @@ export function App() {
       }
 
       if (plan.switchConversation) {
+        // The draft belongs to the chat it was typed in; a cloud switch must not drop it.
+        if (!plan.activeDeleted) rememberDraft();
         clearEdit();
         closeFind();
         switchDraft(plan.nextActive ?? "__new__");
@@ -1123,8 +1192,9 @@ export function App() {
         setMessages(nextMessages);
       }
     }
-    // A PC with no history is a fresh install: adopt the saved shell and the settings subset.
-    if (chatsRef.current.length === 0) {
+    // A PC with no local history is a fresh install: adopt the saved shell and the settings subset once.
+    if (freshPc && !cloudShellDone.current) {
+      cloudShellDone.current = true;
       const saved = payload.shell;
       if (saved) {
         patchShell({
@@ -1250,6 +1320,7 @@ export function App() {
     .then((v) => {
       const next = v as Settings;
       setSettings(next);
+      setComposerNotice("");
       setSettingsError(null);
     })
     .catch((err: unknown) => {
@@ -1382,6 +1453,12 @@ export function App() {
         // The model wrote a tool call as text; it is being run for real, so drop the raw copy.
         pendingStream.current.text = "";
         patchLast((m) => ({ ...m, content: "" }));
+      } else if (e.type === "discard") {
+        // A rejected model's whole stream must go: visible text, buffered text and hidden reasoning.
+        textBuffer = "";
+        thoughtBuffer = "";
+        pendingStream.current = { text: "", reasoning: "" };
+        patchLast((m) => ({ ...m, content: "", reasoning: "" }));
       } else if (e.type === "reasoning" && e.text) {
         thoughtBuffer += e.text;
         pendingStream.current.reasoning += e.text;
@@ -1624,11 +1701,17 @@ export function App() {
     const image = requestedText === undefined ? pendingImage ?? undefined : undefined;
     // A picture without words is a complete message; an attachment must never become unsendable.
     if (!hasSendableMessage(text, image)) return;
+    // A vision attachment must not go to a model that cannot read it.
+    if (image && !imageInput) {
+      setComposerNotice(IMAGE_MODEL_NOTICE);
+      return;
+    }
     // Editing never arms while a reply is streaming, but a stale click must not replace mid-request.
     if (editAt !== null && (streaming || reqId.current)) return;
     // A reply that already touched Studio cannot be silently rolled back in the transcript.
     if (editAt !== null && editHasLaterTools && !editAcknowledged) return;
     clearRestore();
+    setComposerNotice("");
     // A message written while a reply streams waits its turn instead of being dropped.
     if (streaming || reqId.current) {
       setQueue((prev) => [...prev, { id: crypto.randomUUID(), text, image, mode }]);
@@ -1665,12 +1748,18 @@ export function App() {
     }
     // An armed edit owns the composer and transcript; the queue waits until it is sent or cancelled.
     if (queuePaused || queue.length === 0 || draining.current || reqId.current || editAt !== null) return;
-    draining.current = true;
     const [next, ...rest] = queue;
+    // A queued image must not go to a model that cannot read it.
+    if (next.image && !imageInput) {
+      setQueuePaused(true);
+      setComposerNotice(IMAGE_MODEL_NOTICE);
+      return;
+    }
+    draining.current = true;
     setQueue(rest);
     void dispatchRef.current([...messages, { role: "user", content: next.text, image: next.image }], next.mode);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [streaming, queue, queuePaused, messages, editAt]);
+  }, [streaming, queue, queuePaused, messages, editAt, imageInput]);
 
   /** Continue an interrupted turn with its activity record; never replay possible edits blindly. */
   const retry = async () => {
@@ -1754,6 +1843,7 @@ export function App() {
     setRenamingChat(null);
     setChatQuery("");
     setChatSearchCursor(0);
+    setComposerNotice("");
     setView("chat");
     requestAnimationFrame(() => taRef.current?.focus());
   };
@@ -1786,6 +1876,8 @@ export function App() {
     const nextChats = persistChats([branch, ...base]);
     chatsRef.current = nextChats;
     setChats(nextChats);
+    // Save the draft under the chat it was typed in; the branch starts with a clean composer.
+    rememberDraft();
     setActiveChat(branchId);
     setMessages(source.slice(0, index + 1));
     clearEdit();
@@ -1796,6 +1888,7 @@ export function App() {
     setConfirmDelete(null);
     setRenamingChat(null);
     setChatQuery("");
+    setChatSearchCursor(0);
     setView("chat");
     stick.current = true;
     setAtBottom(true);
@@ -2326,6 +2419,7 @@ export function App() {
     setRenamingChat(null);
     setChatQuery("");
     setChatSearchCursor(0);
+    setComposerNotice("");
     setView("chat");
   };
 
@@ -2441,12 +2535,44 @@ export function App() {
   const modelLabel = settings?.model
     ? settings.modelName || prettyModel(settings.model)
     : "Choose a free model";
-  // Image input follows the provider's answer for the selected model, computed in the main process.
-  const imageInput = settings?.imageInput === true;
+  const think = thinkingView(settings?.modelReasoning, settings?.thinking, settings?.providerId === "forge");
+  const thinkingLabel = thinkingSummary(think);
+  // The picker hides its thinking control for a local model, so the composer must not claim a level.
+  const localModel = settings ? isLocalProvider(settings.providerId) : false;
+  const showThinking = Boolean(settings?.model) && !localModel;
+
+  /** Attach a pasted or dropped image, with a clear reason when it cannot be used. */
+  const attachChatFile = async (file: File) => {
+    if (!imageInput) {
+      setComposerNotice("The selected model does not accept images. Choose a model with image input first.");
+      return;
+    }
+    const problem = chatImageProblem(file);
+    if (problem) {
+      setComposerNotice(problem);
+      return;
+    }
+    try {
+      const image = await readChatImage(file);
+      setPendingImage(image);
+      setComposerNotice("");
+      taRef.current?.focus();
+    } catch (error) {
+      setComposerNotice(error instanceof Error ? error.message : String(error));
+    }
+  };
 
   const attachImage = async () => {
-    const picked = await sf.files.pickImage();
-    if (picked) setPendingImage(picked);
+    try {
+      const picked = await sf.files.pickImage();
+      if (picked) {
+        setPendingImage(picked);
+        setComposerNotice("");
+        taRef.current?.focus();
+      }
+    } catch (error) {
+      setComposerNotice(error instanceof Error ? error.message : String(error));
+    }
   };
 
   // A compact status line above the composer keeps progress visible even when the reply is scrolled away.
@@ -2507,6 +2633,9 @@ export function App() {
     : messages;
   const contextSteps = contextPreview.reduce((n, m) => n + (m.tools?.length ?? 0), 0);
   const contextTokenEstimate = contextTokens(contextPreview);
+  // The provider's published window, when it has one, so the meter says how full the request is.
+  const contextWindowTokens = settings?.modelContext;
+  const contextWindowLabel = contextLabel(contextWindowTokens).replace(" context", "");
   const agentState = streaming
     ? { tone: "working", label: "Working" }
     : approvals.length > 0 || questions.length > 0
@@ -2708,7 +2837,7 @@ export function App() {
           <span className="truncate">{settings?.model ? modelLabel : "Choose a free model"}</span>
         </div>
         <button className="side-item" onClick={() => { setGeneratorError(""); setView("generator"); }}><Icon name="cube" size={15} />3D Model Generator</button>
-        <button className="side-item" onClick={() => setView("training")}><Icon name="activity" size={15} />Training monitor</button>
+        <button className="side-item" onClick={() => setView("training")}><Icon name="activity" size={15} />Trainer</button>
         <button className="side-item" onClick={() => setView("skills")}><Icon name="sparkles" size={15} />Skills</button>
         <button className="side-item" onClick={() => setView("settings")}><Icon name="settings" size={15} />Settings & add-ons</button>
         <div className="side-label"><Icon name="trophy" size={11} />Community</div>
@@ -2804,10 +2933,10 @@ export function App() {
                 <div>
                   <div className="generator-eyebrow">STUDIOFORGE LABS <span> / </span> ROBLOX MESH STUDIO</div>
                   <h1 id="generator-title">Sculpt a Roblox mesh</h1>
-                  <p className="muted">One modeler, built in. The prompt is read into a deliberate part plan — proportions, layered materials, a closed surface — then meshed and texture-baked on this PC. No download and no API key: the local shape and trained material models do the work; a subject outside the built-in knowledge still gets a planned object rather than a blob. Ask for any subject as a character, or press Rig after a build.</p>
+                  <p className="muted">Forge 3D, built in. The prompt is read into a deliberate part plan — proportions, layered materials, a closed surface — then meshed and texture-baked on this PC. No download and no API key: the local shape and trained material models do the work; a subject outside the built-in knowledge still gets a planned object rather than a blob. Ask for any subject as a character, or press Rig after a build.</p>
                 </div>
-                <div className="generator-engine generator-engine-single" role="status" aria-label="Mesh engine: StudioForge modeler">
-                  <span className="generator-engine-active">StudioForge modeler</span>
+                <div className="generator-engine generator-engine-single" role="status" aria-label="Mesh engine: Forge 3D">
+                  <span className="generator-engine-active">Forge 3D</span>
                   <span className="generator-engine-runtime">
                     {trainedInfo?.installed ? `${trainedInfo.steps.toLocaleString()} steps · ${trainedSource}` : "built in · trained models"}
                   </span>
@@ -3031,8 +3160,8 @@ export function App() {
                   <div className="generator-ai-note">
                     <span className="muted small">
                       {trainedInfo?.installed
-                        ? `StudioForge 3D AI · ${trainedInfo.steps.toLocaleString()} trained steps · local inference`
-                        : "StudioForge 3D AI · bundled local weights"}
+                        ? `${FORGE_3D_NAME} · ${trainedInfo.steps.toLocaleString()} trained steps · local inference`
+                        : `${FORGE_3D_NAME} · bundled local weights`}
                     </span>
                     <span className="generator-badge">StudioForge Model</span>
                   </div>
@@ -3064,13 +3193,13 @@ export function App() {
                     <div className={`generator-result ${meshResult.inserted ? "" : "generator-result-partial"}`}>
                       <div className="generator-result-head">
                         <Icon name="cube" size={16} />
-                        <strong>{meshResult.inserted ? `Roblox ${robloxClass} created` : meshResult.engine === "offline" ? "StudioForge model ready" : "Roblox mesh ready"}</strong>
+                        <strong>{meshResult.inserted ? `Roblox ${robloxClass} created` : meshResult.engine === "offline" ? "Forge 3D ready" : "Roblox mesh ready"}</strong>
                       </div>
                       <div className="generator-result-path">
-                        {meshResult.message ?? `${meshResult.subject ?? "StudioForge model"} · ${meshResult.triangles.toLocaleString()} triangles · ${Math.round(meshResult.bytes / 1024)} KB`}
+                        {meshResult.message ?? `${meshResult.subject ?? "Forge 3D"} · ${meshResult.triangles.toLocaleString()} triangles · ${Math.round(meshResult.bytes / 1024)} KB`}
                       </div>
                       <div className="generator-result-meta">
-                        <span>{meshResult.subject ?? "StudioForge model"}</span>
+                        <span>{meshResult.subject ?? "Forge 3D"}</span>
                         <span>{meshResult.triangles.toLocaleString()} / 20k tris</span>
                         {meshResult.quads !== undefined && <span>{meshResult.quads.toLocaleString()} quads</span>}
                         {meshResult.vertices !== undefined && <span>{meshResult.vertices.toLocaleString()} verts</span>}
@@ -3362,7 +3491,7 @@ export function App() {
               </div>
               <footer className="generator-footer">
                 <button className="generator-back" onClick={() => setView("chat")}><Icon name="arrow-left" size={13} />Back to chat</button>
-                <span>StudioForge 3D AI · this PC · local inference + painted reference · no upload</span>
+                <span>{FORGE_3D_NAME} · this PC · local inference + painted reference · no upload</span>
               </footer>
             </div>
           </section>
@@ -3423,7 +3552,7 @@ export function App() {
                   <div className="empty-mark" aria-hidden="true"><Icon name="sparkles" size={22} /></div>
                   <div className="empty-title">Send your agent into the game.</div>
                   <p className="empty-sub">
-                    Describe the bug, screen or system you want. StudioForge reads the place, makes the change,
+                    Describe the bug, screen or system you want. {ASSISTANT_NAME} reads the place, makes the change,
                     and checks its own work.
                   </p>
                   <MissionDeck onPick={useMission} />
@@ -3552,7 +3681,9 @@ export function App() {
                       <li key={q.id} className="queue-item">
                         <span className="queue-num" aria-hidden="true">{i + 1}</span>
                         {q.image && <span className="chip">image</span>}
-                        {q.mode === "Plan" && <span className="chip">plan</span>}
+                        {q.mode !== "Build" && (
+                          <span className="chip">{CHAT_MODES.find((m) => m.id === q.mode)?.label.toLowerCase()}</span>
+                        )}
                         <span className="truncate" title={q.text}>{q.text}</span>
                         <button
                           className="icon-btn queue-remove"
@@ -3567,7 +3698,7 @@ export function App() {
                   </ol>
                 </div>
               )}
-              {missionRestore.length > 0 && (
+              {missionRestore.length > 0 && editAt === null && (
                 <div className="mission-restore" role="group" aria-label="Kept drafts">
                   <Icon name="book" size={13} />
                   <span>
@@ -3589,7 +3720,34 @@ export function App() {
                   </button>
                 </div>
               )}
-              <div ref={composerRef} className={`composer ${editAt !== null ? "editing" : ""}`}>
+              <div
+                ref={composerRef}
+                className={`composer ${editAt !== null ? "editing" : ""} ${chatDragActive ? "dragging" : ""}`}
+                onDragOver={(event) => {
+                  if (!Array.from(event.dataTransfer.types).includes("Files")) return;
+                  event.preventDefault();
+                  event.dataTransfer.dropEffect = "copy";
+                  setChatDragActive(true);
+                }}
+                onDragLeave={(event) => {
+                  const next = event.relatedTarget;
+                  if (!(next instanceof Node) || !event.currentTarget.contains(next)) setChatDragActive(false);
+                }}
+                onDrop={(event) => {
+                  event.preventDefault();
+                  setChatDragActive(false);
+                  const image = Array.from(event.dataTransfer.files).find(isChatImageFile);
+                  if (image) void attachChatFile(image);
+                  else setComposerNotice("Attach a PNG, JPG, WebP or GIF image.");
+                }}
+                onPaste={(event) => {
+                  const image = pastedImage(event.clipboardData);
+                  if (!image) return;
+                  // Keep pasted text too when the clipboard carries both text and an image.
+                  if (!event.clipboardData?.getData("text/plain")) event.preventDefault();
+                  void attachChatFile(image);
+                }}
+              >
                 {editAt !== null && (
                   <EditStrip
                     replaceCount={editReplaceCount}
@@ -3600,6 +3758,19 @@ export function App() {
                     onCancel={cancelEdit}
                   />
                 )}
+                {composerNotice && (
+                  <div className="composer-note" role="status">
+                    <span>{composerNotice}</span>
+                    <button
+                      type="button"
+                      className="composer-note-x"
+                      onClick={() => setComposerNotice("")}
+                      aria-label="Dismiss image note"
+                    >
+                      ×
+                    </button>
+                  </div>
+                )}
                 <textarea
                   ref={taRef}
                   className="composer-input"
@@ -3607,14 +3778,25 @@ export function App() {
                   aria-label="Message"
                   placeholder={streaming
                     ? "Reply is streaming — Enter queues your next message"
-                    : mode === "Plan"
-                      ? "Ask what to inspect and plan — no Studio changes will be made"
-                      : "Ask about your game, or request a change…"}
+                                          : mode === "Plan"
+                        ? "Ask what to inspect and plan — no Studio changes will be made"
+                        : "Ask about your game, or request a change…"}
                   value={input}
                   onChange={(e) => setInput(e.target.value)}
                   onKeyDown={(e) => {
                     // Enter while an IME is composing belongs to the IME, not the composer.
                     if (e.nativeEvent.isComposing) return;
+                    const key = e.key.toLowerCase();
+                    // The composer is controlled, so the browser's undo stack is unreliable.
+                    // Use the explicit history; only swallow the key when a step exists.
+                    if ((e.ctrlKey || e.metaKey) && !e.altKey && key === "z") {
+                      if ((!e.shiftKey ? undoInput() : redoInput())) e.preventDefault();
+                      return;
+                    }
+                    if ((e.ctrlKey || e.metaKey) && !e.altKey && key === "y" && !e.shiftKey) {
+                      if (redoInput()) e.preventDefault();
+                      return;
+                    }
                     if (e.key === "Enter" && !e.shiftKey) {
                       e.preventDefault();
                       void send();
@@ -3631,7 +3813,7 @@ export function App() {
                   <div className="pill" style={{ alignSelf: "flex-start", display: "flex", gap: 8, alignItems: "center" }}>
                     <img src={pendingImage.dataUrl} alt="" style={{ width: 28, height: 28, objectFit: "cover", borderRadius: 4 }} />
                     {pendingImage.name}
-                    <button className="btn ghost" aria-label="Remove image" onClick={() => setPendingImage(null)}>×</button>
+                    <button className="btn ghost" aria-label="Remove image" onClick={() => { setPendingImage(null); setComposerNotice(""); }}>×</button>
                   </div>
                 )}
                 <div className="composer-bar">
@@ -3640,24 +3822,24 @@ export function App() {
                       type="button"
                       className="plus-btn"
                     disabled={!imageInput}
-                    title={imageInput ? "Attach an image" : "The selected model does not accept images"}
-                    aria-label="Attach image"
+                    title={imageInput ? "Attach or paste an image" : "The selected model does not accept images"}
+                    aria-label="Attach or paste an image"
                     onClick={() => void attachImage()}
                   >
                     <Icon name="paperclip" size={17} />
                   </button>
                   <div className="seg" role="group" aria-label="Mode">
-                    {(MODES).map((m) => (
+                    {CHAT_MODES.map((m) => (
                       <button
-                        key={m}
+                        key={m.id}
                         type="button"
-                        className={mode === m ? "on" : ""}
-                        aria-pressed={mode === m}
-                        title={m === "Plan" ? "Inspect and plan without changing Studio" : "Make changes in Studio"}
-                        onClick={() => setMode(m)}
+                        className={mode === m.id ? "on" : ""}
+                        aria-pressed={mode === m.id}
+                        title={m.title}
+                        onClick={() => setMode(m.id)}
                       >
-                        <Icon name={m === "Plan" ? "eye" : "wrench"} size={12} />
-                        {m}
+                        <Icon name={m.id === "Plan" ? "eye" : "wrench"} size={12} />
+                        {m.label}
                       </button>
                     ))}
                   </div>
@@ -3669,10 +3851,21 @@ export function App() {
                         onClick={() => (settings ? setShowPicker((v) => !v) : setView("models"))}
                         aria-haspopup="dialog"
                         aria-expanded={showPicker}
-                        aria-label={settings?.model ? `Choose model, currently ${modelLabel}` : "Choose model"}
-                        title={settings?.model || undefined}
+                        aria-label={settings?.model
+                          ? `Choose model, currently ${modelLabel}${showThinking ? `, thinking level ${thinkingLabel}` : ""}`
+                          : "Choose model"}
                       >
-                        Model ▾
+                        <span className="model-pill-name">{settings?.model ? modelLabel : "Choose a model"}</span>
+                        {showThinking && (
+                          <>
+                            <span className="model-pill-divider" aria-hidden="true" />
+                            <span className="model-pill-thinking">
+                              <Icon name="sparkles" size={11} />
+                              <span>{thinkingLabel}</span>
+                            </span>
+                          </>
+                        )}
+                        <Icon name="chevron-down" size={12} />
                       </button>
                       {showPicker && settings && (
                         <ModelDirectory
@@ -3682,9 +3875,10 @@ export function App() {
                           reasoning={settings.modelReasoning}
                           thinking={settings.thinking}
                           vision={settings.imageInput}
+                          contextWindow={settings.modelContext}
                           availability={{
                             relayAvailable: settings.relayAvailable,
-                            localAIInstalled: settings.localAIInstalled,
+                            keyedProviders: settings.keyedProviders,
                           }}
                           onClose={closeModelPicker}
                           onManage={() => openModels()}
@@ -3698,9 +3892,11 @@ export function App() {
                   <div className="composer-run">
                   {messages.length > 0 && (
                     <ContextPopover
-                      summary={`context ≈${tokenCount(contextTokenEstimate)}`}
-                      summaryTitle={`${contextPreview.length} message${contextPreview.length === 1 ? "" : "s"} are sent with your next request, about ${contextTokenEstimate.toLocaleString()} tokens. Older turns are trimmed automatically if a model's window runs out.`}
-                      summaryAria={`Show what this request includes: ${contextPreview.length} messages, ${contextSteps} step records, about ${contextTokenEstimate.toLocaleString()} tokens`}
+                      summary={contextWindowLabel
+                        ? `context ≈${tokenCount(contextTokenEstimate)} of ${contextWindowLabel}`
+                        : `context ≈${tokenCount(contextTokenEstimate)}`}
+                      summaryTitle={`${contextPreview.length} message${contextPreview.length === 1 ? "" : "s"} are sent with your next request, about ${contextTokenEstimate.toLocaleString()} tokens${contextWindowLabel ? ` of this model's ${contextWindowLabel} token window` : ""}. Older tool results and turns are compacted automatically when the window fills.`}
+                      summaryAria={`Show what this request includes: ${contextPreview.length} messages, ${contextSteps} step records, about ${contextTokenEstimate.toLocaleString()} tokens${contextWindowLabel ? ` of a ${contextWindowLabel} window` : ""}`}
                       messages={contextPreview.length}
                       steps={contextSteps}
                       tokens={contextTokenEstimate}
@@ -3712,7 +3908,7 @@ export function App() {
                     <span className="grow" />
                     {streaming ? (
                       <>
-                        {hasSendableMessage(input, pendingImage) && (
+                        {hasSendableMessage(input, pendingImage) && !imageBlocked && (
                           <button className="btn queue-send" onClick={() => void send()} aria-label="Queue message" title="Queue this message (Enter)">
                             <Icon name="clock" size={14} />Queue
                           </button>
@@ -3723,11 +3919,13 @@ export function App() {
                       <button
                         className="btn primary send send-icon"
                         onClick={() => void send()}
-                        disabled={!hasSendableMessage(input, pendingImage) || (editAt !== null && editHasLaterTools && !editAcknowledged)}
+                        disabled={!hasSendableMessage(input, pendingImage) || imageBlocked || (editAt !== null && editHasLaterTools && !editAcknowledged)}
                         aria-label={editAt !== null ? "Send edited message" : "Send"}
-                        title={editAt !== null && editHasLaterTools && !editAcknowledged
-                          ? "Confirm that Studio changes stay before replacing"
-                          : editAt !== null ? "Send edited message (Enter)" : "Send (Enter)"}
+                        title={imageBlocked
+                          ? "The selected model does not accept images"
+                          : editAt !== null && editHasLaterTools && !editAcknowledged
+                            ? "Confirm that Studio changes stay before replacing"
+                            : editAt !== null ? "Send edited message (Enter)" : "Send (Enter)"}
                       ><Icon name="arrow-up" size={17} /></button>
                     )}
                   </div>

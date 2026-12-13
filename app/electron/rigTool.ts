@@ -117,7 +117,7 @@ export function aiRigToolResultText(prompt: string, result: AiRigToolResult): st
     `Rig: ${result.parts} segmented MeshParts with per-part materials, ${result.joints} Motor6D joints, ${result.triangles.toLocaleString()} triangles.`,
     `Controller: ${result.kind === "humanoid" ? "Humanoid + Animator (R6-style part names)" : "AnimationController + Animator"}.`,
     `Materials: ${[...new Set(result.rig.parts.map((part) => part.material))].join(", ")}.`,
-    "Animation: a client-side StudioForgePreview script gives the rig a procedural idle and walk cycle. It is live Motor6D motion, not an uploaded animation asset; set DisablePreviewAnimation on the model to turn it off.",
+    "Animation: a client-side RigPreview script gives the rig a procedural idle and walk cycle. It is live Motor6D motion, not an uploaded animation asset; set DisablePreviewAnimation on the model to turn it off.",
     `Saved unrigged reference GLB: ${result.path}`,
     `Saved rig builder: ${result.scriptPath}`,
     "The rig is segmented at anatomical pivots, not one rigid skinned MeshPart. The root starts anchored; unanchor it to use physics. The GLB is the visual reference and the .luau recreates the jointed version. Run a playtest to see the client preview in motion.",

@@ -44,6 +44,8 @@ export function buildUninstallPaths(input: UninstallPathInput): string[] {
     paths.push(
       path.join(userData, "settings.json"),
       path.join(userData, "contribution.json"),
+      // Legacy key file from the removed in-app key screen.
+      path.join(userData, "free-keys.bin"),
     );
   }
 

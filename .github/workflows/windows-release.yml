@@ -1,0 +1,115 @@
+name: Windows secure release
+
+# The public installer cannot be built on a GitHub-hosted Windows runner. The NSIS package
+# needs the portable Windows Python + PyTorch runtime (app/trainer/runtime) and the private
+# u2netp / scenes / own-unet assets that are not in this repository. The secure installer is
+# built locally on a Windows PC with those assets and the same relay variables.
+#
+# This workflow verifies and publishes the relay-configured app build. It never reads a Z.ai
+# key or app/free-keys.local.json. The Z.ai key lives only in the relay Worker's secrets.
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: windows-secure-release-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    working-directory: app
+
+jobs:
+  windows:
+    name: Relay-configured Windows build
+    runs-on: windows-latest
+    timeout-minutes: 90
+    env:
+      STUDIOFORGE_RELAY_URL: ${{ vars.STUDIOFORGE_RELAY_URL }}
+      STUDIOFORGE_RELAY_TOKEN: ${{ vars.STUDIOFORGE_RELAY_TOKEN }}
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+    steps:
+      - name: Check out
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Use Node 22
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+
+      - name: Check the relay variables
+        shell: pwsh
+        run: |
+          if (-not $env:STUDIOFORGE_RELAY_URL) {
+            throw "Set the repository variable STUDIOFORGE_RELAY_URL to the deployed relay URL."
+          }
+          if (-not $env:STUDIOFORGE_RELAY_TOKEN) {
+            throw "Set the repository variable STUDIOFORGE_RELAY_TOKEN to the relay app token."
+          }
+
+      - name: Check the tag matches package.json
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        run: |
+          version="$(node -p "require('./package.json').version")"
+          if [ "v${version}" != "${GITHUB_REF_NAME}" ]; then
+            echo "Tag ${GITHUB_REF_NAME} does not match package.json ${version}." >&2
+            exit 1
+          fi
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Write the relay configuration
+        # This is the secure build. Do not run keys:free and do not add a Z.ai key.
+        run: npm run relay:build
+
+      - name: Build the app
+        run: npm run build
+
+      - name: Check Forge game packs
+        run: npm run forge:pack:self-test
+
+      - name: Keep the app build as a workflow artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: studioforge-windows-app-${{ github.sha }}
+          path: |
+            app/dist-electron
+            app/dist-renderer
+            app/package.json
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Compress the app build for the rolling release
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: pwsh
+        run: |
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          $zip = "StudioForge-$version-windows-app.zip"
+          Compress-Archive -Path dist-electron, dist-renderer, package.json -DestinationPath $zip -Force
+          # Pack is not trusted until the same archive is unpacked and the main files are present.
+          $check = Join-Path $env:RUNNER_TEMP "studioforge-unpack-check"
+          Remove-Item $check -Recurse -Force -ErrorAction SilentlyContinue
+          Expand-Archive -Path $zip -DestinationPath $check -Force
+          if (-not (Test-Path (Join-Path $check "dist-electron/main.js"))) { throw "Pack is missing dist-electron/main.js" }
+          if (-not (Test-Path (Join-Path $check "dist-renderer/index.html"))) { throw "Pack is missing dist-renderer/index.html" }
+          "APP_BUILD_ZIP=$zip" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Attach the app build to the rolling release
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: pwsh
+        run: |
+          if (-not $env:APP_BUILD_ZIP) { throw "No app build zip was produced." }
+          gh release view studioforge *> $null
+          if ($LASTEXITCODE -ne 0) { throw "The rolling release 'studioforge' does not exist." }
+          gh release upload studioforge $env:APP_BUILD_ZIP --clobber

@@ -5,6 +5,9 @@ import type { MeshProfile } from "./meshProfile";
 import type { UninstallInfo, UninstallResult } from "./uninstall";
 import type { UninstallDataOptions } from "./uninstallPlan";
 import type { SdxsStatus } from "./textureModelSDXS";
+import type { ChatMode } from "./modes";
+import type { ReasoningCapability } from "./modelList";
+import type { ForgeChatTrainingStatus, ForgeResult, ForgeStatus } from "./forgeTypes";
 
 type SaveStatus = {
   configured: boolean;
@@ -176,8 +179,10 @@ const api = {
       baseUrl: string;
       model: string;
       name?: string;
-      reasoning?: { supported: boolean; efforts?: string[]; defaultEffort?: string; mandatory?: boolean; source?: "provider" | "model" };
+      reasoning?: ReasoningCapability;
       vision?: boolean;
+      /** The provider's published input window for this model, in tokens. */
+      context?: number;
     }) => ipcRenderer.invoke("settings:select", input),
   },
   /** "Save your progress": emailed sign-in code or password account, plus per-chat cloud sync. */
@@ -287,12 +292,12 @@ const api = {
           streaming: boolean;
           toolCalls: boolean;
           free: boolean;
-          reasoning?: { supported: boolean; efforts?: string[]; defaultEffort?: string; mandatory?: boolean; source?: "provider" | "model" };
+          reasoning?: ReasoningCapability;
         }>;
       }>,
   },
   chat: {
-    send: (messages: Array<{ role: string; content: string | Array<Record<string, unknown>> }>, requestId: string, mode?: "Build" | "Plan") =>
+    send: (messages: Array<{ role: string; content: string | Array<Record<string, unknown>> }>, requestId: string, mode?: ChatMode) =>
       ipcRenderer.invoke("chat:send", messages, requestId, mode),
     stop: (requestId: string) => ipcRenderer.invoke("chat:stop", requestId),
     approve: (approvalId: string, approved: boolean) => ipcRenderer.invoke("chat:approve", approvalId, approved) as Promise<{ ok: boolean }>,
@@ -496,37 +501,38 @@ const api = {
         partCount?: number;
       }>,
   },
-  localAI: {
-    status: () =>
-      ipcRenderer.invoke("localai:status") as Promise<{
-        supported: boolean;
-        installed: boolean;
-        running: boolean;
-        starting: boolean;
-        modelId: string | null;
-        modelName: string | null;
-        alias: string | null;
-        baseUrl: string;
-        dir: string;
-        bytes: number;
-        progress: { stage: string; percent: number; message: string; received?: number; total?: number } | null;
-        message: string | null;
-        models: Array<{ id: "qwen3b" | "qwen7b"; name: string; summary: string; bytes: number; note: string }>;
+  forge: {
+    status: () => ipcRenderer.invoke("forge:status") as Promise<ForgeStatus>,
+    pick: () =>
+      ipcRenderer.invoke("forge:pick") as Promise<{
+        ok: boolean;
+        canceled?: boolean;
+        message: string;
+        status: ForgeStatus;
       }>,
-    install: (model: string) =>
-      ipcRenderer.invoke("localai:install", { model }) as Promise<{ ok: boolean; message: string; status?: unknown }>,
-    cancel: () => ipcRenderer.invoke("localai:cancel") as Promise<{ ok: boolean }>,
-    start: () => ipcRenderer.invoke("localai:start") as Promise<{ ok: boolean; message: string; status?: unknown }>,
-    stop: () => ipcRenderer.invoke("localai:stop") as Promise<{ ok: boolean; message: string; status?: unknown }>,
-    use: () => ipcRenderer.invoke("localai:use") as Promise<{ ok: boolean; message: string; status?: unknown }>,
-    remove: () => ipcRenderer.invoke("localai:remove") as Promise<{ ok: boolean; message: string; status?: unknown }>,
-    reveal: () => ipcRenderer.invoke("localai:reveal") as Promise<{ ok: boolean; message?: string }>,
-    onProgress: (fn: (p: { stage: string; percent: number; message: string; received?: number; total?: number }) => void) => {
-      const h = (_: unknown, p: { stage: string; percent: number; message: string; received?: number; total?: number }) => fn(p);
-      ipcRenderer.on("localai:progress", h);
-      return () => {
-        ipcRenderer.removeListener("localai:progress", h);
-      };
+    use: () => ipcRenderer.invoke("forge:use") as Promise<ForgeResult>,
+    install: (file?: string) => ipcRenderer.invoke("forge:install", file) as Promise<ForgeResult>,
+    disable: () => ipcRenderer.invoke("forge:disable") as Promise<ForgeResult>,
+    remove: () => ipcRenderer.invoke("forge:remove") as Promise<ForgeResult>,
+    reveal: () => ipcRenderer.invoke("forge:reveal") as Promise<{ ok: boolean; message?: string }>,
+    chatStatus: () => ipcRenderer.invoke("forge:chatStatus") as Promise<ForgeChatTrainingStatus>,
+    retrainChat: () =>
+      ipcRenderer.invoke("forge:retrainChat") as Promise<{
+        ok: boolean;
+        message: string;
+        status: ForgeChatTrainingStatus;
+      }>,
+    learnChats: (turns: Array<{ user: string; assistant: string }>) =>
+      ipcRenderer.invoke("forge:learnChats", turns) as Promise<ForgeChatTrainingStatus>,
+    onChatChange: (fn: (status: ForgeChatTrainingStatus) => void) => {
+      const handler = (_event: unknown, status: ForgeChatTrainingStatus) => fn(status);
+      ipcRenderer.on("forge:chatChanged", handler);
+      return () => ipcRenderer.removeListener("forge:chatChanged", handler);
+    },
+    onChange: (fn: (status: ForgeStatus) => void) => {
+      const handler = (_event: unknown, status: ForgeStatus) => fn(status);
+      ipcRenderer.on("forge:changed", handler);
+      return () => ipcRenderer.removeListener("forge:changed", handler);
     },
   },
   localReference: {

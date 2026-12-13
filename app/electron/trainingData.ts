@@ -184,7 +184,9 @@ function loadState() {
   );
   status.lastRefreshAt = lastRefreshAt;
   status.nextRefreshAt = nextRefreshAt;
-  status.scenes = status.scenes || corpusScenes();
+  // The installed model and the last import can describe different moments. The larger
+  // count is the real corpus after a pack or a copied cache, so never report a stale total.
+  status.scenes = Math.max(status.scenes, corpusScenes());
 }
 
 function persist() {

@@ -1,0 +1,19 @@
+name = "studioforge-relay"
+main = "src/index.ts"
+compatibility_date = "2026-12-11"
+workers_dev = true
+
+[observability]
+enabled = true
+
+# The desktop app sends this token. It is a gate, not a secret: it ships inside the installer.
+# Set it as a secret before deploy: npx wrangler secret put RELAY_TOKEN
+
+# The upstream provider keys are secrets. Never put them in this file or the repository.
+#   npx wrangler secret put ZAI_API_KEY
+#   npx wrangler secret put CEREBRAS_API_KEY     (optional)
+#   npx wrangler secret put OPENROUTER_API_KEY   (optional)
+#
+# Optional per-IP rate limit binding. The worker checks RATE_LIMITER when present and returns 429.
+# If your Wrangler version supports the binding, add it here; otherwise create a Cloudflare
+# Rate Limiting rule for this Worker. See README.md.

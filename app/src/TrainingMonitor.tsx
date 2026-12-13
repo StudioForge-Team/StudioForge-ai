@@ -1,9 +1,13 @@
 import { useEffect, useState } from "react";
 import type { ContributionSettings, ContributionStatus, TrainingDeviceMode } from "../electron/contribute";
 import type { TrainingDataStatus } from "../electron/trainingData";
+import type { ForgeChatTrainingStatus } from "../electron/forgeTypes";
+import type { MonitorState } from "../electron/trainerMonitor";
 import { TrainingChart } from "./TrainingChart";
 import { PromptTrainingCard } from "./PromptTrainingCard";
 import { Icon } from "./icons";
+import { FORGE_3D_NAME } from "../electron/modelBrand";
+import { FORGE_CHAT_NAME } from "./chat/forgeChatModel";
 
 const sf = window.sf;
 
@@ -35,6 +39,11 @@ function statusLabel(status: ContributionStatus): string {
   return "Waiting";
 }
 
+function targetText(status: ContributionStatus): string {
+  if (status.targets.modeler && status.targets.forge) return "both targets (50/50)";
+  return status.targets.forge ? FORGE_3D_NAME : "the 3D modeler";
+}
+
 function statusText(status: ContributionStatus, now: number): string {
   if (!status.enabled) {
     return "Training is off. Turn it on to start a pass; passes repeat while StudioForge stays open.";
@@ -42,7 +51,7 @@ function statusText(status: ContributionStatus, now: number): string {
   const next = secondsUntil(status.nextRunAt, now);
   if (status.running) {
     if (status.target > 0) {
-      return `Pass in progress: ${status.steps.toLocaleString()} of ${status.target.toLocaleString()} steps.`;
+      return `Pass in progress for ${targetText(status)}: ${status.steps.toLocaleString()} of ${status.target.toLocaleString()} steps.`;
     }
     return status.message || "Preparing the training corpus…";
   }
@@ -85,7 +94,9 @@ function when(iso: string): string {
 export function TrainingMonitor() {
   const [status, setStatus] = useState<ContributionStatus | null>(null);
   const [data, setData] = useState<TrainingDataStatus | null>(null);
-  const [busy, setBusy] = useState<"settings" | "data" | null>(null);
+  const [chat, setChat] = useState<ForgeChatTrainingStatus | null>(null);
+  const [monitor, setMonitor] = useState<MonitorState | null>(null);
+  const [busy, setBusy] = useState<"settings" | "data" | "chat" | null>(null);
   const [message, setMessage] = useState<Message>(null);
   const [error, setError] = useState("");
   const [now, setNow] = useState(() => Date.now());
@@ -107,23 +118,72 @@ export function TrainingMonitor() {
     }
   };
 
+  const refreshChat = async () => {
+    try {
+      setChat(await sf.forge.chatStatus());
+    } catch {
+      // The chat trainer can be absent on a build without the local engine.
+    }
+  };
+
+  const refreshMonitor = async () => {
+    try {
+      setMonitor(await sf.monitor.state());
+    } catch {
+      // The saved history is optional; the live pass still draws.
+    }
+  };
+
   useEffect(() => {
     void refreshStatus();
     void refreshData();
+    void refreshChat();
+    void refreshMonitor();
     const statuses = window.setInterval(() => void refreshStatus(), 2_000);
     const corpus = window.setInterval(() => void refreshData(), 10_000);
+    const savedHistory = window.setInterval(() => void refreshMonitor(), 10_000);
     const clock = window.setInterval(() => setNow(Date.now()), 1_000);
     const off = sf.training.onImported((next) => {
       setData(next);
       setMessage({ ok: true, text: next.message || "Training data imported." });
     });
+    const offChat = sf.forge.onChatChange((next) => setChat(next));
     return () => {
       window.clearInterval(statuses);
       window.clearInterval(corpus);
+      window.clearInterval(savedHistory);
       window.clearInterval(clock);
       off();
+      offChat();
     };
   }, []);
+
+  const trainChat = async () => {
+    setBusy("chat");
+    setMessage(null);
+    try {
+      const result = await sf.forge.retrainChat();
+      setChat(result.status);
+      setMessage({ ok: result.ok, text: result.message });
+    } catch (problem) {
+      setMessage({ ok: false, text: problem instanceof Error ? problem.message : String(problem) });
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const setTarget = async (target: "modeler" | "forge", enabled: boolean) => {
+    if (!status) return;
+    const targets = { ...status.targets, [target]: enabled };
+    if (!targets.modeler && !targets.forge) {
+      setMessage({ ok: false, text: "Keep at least one training target on." });
+      return;
+    }
+    await save(
+      { targets },
+      `${target === "forge" ? FORGE_3D_NAME : "3D modeler"} training is ${enabled ? "on" : "off"}. The next pass uses this choice.`,
+    );
+  };
 
   const save = async (input: Partial<ContributionSettings>, text?: string) => {
     setBusy("settings");
@@ -166,11 +226,11 @@ export function TrainingMonitor() {
 
   if (!status) {
     return (
-      <section className="training-monitor" aria-label="Training">
+      <section className="training-monitor" aria-label="Trainer">
         <header className="tm-head">
           <div>
             <div className="tm-eyebrow">STUDIOFORGE LABS <span> / </span> TRAINING</div>
-            <h1 className="tm-title">Training</h1>
+            <h1 className="tm-title">Trainer</h1>
             <p className="tm-sub">{error || "Reading this PC's training state…"}</p>
           </div>
         </header>
@@ -181,11 +241,11 @@ export function TrainingMonitor() {
 
   if (status.supported === false) {
     return (
-      <section className="training-monitor" aria-label="Training">
+      <section className="training-monitor" aria-label="Trainer">
         <header className="tm-head">
           <div>
             <div className="tm-eyebrow">STUDIOFORGE LABS <span> / </span> TRAINING</div>
-            <h1 className="tm-title">Training</h1>
+            <h1 className="tm-title">Trainer</h1>
             <p className="tm-sub">Automatic training is available on Windows x64 only.</p>
           </div>
         </header>
@@ -213,6 +273,15 @@ export function TrainingMonitor() {
       : `EMA ${validation.emaImage.toFixed(4)}`
     : "waiting for a check";
   const lastImport = data?.lastImport;
+  const savedModelerHistory = (monitor?.history ?? []).map((point) => ({
+    at: point.t,
+    step: point.steps,
+    loss: point.smooth || point.block,
+    run: point.run,
+  })).filter((point) => Number.isFinite(point.step) && Number.isFinite(point.loss));
+  // Saved history carries the run key; the live status only carries the current pass.
+  const modelerHistory = savedModelerHistory.length >= 2 ? savedModelerHistory : status.history;
+  const targets = status.targets ?? { modeler: true, forge: true };
   const coreCount = Math.max(1, navigator.hardwareConcurrency || 8);
   const cpuThreadChoices = Array.from({ length: Math.min(coreCount, 16) }, (_, index) => index + 1);
   if (coreCount > 16) cpuThreadChoices.push(coreCount);
@@ -221,22 +290,23 @@ export function TrainingMonitor() {
     <section className="training-monitor" aria-labelledby="training-title">
       <header className="tm-head">
         <div className="grow-min">
-          <div className="tm-eyebrow">STUDIOFORGE LABS <span> / </span> TRAINING</div>
+          <div className="tm-eyebrow">STUDIOFORGE LABS <span> / </span> TRAINER</div>
           <div className="tm-title-row">
-            <h1 id="training-title" className="tm-title">Training</h1>
+            <h1 id="training-title" className="tm-title">Trainer</h1>
             <span className={`tm-status ${status.enabled ? "on" : ""}`} role="status">
               <span className={`tm-dot ${running ? "on" : ""}`} aria-hidden="true" />
               {statusLabel(status)}
             </span>
           </div>
           <p className="tm-sub">
-            The 3D model learns quietly on this PC while StudioForge is open. Every pass validates held-out
+            The 3D modeler learns from the modeler library and Roblox scenes on this PC. Chat memory is
+            separate and learns from your chats. When both 3D targets are on, each batch is split 50/50. Every pass validates held-out
             scenes and only installs weights that improve the score.
           </p>
         </div>
         <div className="tm-actions">
           <button type="button" className="btn" onClick={() => void sf.monitor.reveal("contribute")}>
-            <Icon name="folder" size={14} />Training folder
+            <Icon name="folder" size={14} />Trainer folder
           </button>
         </div>
       </header>
@@ -350,11 +420,51 @@ export function TrainingMonitor() {
 
         <details className="tm-advanced">
           <summary>
-            <span>Advanced hardware settings</span>
+            <span>Advanced settings</span>
             <strong>
               {deviceModeLabel(status.deviceMode)} · {status.device === "GPU" ? status.gpu || "GPU" : "CPU"}
             </strong>
           </summary>
+          <div className="tm-advanced-targets">
+            <div className="tm-live-head">
+              <div className="grow-min">
+                <h2 id="trainer-targets-title" className="tm-card-title">Training targets</h2>
+                <p className="tm-live-copy">
+                  Both targets train the same model, {FORGE_3D_NAME}. When both are on, every batch has an
+                  equal number of 3D modeler and Roblox scenes, so each gets half of the pass resources.
+                </p>
+              </div>
+              <span className="chip">{targets.modeler && targets.forge ? "50% / 50%" : targets.forge ? `${FORGE_3D_NAME} 100%` : "Modeler 100%"}</span>
+            </div>
+            <div style={{ display: "grid", gap: 6, marginTop: 8 }}>
+              <label className={`ai-tool-toggle ${targets.modeler ? "" : "disabled"}`}>
+                <input
+                  type="checkbox"
+                  checked={targets.modeler}
+                  disabled={busy !== null}
+                  onChange={(event) => void setTarget("modeler", event.target.checked)}
+                />
+                <span className="ai-tool-switch" aria-hidden="true" />
+                <span className="ai-tool-toggle-copy">
+                  <strong>3D modeler</strong>
+                  <small>General props, characters and scenes. {targets.modeler && targets.forge ? "Half of every batch." : "The full pass."}</small>
+                </span>
+              </label>
+              <label className={`ai-tool-toggle ${targets.forge ? "" : "disabled"}`}>
+                <input
+                  type="checkbox"
+                  checked={targets.forge}
+                  disabled={busy !== null}
+                  onChange={(event) => void setTarget("forge", event.target.checked)}
+                />
+                <span className="ai-tool-switch" aria-hidden="true" />
+                <span className="ai-tool-toggle-copy">
+                  <strong>{FORGE_3D_NAME}</strong>
+                  <small>Roblox place and toolbox scenes. Add them in Settings → Add-ons. {targets.modeler && targets.forge ? "Half of every batch." : "The full pass."}</small>
+                </span>
+              </label>
+            </div>
+          </div>
           <div className="tm-advanced-grid">
             <label className="tm-advanced-field">
               <span>Device</span>
@@ -434,12 +544,43 @@ export function TrainingMonitor() {
       <section className="tm-card tm-chart-card" aria-labelledby="training-chart-title">
         <div className="tm-card-head">
           <div>
-            <h2 id="training-chart-title" className="tm-card-title">Training loss</h2>
-            <p className="tm-card-sub">Lower is better. This pass reports a point every 100 steps.</p>
+            <h2 id="training-chart-title" className="tm-card-title">Smarts</h2>
+            <p className="tm-card-sub">Forge 3D counts training steps. {FORGE_CHAT_NAME} grows with chat practice.</p>
           </div>
-          <span className={`tm-chip ${running ? "on" : ""}`}>{running ? "Live" : "Last pass"}</span>
+          <span className={`tm-chip ${running ? "on" : ""}`}>{running ? "Live" : "Saved"}</span>
         </div>
-        <TrainingChart history={status.history} live={running} enabled={status.enabled} />
+        <TrainingChart
+          history={modelerHistory}
+          modelerTotal={monitor ? monitor.runs.reduce((sum, run) => sum + run.steps, 0) : null}
+          live={running}
+          enabled={status.enabled}
+          chatHistory={chat?.smartsHistory ?? []}
+          chatExamples={chat?.examples ?? 0}
+          chatLessons={chat?.chatLessons ?? 0}
+        />
+      </section>
+
+      <section className="tm-card" aria-labelledby="chat-model-title">
+        <div className="tm-card-head">
+          <div>
+            <h2 id="chat-model-title" className="tm-card-title">{FORGE_CHAT_NAME}</h2>
+            <p className="tm-card-sub">
+              Separate from Forge 3D. New lessons come from your finished chats. {chat ? `${chat.examples.toLocaleString()} examples · ${chat.chatLessons.toLocaleString()} chat lesson${chat.chatLessons === 1 ? "" : "s"} · ${chat.chatLessons > 0 ? `${chat.quality}% lookup check, not answer quality.` : "No chat lesson to check yet."}` : ""}
+            </p>
+          </div>
+          <span className={`tm-chip ${chat && chat.chatLessons > 0 ? "on" : ""}`}>
+            {chat ? `${chat.chatLessons.toLocaleString()} lesson${chat.chatLessons === 1 ? "" : "s"}` : "New"}
+          </span>
+        </div>
+        <div className="tm-data-actions">
+          <button type="button" className="btn primary" disabled={busy !== null} onClick={() => void trainChat()}>
+            <Icon name={busy === "chat" ? "loader" : "play"} size={14} />
+            {busy === "chat" ? `Training ${FORGE_CHAT_NAME}…` : `Train ${FORGE_CHAT_NAME}`}
+          </button>
+        </div>
+        <p className="tm-card-sub">
+          {`This rebuilds ${FORGE_CHAT_NAME}'s local memory. It does not train neural weights.`}
+        </p>
       </section>
 
       <section className="tm-card tm-data" aria-labelledby="training-data-title">

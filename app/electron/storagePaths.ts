@@ -22,4 +22,5 @@ export const trainerDir = (): string => path.join(studioForgeRoot(), "trainer");
 export const importsDir = (): string => path.join(studioForgeRoot(), "imports");
 export const trainingDataDir = (): string => path.join(studioForgeRoot(), "data");
 export const contributeDir = (): string => path.join(studioForgeRoot(), "contribute");
+export const forgeDir = (): string => path.join(studioForgeRoot(), "forge");
 export const downloadsDir = (): string => path.join(os.homedir(), "Downloads");

@@ -327,32 +327,13 @@
 
   /** Apple Silicon and Intel Macs need different DMGs. Browsers only expose this as a GPU
    *  renderer hint; when it is hidden, send the visitor to the release page to choose. */
-  const macArch = () => {
-    try {
-      const canvas = document.createElement("canvas");
-      const gl = canvas.getContext("webgl");
-      const ext = gl && gl.getExtension("WEBGL_debug_renderer_info");
-      const renderer = ext && gl ? String(gl.getParameter(ext.UNMASKED_RENDERER_WEBGL)) : "";
-      if (/apple\s*(?:m\d|gpu)/i.test(renderer)) return "arm";
-      if (/intel|amd|radeon/i.test(renderer)) return "intel";
-    } catch {
-      /* WebGL can be unavailable; the release page still lists both builds. */
-    }
-    return null;
-  };
-
-  const MAC_ARM_DMG = "https://github.com/StudioForge-Team/studioforge-ai/releases/download/studioforge/StudioForge-0.1.20-arm64.dmg";
-  const MAC_X64_DMG = "https://github.com/StudioForge-Team/studioforge-ai/releases/download/studioforge/StudioForge-0.1.20-x64.dmg";
-  const MAC_RELEASE = "https://github.com/StudioForge-Team/studioforge-ai/releases/tag/studioforge";
-  const WIN_EXE = "https://github.com/StudioForge-Team/studioforge-ai/releases/download/studioforge/StudioForge.Installer.exe";
-  const arch = os === "macos" ? macArch() : null;
-  const macDmg = arch === "intel" ? MAC_X64_DMG : arch === "arm" ? MAC_ARM_DMG : MAC_RELEASE;
+  const SECURE_BUILD = "https://github.com/StudioForge-Team/studioforge-ai#free-owner-key-models-app-owner";
 
   const card = document.querySelector(`.platform[data-os="${os}"]`);
   if (card) {
     card.classList.add("current");
     const tag = card.querySelector("[data-tag]");
-    if (tag && (os === "windows" || os === "macos")) tag.textContent = "Available · your system";
+    if (tag && (os === "windows" || os === "macos")) tag.textContent = "Build pending";
   }
 
   const meta = document.getElementById("hero-meta");
@@ -367,16 +348,8 @@
 
   const macCardDownload = document.getElementById("mac-card-download");
   if (macCardDownload) {
-    if (arch === "intel") {
-      macCardDownload.href = MAC_X64_DMG;
-      macCardDownload.textContent = "Download Intel .dmg · 271 MB";
-    } else if (arch === "arm") {
-      macCardDownload.href = MAC_ARM_DMG;
-      macCardDownload.textContent = "Download Apple Silicon .dmg · 271 MB";
-    } else {
-      macCardDownload.href = MAC_RELEASE;
-      macCardDownload.textContent = "Choose Apple Silicon or Intel .dmg";
-    }
+    macCardDownload.href = SECURE_BUILD;
+    macCardDownload.textContent = "Secure build steps";
   }
 
   const heroDownload = document.getElementById("hero-download");
@@ -384,19 +357,11 @@
   const heroMeta = document.getElementById("hero-download-meta");
   const label = document.getElementById("hero-download-label");
 
-  if (heroDownload && os === "macos") {
-    heroDownload.href = macDmg;
-    if (label) label.textContent = "Download for macOS";
-    if (heroMeta) heroMeta.textContent = arch ? "271 MB" : "Choose your build";
-    const glyph = heroDownload.querySelector(".os-glyph");
-    if (glyph) {
-      glyph.className = "os-glyph mac";
-      const use = glyph.querySelector("use");
-      if (use) use.setAttribute("href", "#i-apple");
-    }
+  if (heroDownload) {
+    heroDownload.href = SECURE_BUILD;
+    if (label) label.textContent = "Secure build steps";
+    if (heroMeta) heroMeta.textContent = "Pending";
     if (heroMac) heroMac.hidden = true;
-  } else if (heroDownload) {
-    heroDownload.href = WIN_EXE;
   }
 
   /* ---- Active section in the nav ---- */

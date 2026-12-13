@@ -4,10 +4,17 @@
  * excluded: their prompts must never be sent to a remote service without the user choosing one.
  */
 export type FallbackTarget = {
-  providerId: "pollinations" | "llm7";
+  providerId: "pollinations" | "kilo" | "llm7";
   baseUrl: string;
   model: string;
   modelName: string;
+};
+
+const KILO: FallbackTarget = {
+  providerId: "kilo",
+  baseUrl: "https://ai-gateway.kilo.ai/api/v1",
+  model: "nvidia/nemotron-3.5-super-vl:free",
+  modelName: "Nemotron 3.5 Super VL",
 };
 
 const POLLINATIONS: FallbackTarget = {
@@ -25,7 +32,7 @@ const LLM7: FallbackTarget = {
 };
 
 /** A local runtime is never sent to a third party automatically. */
-const PRIVATE_PROVIDERS = new Set(["ollama", "lmstudio", "localai", "custom"]);
+const PRIVATE_PROVIDERS = new Set(["ollama", "lmstudio", "custom", "forge"]);
 
 /**
  * Ordered fallback routes for a provider. A keyless provider only needs the other keyless route;
@@ -33,9 +40,10 @@ const PRIVATE_PROVIDERS = new Set(["ollama", "lmstudio", "localai", "custom"]);
  */
 export function providerFallbackTargets(providerId?: string): FallbackTarget[] {
   if (!providerId || PRIVATE_PROVIDERS.has(providerId)) return [];
-  if (providerId === "llm7") return [POLLINATIONS];
-  if (providerId === "pollinations") return [LLM7];
-  return [POLLINATIONS, LLM7];
+  if (providerId === "llm7") return [POLLINATIONS, KILO];
+  if (providerId === "kilo") return [LLM7, POLLINATIONS];
+  if (providerId === "pollinations") return [KILO, LLM7];
+  return [POLLINATIONS, KILO, LLM7];
 }
 
 export function providerFallbackFor(providerId?: string): FallbackTarget | null {

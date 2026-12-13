@@ -15,6 +15,17 @@ const GROUPS: Array<{ title: string; items: Array<{ keys: string[]; action: stri
     ],
   },
   {
+    title: "Editing",
+    items: [
+      { keys: ["Ctrl", "Z"], action: "Undo" },
+      { keys: ["Ctrl", "Y"], action: "Redo (Ctrl+Shift+Z also works)" },
+      { keys: ["Ctrl", "X"], action: "Cut" },
+      { keys: ["Ctrl", "C"], action: "Copy" },
+      { keys: ["Ctrl", "V"], action: "Paste" },
+      { keys: ["Ctrl", "A"], action: "Select all" },
+    ],
+  },
+  {
     title: "Window",
     items: [
       { keys: ["Ctrl", "B"], action: "Show or hide the sidebar" },
@@ -39,7 +50,7 @@ export function Shortcuts({ onClose }: { onClose: () => void }) {
         <div className="menu-head">
           <div>
             <div className="menu-title">Keyboard shortcuts</div>
-            <div className="muted menu-sub">Every action here is also in the interface.</div>
+            <div className="muted menu-sub">Standard edit keys work in every text field.</div>
           </div>
           <button className="icon-btn" onClick={onClose} aria-label="Close">
             ×

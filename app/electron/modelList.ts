@@ -4,13 +4,24 @@ export type RawModel = {
   name?: string;
   display_name?: string;
   pricing?: Record<string, unknown>;
-  capabilities?: { streaming?: boolean; toolCalls?: boolean; tools?: boolean };
+  capabilities?: {
+    streaming?: boolean;
+    toolCalls?: boolean;
+    tools?: boolean;
+    /** BlockRun publishes these as true, false or null (unknown). */
+    vision?: boolean | null;
+    reasoning?: boolean | null;
+  };
+  /** BlockRun marks each free row with billing_mode: "free". */
+  billing_mode?: string;
   /** OpenRouter and Vercel list the request parameters each model implements. */
   supported_parameters?: unknown;
   /** Vercel's structured reasoning options (effort values). */
   reasoning_options?: unknown;
   /** OpenRouter's reasoning object. */
   reasoning?: { mandatory?: unknown; supported_efforts?: unknown; default_effort?: unknown };
+  /** Kilo's gateway publishes exact effort values and client variants here. */
+  opencode?: { reasoning_options?: unknown; variants?: unknown };
   /** OpenRouter publishes whether a model takes text, image or audio input. */
   architecture?: { input_modalities?: unknown };
   tags?: unknown;
@@ -22,12 +33,16 @@ export type RawModel = {
   isFree?: boolean;
   /** Kilo publishes whether a free route may train on the prompts it receives. */
   mayTrainOnYourPrompts?: boolean;
-  /** Kilo and OpenRouter publish the model's context window directly. */
+  /** Kilo, OVH, OpenRouter and Vercel publish the model's context window directly. */
   context_length?: number;
   /** LLM7's native modality block, including whether an image may be sent. */
   modalities?: { input?: unknown };
-  /** LLM7 publishes context and output limits directly. */
-  context_window?: { tokens?: unknown };
+  /** LLM7 publishes context and output limits directly; some hosts send a bare number. */
+  context_window?: { tokens?: unknown } | number;
+  max_context_length?: number;
+  max_input_tokens?: number;
+  /** OpenRouter repeats the serving endpoint's context window here. */
+  top_provider?: { context_length?: number };
   max_output_tokens?: unknown;
   /** LLM7 lists audio and image endpoints in the same catalog as chat models. */
   model_type?: string;
@@ -68,6 +83,8 @@ export type ModelEntry = {
   reasoning?: ReasoningCapability;
   /** True when the provider says its free route may train on the prompts it receives. */
   trainsOnPrompts?: boolean;
+  /** The published input window in tokens; undefined when the provider does not say. */
+  contextWindow?: number;
 };
 
 /** Read a provider catalog sent as an OpenAI envelope or as a bare array. */
@@ -98,13 +115,125 @@ function isChatModel(m: RawModel): boolean {
 }
 
 /**
+ * OVHcloud's anonymous lane is free, but its catalogue also lists image, speech and small
+ * utility models. Keep only the top-tier chat models that are useful for Studio work. The list
+ * is static because OVH's own /models endpoint shares the tiny anonymous rate limit.
+ */
+export const OVH_MODELS: RawModel[] = [
+  { id: "DeepSeek-V4.1-Flash-1017", name: "DeepSeek V4.1 Flash 1017", context_length: 1_048_576 },
+  { id: "Qwen3.8-27B", name: "Qwen3.8 27B", supported_parameters: ["tools", "reasoning"], context_length: 262_144 },
+  // The dense 3.6 model beats the old 397B 3.5 on every major coding benchmark.
+  { id: "Qwen3.6-27B", name: "Qwen3.6 27B", context_length: 262_144 },
+  // The 35B-A3B MoE activates only 3B weights, so it starts quickly and still codes well.
+  { id: "qwen3.6-35b-a3b", name: "Qwen3.6 35B A3B", context_length: 262_144 },
+  { id: "gpt-oss-120b", name: "GPT OSS 120B", context_length: 131_072 },
+];
+const OVH_TOP_MODELS = new Set(OVH_MODELS.map((model) => model.id));
+
+/**
+ * AI Horde is a volunteer queue. Its strongest chat models are listed here so the picker does not
+ * spend a queue request just to discover them. The anonymous public key is not a user account.
+ */
+export const AIHORDE_MODELS: RawModel[] = [
+  {
+    id: "Qwen/Qwen4-35B-A3B",
+    name: "Qwen4 35B A3B",
+    context_length: 160_000,
+    supported_parameters: ["tools"],
+    architecture: { input_modalities: ["text", "image"] },
+  },
+  {
+    id: "Qwen/Qwen3.8-Flash-Next",
+    name: "Qwen3.8 Flash Next",
+    context_length: 65_536,
+    supported_parameters: ["tools"],
+    architecture: { input_modalities: ["text", "image"] },
+  },
+];
+const AIHORDE_TOP_MODELS = new Set(AIHORDE_MODELS.map((model) => model.id));
+
+/**
+ * BlockRun free lane: only these top models are strong enough for the short directory. The
+ * endpoint publishes 9 free rows; Lightning and Ultra already ship through Kilo, and the nano
+ * model is smaller. The four allowlisted flagships are unique to BlockRun, except Bolt, which is
+ * a fast vision model with no equivalent free route.
+ */
+const BLOCKRUN_TOP_MODELS = new Set([
+  "stepfun/step-5-preview",
+  "thinkingmachines/inkling-2-small",
+  "nvidia/minimax-m3.1-flash",
+  "nvidia/nemotron-3.5-bolt",
+]);
+
+/**
+ * Read the input window a provider publishes, in tokens. OVH lists 0 for non-chat entries and
+ * some hosts use a nested { tokens } object, so anything below one short chat is ignored.
+ */
+export function contextWindowFor(m: RawModel): number | undefined {
+  const candidates: unknown[] = [
+    m.context_length,
+    m.context_window,
+    m.max_context_length,
+    m.max_input_tokens,
+    m.top_provider?.context_length,
+  ];
+  for (const candidate of candidates) {
+    const value = candidate && typeof candidate === "object"
+      ? (candidate as { tokens?: unknown }).tokens
+      : candidate;
+    const tokens = Number(value);
+    if (Number.isFinite(tokens) && tokens >= 4_096) return Math.floor(tokens);
+  }
+  return undefined;
+}
+
+/**
+ * A fallback window for the shipped free models, used before the picker has loaded the catalogue
+ * (a saved selection can chat straight after launch). Only ids the app ships are listed here; an
+ * unknown id gets no window and is never compacted on a guess.
+ */
+const KNOWN_CONTEXT: Record<string, Record<string, number>> = {
+  llm7: { "gemma4:31b": 256_000, "gpt-oss:20b": 128_000 },
+  kilo: {
+    "reflection/beam-contributor": 1_048_576,
+    "nvidia/nemotron-3-ultra-550b-a55b:free": 1_000_000,
+    "nvidia/nemotron-3.5-super-vl:free": 1_000_000,
+    "meta/muse-ember-1.1:free": 1_048_576,
+    "nvidia/nemotron-3.5-lightning:free": 1_000_000,
+    "google/gemma-4-31b-it:free": 262_144,
+  },
+  blockrun: {
+    "stepfun/step-5-preview": 1_048_576,
+    "thinkingmachines/inkling-2-small": 1_048_576,
+    "nvidia/minimax-m3.1-flash": 1_048_576,
+    "nvidia/nemotron-3.5-bolt": 131_072,
+  },
+};
+
+/** The window recorded for a shipped free model, when the live catalogue has not answered yet. */
+export function publishedContextWindow(providerId: string, modelId: string): number | undefined {
+  const ovh = OVH_MODELS.find((model) => model.id === modelId);
+  if (providerId === "ovh" && ovh) return contextWindowFor(ovh);
+  const horde = AIHORDE_MODELS.find((model) => model.id === modelId);
+  if (providerId === "aihorde" && horde) return contextWindowFor(horde);
+  return KNOWN_CONTEXT[providerId]?.[modelId];
+}
+
+/**
  * Narrow a live catalog to models the selected access path can actually use. LLM7 publishes
  * paid and free ids together, so showing a usage-based id under its keyless provider would
  * offer a model that always fails. Kilo likewise publishes its whole paid catalogue beside the
- * anonymous free lane. Other providers are left untouched.
+ * anonymous free lane. OVHcloud has one anonymous lane but many non-chat or small entries.
+ * Other providers are left untouched.
  */
 export function listableModels(providerId: string, raw: RawModel[]): RawModel[] {
   const chat = raw.filter(isChatModel);
+  if (providerId === "ovh") return chat.filter((m) => OVH_TOP_MODELS.has(m.id));
+  if (providerId === "aihorde") return chat.filter((m) => AIHORDE_TOP_MODELS.has(m.id));
+  if (providerId === "blockrun") {
+    // Keep the free flag as the gate: the same catalog lists 85 paid models.
+    return chat.filter((m) => BLOCKRUN_TOP_MODELS.has(m.id) && m.billing_mode === "free");
+  }
   if (providerId === "llm7") {
     // LLM7 serves the anonymous lane from its turbo tier. Pro ids are published without
     // `usage_based_only`, but live requests answer 402 pro_access_required without a funded
@@ -152,19 +281,38 @@ function levelsFrom(value: unknown): string[] | undefined {
 
 /**
  * Reads only published reasoning facts. OpenRouter sends `reasoning.supported_efforts`,
- * Vercel sends `reasoning_options`, and both list `reasoning` in `supported_parameters`.
- * A provider with none of those fields gets no capability: the app must not invent levels.
+ * Vercel sends `reasoning_options`, Kilo sends `opencode.reasoning_options` and variants, and
+ * all list `reasoning` in `supported_parameters`. A provider with none of those fields gets no
+ * capability: the app must not invent levels.
  */
 export function reasoningFor(m: RawModel): ReasoningCapability | undefined {
   const params = Array.isArray(m.supported_parameters) ? m.supported_parameters : undefined;
   const tags = Array.isArray(m.tags) ? m.tags : undefined;
-  const options = Array.isArray(m.reasoning_options)
+  const topOptions = Array.isArray(m.reasoning_options)
     ? (m.reasoning_options as Array<{ type?: unknown; values?: unknown }>)
     : undefined;
+  // Kilo publishes the same effort option list inside opencode; it is the source of its free
+  // variants' exact levels (Muse Ember reaches max, Nemotron offers none/medium/high).
+  const kiloOptions = Array.isArray(m.opencode?.reasoning_options)
+    ? (m.opencode.reasoning_options as Array<{ type?: unknown; values?: unknown }>)
+    : undefined;
+  const options = topOptions ?? kiloOptions;
   const optionEfforts = levelsFrom(options?.find((o) => String(o.type ?? "").toLowerCase() === "effort")?.values);
-  const efforts = optionEfforts ?? levelsFrom(m.reasoning?.supported_efforts);
-  const supported = !!m.reasoning || !!params?.includes("reasoning") || !!tags?.includes("reasoning") || !!optionEfforts;
-  const knowsAnything = !!m.reasoning || params !== undefined || tags !== undefined || options !== undefined;
+  const kiloVariants = m.opencode?.variants && typeof m.opencode.variants === "object"
+    && !Array.isArray(m.opencode.variants)
+    ? Object.values(m.opencode.variants as Record<string, unknown>).map((variant) => {
+        const reasoning = variant && typeof variant === "object"
+          ? (variant as { reasoning?: { effort?: unknown } }).reasoning
+          : undefined;
+        return reasoning?.effort;
+      })
+    : undefined;
+  const variantEfforts = levelsFrom(kiloVariants);
+  const publishedEfforts = optionEfforts ?? levelsFrom(m.reasoning?.supported_efforts) ?? variantEfforts;
+  const efforts = publishedEfforts;
+  const providerReasoning = m.capabilities?.reasoning === true;
+  const supported = providerReasoning || !!m.reasoning || !!params?.includes("reasoning") || !!tags?.includes("reasoning") || !!optionEfforts || !!variantEfforts;
+  const knowsAnything = providerReasoning || !!m.reasoning || params !== undefined || tags !== undefined || options !== undefined || !!m.opencode;
   if (!knowsAnything) return undefined;
   const rawDefault = m.reasoning?.default_effort;
   const defaultEffort = typeof rawDefault === "string" ? rawDefault.trim().toLowerCase() : undefined;
@@ -173,6 +321,7 @@ export function reasoningFor(m: RawModel): ReasoningCapability | undefined {
     ...(efforts ? { efforts } : {}),
     ...(defaultEffort ? { defaultEffort } : {}),
     ...(m.reasoning?.mandatory === true ? { mandatory: true } : {}),
+    ...(publishedEfforts ? { source: "provider" as const } : {}),
   };
 }
 
@@ -185,7 +334,9 @@ export function mapModels(raw: RawModel[]): ModelEntry[] {
       : Array.isArray(m.modalities?.input)
         ? m.modalities.input.map((v) => String(v).toLowerCase())
         : undefined;
+    const providerVision = typeof m.capabilities?.vision === "boolean" ? m.capabilities.vision : undefined;
     const supported = Array.isArray(m.supported_parameters) ? m.supported_parameters : undefined;
+    const contextWindow = contextWindowFor(m);
     return {
       id: m.id,
       name: (m.name ?? m.display_name)?.trim() || undefined,
@@ -194,10 +345,15 @@ export function mapModels(raw: RawModel[]): ModelEntry[] {
       // OpenRouter publish capabilities in supported_parameters, where `tools` is authoritative.
       toolCalls: m.capabilities?.toolCalls ?? m.capabilities?.tools ?? m.tools_calling
         ?? (supported ? supported.includes("tools") : true),
-      free: isFreeModel(m.id, m.pricing),
-      ...(modalities ? { vision: modalities.includes("image") } : {}),
+      free: m.billing_mode === "free" || isFreeModel(m.id, m.pricing),
+      ...(providerVision !== undefined
+        ? { vision: providerVision }
+        : modalities
+          ? { vision: modalities.includes("image") }
+          : {}),
       ...(reasoning ? { reasoning } : {}),
       ...(m.mayTrainOnYourPrompts === true ? { trainsOnPrompts: true } : {}),
+      ...(contextWindow ? { contextWindow } : {}),
     };
   });
 }
@@ -209,7 +365,7 @@ export function mapModels(raw: RawModel[]): ModelEntry[] {
  */
 export function modelAcceptsImages(id: string, vision?: boolean): boolean {
   if (vision !== undefined) return vision;
-  return /(^|[/:_-])((gpt-4o|gpt-4\.1|gpt-5|o3|o4-mini|claude-3|claude-4|claude-sonnet|claude-haiku|gemini-2|gemini-3)[a-z0-9.-]*)$/i.test(id)
+  return /(^|[/:_-])((gpt-4o|gpt-4\.1|gpt-5|o3|o4-mini|claude-3|claude-4|claude-sonnet|claude-haiku)[a-z0-9.-]*)$/i.test(id)
     || /(-vl\b|vision|pixtral|llava|moondream|internvl|glm-4v|qwen[0-9.]*-vl)/i.test(id)
-    || /(claude|gemini|gpt-4o|gpt-5)/i.test(id);
+    || /(claude|gpt-4o|gpt-5)/i.test(id);
 }

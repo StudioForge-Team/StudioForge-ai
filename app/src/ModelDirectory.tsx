@@ -1,13 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { PROVIDERS } from "./providers";
 import { RECOMMENDED, infoFor } from "./modelInfo";
-import { cleanModelName, modelLabel, prettyModel } from "./modelNames";
+import { modelLabel, prettyModel } from "./modelNames";
 import { thinkingView, type ReasoningCapability } from "./thinking";
 import { ThinkingControl } from "./ThinkingControl";
 import { isLocalProvider } from "./chat/modelQuality";
 import { Icon } from "./icons";
 import {
   buildModelChoices,
+  contextLabel,
   fallbackModelChoice,
   filterModelChoices,
   groupModelChoices,
@@ -15,6 +16,7 @@ import {
   modelChoiceAt,
   modelChoiceKey,
   modelCursorFor,
+  modelFamilyKey,
   providerLabel,
   stepModelCursor,
   type ListedModel,
@@ -23,7 +25,7 @@ import {
 } from "./chat/modelChoices";
 
 type CatalogueResult = { ok: boolean; message: string; models?: ListedModel[] };
-type Availability = { relayAvailable?: boolean; localAIInstalled?: boolean };
+type Availability = { relayAvailable?: boolean; keyedProviders?: string[] };
 
 /** The active selection both model surfaces read before mounting the shared directory. */
 export type ModelSelectionSettings = {
@@ -33,8 +35,11 @@ export type ModelSelectionSettings = {
   modelReasoning?: ReasoningCapability;
   thinking?: string;
   imageInput?: boolean;
+  /** The published input window for the active model, in tokens. */
+  modelContext?: number;
   relayAvailable?: boolean;
-  localAIInstalled?: boolean;
+  /** Providers whose owner key is present in this build. */
+  keyedProviders?: string[];
 };
 
 const sf = window.sf;
@@ -44,7 +49,7 @@ const pickerProvider = (p: (typeof PROVIDERS)[number]): ModelProvider => ({
   name: p.name,
   description: p.description,
   recommendedModel: RECOMMENDED[p.id],
-  trainsOnPrompts: p.trainsOnPrompts,
+  keyed: p.keyed,
 });
 
 const PRESETS = new Map(PROVIDERS.map((p) => [p.id, p]));
@@ -90,6 +95,7 @@ async function selectModel(choice: ModelChoice): Promise<void> {
     name: modelLabel(choice.model),
     reasoning: choice.model.reasoning,
     vision: choice.model.vision,
+    context: choice.contextWindow,
   })) as { ok: boolean; message?: string };
   if (!result.ok) throw new Error(result.message || "That model could not be selected.");
 }
@@ -101,14 +107,23 @@ function rowDetail(choice: ModelChoice): string {
   }
   // A missing capability must stay visible even when a published strength fills the line.
   const toolNote = choice.model.toolCalls === false ? "No Studio tools" : "";
-  if (choice.facts?.strengths) return [toolNote, choice.facts.strengths].filter(Boolean).join(" · ");
+  const window = contextLabel(choice.contextWindow);
+  if (choice.facts?.strengths) {
+    // The facts usually name the window already; only add it when they do not, to avoid repeats.
+    const facts = window && !/context/i.test(choice.facts.strengths)
+      ? `${choice.facts.strengths} · ${window}`
+      : choice.facts.strengths;
+    return [toolNote, facts].filter(Boolean).join(" · ");
+  }
   if (choice.tier === "local") return toolNote ? `Runs on this PC · ${toolNote}` : "Runs on this PC";
   const bits: string[] = [];
+  if (window) bits.push(window);
   if (choice.model.reasoning?.supported) bits.push("Thinking");
   if (choice.model.vision === true) bits.push("Image input");
   if (!choice.model.streaming) bits.push("No streaming");
   if (toolNote) bits.push(toolNote);
-  return bits.length > 0 ? bits.join(" · ") : "Free and keyless";
+  if (bits.length > 0) return bits.join(" · ");
+  return PRESETS.get(choice.providerId)?.keyed ? "Free through the app" : "Free and keyless";
 }
 
 type Props = {
@@ -118,11 +133,13 @@ type Props = {
   reasoning?: ReasoningCapability;
   thinking?: string;
   vision?: boolean;
+  /** The active model's published input window, so a failed catalogue row still shows it. */
+  contextWindow?: number;
   availability?: Availability;
   onClose: () => void;
   /** The composer surface offers a way into the full-page directory; the page itself does not. */
   onManage?: () => void;
-  /** Called after a successful settings write, before the directory closes. */
+  /** Called after a successful settings write. The page closes; the composer menu stays open. */
   onSelected: () => Promise<void> | void;
   /** Save a thinking level without changing the selected model or closing the directory. */
   onThinking: (thinking: string) => Promise<void>;
@@ -131,10 +148,10 @@ type Props = {
 };
 
 /**
- * Every good free model from every available keyless provider in one searchable,
+ * Every good free model from every available free provider in one searchable,
  * keyboard-driven list, grouped by quality. The active model is preselected so Enter never
  * silently switches it, and browsing or searching never writes settings: only activating a
- * row does.
+ * row does. The composer menu stays open after a pick, so another model is one click away.
  */
 export function ModelDirectory({
   providerId,
@@ -143,6 +160,7 @@ export function ModelDirectory({
   reasoning,
   thinking,
   vision,
+  contextWindow,
   availability,
   onClose,
   onManage,
@@ -166,13 +184,22 @@ export function ModelDirectory({
   const dialogRef = useRef<HTMLDivElement>(null);
   // The cursor follows the saved model while catalogues arrive, until the reader moves it.
   const cursorTouched = useRef(false);
+  // Only the saved model opens at its own row. Hover must never scroll the list under the pointer.
+  const scrollCursor = useRef(true);
+  const followedKey = useRef("");
   const loadSeq = useRef(0);
 
+  const keyedProviders = availability?.keyedProviders;
   const available = useMemo(
-    () => PROVIDERS.filter((p) => p.id === providerId
-      || ((!p.requiresRelay || availability?.relayAvailable === true)
-        && (!p.requiresInstall || availability?.localAIInstalled === true))),
-    [providerId, availability?.relayAvailable, availability?.localAIInstalled],
+    () => PROVIDERS.filter((p) => {
+      if (isLocalProvider(p.id) || p.virtual) return false;
+      if (p.id === providerId) return true;
+      // A keyed free option appears only when the build supplies its key.
+      if (p.keyed && !keyedProviders?.includes(p.id)) return false;
+      if (p.requiresRelay && availability?.relayAvailable !== true) return false;
+      return true;
+    }),
+    [providerId, keyedProviders, availability?.relayAvailable],
   );
   const pickerProviders = useMemo(() => available.map(pickerProvider), [available]);
 
@@ -187,11 +214,15 @@ export function ModelDirectory({
         ]),
       ),
       current,
+      { brandForge: true },
     );
     // A failed catalogue must not hide the model that is already selected. Prefer the exact
     // choice that was just saved: after a failed settings refresh the props still describe the
     // previous model, while that choice carries the new name and capabilities.
     if (current.model && !base.some((choice) => choice.key === modelChoiceKey(current.providerId, current.model))) {
+      // A branded selection can use any live free route. The brand row already represents it, so
+      // do not add a second saved row with the same name and a stale underlying id.
+      if (providerId === "forge" && base.some((choice) => choice.providerId === "forge")) return base;
       const provider = pickerProviders.find((p) => p.id === current.providerId);
       if (provider) {
         const saved = selectedChoice
@@ -205,22 +236,18 @@ export function ModelDirectory({
             infoFor(current.providerId, current.model),
             reasoning,
             vision,
+            contextWindow,
           );
         return insertFallbackChoice(base, saved);
       }
     }
     return base;
-  }, [catalog, selectedModel, selectedChoice, modelName, reasoning, vision, pickerProviders]);
+  }, [catalog, selectedModel, selectedChoice, modelName, reasoning, vision, contextWindow, pickerProviders]);
 
   const shown = useMemo(() => filterModelChoices(choices, query), [choices, query]);
   const groups = useMemo(() => groupModelChoices(shown), [shown]);
-  // Kilo marks its free routes as training on prompts; say so before a code-heavy request.
-  const trainingProviders = useMemo(
-    () => [...new Set(shown.filter((choice) => choice.model.trainsOnPrompts).map((choice) => choice.providerLabel))],
-    [shown],
-  );
-  // A running local runtime with no models is still a provider worth showing, with a refresh path.
-  // It is omitted only when the saved-model fallback already represents that provider.
+  // A remote provider with no models is still worth showing, with a refresh path. Local runtimes
+  // are kept out of this free cloud directory.
   const emptyProviders = useMemo(
     () => (query.trim() ? [] : pickerProviders.filter((provider) =>
       catalog[provider.id]?.length === 0 && !choices.some((choice) => choice.providerId === provider.id))),
@@ -269,7 +296,17 @@ export function ModelDirectory({
   useEffect(() => {
     if (cursorTouched.current || query.trim()) return;
     const current = modelChoiceKey(providerId, model);
-    if (!choices.some((choice) => choice.key === current)) return;
+    const family = modelFamilyKey(model);
+    const match = choices.find((choice) => choice.key === current || modelFamilyKey(choice.model.id) === family);
+    if (!match) {
+      followedKey.current = "";
+      return;
+    }
+    // A settings reload can rebuild the same list. Follow only a real model change, so the scroll
+    // flag is not armed for the next hover when nothing moved.
+    if (followedKey.current === match.key) return;
+    followedKey.current = match.key;
+    scrollCursor.current = true;
     setCursor(modelCursorFor(choices, { providerId, model }));
   }, [choices, query, providerId, model]);
 
@@ -279,11 +316,15 @@ export function ModelDirectory({
   }, [providerId, model]);
 
   useEffect(() => {
+    // A new result set starts at its first row, so bring that row into view once.
+    scrollCursor.current = true;
     setCursor((at) => Math.min(at, Math.max(0, shown.length - 1)));
   }, [shown.length]);
 
   useEffect(() => {
     rows.current = rows.current.slice(0, shown.length);
+    if (!scrollCursor.current) return;
+    scrollCursor.current = false;
     rows.current[cursor]?.scrollIntoView({ block: "nearest" });
   }, [cursor, shown.length]);
 
@@ -306,7 +347,9 @@ export function ModelDirectory({
     // failed and invite the reader to overwrite a successful switch.
     try {
       await onSelected();
-      onClose();
+      // The full-page directory is a page, so a successful pick returns to the chat. The
+      // composer menu stays open so the reader can switch again without reopening it.
+      if (variant === "page") onClose();
     } catch (err) {
       const detail = modelIpcMessage(err, "the settings read failed");
       setPickError(`The model was saved, but the app could not refresh the active settings (${detail}). Close and reopen the picker to retry the refresh.`);
@@ -338,6 +381,7 @@ export function ModelDirectory({
           const next = stepModelCursor(shown.length, focusedRow >= 0 ? focusedRow : cursor, delta);
           setCursor(next);
           if (row) rows.current[next]?.focus();
+          else rows.current[next]?.scrollIntoView({ block: "nearest" });
           return;
         }
         if (event.key === "Enter" && event.target === searchRef.current) {
@@ -353,7 +397,8 @@ export function ModelDirectory({
 
   const failed = Object.entries(errors);
   const page = variant === "page";
-  const think = thinkingView(reasoning, thinking);
+  const think = thinkingView(reasoning, thinking, providerId === "forge");
+  const localCurrent = isLocalProvider(providerId);
 
   return (
     <>
@@ -368,27 +413,25 @@ export function ModelDirectory({
       >
         <div className="picker-head">
           <div className="picker-heading">
-            <span className="picker-title">Free models</span>
-            <span className="picker-subtitle">No keys. No accounts. Just pick one.</span>
+            <span className="picker-title">Best free models</span>
+            <span className="picker-subtitle">Free models. No paid plans.</span>
           </div>
           <span className="picker-meta" aria-live="polite">{loading ? "Loading…" : `${choices.length} models`}</span>
           <button className="icon-btn picker-x" onClick={onClose} aria-label="Close">×</button>
         </div>
 
-        <div className="picker-thinking">
-          <ThinkingControl
-            view={think}
-            model={modelName || prettyModel(model)}
-            disabled={!model}
-            onSelect={onThinking}
-          />
-        </div>
-
-        {trainingProviders.length > 0 && (
+        {localCurrent ? (
           <div className="picker-privacy" role="note">
-            {`Free models from ${trainingProviders.length === 1
-              ? trainingProviders[0]
-              : `${trainingProviders.slice(0, -1).join(", ")} and ${trainingProviders[trainingProviders.length - 1]}`} may train on prompts. Don't paste secrets.`}
+            Local models are hidden from this list. Pick a free cloud model.
+          </div>
+        ) : (
+          <div className="picker-thinking">
+            <ThinkingControl
+              view={think}
+              model={modelName || prettyModel(model)}
+              disabled={!model}
+              onSelect={onThinking}
+            />
           </div>
         )}
 
@@ -404,7 +447,10 @@ export function ModelDirectory({
             value={query}
             onChange={(event) => {
               cursorTouched.current = true;
-              setQuery(event.target.value);
+              scrollCursor.current = true;
+              const nextQuery = event.target.value;
+              if (!nextQuery.trim()) followedKey.current = "";
+              setQuery(nextQuery);
               setCursor(0);
             }}
             placeholder="Search free models"
@@ -432,7 +478,11 @@ export function ModelDirectory({
                 <span className="picker-group-count">{group.choices.length}</span>
               </div>
               {group.choices.map((choice) => {
-                const active = choice.key === modelChoiceKey(selectedModel.providerId, selectedModel.model);
+                const branded = choice.providerId === "forge";
+                const active = providerId === "forge"
+                  ? branded
+                  : choice.key === modelChoiceKey(selectedModel.providerId, selectedModel.model)
+                    || modelFamilyKey(choice.model.id) === modelFamilyKey(selectedModel.model);
                 const index = shown.indexOf(choice);
                 const isCursor = index === cursor;
                 return (
@@ -444,14 +494,14 @@ export function ModelDirectory({
                     role="option"
                     aria-selected={active}
                     className={`picker-row ${active ? "on" : ""} ${isCursor ? "cursor" : ""}`}
-                    title={[cleanModelName(choice.label), choice.model.id, choice.facts?.strengths].filter(Boolean).join("\n")}
+                    title={[modelLabel(choice.model), choice.model.id, choice.facts?.strengths].filter(Boolean).join("\n")}
                     onMouseEnter={() => { cursorTouched.current = true; setCursor(index); }}
                     onClick={() => void pick(choice)}
                     disabled={saving !== null}
                   >
                     <span className="picker-text">
                       <span className="picker-name">
-                        <span className="truncate">{cleanModelName(choice.label)}</span>
+                        <span className="truncate">{modelLabel(choice.model)}</span>
                       </span>
                       <span className="picker-sub">
                         <span className="picker-provider">{choice.providerLabel}</span>
@@ -464,10 +514,19 @@ export function ModelDirectory({
                         <Icon name="loader" size={14} />
                       ) : (
                         <>
+                          {choice.contextWindow ? (
+                            <span
+                              className="picker-window"
+                              title={`${choice.contextWindow.toLocaleString()} token context window`}
+                            >
+                              {contextLabel(choice.contextWindow).replace(" context", "")}
+                            </span>
+                          ) : null}
+                          {choice.facts?.quickStart && <span className="picker-status picker-fast">Fast</span>}
                           {choice.savedFallback && <span className="picker-status picker-saved">Saved</span>}
                           {active
                             ? <span className="picker-check" aria-hidden="true">✓</span>
-                            : !choice.savedFallback && (
+                            : !choice.savedFallback && !choice.facts?.quickStart && (
                               <span className="picker-status">{choice.tier === "local" ? "On PC" : "Free"}</span>
                             )}
                         </>

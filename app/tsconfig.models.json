@@ -11,5 +11,5 @@
     "types": ["node"],
     "sourceMap": false
   },
-  "include": ["src/modelInfo.ts", "src/providers.ts", "src/chat/modelQuality.ts", "src/chat/modelChoices.ts"]
+  "include": ["src/modelInfo.ts", "src/modelNames.ts", "src/providers.ts", "src/chat/modelQuality.ts", "src/chat/modelChoices.ts"]
 }

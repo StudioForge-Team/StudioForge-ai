@@ -13,7 +13,9 @@ test("a menu is a real title screen with a scrim, hero mark and primary action",
   });
 
   assert.equal(result.kind, "menu");
-  assert.equal(result.screenName, "StudioForge_Skyfall");
+  assert.equal(result.screenName, "Skyfall");
+  assert.match(result.code, /localScript.Name = "UIBehaviour"/, "the UI child script should use a neutral name");
+  assert.doesNotMatch(result.code, /StudioForgeBehaviour/);
   assert.match(result.code, /local function buildMenu\(screen\)/, "the menu layout is missing");
   assert.match(result.code, /elseif CONFIG\.kind == "menu" then\s+buildMenu\(screen\)/, "menu is not dispatched");
   assert.match(result.code, /Name = "Backdrop"/, "a menu needs a backdrop");

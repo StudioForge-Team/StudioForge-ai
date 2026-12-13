@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { Icon } from "./icons";
+import { FORGE_3D_NAME } from "../electron/modelBrand";
 
 type ModelStatus = Awaited<ReturnType<typeof window.sf.trained.status>>;
 type ModelList = Awaited<ReturnType<typeof window.sf.trained.list>>;
@@ -106,7 +107,7 @@ export function ModelImportCard({ onChange, onChanged }: { onChange?: () => void
         setMessage({
           ok: true,
           text: id === "bundled"
-            ? "The built-in high-detail model is active and pinned. Choose Automatic to follow newer training exports."
+                          ? "The built-in Forge 3D model is active and pinned. Choose Automatic to follow newer training exports."
             : `${name} is active and pinned. Newer training from the same source can still replace it after the quality check; choose Automatic to follow every newer model.`,
         });
         changed();
@@ -171,8 +172,8 @@ export function ModelImportCard({ onChange, onChanged }: { onChange?: () => void
       setMessage({
         ok: removed,
         text: removed
-          ? "Installed copy removed. The built-in high-detail model is active."
-          : "The built-in high-detail model is active. The installed copy is locked and will be ignored on restart.",
+          ? "Installed copy removed. The built-in Forge 3D model is active."
+          : "The built-in Forge 3D model is active. The installed copy is locked and will be ignored on restart.",
       });
       changed();
     } catch (error) {
@@ -194,10 +195,10 @@ export function ModelImportCard({ onChange, onChanged }: { onChange?: () => void
   return (
     <section className="localai-card installed" aria-labelledby="own-model-title">
       <div className="localai-head">
-        <div className="localai-mark" aria-hidden="true">AI</div>
+        <div className="localai-mark" aria-hidden="true">MF</div>
         <div className="grow-min">
           <div className="localai-title-row">
-            <h3 id="own-model-title" className="localai-title">Trained 3D model</h3>
+            <h3 id="own-model-title" className="localai-title">{FORGE_3D_NAME} models</h3>
             <span className="chip free">{status?.name ?? "Loading…"}</span>
             <span className="chip">{pinned ? "Pinned" : "Auto-update"}</span>
           </div>
@@ -215,7 +216,7 @@ export function ModelImportCard({ onChange, onChanged }: { onChange?: () => void
         </p>
       )}
 
-      <div className="localai-models" role="radiogroup" aria-label="Available 3D models">
+      <div className="localai-models" role="radiogroup" aria-label="Available Forge 3D models">
         <button
           type="button"
           role="radio"
@@ -266,10 +267,10 @@ export function ModelImportCard({ onChange, onChanged }: { onChange?: () => void
       <p className="localai-sub">
         {pinned
           ? pinnedToBundled
-            ? "The built-in high-detail model is pinned. Choose Automatic to follow newer training exports."
+            ? "The built-in Forge 3D model is pinned. Choose Automatic to follow newer training exports."
             : "Pinned to this model file. Newer training from the same source can replace it after the quality check, but other models will not. Choose Automatic to follow every newer export."
           : "New training exports, downloads and dropped model files are picked up live; the newest one that passes validation becomes active."}
-        {" "}The 32³ scene-library model and the 64³ high-detail model both work, and switching needs no restart.
+        {" "}The 32³ and 64³ Forge 3D models both work, and switching needs no restart.
         {" "}Held-out IoU is shown only when a model uses the active model's evaluation revision; scores from different revisions are not comparable.
       </p>
 

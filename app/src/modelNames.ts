@@ -20,7 +20,6 @@ const BRANDS: Record<string, string> = {
   embedqa: "EmbedQA",
   flux: "FLUX",
   fuyu: "Fuyu",
-  gemini: "Gemini",
   gemma: "Gemma",
   gemma4: "Gemma 4",
   glm: "GLM",
@@ -100,7 +99,7 @@ export function cleanModelName(name: string): string {
     .trim();
 }
 
-/** The label to show for a model: the provider's own name when it sends one. */
+/** The label to show for a model: a known alias, else the provider's own name. */
 export function modelLabel(model: { id: string; name?: string }): string {
   return cleanModelName(model.name?.trim() || formatModelId(model.id)) || formatModelId(model.id);
 }

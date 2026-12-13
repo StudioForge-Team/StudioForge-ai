@@ -19,6 +19,20 @@ license links:
 - Amazon Berkeley Objects: https://amazon-berkeley-objects.s3.amazonaws.com/index.html
 The cache is provided for local training only. Individual source objects keep their own licenses.
 
+## luau-parser
+Source: https://github.com/Uav3537/luau-parser
+License: ISC. It is used by the app and the benchmark for Luau syntax checks.
+
+## @luau-rs/luau
+Source: https://github.com/luau-rs/luau
+License: MIT. It is a development/test dependency used by the recipe runtime harness; it is not
+shipped in the installer.
+
+## rbx-dom
+Source: https://github.com/rojo-rbx/rbx-dom and https://github.com/Unreal-Works/rbx-dom-napi
+License: MIT. The Node bindings are used locally to read Roblox place and toolbox files for
+Forge AI training data. No Roblox file is sent off the PC.
+
 ## Models included
 The installer contains only StudioForge's own trained model and its redistributable 2D texture
 and matte support files.

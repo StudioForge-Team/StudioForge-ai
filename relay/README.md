@@ -51,8 +51,8 @@ npm run dev
 
 For a packaged build, set `STUDIOFORGE_RELAY_URL` in the environment that launches the app, or bake
 the URL into `app/electron/relayProvider.ts` (`BUILT_IN_RELAY_URL`). If the URL is unset, the relay
-provider is hidden and the existing keyless providers (Pollinations / LLM7 / local) remain in the
-picker. If a saved relay is unreachable, the desktop tries the existing keyless Pollinations route
+provider is hidden and the existing keyless providers (Pollinations / LLM7 / Kilo / local) remain in
+the picker. If a saved relay is unreachable, the desktop tries the existing keyless Pollinations route
 for that first reply and says so in the chat; it does not silently switch a personal-key model.
 
 `openai/gpt-oss-120b` / `openai/gpt-oss-20b` are Groq ids. NVIDIA NIM, Gemini's OpenAI-compatible

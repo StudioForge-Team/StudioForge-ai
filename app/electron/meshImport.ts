@@ -363,7 +363,7 @@ export async function readGlbMesh(glb: Buffer, options: ImportMeshOptions = {}):
 /** A name Roblox accepts, whatever the user typed. */
 export function meshImportName(subject: string, fallback = "Model"): string {
   const clean = subject.replace(/[^A-Za-z0-9_ ]+/g, "").trim().replace(/\s+/g, "_").slice(0, 40);
-  return `StudioForge_${clean || fallback}`;
+  return clean || fallback;
 }
 
 function luaString(value: string): string {

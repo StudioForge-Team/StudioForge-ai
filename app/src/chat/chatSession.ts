@@ -89,7 +89,6 @@ export function chatSessionReducer(state: ChatSessionState, action: ChatSessionA
         editAcknowledged: false,
         input: action.content,
         pendingImage: action.image,
-        missionRestore: [],
       };
     }
 
