@@ -34,6 +34,7 @@ app/trainer/checkpoint*
 app/trainer/own-model.json
 app/trainer/own-model-*.json
 app/trainer/state.json
+app/trainer/lessons.jsonl
 
 # Local profiles, caches and Freebuff metadata
 .cache/
