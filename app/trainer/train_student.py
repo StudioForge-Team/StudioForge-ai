@@ -1,0 +1,242 @@
+"""Train the Forge student with one command.
+
+This is the easy path for a normal user. The AI teacher makes every lesson: on the
+first run it writes a full Luau course (values, loops, functions, tables, errors,
+closures, metatables and more), then adds new lessons every round. No lesson list is
+stored in the app. The student starts from random weights (there is no pretrained
+base), learns on this PC, and must pass the code check. After it passes, the trainer
+keeps adding lessons and continues training from our own checkpoint. A compact model,
+word tokens, and length-bucketed batches make a full round finish in under a minute
+on a normal CPU.
+
+    python trainer/train_student.py
+
+The first run needs Python and PyTorch. The teacher uses the free keyless gateway.
+Press Ctrl+C to stop.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+TRAINER = ROOT / "trainer"
+CONTEXT = 768
+
+
+def run(command: list[str]) -> int:
+    print("\n$ " + " ".join(command), flush=True)
+    return subprocess.call(command, cwd=ROOT)
+
+
+def lesson_count(path: Path) -> int:
+    if not path.exists():
+        return 0
+    return sum(1 for line in path.read_text(encoding="utf-8").splitlines() if line.strip())
+
+
+def student_home() -> Path:
+    """Keep AI-made lessons and checkpoints in a writable user-data folder."""
+    base = os.environ.get("LOCALAPPDATA") or os.environ.get("APPDATA") or str(Path.home())
+    folder = Path(base) / "StudioForge AI" / "student"
+    folder.mkdir(parents=True, exist_ok=True)
+    return folder
+
+
+def add_lessons(count: int, workers: int, lessons: Path) -> bool:
+    if count <= 0:
+        return True
+    lessons.parent.mkdir(parents=True, exist_ok=True)
+    code = run([
+        sys.executable, str(TRAINER / "bulk_teacher.py"),
+        "--target", str(count),
+        "--workers", str(workers),
+        "--out", str(lessons),
+    ])
+    if code != 0:
+        print("The teacher could not add lessons. The trainer will retry.", flush=True)
+        return False
+    return True
+
+
+def answer_loss(checkpoint: Path, lessons: Path) -> float | None:
+    result = subprocess.run([
+        sys.executable, str(TRAINER / "check_student.py"),
+        "--checkpoint", str(checkpoint),
+        "--lessons", str(lessons),
+        "--loss",
+    ], cwd=ROOT, capture_output=True, text=True)
+    if result.returncode != 0:
+        return None
+    try:
+        return float(json.loads(result.stdout)["answer_loss"])
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def resume_lr(torch_module, checkpoint: Path) -> str:
+    """Keep the old big byte model on its small learning rate; compact word models use a higher one."""
+    try:
+        payload = torch_module.load(checkpoint, map_location="cpu", weights_only=True)
+        cfg = payload.get("config") or {}
+        if int(cfg.get("dim", 320)) <= 160:
+            return "1e-3"
+    except Exception:
+        pass
+    return "8e-5"
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--target", type=int, default=100, help="lessons the AI teacher makes before the first training; one full course pass is about 100")
+    parser.add_argument("--batch", type=int, default=10, help="new lessons the AI teacher adds each round")
+    parser.add_argument("--rounds", type=int, default=0, help="rounds to run; 0 keeps going until stopped")
+    parser.add_argument("--steps", type=int, default=1400)
+    parser.add_argument("--workers", type=int, default=4)
+    parser.add_argument("--threads", type=int, default=0, help="training threads; 0 picks a safe default")
+    parser.add_argument("--checkpoint", default="", help="checkpoint path; default is the user data folder")
+    parser.add_argument("--lessons", default="", help="AI lesson file; default is the user data folder")
+    parser.add_argument("--reset", action="store_true", help="delete the old checkpoint and start from random weights")
+    args = parser.parse_args()
+    if args.target < 0:
+        parser.error("--target cannot be negative")
+    if args.batch < 0:
+        parser.error("--batch cannot be negative")
+    if args.rounds < 0:
+        parser.error("--rounds cannot be negative")
+    if args.steps <= 0:
+        parser.error("--steps must be greater than zero")
+    if args.workers <= 0:
+        parser.error("--workers must be greater than zero")
+
+    try:
+        import torch  # noqa: F401
+    except ImportError:
+        print("PyTorch is missing. Install it with: python -m pip install torch", flush=True)
+        return 1
+
+    threads = args.threads or max(1, min(8, (os.cpu_count() or 4) - 1))
+    lessons = Path(args.lessons) if args.lessons else None
+    checkpoint = Path(args.checkpoint) if args.checkpoint else None
+    if lessons is None or checkpoint is None:
+        home = student_home()
+        if lessons is None:
+            lessons = home / "lessons.jsonl"
+        if checkpoint is None:
+            checkpoint = home / "forge-student.pt"
+    count = lesson_count(lessons)
+    fresh_start = args.reset or not checkpoint.exists()
+    print(json.dumps({
+        "lesson_source": "AI teacher",
+        "lessons": count,
+        "target": args.target,
+        "batch": args.batch,
+        "rounds": args.rounds or "endless",
+        "lesson_file": str(lessons),
+        "checkpoint": str(checkpoint),
+        "fresh_start": fresh_start,
+        "context": CONTEXT,
+    }), flush=True)
+
+    passed = False
+    round_number = 0
+    try:
+        while args.rounds == 0 or round_number < args.rounds:
+            round_number += 1
+            before = lesson_count(lessons)
+            missing = max(0, args.target - before)
+            need = max(args.batch, missing) if round_number > 1 else (missing or args.batch)
+            if need > 0:
+                if not add_lessons(need, args.workers, lessons):
+                    time.sleep(10)
+            count = lesson_count(lessons)
+            if round_number > 1 and need > 0 and count == before:
+                print("No new lessons were added. Waiting before the next try.", flush=True)
+                time.sleep(10)
+                continue
+            print(json.dumps({
+                "round": round_number,
+                "lessons": count,
+                "fresh_start": fresh_start,
+                "gate_passed": passed,
+            }), flush=True)
+
+            target = checkpoint
+            if checkpoint.exists() and not fresh_start:
+                target = checkpoint.with_name(checkpoint.stem + ".next" + checkpoint.suffix)
+            command = [
+                sys.executable, str(TRAINER / "forge_student.py"),
+                "--lessons", str(lessons),
+                "--steps", str(args.steps),
+                "--checkpoint", str(target),
+                "--context", str(CONTEXT),
+                "--keep-final",
+                "--holdout-every", "0",
+                "--eval-every", "100",
+                "--threads", str(threads),
+                "--weight-decay", "0.01",
+                "--length-weight", "1.0",
+            ]
+            if fresh_start:
+                command += ["--reset", "--dropout", "0.0"]
+            else:
+                command += ["--resume", str(checkpoint), "--lr", resume_lr(torch, checkpoint), "--warmup", "20"]
+            code = run(command)
+            if code != 0:
+                print("Training failed. The trainer will try again with more lessons.", flush=True)
+                time.sleep(10)
+                continue
+            fresh_start = False
+
+            gate_code = run([
+                sys.executable, str(TRAINER / "check_student.py"),
+                "--checkpoint", str(target),
+            ])
+            if gate_code == 0:
+                if target != checkpoint:
+                    os.replace(target, checkpoint)
+                if not passed:
+                    print("\nThe student passed the code check. Training will continue with new lessons.", flush=True)
+                else:
+                    print("\nThe student passed the code check again with the new lessons.", flush=True)
+                passed = True
+            elif target != checkpoint:
+                old_loss = answer_loss(checkpoint, lessons)
+                new_loss = answer_loss(target, lessons)
+                keep = new_loss is not None and (old_loss is None or new_loss < old_loss)
+                if keep:
+                    os.replace(target, checkpoint)
+                    print("\nThe new training step did not pass yet, but it lowered the lesson loss. Training will continue from it.", flush=True)
+                else:
+                    try:
+                        target.unlink()
+                    except OSError:
+                        pass
+                    print("\nThe new training step did not pass. The last better checkpoint is kept.", flush=True)
+            else:
+                passed = False
+                print("\nThe student did not pass. The trainer will add more lessons and keep training.", flush=True)
+
+            if args.batch == 0:
+                time.sleep(2)
+    except KeyboardInterrupt:
+        print("\nStopped by user.", flush=True)
+
+    print(json.dumps({
+        "ok": passed,
+        "rounds": round_number,
+        "lessons": lesson_count(lessons),
+        "checkpoint": str(checkpoint),
+        "gate_passed": passed,
+    }, indent=2), flush=True)
+    return 0 if passed else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

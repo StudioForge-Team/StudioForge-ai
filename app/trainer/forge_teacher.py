@@ -1,13 +1,27 @@
-"""Make Roblox lessons for the Forge student with a local teacher model.
+"""Make an endless stream of code lessons for the Forge student.
 
-The teacher is the existing local engine at 127.0.0.1:11435. Nothing leaves the PC.
-Each lesson is one short question and one answer. The output is JSONL with a
-`messages` list, ready for forge_student.py.
+The teacher teaches Luau code in small steps: values, decisions, loops, functions,
+tables, text and math, errors, multiple returns, scopes, closures, iterators,
+metatables, string patterns and small complete programs. Each lesson adds one new
+piece, so the student builds up to writing Lua code it was never shown.
 
-    python trainer/forge_teacher.py --limit 60
-    python trainer/forge_teacher.py --limit 0 --out lessons.jsonl
+The default best preset uses the app's free, keyless Kilo gateway and Nemotron 3 Ultra
+(550B). The local preset uses the small local engine at 127.0.0.1:11435 and keeps all
+traffic on this PC. Lesson prompts are generic coding topics; no game files or chat
+history are sent.
 
-`--limit 0` uses every prompt.
+The teacher chooses a new question for the current stage, writes one short answer,
+appends the lesson to JSONL, and repeats until you stop it with Ctrl+C. There is no
+built-in lesson list and no fixed lesson count: after the last stage it cycles through
+the stages again with new examples.
+
+    python trainer/forge_teacher.py
+    python trainer/forge_teacher.py --preset local
+    python trainer/forge_teacher.py --limit 10 --out lessons.jsonl
+    python trainer/forge_teacher.py --fresh
+
+`--limit 0` (the default) keeps teaching without a limit. The output is append-only,
+so a later run continues the same lesson file unless --fresh is used.
 """
 
 from __future__ import annotations
@@ -15,22 +29,198 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import random
 import re
+import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
 
+LOCAL_PRESET = {
+    "base_url": "http://127.0.0.1:11435/v1",
+    "model": "qwen2.5-coder-1.5b-instruct",
+    "name": "Local Qwen 1.5B",
+}
+BEST_PRESET = {
+    "base_url": "https://ai-gateway.kilo.ai/api/v1",
+    "model": "nvidia/nemotron-3-ultra-550b-a55b:free",
+    "name": "Nemotron 3 Ultra 550B",
+}
+# Other free keyless teacher routes used only when the first route reports that its
+# free limit or free capacity is reached. All of them are coding models the app uses.
+FALLBACK_ROUTES = (
+    {
+        "base_url": "https://blockrun.ai/api/v1",
+        "model": "nvidia/nemotron-3-ultra-550b",
+        "name": "Nemotron 3 Ultra 550B (backup free route)",
+    },
+    {
+        "base_url": "https://blockrun.ai/api/v1",
+        "model": "nvidia/nemotron-3.5-bolt",
+        "name": "Nemotron 3.5 Bolt (backup free route)",
+    },
+)
+PRESETS = {"best": BEST_PRESET, "local": LOCAL_PRESET}
+_ROUTE_INDEX = 0
+_ROUTE_LOCK = threading.Lock()
+
 SYSTEM = (
-    "You are a Roblox Luau expert. Give a short, correct answer for Roblox Studio. "
-    "Use game:GetService for services. Use Instance.new(\"Part\"), never Brick or Block. "
-    "Never set Script.Source at run time; put the code inside the script instead. "
-    "Use player.leaderstats, not game.Players.Players. When code is requested, return "
-    "one small ```lua block and one sentence about where the script goes. "
-    "Never invent properties or services. Keep the answer under 140 words."
+    "You are a Luau programming teacher. A small student model learns one code piece at a time. "
+    "Give a short, correct, complete answer for exactly the question. "
+    "Use only standard Luau code that runs as plain Lua: no Roblox services, parts, players, "
+    "scripts, or GUI. Never invent functions, libraries, properties or modules. Never use "
+    "require(), io, or a json library. When code is requested, return one small ```lua block "
+    "and one short sentence that says what the code prints. Keep the answer under 100 words."
 )
 
-# The teacher is small. These phrases are known-wrong Roblox code from earlier lessons.
+TOPIC_SYSTEM = (
+    "You plan a Luau coding course for a beginner who starts with zero coding knowledge. "
+    "The course moves from plain Luau syntax to functions, tables, multiple returns, scopes, "
+    "closures, iterators, metatables, string patterns and small complete Luau programs, "
+    "one small piece at a time. "
+    "Write one new practice question for the given stage. The question must ask the student "
+    "to write code. Do not write the answer or code. Do not repeat a recent question. "
+    "Return only one question, with no label, number, or explanation."
+)
+
+# Stages of the course, from the smallest Luau pieces up to complete Roblox scripts.
+# These are focus areas for the teacher, not lessons: every lesson question and answer
+# is written by the teacher. `lessons` is the planned number for the first pass;
+# after the last stage the teacher cycles through the stages again with new examples.
+STAGES = (
+    {
+        "name": "values",
+        "learn": "local variables, numbers, strings, booleans, nil, arithmetic, string concatenation, comparisons, comments and print",
+        "question": "ask for a tiny Luau snippet (2 to 6 lines) that stores values in local variables, does one calculation or comparison, and prints the result with print()",
+        "teach": "a tiny snippet (2 to 6 lines) with local variables, one calculation or comparison, and print()",
+        "roblox": False,
+        "lessons": 10,
+        "max_chars": 700,
+    },
+    {
+        "name": "decisions",
+        "learn": "if, elseif, else, then, end, and, or, not, comparing numbers and strings, checking nil",
+        "question": "ask for a tiny Luau snippet (4 to 10 lines) that uses if, elseif and else to choose a result and prints it",
+        "teach": "a tiny snippet (4 to 10 lines) with if, elseif and else that prints the chosen result",
+        "roblox": False,
+        "lessons": 10,
+        "max_chars": 900,
+    },
+    {
+        "name": "loops",
+        "learn": "numeric for (for i = 1, 10 do), while ... do ... end, repeat ... until, break and continue",
+        "question": "ask for a tiny Luau snippet (5 to 12 lines) that repeats work with a for or while loop and prints each result",
+        "teach": "a tiny snippet (5 to 12 lines) with a for or while loop that prints each result",
+        "roblox": False,
+        "lessons": 10,
+        "max_chars": 900,
+    },
+    {
+        "name": "functions",
+        "learn": "function name(a, b) ... end, parameters, return, calling functions, local functions and anonymous functions",
+        "question": "ask for a small Luau snippet (5 to 14 lines) that defines a function with parameters and a return value, calls it, and prints the result",
+        "teach": "a small snippet (5 to 14 lines) that defines a function with parameters and a return value, calls it, and prints the result",
+        "roblox": False,
+        "lessons": 9,
+        "max_chars": 1000,
+    },
+    {
+        "name": "tables",
+        "learn": "arrays, dictionaries, #, table.insert, table.remove, table.concat, table.find, ipairs and pairs",
+        "question": "ask for a small Luau snippet (6 to 16 lines) that builds a table, changes it, loops over it with ipairs or pairs, and prints the values",
+        "teach": "a small snippet (6 to 16 lines) that builds a table, changes it, loops over it with ipairs or pairs, and prints the values",
+        "roblox": False,
+        "lessons": 10,
+        "max_chars": 1100,
+    },
+    {
+        "name": "text-and-math",
+        "learn": "string.format, :upper, :lower, :sub, :find, :gsub, :split, tonumber, tostring, math.floor, math.max, math.min, math.random and type()",
+        "question": "ask for a small Luau snippet (5 to 14 lines) that works with text or numbers using string or math functions and prints the result",
+        "teach": "a small snippet (5 to 14 lines) that uses string or math functions and prints the result",
+        "roblox": False,
+        "lessons": 9,
+        "max_chars": 1100,
+    },
+    {
+        "name": "errors-and-nil",
+        "learn": "nil checks, if value then, pcall, assert, error and safe defaults with or. pcall catches a real error such as error(\"bad\") or calling nil, not just reading a missing table key. Luau has no io library and no built-in json module.",
+        "question": "ask for a small Luau snippet (6 to 14 lines) that checks for nil, or uses pcall around code that really throws an error with error(\"message\"), and prints both outcomes",
+        "teach": "a small snippet (6 to 14 lines) that checks for nil or wraps a real error (error(\"message\")) with pcall and prints the success and error branches",
+        "roblox": False,
+        "lessons": 7,
+        "max_chars": 1100,
+    },
+    {
+        "name": "multiple-returns",
+        "learn": "functions that return several values, varargs (...), select('#', ...), select(n, ...), swapping two variables, and ignoring extra return values",
+        "question": "ask for a small Luau snippet (5 to 12 lines) that defines a function returning two or more values, or uses varargs, then calls it and prints the results",
+        "teach": "a small snippet (5 to 12 lines) with multiple return values or varargs that prints the results",
+        "roblox": False,
+        "lessons": 5,
+        "max_chars": 1000,
+    },
+    {
+        "name": "scopes",
+        "learn": "local scope, global variables, shadowing a name inside a do block, and recursion with a base case and a stop condition",
+        "question": "ask for a small Luau snippet (5 to 14 lines) that shows local scope, a do block or a recursive function and prints its results",
+        "teach": "a small snippet (5 to 14 lines) with a do block or a recursive function that prints results",
+        "roblox": False,
+        "lessons": 5,
+        "max_chars": 1000,
+    },
+    {
+        "name": "closures",
+        "learn": "functions stored in variables, anonymous functions, callbacks, closures that capture a local value, and functions returned from functions",
+        "question": "ask for a small Luau snippet (6 to 14 lines) that creates an anonymous function or a closure and calls it, printing the result",
+        "teach": "a small snippet (6 to 14 lines) with an anonymous function or closure that prints the result",
+        "roblox": False,
+        "lessons": 5,
+        "max_chars": 1000,
+    },
+    {
+        "name": "iterators",
+        "learn": "generic for loops over tables with pairs and ipairs, next(table, key), and a simple custom iterator function",
+        "question": "ask for a small Luau snippet (6 to 16 lines) that loops over a table with pairs, ipairs or a custom iterator and prints keys and values",
+        "teach": "a small snippet (6 to 16 lines) that uses pairs, ipairs or a custom iterator and prints keys and values",
+        "roblox": False,
+        "lessons": 5,
+        "max_chars": 1100,
+    },
+    {
+        "name": "metatables",
+        "learn": "setmetatable, getmetatable, __index for default values, __newindex, __tostring and arithmetic metamethods such as __add",
+        "question": "ask for a small Luau snippet (8 to 16 lines) that uses setmetatable with one metamethod such as __index, __tostring or __add and prints the result",
+        "teach": "a small snippet (8 to 16 lines) that uses setmetatable with one metamethod and prints the result",
+        "roblox": False,
+        "lessons": 5,
+        "max_chars": 1100,
+    },
+    {
+        "name": "string-patterns",
+        "learn": "Lua string patterns: string.find, string.match, string.gmatch, string.gsub, character classes like %d %a %s, quantifiers + * ?, and captures",
+        "question": "ask for a small Luau snippet (5 to 14 lines) that uses string.find, string.match, string.gmatch or string.gsub with a simple pattern and prints the result",
+        "teach": "a small snippet (5 to 14 lines) that uses a Lua string pattern and prints the matches or result",
+        "roblox": False,
+        "lessons": 5,
+        "max_chars": 1100,
+    },
+    {
+        "name": "lua-programs",
+        "learn": "small complete Luau programs that combine tables, functions, loops, strings and sorting, such as counting words, averaging a list of numbers, finding the largest value or building a text report",
+        "question": "ask for one small complete Luau program (12 to 25 lines) that combines a table, a loop and a function and prints a clear result, with sample input written in the code",
+        "teach": "one small complete program (12 to 25 lines) that combines a table, a loop and a function and prints a clear result",
+        "roblox": False,
+        "lessons": 5,
+        "max_chars": 1300,
+    },
+)
+
+PLANNED = sum(stage["lessons"] for stage in STAGES)
+
+# Known-wrong Roblox code from earlier lessons.
 BAD_PATTERNS = (
     r'Instance\.new\(\s*["\'](?:Brick|Block)["\']',
     r'\.Source\s*=',
@@ -38,179 +228,808 @@ BAD_PATTERNS = (
     r'\.SpawnParent\s*=',
     r'Enum\.Shape\.Cube',
     r'Instance\.new\(\s*["\'](?:Service|PlayerGui)["\']',
+    r'\bScript\.Source\b',
+    r'\b(?:set|change|modify)\b[^.]{0,32}\b(?:compile|run)[ -]?time\b',
+    r'Instance\.new\(\s*["\']Button["\']',
+    r'\bAudioService\b',
+    r'\bSoundService:PlaySound\b',
+    r'\brequire\s*\(',
+    r'\bjson\.(?:decode|encode)\b',
+    r'\bio\.(?:open|read|write|close|lines)\b',
+    r'\bSetPrimaryPartCFrame\b',
+    r'\.Transparency\s*=\s*(?:true|false)\b',
+    r'GetPropertyChangedSignal\(\s*["\'](?:MouseButton1Click|MouseClick|Touched|Activated|Changed)["\']',
+    r'\bHeartbeat\s*:\s*Wait\s*\(',
+    r'\.leaderstats\.Changed\b',
+    r'\bStarterGui\s*:\s*WaitForChild\b',
+    r'\.RespawnLocation\s*=\s*[A-Za-z_][\w.]*\.Position\b',
+    r'\b[A-Za-z_]\w*\.Disabled\s*=\s*(?:true|false)\b(?=[^\n]*--\s*tool)',
+)
+
+# Services that really exist in Roblox Studio. A lesson may only call GetService with one of these.
+REAL_SERVICES = {
+    "Players", "ReplicatedStorage", "ServerScriptService", "ServerStorage", "StarterGui",
+    "StarterPack", "StarterPlayer", "Workspace", "RunService", "TweenService",
+    "UserInputService", "TeleportService", "DataStoreService", "CollectionService",
+    "Lighting", "SoundService", "ProximityPromptService", "ContextActionService", "GuiService",
+    "HttpService", "MarketplaceService", "PhysicsService", "Debris", "PathfindingService",
+    "TextChatService", "Teams", "BadgeService", "GroupService", "InsertService",
+    "LocalizationService", "MessagingService", "Chat", "HumanoidDescription", "VRService",
+    "PolicyService", "SocialService", "Stats", "TestService", "TextService",
+}
+
+BEHAVIOR = (
+    r"\.(?:Touched|MouseButton1Click|Activated|Changed|Connect|Triggered)\b|"
+    r"\b(?:TweenService|RemoteEvent|RemoteFunction|DataStoreService|UserInputService|"
+    r"RunService|Heartbeat|task\.wait|while\s+true|for\s+\w+\s*=)|"
+    r"\.(?:Position|CFrame|Size|Color|WalkSpeed|JumpPower|Text|Transparency|Anchored|CanCollide|Value|Visible)\s*=|"
+    r":(?:TakeDamage|LoadCharacter|PivotTo|FireServer|FireAllClients)\b"
+)
+
+SYNTAX_HELPER = os.path.normpath(
+    os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "scripts", "check-luau-syntax.cjs")
 )
 
 
-def valid_lesson(topic: str, answer: str) -> tuple[bool, str]:
-    if len(answer) < 40:
+def clean_topic(raw: str) -> str:
+    """Turn a model line into one usable topic, or return an empty string."""
+    line = ""
+    for candidate in raw.splitlines():
+        candidate = candidate.strip()
+        if candidate:
+            line = candidate
+            break
+    if not line:
+        return ""
+    line = re.sub(r"^```(?:text)?\s*", "", line, flags=re.I)
+    line = re.sub(r"```\s*$", "", line).strip()
+    line = re.sub(r"^\s*(?:topic|lesson)\s*:\s*", "", line, flags=re.I)
+    line = re.sub(r"^\s*(?:\d+[.)]|[-*])\s*", "", line)
+    line = line.strip(" \t\"'`*")
+    line = re.sub(r"\s+", " ", line).strip()
+    if not 12 <= len(line) <= 240:
+        return ""
+    words = line.split()
+    if not 4 <= len(words) <= 40:
+        return ""
+    if not re.search(r"[A-Za-z]", line):
+        return ""
+    if re.search(
+        r"```|\bhere (?:is|are)\b|\bas an ai\b|\bI (?:can't|cannot|don't)\b|"
+        r"\b(?:topic|lesson)\s*:",
+        line,
+        re.I,
+    ):
+        return ""
+    if not line.lower().startswith(TOPIC_STARTS):
+        return ""
+    return line
+
+
+def topic_key(topic: str) -> str:
+    """A stable key for duplicate checks, independent of case and punctuation."""
+    return re.sub(r"[^a-z0-9]+", " ", topic.lower()).strip()
+
+
+def stage_for_index(index: int) -> dict:
+    """Pick the stage for a new lesson. After the first pass, cycle again with new examples."""
+    index = max(0, int(index))
+    if index >= PLANNED:
+        return STAGES[(index - PLANNED) % len(STAGES)]
+    total = 0
+    for stage in STAGES:
+        total += stage["lessons"]
+        if index < total:
+            return stage
+    return STAGES[-1]
+
+
+def is_review(index: int) -> bool:
+    """True after the planned stages, when the teacher revisits skills with new examples."""
+    return int(index) >= PLANNED
+
+
+def stage_counts_for(path: str) -> dict[str, int]:
+    """Count the lessons already written for each stage."""
+    counts = {stage["name"]: 0 for stage in STAGES}
+    if not os.path.exists(path):
+        return counts
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            for line in handle:
+                if not line.strip():
+                    continue
+                try:
+                    row = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                name = row.get("stage") if isinstance(row, dict) else None
+                if name in counts:
+                    counts[name] += 1
+    except OSError:
+        pass
+    return counts
+
+
+def plan_complete(counts: dict[str, int]) -> bool:
+    """True when every stage has at least its planned number of lessons."""
+    return all(counts.get(stage["name"], 0) >= stage["lessons"] for stage in STAGES)
+
+
+def next_stage(counts: dict[str, int]) -> dict:
+    """Pick the first stage that still needs lessons, so a batch never skips a stage."""
+    for stage in STAGES:
+        if counts.get(stage["name"], 0) < stage["lessons"]:
+            return stage
+    total = sum(counts.get(stage["name"], 0) for stage in STAGES)
+    return STAGES[(total - PLANNED) % len(STAGES)]
+
+
+def syntax_error(code: str) -> str:
+    """Run the real Luau parser when Node and `luau-parser` are available.
+
+    Returns an empty string when no error is found or the parser cannot be started.
+    """
+    if not os.path.exists(SYNTAX_HELPER):
+        return ""
+    try:
+        done = subprocess.run(
+            ["node", SYNTAX_HELPER],
+            input=json.dumps({"code": code}),
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    if done.returncode != 0:
+        return ""
+    lines = done.stdout.strip().splitlines()
+    if not lines:
+        return ""
+    try:
+        result = json.loads(lines[-1])
+    except json.JSONDecodeError:
+        return ""
+    if result.get("ok", True):
+        return ""
+    return str(result.get("error") or "syntax error")[:160]
+
+
+def strip_luau_text(code: str) -> str:
+    """Blank comments and strings so keyword counts only see real code."""
+    cleaned = re.sub(r"--\[(=*)\[.*?\]\1\]", "", code, flags=re.S)
+    cleaned = re.sub(r"--[^\n]*", "", cleaned)
+    cleaned = re.sub(r"\[(=*)\[.*?\]\1\]", '""', cleaned, flags=re.S)
+    cleaned = re.sub(r'"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'', '""', cleaned)
+    return cleaned
+
+
+def valid_lesson(topic: str, answer: str, stage: dict | None = None) -> tuple[bool, str]:
+    if len(answer.strip()) < 40:
         return False, "answer too short"
+    if re.search(r"\b(as an ai|I can't help|I cannot help)\b", answer, re.I):
+        return False, "refusal"
     for pattern in BAD_PATTERNS:
         if re.search(pattern, answer):
             return False, f"invalid API: {pattern}"
-    wants_code = bool(re.search(r'\b(write|script|code|function|system|handler)\b', topic, re.I))
-    if wants_code and '```lua' not in answer and '```luau' not in answer:
+    if "FireAllClients" in answer and "OnServerEvent" in answer:
+        return False, "server event mismatch"
+    if answer.count("```") % 2:
+        return False, "unclosed code block"
+    if not re.search(r"(?:[.!?]|```)\s*$", answer):
+        return False, "answer cuts off"
+    blocks = re.findall(r"```(?:lua|luau)[ \t]*\n(.*?)```", answer, re.S | re.I)
+    if not blocks:
         return False, "no Luau code block"
+    roblox = True if stage is None else bool(stage["roblox"])
+    if len(blocks) > (2 if roblox else 1):
+        return False, "too many code blocks"
+    if stage is not None and len(answer) > stage["max_chars"]:
+        return False, f"answer too long for stage {stage['name']}"
+    for block in blocks:
+        block = block.strip()
+        if not block:
+            return False, "empty code block"
+        cleaned = strip_luau_text(block)
+        loops = len(re.findall(r"\b(?:for|while)\b", cleaned))
+        do_blocks = len(re.findall(r"\bdo\b", cleaned))
+        opens = len(re.findall(r"\b(?:function|if)\b", cleaned)) + max(loops, do_blocks)
+        ends = len(re.findall(r"\bend\b", cleaned))
+        if opens > ends:
+            return False, "unclosed block"
+        if ends > opens:
+            return False, "extra end"
+        error = syntax_error(block)
+        if error:
+            return False, f"invalid Luau: {error}"
+    code = "\n".join(blocks)
+    if len(code.strip()) < 20:
+        return False, "code too short"
+    for service in re.findall(r'game:GetService\(\s*["\']([A-Za-z0-9_]+)["\']\s*\)', code):
+        if service not in REAL_SERVICES:
+            return False, f"unknown service {service}"
+    if re.search(r"FireServer|FireAllClients|OnServerEvent|OnClientEvent|FireClient", code) and "RemoteEvent" not in code:
+        return False, "no RemoteEvent in code"
+    if re.search(r"\bLocalPlayer\b", code) and "ServerScriptService" in answer and not re.search(
+        r"LocalScript|StarterPlayerScripts|StarterGui", answer
+    ):
+        return False, "LocalPlayer on server"
+    if re.search(r"\.MouseButton1Click\b", code) and not re.search(
+        r"ScreenGui|TextButton|ImageButton|GuiButton|StarterGui|GuiObject", answer
+    ):
+        return False, "MouseButton1Click needs a GUI button"
+    if re.search(r'Instance\.new\(\s*["\'](?:TextLabel|TextButton|Frame|ScrollingFrame|UIListLayout|ImageLabel|ImageButton)["\']', code) and "ScreenGui" not in code:
+        return False, "GUI element without ScreenGui"
+    if re.search(r"\.Transparency\s*=\s*not\b", code):
+        return False, "boolean Transparency"
+    if stage is not None and not stage["roblox"] and re.search(
+        r"\bRemoteEvent\b|\bRemoteFunction\b|FireServer|OnServerEvent|FireAllClients", code
+    ):
+        return False, "remote event too early"
+    if stage is not None and not stage["roblox"]:
+        if re.search(r"\bgame:GetService\b|\bInstance\.new\b|\bworkspace\.|\bscript\.Parent\b", code):
+            return False, "uses Roblox API too early"
+        if not re.search(r"\b(?:print|return)\b", code):
+            return False, "no print or return"
+    if roblox:
+        if not re.search(
+            r"\b(?:ServerScriptService|StarterPlayerScripts|StarterCharacterScripts|StarterGui|"
+            r"StarterPack|ReplicatedStorage|ServerStorage|Workspace|LocalScript|Script|ModuleScript)\b",
+            answer,
+        ):
+            return False, "no script location"
+        if not re.search(
+            r"Instance\.new|game:GetService|workspace|script\.Parent|Players\.|player\.", code
+        ):
+            return False, "no Roblox code"
+        if not re.search(BEHAVIOR, code):
+            return False, "no behavior"
     return True, ""
 
-PROMPTS = [
-    "Write a kill brick script. Say where the script goes.",
-    "Write a coin that gives 10 coins when touched. Use a leaderstats value.",
-    "Write a DataStore save and load function for player coins.",
-    "Write a server script that checks a RemoteEvent before giving coins.",
-    "Write a dash ability with a cooldown.",
-    "Write double jump for a Roblox character.",
-    "Write a simple inventory table and a function that adds an item.",
-    "Write a shop RemoteEvent that buys an item only if the player has enough coins.",
-    "Write an NPC that walks between waypoints with PathfindingService.",
-    "Write a sword that damages a humanoid once per swing.",
-    "Write a round system that waits 30 seconds between rounds.",
-    "Write a team balancer for two teams.",
-    "Write a teleport pad script.",
-    "Write a shop UI button that fires a RemoteEvent.",
-    "Write a health bar that follows the player humanoid.",
-    "Write a mobile-friendly button that changes scale with the screen size.",
-    "Write a tween that opens a shop frame.",
-    "Write a sound that plays when a button is clicked.",
-    "Write a day and night lighting cycle.",
-    "Write a script that makes terrain water.",
-    "Write a StreamingEnabled-safe script that waits for a part.",
-    "Write a server check that rejects a client teleport request.",
-    "Write a game pass check with UserOwnsGamePassAsync.",
-    "Write a ProcessReceipt handler that grants a product once.",
-    "Write a tool that gives a speed boost when equipped.",
-    "Write a simple ragdoll on death.",
-    "Write a camera shake function for a client.",
-    "Write a spawn system that respawns a player after 3 seconds.",
-    "Write a checkpoint system that saves the last checkpoint.",
-    "Write a countdown timer with a GUI label.",
-    "Write a leaderstats setup for coins and wins.",
-    "Write a ban check on PlayerAdded.",
-    "Write a simple admin command chat listener.",
-    "Write a global chat message with TextChatService.",
-    "Write a server list UI that shows players.",
-    "Write a lobby teleport with TeleportService.",
-    "Write a map vote system for three maps.",
-    "Write a pet that follows the player.",
-    "Write an egg hatching system with one random pet.",
-    "Write a tycoon dropper that gives money.",
-    "Write an obby checkpoint that changes the player's spawn.",
-    "Write a tower defense enemy that follows a path.",
-    "Write a simulator that collects an item and sells it.",
-    "Write a clicker game with a click counter.",
-    "Write a racing checkpoint and lap counter.",
-    "Write a gun that raycasts on the server.",
-    "Write a projectile that moves with a raycast each step.",
-    "Write a grenade with a timed explosion.",
-    "Write a zone that detects when a player enters.",
-    "Write a door that opens when a player has a key.",
-    "Write a chest that gives a random item once.",
-    "Write a quest that tracks three kills.",
-    "Write a dialogue system with two choices.",
-    "Write a cutscene camera that moves between two points.",
-    "Write a save slot system with three slots.",
-    "Explain why a client should never set its own coins.",
-    "Explain how to rate limit a RemoteEvent.",
-    "Explain how to clean up event connections.",
-    "Explain the difference between RemoteEvent and RemoteFunction.",
-    "Explain how to make a part anchored and non-collidable in Luau.",
-    "Explain how to use task.wait instead of wait.",
-    "Explain how to use CollectionService tags.",
-    "Explain how to make a GUI work on phone and desktop.",
-]
+
+def topic_prompt(stage: dict, recent: list[str], review: bool = False) -> str:
+    avoid = "\n".join(f"- {topic}" for topic in recent[-24:]) or "- none yet"
+    lines = [
+        f"Stage: {stage['name']}.",
+        f"This stage teaches: {stage['learn']}.",
+        f"Recent questions to avoid:\n{avoid}",
+        "",
+        "Write one new practice question for this stage.",
+        f"The question must ask for code: {stage['question']}.",
+    ]
+    if stage["roblox"]:
+        lines.append("It must be a Roblox Studio question about a script or game feature.")
+    else:
+        lines.append("It must be about plain Luau code, with no Roblox objects or services.")
+    if review:
+        lines.append("This is a review pass: use a new example or angle, not a repeat.")
+    lines.append(
+        "Start with How do I, How can I, or Write. Do not write the answer or code. "
+        "Return only the question."
+    )
+    return "\n".join(lines)
 
 
-def lesson_prompt(topic: str) -> str:
+def lesson_prompt(topic: str, stage: dict | None = None) -> str:
+    stage = stage or STAGES[-1]
+    if stage["roblox"]:
+        layout = (
+            "Show the code in one or two ```lua blocks. Say where each script goes "
+            "(ServerScriptService, StarterPlayerScripts, StarterGui, StarterPack, or a Script inside a Part). "
+            "Show only what the question asks, with no extra features. "
+            "Keep the code under 35 lines and the whole answer under 140 words."
+        )
+    else:
+        layout = (
+            "This is a plain Luau lesson. Do not use Roblox services, parts, players or workspace. "
+            "Show one ```lua block that runs as plain Luau and prints its result. "
+            "After the block, write one short sentence that says what the code prints. "
+            "Keep the whole answer under 80 words."
+        )
     return (
-        "Teach one small Roblox Studio lesson. "
+        "Teach one small Luau lesson.\n"
         f"Topic: {topic}\n"
-        "Start with the code or the direct answer. Keep it short."
+        f"Stage: {stage['name']}.\n"
+        f"What this stage teaches: {stage['learn']}.\n"
+        f"Code to show: {stage['teach']}.\n"
+        f"{layout}\n"
+        "Use only ideas from this stage and earlier stages. Include one quick expected result when it helps."
     )
 
 
-def ask(base_url: str, model: str, prompt: str, timeout: int = 180) -> str:
-    body = {
-        "model": model,
-        "messages": [
-            {"role": "system", "content": SYSTEM},
-            {"role": "user", "content": lesson_prompt(prompt)},
-        ],
-        "temperature": 0.2,
-        "max_tokens": 240,
-        "stream": False,
+def _complete(base_url: str, model: str, body: dict, api_key: str, timeout: int) -> str:
+    headers = {
+        "Content-Type": "application/json",
+        "User-Agent": "StudioForge-Teacher/1.0",
     }
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
     request = urllib.request.Request(
         f"{base_url.rstrip('/')}/chat/completions",
         data=json.dumps(body).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
+        headers=headers,
         method="POST",
     )
     with urllib.request.urlopen(request, timeout=timeout) as response:
         payload = json.loads(response.read().decode("utf-8"))
-    content = payload["choices"][0]["message"].get("content") or ""
-    return content.strip()
+    return (payload["choices"][0]["message"].get("content") or "").strip()
+
+
+def chat(
+    base_url: str,
+    model: str,
+    system: str,
+    user: str,
+    temperature: float,
+    max_tokens: int,
+    timeout: int,
+    api_key: str = "",
+    effort: str = "none",
+) -> str:
+    global _ROUTE_INDEX
+    chained = base_url.rstrip("/") == BEST_PRESET["base_url"] and model == BEST_PRESET["model"]
+    for _ in range(len(FALLBACK_ROUTES) + 2):
+        with _ROUTE_LOCK:
+            index = _ROUTE_INDEX if chained else 0
+        if chained and index > 0:
+            route = FALLBACK_ROUTES[min(index, len(FALLBACK_ROUTES)) - 1]
+            use_base, use_model = route["base_url"], route["model"]
+        else:
+            use_base, use_model = base_url, model
+        body = {
+            "model": use_model,
+            "messages": [
+                {"role": "system", "content": system},
+                {"role": "user", "content": user},
+            ],
+            "temperature": temperature,
+            "max_tokens": max_tokens,
+            "stream": False,
+        }
+        # The free 550B gateway spends hidden reasoning tokens before it writes content.
+        # Topic calls turn that off so the whole budget is not spent on reasoning.
+        if "ai-gateway.kilo.ai" in use_base and effort:
+            body["reasoning_effort"] = effort
+        try:
+            return _complete(use_base, use_model, body, api_key, timeout)
+        except urllib.error.HTTPError as error:
+            try:
+                error.read()
+            except Exception:  # noqa: BLE001 - keep the original HTTP error
+                pass
+            if not chained or error.code not in (429, 402):
+                raise
+            # A free route is limited or out of capacity. Move the shared route forward
+            # once, so parallel calls all follow the same working route.
+            moved = False
+            announced = None
+            with _ROUTE_LOCK:
+                if _ROUTE_INDEX == index and _ROUTE_INDEX < len(FALLBACK_ROUTES):
+                    _ROUTE_INDEX += 1
+                    announced = FALLBACK_ROUTES[_ROUTE_INDEX - 1]
+                    moved = True
+                elif _ROUTE_INDEX != index:
+                    moved = True
+            if not moved:
+                raise
+            if announced is not None:
+                print(f"teacher route limited; using {announced['name']}", flush=True)
+    raise RuntimeError("teacher routes are all limited")
+
+
+def ask(
+    base_url: str,
+    model: str,
+    prompt: str,
+    timeout: int = 300,
+    api_key: str = "",
+    effort: str = "medium",
+    stage: dict | None = None,
+) -> str:
+    return chat(
+        base_url,
+        model,
+        SYSTEM,
+        lesson_prompt(prompt, stage),
+        temperature=0.2,
+        max_tokens=1100,
+        timeout=timeout,
+        api_key=api_key,
+        effort=effort,
+    )
+
+
+def ask_topic(
+    base_url: str,
+    model: str,
+    recent: list[str],
+    stage: dict,
+    timeout: int = 90,
+    api_key: str = "",
+    review: bool = False,
+) -> str:
+    return chat(
+        base_url,
+        model,
+        TOPIC_SYSTEM,
+        topic_prompt(stage, recent, review),
+        temperature=0.95,
+        max_tokens=300,
+        timeout=timeout,
+        api_key=api_key,
+        effort="none",
+    )
+
+
+def remember(recent: list[str], topic: str) -> None:
+    recent.append(topic)
+    del recent[:-24]
+
+
+def choose_topic(
+    base_url: str,
+    model: str,
+    seen: set[str],
+    recent: list[str],
+    retries: int,
+    ask_fn=ask_topic,
+    api_key: str = "",
+    stage: dict | None = None,
+    review: bool = False,
+) -> str:
+    """Ask the model for a new topic until one is usable and not already taught."""
+    stage = stage or STAGES[0]
+    attempts = max(6, retries + 3)
+    for attempt in range(attempts):
+        try:
+            raw = ask_fn(base_url, model, recent, stage, api_key=api_key, review=review)
+        except (urllib.error.URLError, TimeoutError, KeyError, json.JSONDecodeError) as error:
+            if isinstance(error, urllib.error.HTTPError) and error.code == 429 and attempt < attempts - 1:
+                print("teacher rate limit; waiting 20s", flush=True)
+                time.sleep(20)
+            elif attempt >= attempts - 1:
+                print(f"topic request skipped: {error}", flush=True)
+            else:
+                time.sleep(2)
+            continue
+        topic = clean_topic(raw)
+        if not topic:
+            print("topic rejected: not one clear topic", flush=True)
+            continue
+        if topic_key(topic) in seen:
+            print(f"topic already taught: {topic}", flush=True)
+            remember(recent, topic)
+            continue
+        return topic
+    return ""
+
+
+def load_lessons(path: str) -> tuple[set[str], list[str], int, bool]:
+    """Load topic keys and recent topics without rewriting the append-only file."""
+    seen: set[str] = set()
+    recent: list[str] = []
+    count = 0
+    needs_newline = False
+    if not os.path.exists(path):
+        return seen, recent, count, needs_newline
+    try:
+        with open(path, "rb") as handle:
+            data = handle.read()
+        needs_newline = bool(data and not data.endswith(b"\n"))
+        for line in data.decode("utf-8", "replace").splitlines():
+            if not line.strip():
+                continue
+            count += 1
+            try:
+                row = json.loads(line)
+                messages = row.get("messages") or []
+                topic = next(
+                    (str(item.get("content") or "") for item in messages if item.get("role") == "user"),
+                    "",
+                )
+                clean = clean_topic(topic) or topic.strip()
+                if clean:
+                    seen.add(topic_key(clean))
+                    recent.append(clean)
+            except (json.JSONDecodeError, TypeError, AttributeError):
+                # Keep a damaged old line; new lessons still append cleanly.
+                pass
+    except OSError:
+        pass
+    return seen, recent[-24:], count, needs_newline
+
+
+def write_lesson(handle, topic: str, answer: str, stage_name: str = "") -> None:
+    row = {
+        "messages": [
+            {"role": "user", "content": topic},
+            {"role": "assistant", "content": answer},
+        ]
+    }
+    if stage_name:
+        row["stage"] = stage_name
+    handle.write(json.dumps(row, ensure_ascii=False) + "\n")
+    handle.flush()
+
+
+def self_test() -> int:
+    assert clean_topic('Topic: "Write a round system with a lobby."') == "Write a round system with a lobby."
+    assert clean_topic("1. Make a shop that checks coins.") == "Make a shop that checks coins."
+    assert clean_topic("```lua\nprint('no')") == ""
+    assert clean_topic("Here is a lesson about parts.") == ""
+    assert topic_key("Write a Kill Brick!") == "write a kill brick"
+
+    fake_topics = iter(["Topic: Write a Luau snippet that adds two numbers and prints the sum.", "Write a Luau snippet that adds two numbers and prints the sum."])
+    seen_stages: list[str] = []
+    def fake_ask(base_url, model, recent, stage, api_key, review=False):
+        seen_stages.append(stage["name"])
+        return next(fake_topics)
+
+    assert PRESETS["best"]["model"] == "nvidia/nemotron-3-ultra-550b-a55b:free"
+    assert PRESETS["local"]["base_url"] == "http://127.0.0.1:11435/v1"
+    assert len(FALLBACK_ROUTES) >= 2 and FALLBACK_ROUTES[0]["model"] == "nvidia/nemotron-3-ultra-550b"
+    assert stage_for_index(0)["name"] == "values"
+    assert stage_for_index(65)["name"] == "multiple-returns"
+    assert stage_for_index(PLANNED)["name"] == "values"
+    assert stage_for_index(PLANNED + 7)["name"] == "multiple-returns"
+    assert not is_review(0) and is_review(PLANNED)
+    empty = {stage["name"]: 0 for stage in STAGES}
+    assert next_stage(empty)["name"] == "values"
+    assert not plan_complete(empty)
+    filled = {stage["name"]: stage["lessons"] for stage in STAGES}
+    assert plan_complete(filled)
+    assert next_stage(filled)["name"] == "values"
+    ahead = dict(empty)
+    ahead["values"] = STAGES[0]["lessons"]
+    assert next_stage(ahead)["name"] == "decisions"
+    topic = choose_topic("", "", set(), [], 0, ask_fn=fake_ask)
+    assert topic == "Write a Luau snippet that adds two numbers and prints the sum.", topic
+    assert seen_stages == ["values"], seen_stages
+
+    ok, reason = valid_lesson(
+        "Write a kill brick script.",
+        "```lua\nlocal part = Instance.new(\"Part\")\npart.Touched:Connect(function() end)\n```\nPut this in ServerScriptService.",
+    )
+    assert ok, reason
+    bad, bad_reason = valid_lesson(
+        "Write a server script that saves coins.",
+        "Use Script.Source to replace the code at run time. This is not a safe lesson.",
+    )
+    assert not bad and "invalid API" in bad_reason, bad_reason
+    mismatch, mismatch_reason = valid_lesson(
+        "Write a flag capture script.",
+        "```lua\nflagCaptured.OnServerEvent:Connect(function() end)\n```\nPut this in ServerScriptService and call FireAllClients.",
+    )
+    assert not mismatch and mismatch_reason == "server event mismatch", mismatch_reason
+    incomplete, incomplete_reason = valid_lesson(
+        "Write a sound script.",
+        "```lua\nlocal sound = Instance.new(\"Sound\")\nsound.Parent = workspace\n",
+    )
+    assert not incomplete and incomplete_reason == "unclosed code block", incomplete_reason
+    cutoff, cutoff_reason = valid_lesson(
+        "Write a sound script.",
+        "```lua\nlocal sound = Instance.new(\"Sound\")\nsound.Parent = workspace\n```\nPut this in ServerScriptService. The",
+    )
+    assert not cutoff and cutoff_reason == "answer cuts off", cutoff_reason
+    part_only, part_reason = valid_lesson(
+        "Write a door script.",
+        "```lua\nlocal door = Instance.new(\"Part\")\ndoor.Parent = workspace\n```\nPut this in ServerScriptService.",
+    )
+    assert not part_only and part_reason == "no behavior", part_reason
+    plain, plain_reason = valid_lesson(
+        "Write a Luau snippet that adds two numbers and prints the sum.",
+        "```lua\nlocal a = 4\nlocal b = 6\nprint(a + b)\n```\nThis prints 10.",
+        STAGES[0],
+    )
+    assert plain, plain_reason
+    early, early_reason = valid_lesson(
+        "How do I repeat a print three times?",
+        "```lua\nlocal p = Instance.new(\"Part\")\nfor i = 1, 3 do\n\tprint(i)\nend\n```\nThis prints 1 to 3.",
+        STAGES[2],
+    )
+    assert not early and early_reason == "uses Roblox API too early", early_reason
+    long_answer = "```lua\nprint(1)\n```\n" + "This is a long explanation. " * 60
+    too_long, too_long_reason = valid_lesson("Write print one.", long_answer, STAGES[0])
+    assert not too_long and "too long" in too_long_reason, too_long_reason
+    door, door_reason = valid_lesson(
+        "How do I make a door that opens when a player touches it?",
+        "```lua\nlocal door = Instance.new(\"Part\")\ndoor.Anchored = true\ndoor.Parent = workspace\ndoor.Touched:Connect(function(hit)\n\tlocal humanoid = hit.Parent:FindFirstChild(\"Humanoid\")\n\tif humanoid then\n\t\tdoor.CanCollide = false\n\t\ttask.wait(2)\n\t\tdoor.CanCollide = true\n\tend\nend)\n```\nPut this Script in ServerScriptService.",
+    )
+    assert door, door_reason
+    broken, broken_reason = valid_lesson(
+        "Write a Luau snippet that prints a number.",
+        "```lua\nif true then\n\tprint(1)\n```\nThis prints 1.",
+        STAGES[1],
+    )
+    assert not broken and ("unclosed block" in broken_reason or "invalid Luau" in broken_reason), broken_reason
+    scope_stage = next(stage for stage in STAGES if stage["name"] == "scopes")
+    block_ok, block_reason = valid_lesson(
+        "How do I show local scope with a do block?",
+        "```lua\nlocal x = 1\ndo\n\tlocal x = 2\n\tprint(x)\nend\nprint(x)\n```\nIt prints 2 then 1.",
+        scope_stage,
+    )
+    assert block_ok, block_reason
+    print(json.dumps({"ok": True, "tasks": 30, "stages": len(STAGES), "planned_lessons": PLANNED}))
+    return 0
+
+
+# Topic starts kept after the stage definitions so clean_topic can use them.
+TOPIC_STARTS = (
+    "write ",
+    "make ",
+    "add ",
+    "build ",
+    "create ",
+    "explain ",
+    "how do i ",
+    "how can i ",
+    "what ",
+)
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--base-url", default="http://127.0.0.1:11435/v1")
-    parser.add_argument("--model", default="qwen2.5-coder-1.5b-instruct")
+    parser.add_argument(
+        "--preset",
+        choices=("best", "local"),
+        default="best",
+        help="best uses the free 550B gateway; local keeps every request on this PC",
+    )
+    parser.add_argument("--base-url", default="", help="override the preset endpoint")
+    parser.add_argument("--model", default="", help="override the preset model")
+    parser.add_argument(
+        "--api-key",
+        default=os.environ.get("STUDIOFORGE_TEACHER_API_KEY", ""),
+        help="bearer key for a custom endpoint; the free gateway needs none",
+    )
     parser.add_argument("--out", default=os.path.join("trainer", "lessons.jsonl"))
-    parser.add_argument("--limit", type=int, default=60, help="0 uses every prompt")
+    parser.add_argument(
+        "--limit",
+        type=int,
+        default=0,
+        help="number of new lessons to make; 0 keeps teaching until stopped",
+    )
     parser.add_argument("--retries", type=int, default=2)
-    parser.add_argument("--resume", action="store_true", help="keep lessons already in --out")
+    parser.add_argument(
+        "--effort",
+        choices=("none", "low", "medium"),
+        default="medium",
+        help="reasoning effort for lesson calls; none is faster for bulk data",
+    )
+    parser.add_argument("--sleep", type=float, default=None, help="seconds between lessons")
+    parser.add_argument("--fresh", action="store_true", help="start a new lesson file")
+    parser.add_argument("--self-test", action="store_true")
     args = parser.parse_args()
 
-    prompts = PROMPTS if args.limit <= 0 else PROMPTS[: args.limit]
+    if args.self_test:
+        return self_test()
+    if args.limit < 0:
+        parser.error("--limit cannot be negative")
+    if args.retries < 0:
+        parser.error("--retries cannot be negative")
+
+    route = PRESETS[args.preset]
+    base_url = (args.base_url or route["base_url"]).rstrip("/")
+    model = args.model or route["model"]
+    api_key = args.api_key.strip()
+    remote = not re.match(r"^https?://(?:127\.0\.0\.1|localhost)(?::|/)", base_url)
+    sleep = args.sleep if args.sleep is not None else (2.0 if remote else 0.5)
+    if sleep < 0:
+        parser.error("--sleep cannot be negative")
+
     folder = os.path.dirname(os.path.abspath(args.out))
     os.makedirs(folder, exist_ok=True)
-    seen: set[str] = set()
-    existing_rows: list[str] = []
-    if args.resume and os.path.exists(args.out):
-        with open(args.out, "r", encoding="utf-8") as existing:
-            for line in existing:
-                try:
-                    row = json.loads(line)
-                    seen.add(row["messages"][0]["content"])
-                    existing_rows.append(line.rstrip("\r\n"))
-                except (KeyError, json.JSONDecodeError, TypeError):
-                    pass
-    temporary = f"{args.out}.tmp-{os.getpid()}"
-    kept = len(existing_rows)
-    with open(temporary, "w", encoding="utf-8") as handle:
-        for line in existing_rows:
-            handle.write(line + "\n")
-        for index, topic in enumerate(prompts, 1):
-            if topic in seen:
-                print(f"[{index}/{len(prompts)}] already have", flush=True)
-                continue
-            answer = ""
-            for attempt in range(args.retries + 1):
-                try:
-                    answer = ask(args.base_url, args.model, topic)
-                    break
-                except (urllib.error.URLError, TimeoutError, KeyError, json.JSONDecodeError) as error:
-                    if attempt >= args.retries:
-                        print(f"[{index}/{len(prompts)}] skipped: {error}", flush=True)
-                    else:
-                        time.sleep(2)
-            if not answer:
-                continue
-            ok, reason = valid_lesson(topic, answer)
-            if not ok:
-                print(f"[{index}/{len(prompts)}] rejected: {reason}", flush=True)
-                continue
-            handle.write(json.dumps({
-                "messages": [
-                    {"role": "user", "content": topic},
-                    {"role": "assistant", "content": answer},
-                ]
-            }, ensure_ascii=False) + "\n")
-            handle.flush()
-            seen.add(topic)
-            kept += 1
-            print(f"[{index}/{len(prompts)}] {len(answer)} chars", flush=True)
-    os.replace(temporary, args.out)
-    print(json.dumps({"ok": kept > 0, "lessons": kept, "out": os.path.abspath(args.out)}))
+    if args.fresh:
+        with open(args.out, "w", encoding="utf-8"):
+            pass
+    seen, recent, existing, needs_newline = load_lessons(args.out)
+    counts = stage_counts_for(args.out)
+    target = args.limit if args.limit > 0 else None
+    kept = existing
+    created = 0
+    misses = 0
+    print(
+        json.dumps({
+            "teacher": "continuous",
+            "preset": args.preset,
+            "presetName": route["name"],
+            "model": model,
+            "effort": args.effort,
+            "remote": remote,
+            "existing": existing,
+            "limit": target if target is not None else "none",
+            "out": os.path.abspath(args.out),
+            "stages": len(STAGES),
+            "planned": PLANNED,
+        }),
+        flush=True,
+    )
+    try:
+        with open(args.out, "a", encoding="utf-8") as handle:
+            if needs_newline:
+                handle.write("\n")
+            while target is None or created < target:
+                stage = next_stage(counts)
+                review = plan_complete(counts)
+                topic = choose_topic(
+                    base_url,
+                    model,
+                    seen,
+                    recent,
+                    args.retries,
+                    api_key=api_key,
+                    stage=stage,
+                    review=review,
+                )
+                if not topic:
+                    # A temporary model or network failure must not end an endless teacher.
+                    if target is not None:
+                        print("stopped: no new topic available", flush=True)
+                        break
+                    time.sleep(5)
+                    continue
+                answer = ""
+                for attempt in range(args.retries + 1):
+                    try:
+                        answer = ask(
+                            base_url,
+                            model,
+                            topic,
+                            api_key=api_key,
+                            effort=args.effort,
+                            stage=stage,
+                        )
+                        break
+                    except (urllib.error.URLError, TimeoutError, KeyError, json.JSONDecodeError) as error:
+                        if isinstance(error, urllib.error.HTTPError) and error.code == 429 and attempt < args.retries:
+                            print("teacher rate limit; waiting 20s", flush=True)
+                            time.sleep(20)
+                            continue
+                        if attempt >= args.retries:
+                            print(f"lesson skipped: {error}", flush=True)
+                        else:
+                            time.sleep(2)
+                if not answer:
+                    misses += 1
+                    if target is not None and misses >= 6:
+                        print("stopped: the model did not return an answer", flush=True)
+                        break
+                    time.sleep(2)
+                    continue
+                ok, reason = valid_lesson(topic, answer, stage)
+                if not ok:
+                    misses += 1
+                    print(f"lesson rejected: {reason}", flush=True)
+                    if target is not None and misses >= 6:
+                        print("stopped: too many rejected lessons", flush=True)
+                        break
+                    time.sleep(1)
+                    continue
+                write_lesson(handle, topic, answer, stage["name"])
+                seen.add(topic_key(topic))
+                remember(recent, topic)
+                counts[stage["name"]] = counts.get(stage["name"], 0) + 1
+                kept += 1
+                created += 1
+                misses = 0
+                print(f"[{kept}] [{stage['name']}] {topic} ({len(answer)} chars)", flush=True)
+                if target is None or created < target:
+                    time.sleep(sleep)
+    except KeyboardInterrupt:
+        print("stopped by user", flush=True)
+    print(
+        json.dumps({
+            "ok": kept > 0,
+            "lessons": kept,
+            "new": created,
+            "out": os.path.abspath(args.out),
+            "model": model,
+            "remote": remote,
+            "continuous": target is None,
+        }),
+        flush=True,
+    )
     return 0 if kept else 1
 
 

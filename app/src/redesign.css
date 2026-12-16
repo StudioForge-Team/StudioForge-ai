@@ -668,6 +668,53 @@ body { -webkit-font-smoothing: antialiased; }
 :root[data-theme="light"] .picker-row.cursor { border-color: #c3d3f4; background: #f1f5fd; box-shadow: inset 0 0 0 1px #c3d3f4; }
 :root[data-theme="light"] .picker-row.cursor:focus-visible { box-shadow: var(--ring); }
 
+/* ---- Theme-aware model directory ----
+   The fixed palette above is the OG look and stays exactly as it was. Every other preset
+   reads its own shell variables, so the composer trigger, popover and full-page directory
+   match the active theme. Panel, row hover/selected and footer already have one owner in the
+   theme bridge below; only the picker-specific sub-surfaces and keyboard cursor live here. */
+:root:not([data-theme-id="studioforge-og"]) .picker-backdrop { background: var(--theme-overlay); }
+:root:not([data-theme-id="studioforge-og"]) .picker-subtitle,
+:root:not([data-theme-id="studioforge-og"]) .picker-meta,
+:root:not([data-theme-id="studioforge-og"]) .picker-group-label,
+:root:not([data-theme-id="studioforge-og"]) .picker-group-info,
+:root:not([data-theme-id="studioforge-og"]) .picker-group-count,
+:root:not([data-theme-id="studioforge-og"]) .picker-sub,
+:root:not([data-theme-id="studioforge-og"]) .picker-provider,
+:root:not([data-theme-id="studioforge-og"]) .picker-sub-dot,
+:root:not([data-theme-id="studioforge-og"]) .picker-status,
+:root:not([data-theme-id="studioforge-og"]) .picker-window,
+:root:not([data-theme-id="studioforge-og"]) .picker-errors-title {
+  color: var(--muted);
+}
+:root:not([data-theme-id="studioforge-og"]) .picker-group-label { background: var(--panel); }
+:root:not([data-theme-id="studioforge-og"]) .picker-group-name { color: var(--text); }
+:root:not([data-theme-id="studioforge-og"]) .picker-group-info { border-color: var(--border); }
+:root:not([data-theme-id="studioforge-og"]) .picker-errors { border-color: var(--border); }
+:root:not([data-theme-id="studioforge-og"]) .picker-row.cursor:not(.on) { background: var(--theme-hover); }
+:root:not([data-theme-id="studioforge-og"]) .picker-row.cursor {
+  box-shadow: inset 0 0 0 1px var(--theme-selected-line);
+}
+:root:not([data-theme-id="studioforge-og"]) .picker-fast { color: var(--ok); }
+:root:not([data-theme-id="studioforge-og"]) .picker-saved,
+:root:not([data-theme-id="studioforge-og"]) .picker-privacy { color: var(--warn); }
+:root:not([data-theme-id="studioforge-og"]) .picker-thinking .think-slider {
+  background: var(--panel-2);
+  border-color: var(--border);
+}
+:root:not([data-theme-id="studioforge-og"]) .picker-thinking .think-slider:focus-within {
+  border-color: color-mix(in srgb, var(--accent) 68%, var(--border));
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent), 0 8px 20px color-mix(in srgb, #000 26%, transparent);
+}
+:root:not([data-theme-id="studioforge-og"]) .picker-thinking .think-slider-error { color: var(--err); }
+:root:not([data-theme-id="studioforge-og"]) .pill.select:hover {
+  border-color: var(--theme-selected-line);
+  color: var(--text);
+}
+:root:not([data-theme-id="studioforge-og"]) .pill.select .model-pill-thinking,
+:root:not([data-theme-id="studioforge-og"]) .pill.select > .icon { color: var(--muted); }
+:root:not([data-theme-id="studioforge-og"]) .pill.select .model-pill-divider { background: var(--border); }
+
 
 /* ---- Studio panel: place identity and docs link ---- */
 .studio-guide-link { display: inline-flex; align-items: center; gap: 4px; align-self: flex-start; background: transparent; border: 0; padding: 2px 0; color: var(--muted); font-size: 12px; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
@@ -2159,7 +2206,6 @@ button.localai-model { width: 100%; text-align: left; font: inherit; color: inhe
 .tm-message { margin: 10px 0 0; color: var(--muted); font-size: 12.5px; }
 .tm-message.danger { color: var(--err); }
 .tm-chart-line-loss { stroke: #6ea8fe; }
-.tm-data-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
 :root[data-theme="light"] .tm-chart-grid { stroke: rgba(25,38,60,.11); }
 :root[data-theme="light"] .tm-chart-empty-mark { color: #356fc8; background: #eef4ff; }
 .tm-runs { display: flex; flex-direction: column; }
@@ -6126,3 +6172,329 @@ button.localai-model { width: 100%; text-align: left; font: inherit; color: inhe
     transform: none;
   }
 }
+
+/* ---- Theme-aware 3D Model Generator ----
+   The Generator predates the shell variables. Its fixed blue-black palette is the OG look and
+   stays exactly as it was. Every other preset maps the workspace, panels, fields, reference
+   tools, viewport, result and reasoning surfaces to its own palette. Semantic success, warning
+   and error colours keep their meaning and come from the active preset. */
+:root:not([data-theme-id="studioforge-og"]) .model-generator {
+  background:
+    radial-gradient(ellipse at 48% -18%, color-mix(in srgb, var(--accent) 10%, transparent), transparent 53%),
+    var(--bg);
+}
+:root:not([data-theme-id="studioforge-og"]) .generator-header { border-bottom-color: var(--border); }
+:root:not([data-theme-id="studioforge-og"]) .generator-eyebrow { color: var(--muted); }
+:root:not([data-theme-id="studioforge-og"]) .generator-eyebrow span { color: color-mix(in srgb, var(--muted) 48%, transparent); }
+:root:not([data-theme-id="studioforge-og"]) .generator-engine { border-color: var(--border); background: var(--bg); }
+:root:not([data-theme-id="studioforge-og"]) .generator-engine-active {
+  color: var(--text);
+  background: var(--theme-selected);
+  box-shadow: inset 0 0 0 1px var(--theme-selected-line);
+}
+:root:not([data-theme-id="studioforge-og"]) .generator-engine-runtime { color: var(--muted); }
+:root:not([data-theme-id="studioforge-og"]) .generator-engine button { color: var(--muted); }
+:root:not([data-theme-id="studioforge-og"]) .generator-engine button:hover { color: var(--text); }
+:root:not([data-theme-id="studioforge-og"]) .generator-engine button.on {
+  color: var(--text);
+  background: var(--theme-selected);
+  box-shadow: inset 0 0 0 1px var(--theme-selected-line);
+}
+:root:not([data-theme-id="studioforge-og"]) .generator-connection { border-color: var(--border); background: var(--panel); color: var(--muted); }
+:root:not([data-theme-id="studioforge-og"]) .generator-connection.disconnected { border-color: var(--theme-warn-line); }
+:root:not([data-theme-id="studioforge-og"]) .generator-connect { border-left-color: var(--border); color: var(--accent); }
+:root:not([data-theme-id="studioforge-og"]) .generator-connect:hover:not(:disabled) { color: var(--text); }
+:root:not([data-theme-id="studioforge-og"]) .generator-tabs { border-color: var(--border); background: var(--bg); }
+:root:not([data-theme-id="studioforge-og"]) .generator-tabs button { color: var(--muted); }
+:root:not([data-theme-id="studioforge-og"]) .generator-tabs button:hover:not(:disabled) { color: var(--text); }
+:root:not([data-theme-id="studioforge-og"]) .generator-tabs button.on {
+  color: var(--text);
+  background: var(--theme-selected);
+  box-shadow: inset 0 0 0 1px var(--theme-selected-line);
+}
+:root:not([data-theme-id="studioforge-og"]) .generator-preview-empty {
+  border-color: var(--border);
+  background: radial-gradient(ellipse at 50% 0%, color-mix(in srgb, var(--accent) 7%, var(--panel)), var(--bg) 70%);
+  color: var(--muted);
+}
+:root:not([data-theme-id="studioforge-og"]) .generator-preview-empty strong { color: var(--text); }
+:root:not([data-theme-id="studioforge-og"]) .generator-preview-icon {
+  border-color: var(--theme-selected-line);
+  background: var(--panel-2);
+  color: var(--accent);
+}
+:root:not([data-theme-id="studioforge-og"]) :is(.generator-create-panel, .generator-settings) {
+  border-color: var(--border);
+  background: linear-gradient(145deg, color-mix(in srgb, var(--panel) 94%, var(--accent)), var(--panel) 70%);
+  box-shadow: 0 10px 28px -22px color-mix(in srgb, #000 70%, transparent), inset 0 1px 0 color-mix(in srgb, var(--text) 5%, transparent);
+}
+:root:not([data-theme-id="studioforge-og"]) .generator-panel-head h2 { color: var(--text); }
+:root:not([data-theme-id="studioforge-og"]) .generator-step {
+  border-color: var(--border);
+  background: var(--panel-2);
+  color: var(--accent);
+}
+:root:not([data-theme-id="studioforge-og"]) .generator-text-mode {
+  border-color: var(--border);
+  background: var(--panel-2);
+  color: var(--muted);
+}
+:root:not([data-theme-id="studioforge-og"]) .generator-text-mode .icon { color: var(--accent); }
+:root:not([data-theme-id="studioforge-og"]) .generator-input {
+  border-color: var(--border);
+  background: var(--bg);
+  color: var(--text);
+}
+:root:not([data-theme-id="studioforge-og"]) .generator-input::placeholder { color: var(--muted); }
+:root:not([data-theme-id="studioforge-og"]) .generator-input:focus {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 12%, transparent);
+}
+:root:not([data-theme-id="studioforge-og"]) .generator-prompt-meta { color: var(--muted); }
+:root:not([data-theme-id="studioforge-og"]) .generator-reference-head { color: var(--muted); }
+:root:not([data-theme-id="studioforge-og"]) .generator-reference-head small,
+:root:not([data-theme-id="studioforge-og"]) .generator-reference-head > span:last-child { color: color-mix(in srgb, var(--muted) 82%, transparent); }
+:root:not([data-theme-id="studioforge-og"]) .generator-dropzone {
+  border-color: var(--border);
+  background: linear-gradient(180deg, var(--panel-2), var(--bg));
+  color: var(--muted);
+}
+:root:not([data-theme-id="studioforge-og"]) :is(.generator-dropzone:hover:not(:disabled), .generator-dropzone.is-dragging) {
+  border-color: color-mix(in srgb, var(--accent) 52%, var(--border));
+  background: linear-gradient(180deg, var(--theme-selected), var(--panel-2));
+}
+:root:not([data-theme-id="studioforge-og"]) .generator-dropzone-icon { color: var(--accent); }
+:root:not([data-theme-id="studioforge-og"]) .generator-dropzone strong { color: var(--text); }
+:root:not([data-theme-id="studioforge-og"]) .generator-dropzone > span:not(.generator-dropzone-icon) { color: var(--muted); }
+:root:not([data-theme-id="studioforge-og"]) .generator-reference-single,
+:root:not([data-theme-id="studioforge-og"]) .generator-reference-slot,
+:root:not([data-theme-id="studioforge-og"]) .generator-reference-card {
+  border-color: var(--border);
+  background: var(--bg);
+}
+:root:not([data-theme-id="studioforge-og"]) :is(.generator-reference-single.is-dragging, .generator-reference-slot.is-filled) {
+  border-color: var(--theme-selected-line);
+  background: var(--panel);
+}
+:root:not([data-theme-id="studioforge-og"]) :is(.generator-reference-single-pick, .generator-reference-slot-pick img) {
+  border-color: var(--border);
+  background: var(--panel-2);
+}
+:root:not([data-theme-id="studioforge-og"]) .generator-reference-single-copy strong,
+:root:not([data-theme-id="studioforge-og"]) .generator-reference-slot-label { color: var(--text); }
+:root:not([data-theme-id="studioforge-og"]) .generator-reference-single-copy small,
+:root:not([data-theme-id="studioforge-og"]) .generator-reference-slot-empty small { color: var(--muted); }
+:root:not([data-theme-id="studioforge-og"]) .generator-reference-slot-empty { color: var(--muted); }
+:root:not([data-theme-id="studioforge-og"]) .generator-reference-slot-empty:hover:not(:disabled) { background: var(--theme-hover); color: var(--text); }
+:root:not([data-theme-id="studioforge-og"]) .generator-reference-slot-plus {
+  border-color: var(--theme-selected-line);
+  background: var(--theme-selected);
+  color: var(--accent);
+}
+:root:not([data-theme-id="studioforge-og"]) .generator-reference-slot-remove {
+  border-color: color-mix(in srgb, var(--err) 34%, var(--border));
+  background: var(--theme-danger-soft);
+  color: var(--err);
+}
+:root:not([data-theme-id="studioforge-og"]) .generator-reference-slot-remove:hover:not(:disabled) { border-color: var(--err); color: var(--err); }
+:root:not([data-theme-id="studioforge-og"]) .generator-reference-foot { border-color: var(--border); background: var(--panel-2); }
+:root:not([data-theme-id="studioforge-og"]) .generator-multiview-copy strong { color: var(--text); }
+:root:not([data-theme-id="studioforge-og"]) .generator-multiview-copy small { color: var(--muted); }
+:root:not([data-theme-id="studioforge-og"]) .generator-multiview-switch { border-color: var(--border); background: var(--border); }
+:root:not([data-theme-id="studioforge-og"]) .generator-multiview-switch span { background: var(--panel); box-shadow: 0 1px 3px color-mix(in srgb, #000 35%, transparent); }
+:root:not([data-theme-id="studioforge-og"]) .generator-multiview-switch.is-on { border-color: var(--accent); background: var(--accent); }
+:root:not([data-theme-id="studioforge-og"]) .generator-multiview-switch.is-on span { background: var(--on-accent); }
+:root:not([data-theme-id="studioforge-og"]) .generator-examples-head { color: var(--muted); }
+:root:not([data-theme-id="studioforge-og"]) .generator-examples-head span:last-child { color: color-mix(in srgb, var(--muted) 78%, transparent); }
+:root:not([data-theme-id="studioforge-og"]) .generator-example { border-color: var(--border); background: var(--bg); color: var(--muted); }
+:root:not([data-theme-id="studioforge-og"]) .generator-example:hover { border-color: var(--theme-selected-line); background: var(--theme-hover); color: var(--text); }
+:root:not([data-theme-id="studioforge-og"]) .generator-example-index { color: var(--muted); }
+:root:not([data-theme-id="studioforge-og"]) .generator-example > span:last-child { color: var(--muted); }
+:root:not([data-theme-id="studioforge-og"]) :is(.generator-result-note, .generator-settings-foot) { color: var(--muted); }
+:root:not([data-theme-id="studioforge-og"]) .generator-info-mark { border-color: var(--border); color: var(--accent); }
+:root:not([data-theme-id="studioforge-og"]) .generator-ai-note { border-color: var(--border); background: var(--panel-2); }
+:root:not([data-theme-id="studioforge-og"]) .generator-badge {
+  border-color: var(--theme-selected-line);
+  background: var(--theme-selected);
+  color: var(--accent);
+}
+:root:not([data-theme-id="studioforge-og"]) .generator-progress { border-color: var(--border); background: var(--bg); }
+:root:not([data-theme-id="studioforge-og"]) .generator-progress-head { color: var(--muted); }
+:root:not([data-theme-id="studioforge-og"]) .generator-progress-track { background: var(--border); }
+:root:not([data-theme-id="studioforge-og"]) .generator-progress-track span,
+:root:not([data-theme-id="studioforge-og"]) .mesh-build-track span,
+:root:not([data-theme-id="studioforge-og"]) .generator-await-track span {
+  background: linear-gradient(90deg, var(--accent), color-mix(in srgb, var(--accent) 58%, var(--text)));
+  box-shadow: none;
+}
+:root:not([data-theme-id="studioforge-og"]) .generator-error { border-color: var(--theme-danger-line); background: var(--theme-danger-soft); color: var(--err); }
+:root:not([data-theme-id="studioforge-og"]) .generator-success { border-color: var(--theme-success-line); background: var(--theme-success-soft); color: var(--ok); }
+:root:not([data-theme-id="studioforge-og"]) .generator-save {
+  color: var(--text) !important;
+  border: 1px solid var(--border) !important;
+  background: var(--panel-2) !important;
+}
+:root:not([data-theme-id="studioforge-og"]) .generator-save:hover { border-color: var(--theme-selected-line) !important; background: var(--theme-hover) !important; }
+:root:not([data-theme-id="studioforge-og"]) .generator-humanoid {
+  color: var(--accent) !important;
+  border: 1px solid var(--theme-selected-line) !important;
+  background: var(--theme-selected) !important;
+}
+:root:not([data-theme-id="studioforge-og"]) .generator-humanoid:hover:not(:disabled) {
+  border-color: var(--accent) !important;
+  background: color-mix(in srgb, var(--accent) 18%, var(--panel)) !important;
+}
+:root:not([data-theme-id="studioforge-og"]) .generator-stop { border-color: var(--theme-danger-line); background: var(--theme-danger-soft); color: var(--err); }
+:root:not([data-theme-id="studioforge-og"]) .generator-stop:hover:not(:disabled) { border-color: var(--err); background: color-mix(in srgb, var(--err) 16%, var(--panel)); color: var(--err); }
+:root:not([data-theme-id="studioforge-og"]) .generator-setting-group legend { color: var(--text); }
+:root:not([data-theme-id="studioforge-og"]) .generator-setting-hint { color: var(--muted); }
+:root:not([data-theme-id="studioforge-og"]) .generator-option { border-color: var(--border); background: var(--bg); color: var(--muted); }
+:root:not([data-theme-id="studioforge-og"]) .generator-option:hover { border-color: var(--theme-selected-line); background: var(--theme-hover); }
+:root:not([data-theme-id="studioforge-og"]) .generator-option.selected {
+  border-color: var(--theme-selected-line);
+  background: var(--theme-selected);
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+:root:not([data-theme-id="studioforge-og"]) .generator-radio { border-color: var(--muted); }
+:root:not([data-theme-id="studioforge-og"]) .generator-option.selected .generator-radio { border-color: var(--accent); background: var(--panel-2); }
+:root:not([data-theme-id="studioforge-og"]) .generator-option-copy strong { color: var(--text); }
+:root:not([data-theme-id="studioforge-og"]) .generator-option-copy small { color: var(--muted); }
+:root:not([data-theme-id="studioforge-og"]) .generator-recommended {
+  border-color: var(--theme-selected-line);
+  background: var(--theme-selected);
+  color: var(--accent);
+}
+:root:not([data-theme-id="studioforge-og"]) .generator-variation-picker { color: var(--muted); }
+:root:not([data-theme-id="studioforge-og"]) .generator-variation-picker button { border-color: var(--border); background: var(--bg); color: var(--muted); }
+:root:not([data-theme-id="studioforge-og"]) .generator-variation-picker button:hover { border-color: var(--theme-selected-line); background: var(--theme-hover); }
+:root:not([data-theme-id="studioforge-og"]) .generator-variation-picker button.selected {
+  border-color: var(--theme-selected-line);
+  background: var(--theme-selected);
+  color: var(--text);
+  box-shadow: none;
+}
+:root:not([data-theme-id="studioforge-og"]) .generator-destination { border-color: var(--border); background: var(--bg); }
+:root:not([data-theme-id="studioforge-og"]) .generator-destination-icon { border-color: var(--border); background: var(--panel-2); color: var(--accent); }
+:root:not([data-theme-id="studioforge-og"]) .generator-destination strong { color: var(--text); }
+:root:not([data-theme-id="studioforge-og"]) .generator-destination span { color: var(--muted); }
+:root:not([data-theme-id="studioforge-og"]) .generator-destination i { color: var(--muted); }
+:root:not([data-theme-id="studioforge-og"]) .generator-settings-foot { border-top-color: var(--border); }
+:root:not([data-theme-id="studioforge-og"]) .generator-texture-controls { border-color: var(--border); background: var(--bg); }
+:root:not([data-theme-id="studioforge-og"]) .generator-texture-row { color: var(--muted); }
+:root:not([data-theme-id="studioforge-og"]) .generator-resolution button { border-color: var(--border); background: var(--panel-2); color: var(--muted); }
+:root:not([data-theme-id="studioforge-og"]) .generator-resolution button:hover:not(:disabled) { border-color: var(--theme-selected-line); color: var(--text); }
+:root:not([data-theme-id="studioforge-og"]) .generator-resolution button.selected { border-color: var(--accent); background: var(--theme-selected); color: var(--text); }
+:root:not([data-theme-id="studioforge-og"]) .generator-texture-range { color: var(--muted); }
+:root:not([data-theme-id="studioforge-og"]) .generator-texture-range b { color: var(--text); }
+:root:not([data-theme-id="studioforge-og"]) .generator-texture-range input[type="range"] { accent-color: var(--accent); }
+:root:not([data-theme-id="studioforge-og"]) .generator-texture-auto {
+  border-color: var(--border);
+  background: linear-gradient(100deg, var(--panel-2), var(--bg));
+}
+:root:not([data-theme-id="studioforge-og"]) .generator-texture-auto strong { color: var(--text); }
+:root:not([data-theme-id="studioforge-og"]) .generator-texture-auto span,
+:root:not([data-theme-id="studioforge-og"]) .generator-texture-auto small { color: var(--muted); }
+:root:not([data-theme-id="studioforge-og"]) .generator-export-format { color: var(--muted); }
+:root:not([data-theme-id="studioforge-og"]) .generator-export-format select { border-color: var(--border); background: var(--panel-2); color: var(--text); }
+:root:not([data-theme-id="studioforge-og"]) .generator-result { border-color: var(--theme-success-line); background: color-mix(in srgb, var(--ok) 7%, var(--panel)); }
+:root:not([data-theme-id="studioforge-og"]) .generator-result-head { color: var(--ok); }
+:root:not([data-theme-id="studioforge-og"]) .generator-result-path { color: var(--text); }
+:root:not([data-theme-id="studioforge-og"]) .generator-result-meta { color: var(--muted); }
+:root:not([data-theme-id="studioforge-og"]) .generator-result-output { border-top-color: var(--theme-success-line); }
+:root:not([data-theme-id="studioforge-og"]) .generator-reveal { border-color: var(--theme-success-line); background: var(--theme-success-soft); color: var(--ok); }
+:root:not([data-theme-id="studioforge-og"]) .generator-reveal:hover { border-color: var(--ok); background: color-mix(in srgb, var(--ok) 15%, var(--panel)); }
+:root:not([data-theme-id="studioforge-og"]) .generator-result-warning { color: color-mix(in srgb, var(--warn) 80%, var(--text)); }
+:root:not([data-theme-id="studioforge-og"]) .generator-result-notes { color: var(--muted); }
+:root:not([data-theme-id="studioforge-og"]) .generator-result-notes li::marker { color: var(--accent); }
+:root:not([data-theme-id="studioforge-og"]) .generator-result-diagnostic { border-color: var(--border); background: var(--bg); }
+:root:not([data-theme-id="studioforge-og"]) .generator-result-diagnostic span { color: var(--muted); }
+:root:not([data-theme-id="studioforge-og"]) .mesh-viewport {
+  border-color: var(--border);
+  background: radial-gradient(125% 100% at 50% 0%, color-mix(in srgb, var(--accent) 11%, var(--panel-2)) 0%, var(--panel-2) 62%, var(--bg) 100%);
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--text) 5%, transparent), 0 18px 40px -32px color-mix(in srgb, #000 70%, transparent);
+}
+:root:not([data-theme-id="studioforge-og"]) .mesh-viewport-actions button { border-color: var(--border); background: color-mix(in srgb, var(--panel) 88%, transparent); color: var(--muted); }
+:root:not([data-theme-id="studioforge-og"]) .mesh-viewport-actions button:hover { border-color: var(--theme-selected-line); color: var(--text); }
+:root:not([data-theme-id="studioforge-og"]) .mesh-viewport-actions button.on { border-color: var(--accent); background: var(--theme-selected); color: var(--accent); }
+:root:not([data-theme-id="studioforge-og"]) .mesh-chip { border-color: var(--border); background: color-mix(in srgb, var(--panel) 86%, transparent); color: var(--muted); }
+:root:not([data-theme-id="studioforge-og"]) .mesh-chip.live::before { background: var(--ok); box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 14%, transparent); }
+:root:not([data-theme-id="studioforge-og"]) .mesh-chip.quiet { color: var(--muted); }
+:root:not([data-theme-id="studioforge-og"]) .mesh-size { border-color: var(--border); background: color-mix(in srgb, var(--panel) 86%, transparent); color: var(--muted); }
+:root:not([data-theme-id="studioforge-og"]) .mesh-viewport-foot .small { color: var(--muted); }
+:root:not([data-theme-id="studioforge-og"]) .mesh-viewport-error span { color: var(--text); }
+:root:not([data-theme-id="studioforge-og"]) .mesh-build-track { background: color-mix(in srgb, var(--text) 7%, transparent); }
+:root:not([data-theme-id="studioforge-og"]) .generator-await::after { background: linear-gradient(to top, color-mix(in srgb, var(--bg) 94%, transparent), transparent); }
+:root:not([data-theme-id="studioforge-og"]) .generator-await-eyebrow { color: var(--muted); }
+:root:not([data-theme-id="studioforge-og"]) .generator-await-message { color: var(--text); }
+:root:not([data-theme-id="studioforge-og"]) .generator-await-track { background: color-mix(in srgb, var(--border) 82%, transparent); }
+:root:not([data-theme-id="studioforge-og"]) .generator-await-pct { color: var(--muted); }
+:root:not([data-theme-id="studioforge-og"]) .mesh-brief {
+  border-color: var(--border);
+  background: linear-gradient(145deg, var(--panel-2), var(--panel));
+}
+:root:not([data-theme-id="studioforge-og"]) .mesh-brief-head strong { color: var(--text); }
+:root:not([data-theme-id="studioforge-og"]) .mesh-brief-eyebrow { color: var(--muted); }
+:root:not([data-theme-id="studioforge-og"]) .mesh-brief-category { border-color: var(--border); background: var(--bg); color: var(--muted); }
+:root:not([data-theme-id="studioforge-og"]) .mesh-brief-learned { color: var(--ok); }
+:root:not([data-theme-id="studioforge-og"]) .mesh-brief-identity { color: var(--muted); }
+:root:not([data-theme-id="studioforge-og"]) .mesh-brief-reasoning { border-color: var(--theme-success-line); background: var(--theme-success-soft); }
+:root:not([data-theme-id="studioforge-og"]) .mesh-brief-reasoning.blocked { border-color: var(--theme-warn-line); background: var(--theme-warn-soft); }
+:root:not([data-theme-id="studioforge-og"]) .mesh-brief-reasoning-status.ready { color: var(--ok); }
+:root:not([data-theme-id="studioforge-og"]) .mesh-brief-reasoning-status.blocked { color: var(--warn); }
+:root:not([data-theme-id="studioforge-og"]) .mesh-brief-reasoning-head code,
+:root:not([data-theme-id="studioforge-og"]) .mesh-brief-reasoning-evidence { color: var(--muted); }
+:root:not([data-theme-id="studioforge-og"]) .mesh-brief-reasoning-clarification { border-left-color: var(--warn); background: var(--theme-warn-soft); color: var(--text); }
+:root:not([data-theme-id="studioforge-og"]) .mesh-brief-reasoning-details { border-top-color: var(--border); }
+:root:not([data-theme-id="studioforge-og"]) .mesh-brief-reasoning-details summary { color: var(--muted); }
+:root:not([data-theme-id="studioforge-og"]) .mesh-brief-reasoning-details summary::before,
+:root:not([data-theme-id="studioforge-og"]) .mesh-brief-reasoning-details summary span { color: var(--muted); }
+:root:not([data-theme-id="studioforge-og"]) .mesh-brief-reasoning-grid h4,
+:root:not([data-theme-id="studioforge-og"]) .mesh-brief-reasoning-concerns h4 { color: var(--accent); }
+:root:not([data-theme-id="studioforge-og"]) .mesh-brief-reasoning ul { color: var(--muted); }
+:root:not([data-theme-id="studioforge-og"]) .mesh-brief-reasoning li::marker { color: var(--accent); }
+:root:not([data-theme-id="studioforge-og"]) .mesh-brief-reasoning-concerns { border-top-color: var(--border); }
+:root:not([data-theme-id="studioforge-og"]) .mesh-brief-reasoning-note { color: var(--muted); }
+:root:not([data-theme-id="studioforge-og"]) .mesh-brief-finish { border-color: var(--border); background: var(--bg); color: var(--muted); }
+:root:not([data-theme-id="studioforge-og"]) .mesh-brief-finish > span { color: var(--muted); }
+:root:not([data-theme-id="studioforge-og"]) .mesh-brief-finish strong { color: var(--text); }
+:root:not([data-theme-id="studioforge-og"]) .mesh-brief-finish code { color: var(--muted); }
+:root:not([data-theme-id="studioforge-og"]) .mesh-brief-plan { border-color: var(--border); background: var(--bg); }
+:root:not([data-theme-id="studioforge-og"]) .mesh-brief-plan summary { color: var(--text); }
+:root:not([data-theme-id="studioforge-og"]) .mesh-brief-plan summary span { color: var(--muted); }
+:root:not([data-theme-id="studioforge-og"]) .mesh-brief-plan li strong { color: var(--text); }
+:root:not([data-theme-id="studioforge-og"]) .mesh-brief-plan li span { color: var(--muted); }
+:root:not([data-theme-id="studioforge-og"]) .mesh-brief-grid h3 { color: var(--accent); }
+:root:not([data-theme-id="studioforge-og"]) .mesh-brief-grid ul { color: var(--muted); }
+:root:not([data-theme-id="studioforge-og"]) .mesh-brief-avoid { color: var(--muted); }
+:root:not([data-theme-id="studioforge-og"]) .mesh-brief-teach { border-top-color: var(--border); color: var(--muted); }
+:root:not([data-theme-id="studioforge-og"]) .mesh-brief-correct { border-color: var(--border); background: var(--panel-2); color: var(--muted); }
+:root:not([data-theme-id="studioforge-og"]) .mesh-brief-correct:hover:not(:disabled) { border-color: var(--theme-selected-line); background: var(--theme-hover); }
+:root:not([data-theme-id="studioforge-og"]) .mesh-brief-correction { border-color: var(--border); background: var(--bg); }
+:root:not([data-theme-id="studioforge-og"]) .mesh-brief-correction label { color: var(--muted); }
+:root:not([data-theme-id="studioforge-og"]) .mesh-brief-correction textarea { border-color: var(--border); background: var(--panel); color: var(--text); }
+:root:not([data-theme-id="studioforge-og"]) .mesh-brief-correction textarea:focus { border-color: var(--accent); }
+:root:not([data-theme-id="studioforge-og"]) .mesh-brief-correction button { border-color: var(--theme-selected-line); background: var(--theme-selected); color: var(--text); }
+:root:not([data-theme-id="studioforge-og"]) .mesh-brief-note { color: var(--muted); }
+:root:not([data-theme-id="studioforge-og"]) .generator-retexture { border-color: var(--border); background: linear-gradient(145deg, var(--panel-2), var(--panel)); }
+:root:not([data-theme-id="studioforge-og"]) .generator-retexture-badge { border-color: var(--theme-selected-line); background: var(--theme-selected); color: var(--accent); }
+:root:not([data-theme-id="studioforge-og"]) .generator-texture-toggle { border-color: var(--border); background: var(--bg); color: var(--muted); }
+:root:not([data-theme-id="studioforge-og"]) .generator-texture-toggle:hover:not(:disabled) { border-color: var(--theme-selected-line); color: var(--text); }
+:root:not([data-theme-id="studioforge-og"]) .generator-texture-editor { border-color: var(--border); background: var(--bg); }
+:root:not([data-theme-id="studioforge-og"]) .generator-texture-field > span,
+:root:not([data-theme-id="studioforge-og"]) .generator-texture-label { color: var(--muted); }
+:root:not([data-theme-id="studioforge-og"]) .generator-texture-field select { border-color: var(--border); background: var(--panel); color: var(--text); }
+:root:not([data-theme-id="studioforge-og"]) .generator-texture-source,
+:root:not([data-theme-id="studioforge-og"]) .generator-texture-slider { color: var(--muted); }
+:root:not([data-theme-id="studioforge-og"]) .generator-texture-slider output { color: var(--text); }
+:root:not([data-theme-id="studioforge-og"]) .generator-texture-slider input[type="range"] { accent-color: var(--accent); }
+:root:not([data-theme-id="studioforge-og"]) .generator-texture-editor-foot { border-top-color: var(--border); color: var(--muted); }
+:root:not([data-theme-id="studioforge-og"]) .generator-texture-reset { border-color: var(--border); background: var(--panel-2); color: var(--muted); }
+:root:not([data-theme-id="studioforge-og"]) .generator-texture-reset:hover:not(:disabled) { border-color: var(--theme-selected-line); color: var(--text); }
+:root:not([data-theme-id="studioforge-og"]) .generator-retexture-input { border-color: var(--border); background: var(--bg); color: var(--text); }
+:root:not([data-theme-id="studioforge-og"]) .generator-retexture-input::placeholder { color: var(--muted); }
+:root:not([data-theme-id="studioforge-og"]) .generator-retexture-button { border-color: var(--theme-selected-line); background: var(--theme-selected); color: var(--text); }
+:root:not([data-theme-id="studioforge-og"]) .generator-retexture-button:hover:not(:disabled) { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 16%, var(--panel)); }
+:root:not([data-theme-id="studioforge-og"]) .generator-retexture-hint { color: var(--muted); }
+:root:not([data-theme-id="studioforge-og"]) .generator-footer { border-top-color: var(--border); color: var(--muted); }
+:root:not([data-theme-id="studioforge-og"]) .generator-back { color: var(--muted); }
+:root:not([data-theme-id="studioforge-og"]) .generator-back:hover { color: var(--text); }

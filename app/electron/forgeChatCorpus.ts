@@ -13,6 +13,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { FORGE_CHAT_SEED_PACK } from "./forgeChatSeedPack";
 
 export type ForgeChatKind = "coding" | "planning" | "speech" | "building";
 
@@ -55,7 +56,6 @@ type RbxDomModule = {
 
 /** A very large place can still be indexed, but not at the cost of the whole app's memory. */
 export const MAX_CHAT_SOURCE_BYTES = 128 * 1024 * 1024;
-export const MAX_CHAT_RECORDS = 24_000;
 const MAX_CODE_CHARS = 12_000;
 const MAX_CODE_CHUNK_CHARS = 4_000;
 const MAX_CODE_CHUNKS_PER_SCRIPT = 3;
@@ -307,7 +307,7 @@ export function readForgeChatFile(file: string): ForgeChatFile {
 
 /** The built-in examples make the trainer useful before the user adds a game. */
 export function forgeChatSeedRecords(): ForgeChatRecord[] {
-  return [
+  const starter: ForgeChatRecord[] = [
     record(
       "coding",
       "Forge AI built-in",
@@ -403,8 +403,8 @@ export function forgeChatSeedRecords(): ForgeChatRecord[] {
       "planning",
       "Forge AI built-in",
       "Plan a round-based PvP loop",
-      `Forge AI planning example for a round-based PvP game:\n\n1. Name the round states: waiting, countdown, playing, results.\n2. The server owns the state, the timer, scores and elimination.\n3. Respawn only in the waiting state; spectate during results.\n4. Give the loser and winner a clear result screen with the next action.\n5. Test one full round with two players, a disconnect and a late join.\n\nDo not mix persistent progression into the first round loop. Add saving after one full round works.`,
-      ["planning", "pvp", "rounds", "game-loop"],
+      `Forge AI planning example for a round-based PvP game:\n\n1. Name the round states: waiting, countdown, playing, results.\n2. The server owns the state, the timer, scores, team balance and elimination. Handle an uneven team count before the round starts.\n3. Respawn only in the waiting state; spectate during results. Reset the arena and both teams at match end.\n4. Give the loser and winner a clear result screen with the next action.\n5. Test one full round with two players, a disconnect and a late join.\n\nDo not mix persistent progression into the first round loop. Add saving after one full round works.`,
+      ["planning", "pvp", "rounds", "game-loop", "team", "balance", "uneven"],
     ),
     record(
       "planning",
@@ -438,8 +438,8 @@ export function forgeChatSeedRecords(): ForgeChatRecord[] {
       "coding",
       "Forge AI built-in",
       "Make a purchase idempotent",
-      `Roblox pattern: never grant the same purchase twice.\n\n\`\`\`lua\nlocal granted: {[string]: boolean} = {}\n\nlocal function grant(player: Player, receiptId: unknown)\n    if typeof(receiptId) ~= "string" or #receiptId > 80 then return false end\n    local key = tostring(player.UserId) .. ":" .. receiptId\n    if granted[key] then return true end\n    granted[key] = true\n    -- Grant the item, then save the receipt id in the same player record.\n    return true\nend\n\`\`\`\n\nReject duplicate receipts on the server. A client retry, a double click and a delayed webhook can all send the same purchase.`,
-      ["coding", "purchase", "duplicate", "idempotent", "security"],
+      `Roblox pattern: never grant the same purchase twice.\n\n\`\`\`lua\nlocal granted: {[string]: boolean} = {}\n\nlocal function grant(player: Player, receiptId: unknown)\n    if typeof(receiptId) ~= "string" or #receiptId > 80 then return false end\n    local key = tostring(player.UserId) .. ":" .. receiptId\n    if granted[key] then return true end\n    granted[key] = true\n    -- Grant the item, then save the receipt id in the same player record.\n    return true\nend\n\`\`\`\n\nReject duplicate receipts on the server. A client retry, a double click, a repeat charge and a delayed webhook can all send the same purchase twice.`,
+      ["coding", "purchase", "duplicate", "idempotent", "security", "charge", "charges", "twice"],
     ),
     record(
       "coding",
@@ -547,15 +547,20 @@ export function forgeChatSeedRecords(): ForgeChatRecord[] {
       ["building", "lighting", "atmosphere", "performance", "scene"],
     ),
   ];
+  // A stable, broad pack of verified patterns. Keep the starter records first so a small
+  // install still has a useful core, then add the deeper reference set.
+  return [...starter, ...FORGE_CHAT_SEED_PACK];
 }
 
 export type ForgeChatDocument = ForgeChatRecord & {
   length: number;
   tf: Record<string, number>;
+  /** Adjacent term pairs from the title, tags and body. Exact task phrases get a boost. */
+  phrases: Record<string, number>;
 };
 
 export type ForgeChatIndex = {
-  version: 2;
+  version: 3;
   trainedAt: string;
   count: number;
   avgLength: number;
@@ -568,7 +573,9 @@ const STOP_WORDS = new Set([
   "can", "will", "use", "into", "when", "then", "than", "have", "has", "was", "were", "all",
   "one", "two", "out", "its", "our", "their", "they", "them", "how", "what", "why", "who",
   "where", "which", "should", "could", "would", "about", "after", "before", "make", "made",
-  "game", "roblox", "script", "scripts", "code", "example", "pattern",
+  "game", "roblox", "script", "scripts", "code", "example", "pattern", "my", "me", "we", "us",
+  "i", "a", "an", "of", "to", "in", "on", "at", "is", "be", "if", "or", "do", "does",
+  "did", "want", "need", "please", "help", "working", "work", "best", "good", "simple",
 ]);
 
 const TERM_ALIASES: Record<string, string> = {
@@ -581,6 +588,8 @@ const TERM_ALIASES: Record<string, string> = {
   duplicates: "duplicate",
   purchase: "purchase",
   purchases: "purchase",
+  buying: "buy",
+  bought: "buy",
   save: "save",
   saved: "save",
   saves: "save",
@@ -589,12 +598,150 @@ const TERM_ALIASES: Record<string, string> = {
   players: "player",
   tool: "tool",
   tools: "tool",
+  gui: "ui",
+  guis: "ui",
+  interface: "ui",
+  coin: "coins",
+  cash: "coins",
+  money: "coins",
+  health: "health",
+  hp: "health",
+  weapon: "weapon",
+  weapons: "weapon",
+  gun: "weapon",
+  guns: "weapon",
+  firearm: "weapon",
+  database: "datastore",
+  db: "datastore",
+  sound: "audio",
+  sounds: "audio",
+  music: "audio",
+  phone: "mobile",
+  phones: "mobile",
+  smartphone: "mobile",
+  exploit: "security",
+  exploits: "security",
+  exploiter: "security",
+  hackers: "security",
+  hacker: "security",
+  cheat: "security",
+  cheats: "security",
+};
+
+/** Query-only synonyms. The index keeps the original words; a query can reach more records. */
+const QUERY_SYNONYMS: Record<string, string[]> = {
+  coins: ["cash", "money", "currency", "reward"],
+  cash: ["coins", "money", "currency"],
+  money: ["coins", "cash", "currency"],
+  health: ["humanoid", "damage", "hurt", "hp"],
+  humanoid: ["character", "health", "npc"],
+  hurt: ["damage", "health", "harm"],
+  hurts: ["damage", "health", "harm"],
+  damage: ["hurt", "health", "harm"],
+  harm: ["damage", "hurt"],
+  weapon: ["tool", "gun", "sword", "combat"],
+  gun: ["weapon", "raycast", "projectile"],
+  sword: ["weapon", "melee", "tool"],
+  security: ["anti-cheat", "exploit", "validation", "server"],
+  datastore: ["save", "saving", "database", "persistence"],
+  save: ["datastore", "saving", "persistence"],
+  ui: ["gui", "interface", "screen", "button"],
+  audio: ["sound", "music", "speaker"],
+  mobile: ["phone", "touch", "device"],
+  jump: ["jumping", "hop", "leap"],
+  stamina: ["drain", "draining", "sprint", "bar"],
+  drain: ["stamina", "sprint", "bar"],
+  drains: ["stamina", "sprint", "bar"],
+  drained: ["stamina", "sprint", "bar"],
+  draining: ["stamina", "sprint", "bar"],
+  running: ["sprint", "run", "stamina"],
+  runs: ["sprint", "running", "stamina"],
+  run: ["sprint", "running", "stamina"],
+  bounce: ["trampoline", "launch", "pad"],
+  bounces: ["trampoline", "launch", "pad"],
+  bouncing: ["trampoline", "launch", "pad"],
+  pad: ["trampoline", "bounce", "launch"],
+  stutter: ["lag", "performance", "mobile"],
+  stutters: ["lag", "performance", "mobile"],
+  stuttering: ["lag", "performance", "mobile"],
+  step: ["touched", "stepped", "walk"],
+  stepped: ["touched", "walk", "step"],
+  teleport: ["teleportservice", "send", "travel"],
+  team: ["teams", "balance", "spawn"],
+  quest: ["mission", "objective", "task"],
+  shop: ["store", "buy", "purchase", "price"],
+  purchase: ["buy", "price", "charge", "charges", "duplicate"],
+  charge: ["purchase", "buy", "price"],
+  charges: ["purchase", "buy", "price", "duplicate"],
+  twice: ["duplicate", "double", "cooldown"],
+  click: ["activated", "button", "clicked"],
+  clicks: ["activated", "button", "clicked"],
+  hit: ["damage", "cooldown"],
+  hits: ["hit", "damage", "cooldown"],
+  inventory: ["backpack", "hotbar", "items", "store"],
+  items: ["inventory", "backpack", "tools"],
+  badge: ["award", "achievement", "badgeservice"],
+  camera: ["view", "firstperson", "shake"],
+  performance: ["lag", "fps", "optimize", "profile"],
+  lag: ["performance", "fps", "slow", "stutter"],
+  platform: ["moving", "tween", "elevator"],
+  door: ["keycard", "key", "open", "gate"],
+  npc: ["dialogue", "talk", "character"],
+  ragdoll: ["physics", "death", "joints"],
+  respawn: ["death", "died", "spawn"],
+  spawn: ["spawnlocation", "respawn", "lobby"],
+  raycast: ["ray", "hit", "gun", "weapon"],
+  melee: ["hitbox", "sword", "combat"],
+  tween: ["animation", "tweenservice", "moving"],
+  round: ["timer", "countdown", "match", "loop"],
+  timer: ["countdown", "round", "time"],
+  tycoon: ["dropper", "economy", "upgrade"],
+  horror: ["scary", "monster", "threat"],
+  racing: ["race", "vehicle", "lap"],
+  farming: ["crop", "harvest", "plant"],
+  pets: ["pet", "egg", "hatch"],
+  clicker: ["click", "upgrade", "idle"],
+  rpg: ["quest", "combat", "stats"],
+  survival: ["craft", "hunger", "night"],
+  obby: ["checkpoint", "jump", "speedrun"],
+  tower: ["tower defense", "wave", "enemy"],
+  duels: ["duel", "pvp", "arena"],
+  pvp: ["duel", "arena", "combat"],
 };
 
 export function tokenizeForgeChat(text: string): string[] {
-  return (text.toLowerCase().match(/[a-z][a-z0-9_]{1,31}/g) ?? [])
+  const words: string[] = [];
+  for (const match of text.match(/[A-Za-z][A-Za-z0-9_]{1,31}/g) ?? []) {
+    const original = match.toLowerCase();
+    words.push(original);
+    // Split camelCase so `coinsLabel` matches `coins` and `ProximityPrompt` matches
+    // `proximity`. Keep the original token too, so `DataStore` still matches `datastore`.
+    const split = match.replace(/([a-z0-9])([A-Z])/g, "$1 $2").toLowerCase().split(/\s+/);
+    if (split.length > 1) words.push(...split);
+  }
+  return words
     .map((term) => TERM_ALIASES[term] ?? term)
     .filter((term) => term.length >= 2 && !STOP_WORDS.has(term));
+}
+
+/** Add a small set of related words without putting those words into every document. */
+export function expandForgeChatQuery(text: string): string[] {
+  const base = [...new Set(tokenizeForgeChat(text))].slice(0, 24);
+  const expanded = [...base];
+  for (const term of base) {
+    for (const synonym of QUERY_SYNONYMS[term] ?? []) {
+      if (!expanded.includes(synonym)) expanded.push(synonym);
+    }
+  }
+  return expanded.slice(0, 40);
+}
+
+function termPairs(terms: string[]): string[] {
+  const pairs: string[] = [];
+  for (let index = 0; index < terms.length - 1; index += 1) {
+    pairs.push(`${terms[index]} ${terms[index + 1]}`);
+  }
+  return pairs;
 }
 
 /** Build the local BM25 model. It is deterministic for the same records. */
@@ -614,11 +761,13 @@ export function buildForgeChatIndex(
     const tf: Record<string, number> = {};
     for (const term of terms) tf[term] = (tf[term] ?? 0) + 1;
     for (const term of Object.keys(tf)) df[term] = (df[term] ?? 0) + 1;
-    documents.push({ ...item, length: terms.length, tf });
+    const phrases: Record<string, number> = {};
+    for (const phrase of termPairs(terms)) phrases[phrase] = (phrases[phrase] ?? 0) + 1;
+    documents.push({ ...item, length: terms.length, tf, phrases });
     totalLength += terms.length;
   }
   return {
-    version: 2,
+    version: 3,
     trainedAt,
     count: documents.length,
     avgLength: documents.length ? totalLength / documents.length : 0,
@@ -688,63 +837,87 @@ export function forgeChatMemoryBlock(
 }
 
 function intentBoost(kind: ForgeChatKind, query: string): number {
-  if (/\b(code|script|luau|fix|bug|error|function|remote|datastore|save|ui|gui)\b/i.test(query)) {
-    if (kind === "coding") return 1.6;
-    if (kind === "planning") return 0.5;
-  }
-  if (/\b(plan|design|build|make|create|start|architecture|game ?loop|tycoon|obstacle|arena|rpg|simulator)\b/i.test(query)) {
-    if (kind === "planning") return 1.5;
-    if (kind === "building") return 0.7;
-  }
-  if (/\b(talk|say|explain|voice|tone|reply|answer|ask|speech|write)\b/i.test(query)) {
-    if (kind === "speech") return 1.5;
-  }
-  if (/\b(model|toolbox|prop|tree|chair|building|map|world|asset)\b/i.test(query)) {
-    if (kind === "building") return 1.4;
-  }
-  return 0;
+  const wantsSpeech = /\b(say|explain|voice|tone|reply|answer|ask|speech|report|admit|uncertain|word|wording)\b/i.test(query);
+  const wantsBuilding = /\b(model|toolbox|prop|tree|chair|map|world|asset|terrain|lighting|scene|lobby|title|sign|signs|effects|particles|layout|lay out)\b/i.test(query);
+  const wantsCode = /\b(code|script|luau|fix|bug|error|function|remote|datastore|save|saving|ui|gui|button|tool|health|damage|kill|coin|coins|shop|price|timer|countdown|inventory|hotbar|badge|teleport|camera|sound|music|audio|npc|quest|team|spawn|raycast|gun|melee|hitbox|ragdoll|tween|runservice|renderstepped|proximityprompt|firstperson|first person|stamina|sprint|dash|platform|conveyor|trampoline|connection|leak|wait|task|pcall|module|modulescript|typed|strict|humanoid|died|respawn|avatar|humanoiddescription|collectionservice|tag|attribute|uiscale|click|clicker|database|exploit|hack|cheat|touch|touches|bar)\b/i.test(query);
+  const wantsPlan = /\b(plan|design|architecture|create|match|reset|game ?loop|tycoon|obby|arena|rpg|simulator|tower defense|horror|racing|battle royale|farming|pet simulator|roleplay|survival|speedrun|duel|quest hub|idle|uneven|imbalanced)\b/i.test(query);
+  if (wantsSpeech) return kind === "speech" ? 2.2 : 0;
+  let boost = 0;
+  if (wantsCode) boost += kind === "coding" ? 1.7 : kind === "planning" ? 0.15 : 0;
+  if (wantsPlan) boost += kind === "planning" ? 1.7 : kind === "building" ? 0.2 : 0;
+  if (wantsBuilding) boost += kind === "building" ? 1.6 : kind === "planning" ? 0.45 : 0;
+  // UI, coins and other code subjects can mention a screen without asking for a building or
+  // layout reference. Keep a generic world-building record from winning that query.
+  if (wantsCode && !wantsBuilding && !wantsPlan && kind === "building") boost -= 1.1;
+  return boost;
 }
 
-/** BM25 search over the local training records. */
+/** BM25 search with synonyms, field coverage and exact-phrase reranking. */
 export function searchForgeChatIndex(
   index: ForgeChatIndex,
   query: string,
   limit = 4,
 ): ForgeChatMatch[] {
-  const terms = [...new Set(tokenizeForgeChat(query))].slice(0, 24);
-  if (!terms.length || !index.documents.length) return [];
-  const queryText = query.toLowerCase().replace(/\s+/g, " ").trim();
+  const baseTerms = [...new Set(tokenizeForgeChat(query))].slice(0, 24);
+  if (!baseTerms.length || !index.documents.length) return [];
+  const terms = expandForgeChatQuery(query);
+  const baseSet = new Set(baseTerms);
+  const queryPairs = termPairs(baseTerms).slice(0, 12);
+  const phraseText = baseTerms.join(" ");
   const k1 = 1.2;
   const b = 0.75;
   const scored: ForgeChatMatch[] = [];
   for (const document of index.documents) {
     let score = 0;
-    const matched = new Set<string>();
     for (const term of terms) {
       const freq = document.tf[term] ?? 0;
       if (!freq) continue;
-      matched.add(term);
       const docsWithTerm = index.df[term] ?? 0;
       const idf = Math.log(1 + (index.count - docsWithTerm + 0.5) / (docsWithTerm + 0.5));
       const denominator = freq + k1 * (1 - b + b * (document.length / Math.max(1, index.avgLength)));
-      score += idf * ((freq * (k1 + 1)) / denominator);
+      const synonymWeight = baseSet.has(term) ? 1 : 0.55;
+      score += synonymWeight * idf * ((freq * (k1 + 1)) / denominator);
     }
     if (score <= 0) continue;
-    // A document that covers more of the request is usually the better reference. Without
-    // this, one rare word can beat a record that matches the whole task.
-    score += (matched.size / terms.length) * 2.4;
+    // Coverage uses the user's words, not every synonym. One rare synonym must not beat a
+    // record that covers the whole request.
+    const matched = new Set<string>();
+    for (const term of baseTerms) {
+      if (document.tf[term]) {
+        matched.add(term);
+        continue;
+      }
+      const synonyms = QUERY_SYNONYMS[term] ?? [];
+      if (synonyms.some((synonym) => document.tf[synonym])) matched.add(term);
+    }
+    score += (matched.size / baseTerms.length) * 3.2;
     const title = new Set(tokenizeForgeChat(document.title));
     const tags = new Set(document.tags.flatMap((tag) => tokenizeForgeChat(tag)));
-    for (const term of terms) {
-      if (title.has(term)) score += 0.35;
-      if (tags.has(term)) score += 0.3;
+    let titleHits = 0;
+    let tagHits = 0;
+    for (const term of baseTerms) {
+      if (title.has(term)) titleHits += 1;
+      if (tags.has(term)) tagHits += 1;
     }
-    if (queryText.length >= 8 && `${document.title} ${document.tags.join(" ")}`.toLowerCase().includes(queryText)) {
-      score += 2;
+    score += (titleHits / baseTerms.length) * 1.3;
+    score += (tagHits / baseTerms.length) * 1.1;
+    for (const pair of queryPairs) {
+      if (document.phrases[pair]) {
+        score += 0.6 + Math.min(1.4, document.phrases[pair] * 0.25);
+      }
     }
-    scored.push({ ...document, score: score + intentBoost(document.kind, query) });
+    const titleAndTags = `${document.title} ${document.tags.join(" ")}`.toLowerCase();
+    if (phraseText.length >= 5 && titleAndTags.includes(phraseText)) score += 1.8;
+    // A full phrase in the body is weaker than a title match but still proves the task.
+    if (phraseText.length >= 9 && document.text.toLowerCase().replace(/\s+/g, " ").includes(phraseText)) {
+      score += 0.8;
+    }
+    // A learned lesson answers a real user on this PC. Give it a small edge over a built-in
+    // example so the teacher's newest practice wins a close match.
+    const teacherBoost = document.source === "Chat lesson" ? 0.4 : 0;
+    scored.push({ ...document, score: score + intentBoost(document.kind, query) + teacherBoost });
   }
-  return scored.sort((a, b) => b.score - a.score).slice(0, Math.max(1, Math.min(8, limit)));
+  return scored.sort((a, b) => b.score - a.score).slice(0, Math.max(1, Math.min(12, limit)));
 }
 
 /** Categories for the trainer card. */

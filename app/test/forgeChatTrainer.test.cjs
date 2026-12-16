@@ -64,6 +64,60 @@ test("a built-in-only index says that no game files are added", async () => {
   }
 });
 
+test("an old index and a stale card are rebuilt together on the first lookup", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "studioforge-chat-migrate-"));
+  const oldLocalAppData = process.env.LOCALAPPDATA;
+  process.env.LOCALAPPDATA = root;
+  try {
+    const trainer = await loadTrainer(root);
+    trainer.retrainForgeChat();
+    const folder = path.join(root, "StudioForge", "forge", "chat-training");
+    const indexPath = path.join(folder, "index.json");
+    const statusPath = path.join(folder, "status.json");
+    const oldIndex = JSON.parse(fs.readFileSync(indexPath, "utf8"));
+    fs.writeFileSync(indexPath, JSON.stringify({ ...oldIndex, version: 2 }), "utf8");
+    const oldStatus = JSON.parse(fs.readFileSync(statusPath, "utf8"));
+    fs.writeFileSync(statusPath, JSON.stringify({
+      ...oldStatus,
+      examples: 38,
+      checks: 27,
+      message: "Reference match: 100% over 27 held-out prompts.",
+    }, null, 2), "utf8");
+
+    const block = trainer.forgeChatKnowledgeBlock("kill brick", 9_000);
+    assert.match(block, /Kill brick/i);
+    const status = trainer.forgeChatTrainingStatus();
+    assert.equal(status.examples, 100);
+    assert.equal(status.checks, 100);
+    assert.equal(status.quality, 100);
+    assert.equal(JSON.parse(fs.readFileSync(indexPath, "utf8")).version, 3);
+    assert.match(status.message, /Reference coverage/);
+  } finally {
+    if (oldLocalAppData === undefined) delete process.env.LOCALAPPDATA;
+    else process.env.LOCALAPPDATA = oldLocalAppData;
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a specific request gets the whole stamina example, not a weaker health-bar example", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "studioforge-chat-focus-"));
+  const oldLocalAppData = process.env.LOCALAPPDATA;
+  process.env.LOCALAPPDATA = root;
+  try {
+    const trainer = await loadTrainer(root);
+    trainer.retrainForgeChat();
+    const block = trainer.forgeChatKnowledgeBlock("sprint stamina bar", 9_600);
+    assert.match(block, /Sprint stamina/i);
+    assert.match(block, /remote:FireClient/);
+    assert.match(block, /StarterPlayerScripts/);
+    assert.doesNotMatch(block, /Health bar that follows/i);
+  } finally {
+    if (oldLocalAppData === undefined) delete process.env.LOCALAPPDATA;
+    else process.env.LOCALAPPDATA = oldLocalAppData;
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("the trainer refuses game files and keeps the chat index built-in only", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "studioforge-chat-trainer-"));
   const oldLocalAppData = process.env.LOCALAPPDATA;
@@ -106,7 +160,7 @@ test("the trainer refuses game files and keeps the chat index built-in only", as
     assert.equal(retrained.ok, true);
     assert.ok(retrained.status.trainedAt);
     assert.ok(retrained.status.quality > 0);
-    assert.match(retrained.message, /Reference match/);
+    assert.match(retrained.message, /Reference coverage/);
     assert.equal(retrained.status.files, 0);
     assert.equal(retrained.status.selectedFiles, 0);
     assert.ok(retrained.status.checks > 0);
@@ -239,6 +293,102 @@ test("a game file never enters the chat corpus", async () => {
     await trainer.importForgeChatFiles([file]);
     const corpus = fs.existsSync(corpusFile) ? fs.readFileSync(corpusFile, "utf8") : "";
     assert.doesNotMatch(corpus, /old-training-marker|new-training-marker/);
+  } finally {
+    if (oldLocalAppData === undefined) delete process.env.LOCALAPPDATA;
+    else process.env.LOCALAPPDATA = oldLocalAppData;
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("two learned chat turns can reach one prompt", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "studioforge-chat-two-lessons-"));
+  const oldLocalAppData = process.env.LOCALAPPDATA;
+  process.env.LOCALAPPDATA = root;
+  try {
+    const trainer = await loadTrainer(root);
+    const first = trainer.rememberForgeChatTurn(
+      "How do I save coins with DataStoreService?",
+      "Use a server Script with DataStoreService. UpdateAsync stores the player's coins, and pcall handles a failed request.",
+    );
+    const second = trainer.rememberForgeChatTurn(
+      "How do I add a dash cooldown?",
+      "Use a server Script with a cooldown table. Check the last dash time before moving the character and set it after a dash.",
+    );
+    assert.equal(first.chatLessons, 1);
+    assert.equal(second.chatLessons, 2);
+    trainer.flushForgeChatLearning();
+    const block = trainer.forgeChatKnowledgeBlock("DataStore coins dash cooldown", 8_000);
+    assert.match(block, /DataStoreService/);
+    assert.match(block, /cooldown table/);
+  } finally {
+    if (oldLocalAppData === undefined) delete process.env.LOCALAPPDATA;
+    else process.env.LOCALAPPDATA = oldLocalAppData;
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("the first teacher lesson turns built-ins off, and the switch can restore them", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "studioforge-chat-teacher-only-"));
+  const oldLocalAppData = process.env.LOCALAPPDATA;
+  process.env.LOCALAPPDATA = root;
+  try {
+    const trainer = await loadTrainer(root);
+    const starter = trainer.forgeChatTrainingStatus();
+    assert.equal(starter.teacherOnly, false);
+    assert.equal(starter.examples, 100);
+
+    const learned = trainer.rememberForgeChatTurn(
+      "How do I save coins with DataStoreService?",
+      "Use a server Script with DataStoreService. UpdateAsync stores the player's coins, and pcall handles a failed request.",
+    );
+    assert.equal(learned.teacherOnly, true);
+    assert.equal(learned.examples, 1);
+    trainer.flushForgeChatLearning();
+    const local = trainer.forgeChatKnowledgeBlock("DataStore coins", 8_000);
+    assert.match(local, /DataStoreService/);
+    assert.match(local, /local lessons/i);
+    assert.doesNotMatch(local, /built-in Roblox patterns/i);
+
+    const restored = trainer.setForgeChatTeacherOnly(false);
+    assert.equal(restored.teacherOnly, false);
+    assert.equal(restored.examples, 101);
+    const builtin = trainer.forgeChatKnowledgeBlock("sprint stamina bar", 9_600);
+    assert.match(builtin, /Sprint stamina/i);
+
+    const only = trainer.setForgeChatTeacherOnly(true);
+    assert.equal(only.teacherOnly, true);
+    assert.equal(only.examples, 1);
+  } finally {
+    if (oldLocalAppData === undefined) delete process.env.LOCALAPPDATA;
+    else process.env.LOCALAPPDATA = oldLocalAppData;
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("the teacher keeps every finished lesson with no 200-turn cap", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "studioforge-chat-infinite-"));
+  const oldLocalAppData = process.env.LOCALAPPDATA;
+  process.env.LOCALAPPDATA = root;
+  try {
+    const trainer = await loadTrainer(root);
+    const turns = Array.from({ length: 250 }, (_, index) => ({
+      user: `How do I make teacher lesson ${index} for a Roblox coin?`,
+      assistant: `Teacher lesson ${index}: use a server Script, check the player, and test the coin once. This unique pattern stays in the local teacher memory.`,
+    }));
+    const status = trainer.rememberForgeChatTurns(turns);
+    assert.equal(status.chatLessons, 250);
+    assert.equal(status.examples, 250);
+    trainer.flushForgeChatLearning();
+    const final = trainer.forgeChatTrainingStatus();
+    assert.equal(final.chatLessons, 250);
+    assert.equal(final.examples, 250);
+    const corpus = fs.readFileSync(
+      path.join(root, "StudioForge", "forge", "chat-training", "corpus.jsonl"),
+      "utf8",
+    );
+    assert.equal(corpus.trim().split("\n").length, 250);
+    assert.match(corpus, /teacher lesson 249/);
+    assert.doesNotMatch(corpus, /Forge AI built-in/);
   } finally {
     if (oldLocalAppData === undefined) delete process.env.LOCALAPPDATA;
     else process.env.LOCALAPPDATA = oldLocalAppData;

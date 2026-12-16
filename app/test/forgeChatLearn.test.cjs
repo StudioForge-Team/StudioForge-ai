@@ -45,3 +45,47 @@ test("a finished chat becomes one redacted local lesson", async () => {
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("a batch of finished replies from other models becomes local lessons", async () => {
+  const root = path.join(os.tmpdir(), `sf-chat-learn-models-${process.pid}-${Date.now()}`);
+  const previous = process.env.LOCALAPPDATA;
+  process.env.LOCALAPPDATA = root;
+  const mock = {
+    app: { getPath: (name) => name === "temp" ? os.tmpdir() : root, getAppPath: () => process.cwd() },
+    BrowserWindow: { getAllWindows: () => [] },
+    dialog: { showOpenDialog: async () => ({ canceled: true, filePaths: [] }) },
+    ipcMain: { handle: () => undefined },
+  };
+  const load = Module._load;
+  Module._load = function (request, parent, isMain) {
+    if (request === "electron") return mock;
+    return load.call(this, request, parent, isMain);
+  };
+  try {
+    const trainer = require("../dist-electron/forgeChatTraining.js");
+    const status = trainer.rememberForgeChatTurns([
+      {
+        user: "Write a dash ability with a cooldown.",
+        assistant: "Put the cooldown on the server. Check it before the character moves, then set the timer after a dash starts.",
+      },
+      {
+        user: "Write a coin that gives ten coins when touched.",
+        assistant: "Make a Part with a Touched event. Give the player ten leaderstats coins and debounce the touch so one part pays once.",
+      },
+    ]);
+    assert.equal(status.chatLessons, 2);
+    trainer.flushForgeChatLearning();
+    const corpus = fs.readFileSync(
+      path.join(root, "StudioForge", "forge", "chat-training", "corpus.jsonl"),
+      "utf8",
+    );
+    assert.match(corpus, /dash ability/);
+    assert.match(corpus, /coin that gives ten coins/);
+    assert.equal(trainer.forgeChatTrainingStatus().chatLessons, 2);
+  } finally {
+    Module._load = load;
+    if (previous === undefined) delete process.env.LOCALAPPDATA;
+    else process.env.LOCALAPPDATA = previous;
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

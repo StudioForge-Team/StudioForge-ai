@@ -14,7 +14,13 @@ const {
   redactForgeChatText,
   searchForgeChatIndex,
 } = require("../dist-electron/forgeChatCorpus.js");
-const { forgeChatQuality } = require("../dist-electron/forgeChatEval.js");
+const {
+  FORGE_CHAT_CHECKS,
+  FORGE_CHAT_CHECK_COUNT,
+  FORGE_CHAT_PARAPHRASE_CHECKS,
+  FORGE_CHAT_PARAPHRASE_COUNT,
+  forgeChatQuality,
+} = require("../dist-electron/forgeChatEval.js");
 const { FORGE_CHAT_CONTEXT, FORGE_CHAT_REQUEST_CONTEXT } = require("../dist-electron/forgeChat.js");
 const { FREE_DEFAULT } = require("../dist-electron/freeDefault.js");
 const { contextLabel } = require("../dist-chat/modelChoices.js");
@@ -194,7 +200,79 @@ test("the local trainer indexes coding, planning and voice examples", () => {
   assert.equal(dark[0].kind, "building");
   const spam = searchForgeChatIndex(index, "the remote can be spammed", 2);
   assert.equal(spam[0].kind, "coding");
-  assert.ok(forgeChatQuality(index) >= 80, `reference match is ${forgeChatQuality(index)}%`);
+  assert.equal(forgeChatQuality(index), 100, `reference match is ${forgeChatQuality(index)}%`);
+});
+
+test("the expanded chat pack covers 100 patterns and passes all 100 checks exactly", () => {
+  const seeds = forgeChatSeedRecords();
+  assert.equal(seeds.length, 100);
+  assert.equal(FORGE_CHAT_CHECK_COUNT, 100);
+  assert.equal(new Set(seeds.map((record) => record.id)).size, seeds.length);
+  const index = buildForgeChatIndex(seeds, "2026-12-13T00:00:00.000Z");
+  assert.equal(index.version, 3);
+  assert.ok(index.documents.every((document) => document.phrases && typeof document.phrases === "object"));
+  assert.equal(forgeChatQuality(index), 100);
+  for (const check of FORGE_CHAT_CHECKS) {
+    const hits = searchForgeChatIndex(index, check.query, 3);
+    assert.equal(hits[0]?.kind, check.kind, `wrong top kind for: ${check.query}`);
+    assert.ok(
+      hits.some((hit) => `${hit.title} ${hit.text}`.toLowerCase().includes(check.phrase)),
+      `missing phrase "${check.phrase}" for: ${check.query}`,
+    );
+  }
+});
+
+test("natural paraphrases stay separate from the coverage fixtures and still hit the right pattern", () => {
+  const index = buildForgeChatIndex(forgeChatSeedRecords());
+  assert.equal(FORGE_CHAT_PARAPHRASE_COUNT, 23);
+  for (const check of FORGE_CHAT_PARAPHRASE_CHECKS) {
+    const hits = searchForgeChatIndex(index, check.query, 3);
+    assert.equal(hits[0]?.kind, check.kind, `wrong top kind for paraphrase: ${check.query}`);
+    assert.ok(
+      hits.some((hit) => `${hit.title} ${hit.text}`.toLowerCase().includes(check.phrase)),
+      `missing phrase "${check.phrase}" for paraphrase: ${check.query}`,
+    );
+  }
+});
+
+test("the corrected practical examples keep their required setup and cleanup", () => {
+  const seeds = forgeChatSeedRecords();
+  const find = (title) => seeds.find((record) => record.title === title);
+  const sprint = find("Sprint stamina with server checks");
+  assert.ok(sprint);
+  assert.match(sprint.text, /remote:FireClient/);
+  assert.doesNotMatch(sprint.text, /coins = 0/);
+  const conveyor = find("Conveyor belt with AssemblyLinearVelocity");
+  assert.match(conveyor.text, /humanoid:Move/);
+  assert.match(conveyor.text, /not set AssemblyLinearVelocity on an anchored part/);
+  const trampoline = find("Trampoline with a capped launch");
+  assert.match(trampoline.text, /originalJumpPower/);
+  const coin = find("Spinning coin with TweenService");
+  assert.match(coin.text, /RunService.Heartbeat/);
+  const gun = find("Raycast gun with a server hit check");
+  assert.match(gun.text, /RaycastParams.new\(\)/);
+  assert.match(gun.text, /muzzle/);
+  const killBrick = find("Kill brick with a server debounce");
+  assert.match(killBrick.text, /do not destroy the brick/i);
+});
+
+test("common words reach the right pattern through synonyms and phrases", () => {
+  const index = buildForgeChatIndex(forgeChatSeedRecords());
+  const cash = searchForgeChatIndex(index, "cash reward for touching a part", 3);
+  assert.ok(cash.some((hit) => /coins/i.test(hit.text)), "cash reaches the coin patterns");
+  const gun = searchForgeChatIndex(index, "gun raycast damage", 3);
+  assert.ok(gun.some((hit) => /Raycast/.test(hit.text)), "gun reaches the raycast pattern");
+  const kill = searchForgeChatIndex(index, "how do I make a kill brick", 1)[0];
+  assert.match(kill.title, /kill brick/i);
+  const health = searchForgeChatIndex(index, "how do I make a health bar", 1)[0];
+  assert.match(health.title, /health bar/i);
+  const tower = searchForgeChatIndex(index, "how do I plan a tower defense", 1)[0];
+  assert.equal(tower.kind, "planning");
+  assert.match(tower.title, /tower defense/i);
+  const terrain = searchForgeChatIndex(index, "how do I build terrain", 1)[0];
+  assert.equal(terrain.kind, "building");
+  const voice = searchForgeChatIndex(index, "how should Forge explain a code change", 1)[0];
+  assert.equal(voice.kind, "speech");
 });
 
 test("redaction keeps a pattern but removes a secret", () => {

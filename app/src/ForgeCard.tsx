@@ -115,7 +115,7 @@ export function ForgeCard({ onChanged }: { onChanged?: () => void }) {
       if (!next.supported || !next.enabled) {
         setMessage({ ok: false, text: next.message || "Trainer is not available in this build." });
       } else {
-        setMessage({ ok: true, text: next.message || "Trainer is on. Forge 3D learns from Roblox scenes in quiet passes on this PC." });
+        setMessage({ ok: true, text: next.message || "Trainer is on. The 3D model learns from Roblox scenes in quiet passes on this PC." });
       }
     } catch (error) {
       setMessage({ ok: false, text: error instanceof Error ? error.message : String(error) });

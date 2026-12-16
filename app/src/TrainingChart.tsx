@@ -12,6 +12,7 @@ type Props = {
   chatHistory?: ForgeChatSmartsPoint[];
   chatExamples?: number;
   chatLessons?: number;
+  chatTeacherOnly?: boolean;
   modelerTotal?: number | null;
 };
 
@@ -69,14 +70,16 @@ export function TrainingChart({
   modelerTotal = null,
   chatExamples = 0,
   chatLessons = 0,
+  chatTeacherOnly = false,
 }: Props) {
   const [tab, setTab] = useState<Tab>("modeler");
 
   if (tab === "chat") {
     const copy = [
-      `${FORGE_CHAT_NAME} grows with chat practice and a local lookup check. Starts near zero.`,
+      `${FORGE_CHAT_NAME} learns from every finished chat, whichever model wrote it. Teacher lessons have no fixed limit.`,
       `${chatExamples.toLocaleString()} example${chatExamples === 1 ? "" : "s"}`,
-      chatLessons > 0 ? `· ${chatLessons.toLocaleString()} chat lesson${chatLessons === 1 ? "" : "s"}` : "",
+      chatLessons > 0 ? `· ${chatLessons.toLocaleString()} teacher lesson${chatLessons === 1 ? "" : "s"}` : "",
+      chatTeacherOnly ? "Built-in patterns are off." : "",
     ].filter(Boolean).join(" ");
     const smarts = (point: ForgeChatSmartsPoint) =>
       Math.round(point.smarts * point.chatLessons / (point.chatLessons + 9));

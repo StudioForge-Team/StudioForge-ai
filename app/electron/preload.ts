@@ -516,6 +516,8 @@ const api = {
     remove: () => ipcRenderer.invoke("forge:remove") as Promise<ForgeResult>,
     reveal: () => ipcRenderer.invoke("forge:reveal") as Promise<{ ok: boolean; message?: string }>,
     chatStatus: () => ipcRenderer.invoke("forge:chatStatus") as Promise<ForgeChatTrainingStatus>,
+    setChatTeacherOnly: (enabled: boolean) =>
+      ipcRenderer.invoke("forge:setChatTeacherOnly", enabled) as Promise<ForgeChatTrainingStatus>,
     retrainChat: () =>
       ipcRenderer.invoke("forge:retrainChat") as Promise<{
         ok: boolean;

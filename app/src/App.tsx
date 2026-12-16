@@ -567,29 +567,6 @@ function loadShell(): ShellPrefs {
 export function App() {
   // Standard Ctrl+Z/Y for every plain text field. The composer keeps its own per-chat history.
   useEffect(() => installTextUndo(), []);
-  // Chats saved before automatic learning still contain useful practice. Send each complete
-  // user/assistant pair once; the main process skips a lesson it already has.
-  useEffect(() => {
-    const turns: Array<{ user: string; assistant: string }> = [];
-    for (const chat of initialChats) {
-      for (let index = 0; index < chat.messages.length - 1; index += 1) {
-        const question = chat.messages[index];
-        const answer = chat.messages[index + 1];
-        if (
-          question.role === "user"
-          && answer.role === "assistant"
-          && answer.error !== true
-          && answer.stopped !== true
-          && answer.content.trim()
-        ) {
-          turns.push({ user: question.content, assistant: answer.content });
-        }
-      }
-    }
-    if (turns.length > 0) {
-      void window.sf.forge.learnChats(turns.slice(-200)).catch(() => undefined);
-    }
-  }, []);
   const [mode, setMode] = useState<Mode>("Build");
   const [queue, setQueue] = useState<QueuedMessage[]>([]);
   // Stop pauses the queue instead of firing the next message at a user who asked for quiet.
@@ -1028,6 +1005,49 @@ export function App() {
   const [chats, setChats] = useState<Chat[]>(initialChats);
   const [activeChat, setActiveChat] = useState<string | null>(initialActiveChat);
   const [pinnedChats, setPinnedChats] = useState<string[]>(initialPinnedChats);
+  // Every finished pair becomes a local lesson for Forge V1.0, whichever model wrote the reply.
+  // The settled chat list also carries cloud chats and chats from another PC, not only the
+  // conversation on screen. A turn key and a short wait stop a streaming reply from sending the
+  // same turn again; the main process also skips a lesson it already has.
+  const learnedTurnsRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      const turns: Array<{ user: string; assistant: string }> = [];
+      const keys: string[] = [];
+      // Oldest first. Every completed turn is sent; the teacher has no fixed lesson limit.
+      for (const chat of [...chats].sort((a, b) => a.updatedAt - b.updatedAt)) {
+        for (let index = 0; index < chat.messages.length - 1; index += 1) {
+          const question = chat.messages[index];
+          const answer = chat.messages[index + 1];
+          if (
+            question.role === "user"
+            && answer.role === "assistant"
+            // A reply still streaming has no end time. Old paused saves are still learned once
+            // no request is open, so a legacy chat without an end time is not lost.
+            && (answer.endedAt !== undefined || reqId.current === null)
+            && answer.error !== true
+            && answer.stopped !== true
+            && answer.content.trim()
+          ) {
+            // The key covers the chat and both texts. A new turn or an edited answer is sent once;
+            // old turns are not copied through the bridge again while the teacher grows.
+            const key = `${chat.id}\u0000${index}\u0000${question.content}\u0000${answer.content}`;
+            if (!learnedTurnsRef.current.has(key)) {
+              turns.push({ user: question.content, assistant: answer.content });
+              keys.push(key);
+            }
+          }
+        }
+      }
+      if (turns.length > 0) {
+        for (const key of keys) learnedTurnsRef.current.add(key);
+        void window.sf.forge.learnChats(turns).catch(() => {
+          for (const key of keys) learnedTurnsRef.current.delete(key);
+        });
+      }
+    }, 1_500);
+    return () => window.clearTimeout(timer);
+  }, [chats]);
   // The shell and the save dialog need the latest list without re-subscribing on every token.
   const chatsRef = useRef(chats);
   const pinnedRef = useRef(pinnedChats);

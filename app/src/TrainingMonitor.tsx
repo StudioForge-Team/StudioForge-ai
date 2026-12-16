@@ -1,13 +1,12 @@
 import { useEffect, useState } from "react";
 import type { ContributionSettings, ContributionStatus, TrainingDeviceMode } from "../electron/contribute";
-import type { TrainingDataStatus } from "../electron/trainingData";
 import type { ForgeChatTrainingStatus } from "../electron/forgeTypes";
 import type { MonitorState } from "../electron/trainerMonitor";
 import { TrainingChart } from "./TrainingChart";
 import { PromptTrainingCard } from "./PromptTrainingCard";
 import { Icon } from "./icons";
-import { FORGE_3D_NAME } from "../electron/modelBrand";
 import { FORGE_CHAT_NAME } from "./chat/forgeChatModel";
+import { FORGE_3D_NAME } from "../electron/modelBrand";
 
 const sf = window.sf;
 
@@ -39,9 +38,13 @@ function statusLabel(status: ContributionStatus): string {
   return "Waiting";
 }
 
+function targetName(target: "modeler" | "forge"): string {
+  return target === "forge" ? FORGE_3D_NAME : "3D modeler";
+}
+
 function targetText(status: ContributionStatus): string {
   if (status.targets.modeler && status.targets.forge) return "both targets (50/50)";
-  return status.targets.forge ? FORGE_3D_NAME : "the 3D modeler";
+  return status.targets.forge ? targetName("forge") : "the 3D modeler";
 }
 
 function statusText(status: ContributionStatus, now: number): string {
@@ -76,27 +79,12 @@ function statusText(status: ContributionStatus, now: number): string {
   return next > 0 ? `Training is on. The first pass starts in ${next}s.` : status.message || "Training is on. Waiting for the next pass.";
 }
 
-function score(value: number | null | undefined): string {
-  return value == null ? "—" : value.toFixed(3);
-}
-
-function when(iso: string): string {
-  if (!iso) return "never";
-  const diff = Date.now() - Date.parse(iso);
-  if (!Number.isFinite(diff)) return "never";
-  if (diff < 60_000) return "just now";
-  if (diff < 3_600_000) return `${Math.round(diff / 60_000)} min ago`;
-  if (diff < 86_400_000) return `${Math.round(diff / 3_600_000)} h ago`;
-  return `${Math.round(diff / 86_400_000)} d ago`;
-}
-
-/** One live view of the automatic trainer: switch, budget, loss curve and corpus status. */
+/** One live view of the automatic trainer: switch, budget, loss curve and chat status. */
 export function TrainingMonitor() {
   const [status, setStatus] = useState<ContributionStatus | null>(null);
-  const [data, setData] = useState<TrainingDataStatus | null>(null);
   const [chat, setChat] = useState<ForgeChatTrainingStatus | null>(null);
   const [monitor, setMonitor] = useState<MonitorState | null>(null);
-  const [busy, setBusy] = useState<"settings" | "data" | "chat" | null>(null);
+  const [busy, setBusy] = useState<"settings" | null>(null);
   const [message, setMessage] = useState<Message>(null);
   const [error, setError] = useState("");
   const [now, setNow] = useState(() => Date.now());
@@ -107,14 +95,6 @@ export function TrainingMonitor() {
       setError("");
     } catch (problem) {
       setError(problem instanceof Error ? problem.message : String(problem));
-    }
-  };
-
-  const refreshData = async () => {
-    try {
-      setData(await sf.training.status());
-    } catch {
-      // A transient training-data read must not hide the live trainer state.
     }
   };
 
@@ -136,41 +116,19 @@ export function TrainingMonitor() {
 
   useEffect(() => {
     void refreshStatus();
-    void refreshData();
     void refreshChat();
     void refreshMonitor();
     const statuses = window.setInterval(() => void refreshStatus(), 2_000);
-    const corpus = window.setInterval(() => void refreshData(), 10_000);
     const savedHistory = window.setInterval(() => void refreshMonitor(), 10_000);
     const clock = window.setInterval(() => setNow(Date.now()), 1_000);
-    const off = sf.training.onImported((next) => {
-      setData(next);
-      setMessage({ ok: true, text: next.message || "Training data imported." });
-    });
     const offChat = sf.forge.onChatChange((next) => setChat(next));
     return () => {
       window.clearInterval(statuses);
-      window.clearInterval(corpus);
       window.clearInterval(savedHistory);
       window.clearInterval(clock);
-      off();
       offChat();
     };
   }, []);
-
-  const trainChat = async () => {
-    setBusy("chat");
-    setMessage(null);
-    try {
-      const result = await sf.forge.retrainChat();
-      setChat(result.status);
-      setMessage({ ok: result.ok, text: result.message });
-    } catch (problem) {
-      setMessage({ ok: false, text: problem instanceof Error ? problem.message : String(problem) });
-    } finally {
-      setBusy(null);
-    }
-  };
 
   const setTarget = async (target: "modeler" | "forge", enabled: boolean) => {
     if (!status) return;
@@ -181,7 +139,7 @@ export function TrainingMonitor() {
     }
     await save(
       { targets },
-      `${target === "forge" ? FORGE_3D_NAME : "3D modeler"} training is ${enabled ? "on" : "off"}. The next pass uses this choice.`,
+      `${targetName(target)} training is ${enabled ? "on" : "off"}. The next pass uses this choice.`,
     );
   };
 
@@ -207,15 +165,16 @@ export function TrainingMonitor() {
     }
   };
 
-  const importData = async () => {
-    setBusy("data");
+  const setTeacherOnly = async (enabled: boolean) => {
+    setBusy("settings");
     setMessage(null);
     try {
-      const next = await sf.training.import();
-      setData(next);
+      setChat(await sf.forge.setChatTeacherOnly(enabled));
       setMessage({
-        ok: !next.message.startsWith("could not"),
-        text: next.message || "Nothing waiting to import.",
+        ok: true,
+        text: enabled
+          ? "Chat now uses teacher lessons only. Built-in patterns are off."
+          : "Built-in patterns can fill gaps when no teacher lesson matches.",
       });
     } catch (problem) {
       setMessage({ ok: false, text: problem instanceof Error ? problem.message : String(problem) });
@@ -272,7 +231,6 @@ export function TrainingMonitor() {
       ? (running ? "latest check" : "last validation")
       : `EMA ${validation.emaImage.toFixed(4)}`
     : "waiting for a check";
-  const lastImport = data?.lastImport;
   const savedModelerHistory = (monitor?.history ?? []).map((point) => ({
     at: point.t,
     step: point.steps,
@@ -299,9 +257,11 @@ export function TrainingMonitor() {
             </span>
           </div>
           <p className="tm-sub">
-            The 3D modeler learns from the modeler library and Roblox scenes on this PC. Chat memory is
-            separate and learns from your chats. When both 3D targets are on, each batch is split 50/50. Every pass validates held-out
-            scenes and only installs weights that improve the score.
+            The 3D modeler learns from the modeler library and Roblox scenes on this PC. The chat teacher is
+            separate: it learns from every finished chat, whichever model wrote the reply, and has no fixed
+            lesson limit. Built-in patterns are starter examples only; the first teacher lesson turns them
+            off by default. When both targets are on, each batch is split 50/50. Every pass validates
+            held-out scenes and only installs weights that improve the score.
           </p>
         </div>
         <div className="tm-actions">
@@ -430,11 +390,11 @@ export function TrainingMonitor() {
               <div className="grow-min">
                 <h2 id="trainer-targets-title" className="tm-card-title">Training targets</h2>
                 <p className="tm-live-copy">
-                  Both targets train the same model, {FORGE_3D_NAME}. When both are on, every batch has an
-                  equal number of 3D modeler and Roblox scenes, so each gets half of the pass resources.
+                  Both targets train the same 3D model. When both are on, every batch has an equal number
+                  of 3D modeler and Roblox scenes, so each gets half of the pass resources.
                 </p>
               </div>
-              <span className="chip">{targets.modeler && targets.forge ? "50% / 50%" : targets.forge ? `${FORGE_3D_NAME} 100%` : "Modeler 100%"}</span>
+              <span className="chip">{targets.modeler && targets.forge ? "50% / 50%" : `${targetName(targets.forge ? "forge" : "modeler")} 100%`}</span>
             </div>
             <div style={{ display: "grid", gap: 6, marginTop: 8 }}>
               <label className={`ai-tool-toggle ${targets.modeler ? "" : "disabled"}`}>
@@ -446,7 +406,7 @@ export function TrainingMonitor() {
                 />
                 <span className="ai-tool-switch" aria-hidden="true" />
                 <span className="ai-tool-toggle-copy">
-                  <strong>3D modeler</strong>
+                  <strong>{targetName("modeler")}</strong>
                   <small>General props, characters and scenes. {targets.modeler && targets.forge ? "Half of every batch." : "The full pass."}</small>
                 </span>
               </label>
@@ -459,8 +419,8 @@ export function TrainingMonitor() {
                 />
                 <span className="ai-tool-switch" aria-hidden="true" />
                 <span className="ai-tool-toggle-copy">
-                  <strong>{FORGE_3D_NAME}</strong>
-                  <small>Roblox place and toolbox scenes. Add them in Settings → Add-ons. {targets.modeler && targets.forge ? "Half of every batch." : "The full pass."}</small>
+                  <strong>{targetName("forge")}</strong>
+                  <small>Roblox place and toolbox scenes for the 3D model. Add them in Settings → Add-ons. {targets.modeler && targets.forge ? "Half of every batch." : "The full pass."}</small>
                 </span>
               </label>
             </div>
@@ -545,7 +505,7 @@ export function TrainingMonitor() {
         <div className="tm-card-head">
           <div>
             <h2 id="training-chart-title" className="tm-card-title">Smarts</h2>
-            <p className="tm-card-sub">Forge 3D counts training steps. {FORGE_CHAT_NAME} grows with chat practice.</p>
+            <p className="tm-card-sub">Forge 3D counts training steps. {FORGE_CHAT_NAME} learns from chats with any model.</p>
           </div>
           <span className={`tm-chip ${running ? "on" : ""}`}>{running ? "Live" : "Saved"}</span>
         </div>
@@ -557,67 +517,23 @@ export function TrainingMonitor() {
           chatHistory={chat?.smartsHistory ?? []}
           chatExamples={chat?.examples ?? 0}
           chatLessons={chat?.chatLessons ?? 0}
+          chatTeacherOnly={chat?.teacherOnly ?? false}
         />
-      </section>
-
-      <section className="tm-card" aria-labelledby="chat-model-title">
-        <div className="tm-card-head">
-          <div>
-            <h2 id="chat-model-title" className="tm-card-title">{FORGE_CHAT_NAME}</h2>
-            <p className="tm-card-sub">
-              Separate from Forge 3D. New lessons come from your finished chats. {chat ? `${chat.examples.toLocaleString()} examples · ${chat.chatLessons.toLocaleString()} chat lesson${chat.chatLessons === 1 ? "" : "s"} · ${chat.chatLessons > 0 ? `${chat.quality}% lookup check, not answer quality.` : "No chat lesson to check yet."}` : ""}
-            </p>
-          </div>
-          <span className={`tm-chip ${chat && chat.chatLessons > 0 ? "on" : ""}`}>
-            {chat ? `${chat.chatLessons.toLocaleString()} lesson${chat.chatLessons === 1 ? "" : "s"}` : "New"}
-          </span>
-        </div>
-        <div className="tm-data-actions">
-          <button type="button" className="btn primary" disabled={busy !== null} onClick={() => void trainChat()}>
-            <Icon name={busy === "chat" ? "loader" : "play"} size={14} />
-            {busy === "chat" ? `Training ${FORGE_CHAT_NAME}…` : `Train ${FORGE_CHAT_NAME}`}
-          </button>
-        </div>
-        <p className="tm-card-sub">
-          {`This rebuilds ${FORGE_CHAT_NAME}'s local memory. It does not train neural weights.`}
-        </p>
-      </section>
-
-      <section className="tm-card tm-data" aria-labelledby="training-data-title">
-        <div className="tm-card-head">
-          <div>
-            <h2 id="training-data-title" className="tm-card-title">Training data</h2>
-            <p className="tm-card-sub">
-              {data?.scenes ? `${data.scenes.toLocaleString()} scenes in the corpus` : "Corpus size appears after the first import"}
-              {data?.waiting ? ` · ${data.waiting} waiting` : ""}
-              {lastImport ? ` · last fresh batch ${when(lastImport.at)}` : ""}
-            </p>
-          </div>
-          <span className="tm-chip">{data?.running ? "Importing" : data?.growing ? "Refreshing scenes" : "Auto-refresh"}</span>
-        </div>
-        <div className="tm-data-actions">
-          <button type="button" className="btn" disabled={busy !== null || data?.running || data?.growing} onClick={() => void importData()}>
-            <Icon name={busy === "data" || data?.running ? "loader" : "refresh"} size={14} />{busy === "data" || data?.running ? "Importing…" : "Check for dropped data now"}
-          </button>
-          <button type="button" className="btn ghost" onClick={() => void sf.training.reveal()}>
-            <Icon name="folder" size={14} />Open data folder
-          </button>
-        </div>
-        <p className="tm-card-sub">
-          Fresh captioned scenes are fetched automatically. Each refresh appends every new object, so the
-          library grows without a limit; old scene packs are deleted after the merge.
-        </p>
-        {data?.quality && (
-          <p className="tm-card-sub">
-            <span className={`tm-chip ${data.quality.passed ? "on" : ""}`}>
-              {data.quality.passed ? "Quality passed" : "Quality failed"}
-            </span>{" "}
-            Geometry {score(data.quality.geometryIou)} · views {score(data.quality.viewIou)} · mesh{" "}
-            {data.quality.meshOkRate == null ? "—" : `${Math.round(data.quality.meshOkRate * 100)}%`}
-            {data.quality.failures.length > 0 ? ` · ${data.quality.failures.join("; ")}` : ""}
-          </p>
+        {chat && (
+          <label
+            className="tm-check"
+            title="Use only lessons learned from finished chats. Built-in patterns stay off."
+            style={{ marginTop: 10 }}
+          >
+            <input
+              type="checkbox"
+              checked={chat.teacherOnly ?? false}
+              disabled={busy !== null}
+              onChange={(event) => void setTeacherOnly(event.target.checked)}
+            />
+            Teacher lessons only
+          </label>
         )}
-        {data?.message && <p className="tm-card-sub">{data.message}</p>}
       </section>
 
       <p className="tm-foot muted small">

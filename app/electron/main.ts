@@ -1901,6 +1901,7 @@ ipcMain.handle("chat:send", async (e, messages: Array<{ role: string; content: s
           continue;
         }
         if (assistantText && assistantText.trim().length >= 40) {
+          // Any finished reply is practice for Forge V1.0, whichever model wrote it.
           const turnQuestion = recentUser[recentUser.length - 1] ?? "";
           const learned = assistantText;
           setImmediate(() => {

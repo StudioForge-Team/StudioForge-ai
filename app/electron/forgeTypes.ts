@@ -38,6 +38,8 @@ export type ForgeChatTrainingStatus = {
   examples: number;
   /** Examples learned from finished chats on this PC. */
   chatLessons: number;
+  /** When true, chat references come only from finished chats, not built-in patterns. */
+  teacherOnly?: boolean;
   coding: number;
   planning: number;
   speech: number;
@@ -56,7 +58,7 @@ export type ForgeChatTrainingStatus = {
   smartsHistory: ForgeChatSmartsPoint[];
   /** Score from before the latest rebuild, used to warn about a regression. */
   previousQuality: number;
-  /** Number of held-out prompts in the reference check. */
+  /** Number of coverage prompts in the reference check. */
   checks: number;
   message: string;
 };

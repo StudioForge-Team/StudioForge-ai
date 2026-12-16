@@ -1,3 +1,5 @@
+import { FORGE_3D_NAME } from "./modelBrand";
+
 /**
  * The two data sets the shared spatial U-Net learns from.
  *
@@ -45,6 +47,6 @@ export function trainingTargetShares(targets: TrainingTargets): TrainingTargetSh
 }
 
 export function trainingTargetLabel(targets: TrainingTargets): string {
-  if (targets.modeler && targets.forge) return "3D modeler + Forge 3D · 50/50";
-  return targets.forge ? "Forge 3D only" : "3D modeler only";
+  if (targets.modeler && targets.forge) return `3D modeler + ${FORGE_3D_NAME} · 50/50`;
+  return targets.forge ? `${FORGE_3D_NAME} only` : "3D modeler only";
 }
