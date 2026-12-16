@@ -1,4 +1,4 @@
-# Old owner-key build; do not publish or download. The secure relay installer is not posted yet.
-1d107165ea637f75e1b36557b05dad00c3d7f13ed98e2595992d02eca39dba73 *StudioForge.Installer.exe
-3b5d6922a4a3701962e0adf4063591955f7f95204107c8fd4247ea02e81f3438 *StudioForge-0.1.27-win-x64-portable.zip
-1a2d6ed242e251fc8b214ed3460898a0ab568a19a68366baf80746df9d14015f *latest.yml
+# Windows keyless build (no owner keys, no relay). Old macOS and older Windows assets are owner-key builds; do not publish them.
+b684dffada981a0dd19e1bbed3eddea3ad7f1680314f0081f760d47e752baeff *StudioForge.Installer.exe
+555e0585537b5bb84a7e2abc840dc49648164b5b78f1f802948f2c363a04d2a8 *StudioForge-0.1.27-win-x64-portable.zip
+b23f0e909eba28dcfa1dd361360111fc521de873aa52aba03d7e7a33cf60e18a *latest.yml

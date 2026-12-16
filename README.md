@@ -21,7 +21,7 @@ Describe the game, system, interface, or asset you want. StudioForge plans it, w
 
 </div>
 
-> **Security notice:** the downloads in the current release are the old embedded owner-key build. Do not publish them. The secure relay installer is not on GitHub yet; build it locally with `npm run relay:build` and `npm run package` (see [Free owner-key models](#free-owner-key-models-app-owner)).
+> **Security notice:** the Windows installer and portable zip in the current release are a keyless build with no owner keys. The shared relay is not configured yet, so the Z.ai, NVIDIA and Google owner-key models are not included. The old macOS builds and older Windows zips are owner-key builds; do not publish them. See [Free owner-key models](#free-owner-key-models-app-owner).
 
 ---
 
@@ -118,11 +118,11 @@ Custom skills and ten workspace themes, including donation presets and monthly l
 
 ## Install
 
-**Do not publish the current release assets.** They are the old owner-key build. The secure relay build is described in [Free owner-key models](#free-owner-key-models-app-owner). The links below are the old files.
+**Windows downloads are keyless builds.** They contain no owner keys and no relay address. Forge V1.0 and the keyless free models work; the shared-relay models need the steps in [Free owner-key models](#free-owner-key-models-app-owner). The old macOS builds and older Windows zips are owner-key builds; do not publish them.
 
 ### Windows
 
-1. The secure installer is not posted yet; build it locally with the [secure relay steps](#free-owner-key-models-app-owner). The old installer is not for public download.
+1. Download [StudioForge.Installer.exe](https://github.com/StudioForge-Team/studioforge-ai/releases/download/studioforge/StudioForge.Installer.exe) or the portable zip from the [latest release](https://github.com/StudioForge-Team/studioforge-ai/releases/tag/studioforge). The portable zip unpacks to `win-unpacked\StudioForge AI.exe`; no installation is needed.
 2. Run the installer and launch **StudioForge AI** from the Start menu or desktop shortcut.
 3. Open Roblox Studio, enable the MCP bridge, and connect from StudioForge.
 
@@ -156,7 +156,7 @@ on macOS.
 
 - Windows 10 or 11 (64-bit), or macOS on Apple Silicon or Intel
 - Roblox Studio with the MCP bridge enabled
-- StudioForge asks you for no model API key. Chats run on keyless providers such as Pollinations, LLM7, Kilo, OVHcloud, BlockRun and AI Horde, local models, or the free Z.ai models through the app owner's shared relay. There is no key field in the app.
+- StudioForge asks you for no model API key. Chats run on keyless providers such as Pollinations, LLM7, Kilo, OVHcloud, BlockRun and AI Horde, or local models. A build with the shared relay also adds the free Z.ai models. There is no key field in the app.
 
 ### Free owner-key models (app owner)
 
@@ -188,17 +188,18 @@ The direct build also accepts an NVIDIA NIM key. Add `"nvidia"` to the same `app
 
 The direct build also accepts a Google AI Studio key. Add `"google"` to the same `app/free-keys.local.json` and run `npm run keys:free`. `STUDIOFORGE_GOOGLE_KEY` can override it for a development run. The key reaches Gemini 4 Hydrogen and Gemini 3.8 Flash: a 1M context, image input, reasoning and tools. Google's free tier has daily and per-minute limits and may review prompts. The shared relay can serve the same models by using Gemini's OpenAI-compatible endpoint; the public build must leave the direct Google key out.
 
-## Release details (old owner-key build — do not publish)
+## Release details
 
 - **Version:** 0.1.27
-- **Windows installer:** `StudioForge.Installer.exe` (351,287,840 bytes) — **old owner-key build; do not publish**
-- **SHA-256 (Windows):** `1d107165ea637f75e1b36557b05dad00c3d7f13ed98e2595992d02eca39dba73`
-- **Windows portable:** `StudioForge-0.1.27-win-x64-portable.zip` (431,254,179 bytes) — **old owner-key build; do not publish**; unzip and run `win-unpacked\StudioForge AI.exe`; no installation
+- **Windows installer:** `StudioForge.Installer.exe` (352,921,266 bytes) — keyless build with no owner keys and no relay address
+- **SHA-256 (Windows installer):** `b684dffada981a0dd19e1bbed3eddea3ad7f1680314f0081f760d47e752baeff`
+- **Windows portable:** `StudioForge-0.1.27-win-x64-portable.zip` (433,506,567 bytes) — keyless build with no owner keys and no relay address; unzip and run `win-unpacked\StudioForge AI.exe`; no installation
+- **SHA-256 (Windows portable):** `555e0585537b5bb84a7e2abc840dc49648164b5b78f1f802948f2c363a04d2a8`
 - **macOS:** `StudioForge-0.1.27-arm64.dmg` (198,434,749 bytes) and `StudioForge-0.1.27-x64.dmg` (202,489,118 bytes), plus matching `.zip` files (193,892,782 and 197,943,475 bytes) for the updater — **old owner-key build; do not publish**
-- **Checksums:** [SHA256SUMS.txt](SHA256SUMS.txt) covers the **old** Windows installer, portable zip and `latest.yml`; `latest.yml` and
-  `latest-mac.yml` carry sha512 hashes for every file they list. Do not publish these old assets.
-- **Both platforms:** the old owner-key installer and macOS disk images are attached to the
-  [latest release](https://github.com/StudioForge-Team/studioforge-ai/releases/tag/studioforge). Do not publish these assets for the public download.
+- **Checksums:** [SHA256SUMS.txt](SHA256SUMS.txt) covers the Windows installer, portable zip and `latest.yml`; `latest.yml` and
+  `latest-mac.yml` carry sha512 hashes for every file they list.
+- **Both platforms:** the Windows installer and portable zip are attached to the
+  [latest release](https://github.com/StudioForge-Team/studioforge-ai/releases/tag/studioforge). The old macOS builds and older Windows zips are owner-key builds; do not publish them.
 - **Update 1 notes:** [app/docs/update-1.md](app/docs/update-1.md)
 - **Updates:** these builds install updates from a new release; they do not check automatically.
   Install the newer installer or `.dmg` over the current app, and your chats, settings and cloud
