@@ -111,7 +111,7 @@ export function ForgeCard({ onChanged }: { onChanged?: () => void }) {
     setMessage(null);
     try {
       const current = await sf.contribute.status();
-      const next = await sf.contribute.save({ enabled: true, targets: { ...(current.targets ?? { modeler: true, forge: false }), forge: true } });
+      const next = await sf.contribute.save({ enabled: true, targets: { ...(current.targets ?? { forge: true, chat: true }), forge: true } });
       if (!next.supported || !next.enabled) {
         setMessage({ ok: false, text: next.message || "Trainer is not available in this build." });
       } else {

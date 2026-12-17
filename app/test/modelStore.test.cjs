@@ -44,13 +44,13 @@ function weightsFor(count) {
   return WEIGHTS.get(count);
 }
 
-function checkpoint({ grid = 32, steps = 1_000, scenes = 12_000, imageIou = 0.6, textIou = 0.25, valLoss = 0.3, name } = {}) {
+function checkpoint({ grid = 32, steps = 1_000, scenes = 12_000, imageIou = 0.6, textIou = 0.25, valLoss = 0.3, name, textFeat = false, modelRevision = 3 } = {}) {
   const colourGrid = grid === 64 ? 32 : 16;
   const textVolume = grid === 64;
-  const weightCount = expectedSpatialWeightCount(grid, textVolume, true);
+  const weightCount = expectedSpatialWeightCount(grid, textVolume, true, textFeat);
   return {
     trained: true,
-    version: 7,
+    version: textFeat ? 8 : 7,
     arch: "spatial-unet",
     grid,
     colourGrid,
@@ -63,6 +63,7 @@ function checkpoint({ grid = 32, steps = 1_000, scenes = 12_000, imageIou = 0.6,
     vocab: VOCAB,
     textVolume,
     textCoarse: true,
+    ...(textFeat ? { textFeat: true } : {}),
     weights: weightsFor(weightCount),
     meta: {
       steps,
@@ -70,7 +71,7 @@ function checkpoint({ grid = 32, steps = 1_000, scenes = 12_000, imageIou = 0.6,
       imageIou,
       textIou,
       valLoss,
-      modelRevision: 3,
+      modelRevision,
       trainedAt: "2026-12-01T00:00:00.000Z",
       ...(name ? { name } : {}),
     },
@@ -202,12 +203,12 @@ test("a 32³ Forge 3D checkpoint is installed and loaded first-class", () => {
 
   const listing = store.listModels();
   const entry = listing.models.find((model) => model.grid === 32);
-  assert.ok(entry, "the 32³ checkpoint is offered in Settings");
+  assert.ok(entry, "the 32³ checkpoint is listed");
   assert.equal(entry.active, true);
   assert.equal(listing.activeId, entry.id);
 });
 
-test("Settings can switch between 32³ and 64³ Forge 3D models, and the choice survives a restart", () => {
+test("listed checkpoints report the 32³ and 64³ layouts and revisions", () => {
   reset();
   write(exportFile, library());
   store.loadInstalledModel();
@@ -222,7 +223,15 @@ test("Settings can switch between 32³ and 64³ Forge 3D models, and the choice 
   assert.equal(bundled.modelRevision, 4);
   assert.equal(trainer.grid, 32);
   assert.equal(trainer.modelRevision, 3);
+  assert.ok(listing.activeId);
+});
 
+test("Settings can switch between 32³ and 64³ Forge 3D models, and the choice survives a restart", () => {
+  reset();
+  write(exportFile, library());
+  store.loadInstalledModel();
+
+  const listing = store.listModels();
   const high = store.selectModel("bundled");
   assert.equal(high.grid, 64);
   assert.equal(high.mode, "pinned");
@@ -295,7 +304,7 @@ test("a pinned export cannot replace the installed checkpoint with a worse run o
   assert.equal(getActiveModel().grid, 32);
 });
 
-test("removing the installed copy pins the built-in Forge 3D model", () => {
+test("removing the installed copy falls back to the built-in Forge 3D model", () => {
   reset();
   write(installedFile, library());
   store.loadInstalledModel();
@@ -323,7 +332,7 @@ test("a newer download replaces an older staged file with the same name", () => 
   assert.equal(fs.existsSync(path.join(downloadsDir, "own-model.json")), false, "the download was moved, not copied");
 });
 
-test("pinning the built-in model ignores an installed copy that cannot be removed", () => {
+test("a locked installed copy stays on disk while the built-in model is active", () => {
   reset();
   store.importModelText(JSON.stringify(library()), "install");
   assert.equal(store.modelStatus().grid, 32);
@@ -341,6 +350,7 @@ test("pinning the built-in model ignores an installed copy that cannot be remove
   assert.equal(store.modelStatus().grid, 64, "the built-in model is active immediately");
   assert.equal(store.modelStatus().selectionId, "bundled");
   assert.equal(store.modelStatus().hasInstalledCopy, true, "the locked copy is still reported");
+  assert.equal(fs.existsSync(installedFile), true, "the locked file was not deleted");
   store.loadInstalledModel();
   assert.equal(store.modelStatus().grid, 64, "a restart does not resurrect the locked installed copy");
 });
@@ -365,4 +375,57 @@ test("a 32³ model dropped in the imports folder auto-installs", () => {
   assert.ok(status, "the dropped model was installed");
   assert.equal(status.grid, 32);
   assert.equal(status.steps, 60_000);
+});
+
+test("a published model with a better held-out score replaces the same layout from fewer steps", () => {
+  reset();
+  write(installedFile, checkpoint({ steps: 30_000, imageIou: 0.6, textIou: 0.25, valLoss: 0.3 }));
+  store.loadInstalledModel();
+  assert.equal(store.modelStatus().steps, 30_000);
+
+  const candidate = checkpoint({ steps: 12_000, imageIou: 0.62, textIou: 0.25, valLoss: 0.29 });
+  const status = store.importModelTextIfPreferred(JSON.stringify(candidate), "GitHub trained data");
+  assert.ok(status, "the better trained-data model was installed");
+  assert.equal(status.steps, 12_000);
+  assert.equal(getActiveModel().meta.imageIou, 0.62);
+});
+
+test("a higher model revision replaces an older layout with fewer selected steps", () => {
+  reset();
+  write(installedFile, checkpoint({ steps: 159_764, imageIou: 0.680356, textIou: 0.296137, valLoss: 0.3196, modelRevision: 5 }));
+  store.loadInstalledModel();
+  assert.equal(store.modelStatus().steps, 159_764);
+
+  const candidate = checkpoint({
+    steps: 154_764, imageIou: 0.680356, textIou: 0.313295, valLoss: 0.3196, textFeat: true, modelRevision: 6,
+  });
+  const status = store.importModelTextIfPreferred(JSON.stringify(candidate), "public-sync");
+  assert.ok(status, "the newer revision was installed");
+  assert.equal(status.modelRevision, 6);
+  assert.equal(store.modelStatus().steps, 154_764);
+});
+
+test("a published model with a better text score replaces the same layout from fewer steps", () => {
+  reset();
+  write(installedFile, checkpoint({ steps: 159_764, imageIou: 0.6, textIou: 0.29, valLoss: 0.4, modelRevision: 5 }));
+  store.loadInstalledModel();
+
+  const candidate = checkpoint({ steps: 154_764, imageIou: 0.6, textIou: 0.305, valLoss: 0.4, modelRevision: 5 });
+  const status = store.importModelTextIfPreferred(JSON.stringify(candidate), "public-sync");
+  assert.ok(status, "the better text model was installed");
+  assert.equal(store.modelStatus().textIou, 0.305);
+});
+
+test("a published model needs the step margin when the grid differs or text regresses", () => {
+  reset();
+  write(installedFile, checkpoint({ steps: 30_000, imageIou: 0.6, textIou: 0.25, valLoss: 0.3 }));
+  store.loadInstalledModel();
+
+  const wrongGrid = checkpoint({ grid: 64, steps: 12_000, imageIou: 0.7, textIou: 0.25, valLoss: 0.29 });
+  assert.equal(store.importModelTextIfPreferred(JSON.stringify(wrongGrid), "GitHub trained data"), null);
+  assert.equal(store.modelStatus().steps, 30_000);
+
+  const textDrop = checkpoint({ steps: 12_000, imageIou: 0.65, textIou: 0.2, valLoss: 0.29 });
+  assert.equal(store.importModelTextIfPreferred(JSON.stringify(textDrop), "GitHub trained data"), null);
+  assert.equal(store.modelStatus().steps, 30_000);
 });

@@ -1,10 +1,10 @@
 /**
  * Forge V1.0 local trainer.
  *
- * It turns finished chats and the build's built-in examples into a small local retrieval model.
- * Forge V1.0 receives the best-matching examples on a chat turn. This is memory training, not
- * neural-weight training: the local engine writes the reply, and every lesson stays on this PC.
- * Game files belong to Forge 3D and never enter this index. Nothing in this file uploads a file.
+ * It turns finished chats into a small local retrieval model. Forge V1.0 receives the best-matching
+ * teacher lessons on a chat turn. This is memory training, not neural-weight training: the local
+ * engine writes the reply, and every lesson stays on this PC. Game files and built-in patterns
+ * never enter this index or a prompt. Nothing in this file uploads a file.
  */
 import { app, BrowserWindow, dialog, ipcMain } from "electron";
 import fs from "node:fs";
@@ -16,7 +16,6 @@ import { unpackForgePack } from "./forgePack";
 import {
   buildForgeChatIndex,
   forgeChatKindCounts,
-  forgeChatSeedRecords,
   readForgeChatFile,
   redactForgeChatText,
   searchForgeChatIndex,
@@ -40,21 +39,8 @@ function indexPath(): string {
 function statusPath(): string {
   return path.join(chatDir(), "status.json");
 }
-function settingsPath(): string {
-  return path.join(chatDir(), "settings.json");
-}
-
-type ChatSettings = { teacherOnly?: boolean };
-
-function savedTeacherOnly(): boolean | null {
-  const saved = readJson<ChatSettings>(settingsPath());
-  return typeof saved?.teacherOnly === "boolean" ? saved.teacherOnly : null;
-}
-
-/** With no saved choice, built-ins are starter examples only: the first chat lesson takes over. */
-function teacherOnlyFor(chatLessons: number): boolean {
-  return savedTeacherOnly() ?? chatLessons > 0;
-}
+/** Chat always uses teacher lessons only; built-in patterns never enter a prompt. */
+const TEACHER_ONLY = true;
 
 function readJson<T>(file: string): T | null {
   try {
@@ -90,7 +76,7 @@ function contentKey(record: Pick<ForgeChatRecord, "kind" | "text">): string {
   return `${record.kind}\n${record.text.toLowerCase().replace(/\s+/g, " ").trim()}`;
 }
 
-/** The built-in examples stay in the corpus, so a user gets value before adding a game. */
+/** Teacher lessons are the only corpus. Built-ins and game files never enter the index. */
 function readCorpus(): ForgeChatRecord[] {
   const records = new Map<string, ForgeChatRecord>();
   try {
@@ -110,16 +96,12 @@ function readCorpus(): ForgeChatRecord[] {
   } catch {
     // No corpus yet.
   }
-  for (const seed of forgeChatSeedRecords()) {
-    if (!records.has(seed.id)) records.set(seed.id, seed);
-  }
   // Teacher lessons are append-only. Keep every finished-chat lesson; there is no fixed cap.
   return [...records.values()];
 }
 
 function writeCorpus(records: ForgeChatRecord[]): void {
-  // The corpus is the teacher's journal. Built-in records are loaded from the current build on
-  // every read, so they are never written here. Only lessons learned from real chats grow it.
+  // The corpus is the teacher's journal. Only lessons learned from real chats grow it.
   const lessons = records.filter((record) => record.source === "Chat lesson");
   atomicWrite(corpusPath(), `${lessons.map((record) => JSON.stringify(record)).join("\n")}\n`);
 }
@@ -152,47 +134,44 @@ function appendCorpus(records: ForgeChatRecord[]): void {
 function trainingStatus(records = readCorpus(), message = ""): ForgeChatTrainingStatus {
   const saved = readJson<Partial<ForgeChatTrainingStatus>>(statusPath());
   const counts = forgeChatKindCounts(records);
-  const savedMessage = typeof saved?.message === "string" ? saved.message : "";
-  const sources = new Set(
-    records
-      .filter((record) => record.source !== "Forge AI built-in" && record.source !== "Chat lesson")
-      .map((record) => record.source),
-  );
-  const savedQuality = typeof saved?.quality === "number" && Number.isFinite(saved.quality) ? saved.quality : 0;
-  const savedAt = typeof saved?.trainedAt === "string" ? Date.parse(saved.trainedAt) : NaN;
   const chatLessons = records.filter((record) => record.source === "Chat lesson").length;
-  const teacherOnly = teacherOnlyFor(chatLessons);
-  const savedHistory = Array.isArray(saved?.smartsHistory)
+  // Only trust a saved card written for this teacher-only corpus. A card from the old built-in
+  // pack is ignored and rebuilt on the next status check.
+  const savedMatches = saved?.teacherOnly === true && saved.examples === chatLessons && saved.chatLessons === chatLessons;
+  const savedMessage = savedMatches && typeof saved?.message === "string" ? saved.message : "";
+  const savedQuality = savedMatches && typeof saved?.quality === "number" && Number.isFinite(saved.quality) ? saved.quality : 0;
+  const savedAt = savedMatches && typeof saved?.trainedAt === "string" ? Date.parse(saved.trainedAt) : NaN;
+  const savedHistory = savedMatches && Array.isArray(saved?.smartsHistory)
     ? saved.smartsHistory
       .filter((point) => point && Number.isFinite(point.at) && Number.isFinite(point.smarts) && Number.isFinite(point.examples))
       .map((point) => ({ ...point, chatLessons: Number.isFinite(point.chatLessons) ? point.chatLessons : 0 }))
+      .filter((point) => point.chatLessons > 0)
       .slice(-60)
     : [];
   const history = savedHistory.length
     ? savedHistory
-    : savedQuality > 0 && Number.isFinite(savedAt)
-      ? [{ at: savedAt, smarts: savedQuality, examples: records.length, chatLessons: 0 }]
+    : savedQuality > 0 && Number.isFinite(savedAt) && chatLessons > 0
+      ? [{ at: savedAt, smarts: savedQuality, examples: chatLessons, chatLessons }]
       : [];
-  const staleGameMessage = sources.size === 0 && /\bfrom \d[\d,]* (?:local|Roblox) files?\b/i.test(savedMessage);
   return {
     folder: chatDir(),
-    examples: teacherOnly ? chatLessons : records.length,
+    examples: chatLessons,
     chatLessons,
-    teacherOnly,
+    teacherOnly: TEACHER_ONLY,
     coding: counts.coding,
     planning: counts.planning,
     speech: counts.speech,
     building: counts.building,
-    files: sources.size,
-    selectedFiles: sources.size > 0 && typeof saved?.selectedFiles === "number" && Number.isFinite(saved.selectedFiles) ? saved.selectedFiles : 0,
-    contributedFiles: sources.size > 0 && typeof saved?.contributedFiles === "number" && Number.isFinite(saved.contributedFiles) ? saved.contributedFiles : 0,
-    trainedAt: typeof saved?.trainedAt === "string" ? saved.trainedAt : "",
-    lastSource: sources.size > 0 && typeof saved?.lastSource === "string" ? saved.lastSource : "",
-    quality: typeof saved?.quality === "number" && Number.isFinite(saved.quality) ? saved.quality : 0,
+    files: 0,
+    selectedFiles: 0,
+    contributedFiles: 0,
+    trainedAt: savedMatches && typeof saved?.trainedAt === "string" ? saved.trainedAt : "",
+    lastSource: "",
+    quality: savedQuality,
     smartsHistory: history,
-    previousQuality: typeof saved?.previousQuality === "number" && Number.isFinite(saved.previousQuality) ? saved.previousQuality : 0,
+    previousQuality: savedMatches && typeof saved?.previousQuality === "number" && Number.isFinite(saved.previousQuality) ? saved.previousQuality : 0,
     checks: FORGE_CHAT_CHECK_COUNT,
-    message: message || (staleGameMessage ? "" : savedMessage),
+    message: message || savedMessage,
   };
 }
 
@@ -206,19 +185,20 @@ export function trainForgeChat(message = ""): ForgeChatTrainingStatus {
   const previousQuality = typeof previousStatus?.quality === "number" && Number.isFinite(previousStatus.quality) ? previousStatus.quality : 0;
   const quality = forgeChatQuality(index);
   atomicWrite(indexPath(), JSON.stringify(index));
-  const next = trainingStatus(
-    records,
-    message || `Rebuilt the Forge V1.0 memory with ${records.length.toLocaleString()} examples; no game files are added.`,
-  );
+  const lessons = records.length;
+  const defaultMessage = lessons > 0
+    ? `Rebuilt the Forge V1.0 memory with ${lessons.toLocaleString()} teacher lesson${lessons === 1 ? "" : "s"}. No game files are added.`
+    : "Forge V1.0 learns from finished chats only. No game files are added.";
+  const next = trainingStatus(records, message || defaultMessage);
   next.trainedAt = index.trainedAt;
   next.quality = quality;
   next.previousQuality = previousQuality;
   next.checks = FORGE_CHAT_CHECK_COUNT;
   const lastPoint = next.smartsHistory[next.smartsHistory.length - 1];
-  if (!lastPoint || lastPoint.smarts !== quality || lastPoint.examples !== records.length) {
+  if (!lastPoint || lastPoint.smarts !== quality || lastPoint.examples !== next.examples) {
     next.smartsHistory = [
       ...next.smartsHistory,
-      { at: Date.now(), smarts: quality, examples: records.length, chatLessons: next.chatLessons },
+      { at: Date.now(), smarts: quality, examples: next.examples, chatLessons: next.chatLessons },
     ].slice(-60);
   }
   const drop = previousQuality > quality
@@ -270,6 +250,7 @@ function lessonRecord(user: string, assistant: string): ForgeChatRecord | null {
 export function rememberForgeChatTurns(
   turns: Array<{ user: string; assistant: string }>,
 ): ForgeChatTrainingStatus | null {
+  if (!chatTrainingEnabled) return null;
   const records = readCorpus();
   const ids = new Set(records.map((record) => record.id));
   // Whitespace-only changes create a new hash but not a new lesson. Keep the teacher's memory
@@ -302,9 +283,20 @@ export function rememberForgeChatTurns(
  */
 let chatLearnTimer: NodeJS.Timeout | null = null;
 let chatLearnMessage = "";
+let chatTrainingEnabled = true;
+
+/** The Trainer's Forge chat target gates automatic learning from finished chats. */
+export function setForgeChatTrainingEnabled(enabled: boolean): void {
+  chatTrainingEnabled = enabled !== false;
+  if (!chatTrainingEnabled && chatLearnTimer) {
+    clearTimeout(chatLearnTimer);
+    chatLearnTimer = null;
+  }
+}
 
 /** Rebuild once after a quiet moment; a busy chat must not rebuild the index on every turn. */
 function scheduleChatLearn(message: string): void {
+  if (!chatTrainingEnabled) return;
   chatLearnMessage = message;
   if (chatLearnTimer) clearTimeout(chatLearnTimer);
   chatLearnTimer = setTimeout(() => {
@@ -328,6 +320,7 @@ export function flushForgeChatLearning(): void {
   if (!chatLearnTimer) return;
   clearTimeout(chatLearnTimer);
   chatLearnTimer = null;
+  if (!chatTrainingEnabled) return;
   try {
     const status = trainForgeChat(chatLearnMessage || "Finished learning this chat turn.");
     notifyForgeChat(status);
@@ -336,9 +329,8 @@ export function flushForgeChatLearning(): void {
   }
 }
 
-/** Choose whether chat references may come from built-in patterns. */
-export function setForgeChatTeacherOnly(enabled: boolean): ForgeChatTrainingStatus {
-  atomicWrite(settingsPath(), JSON.stringify({ teacherOnly: enabled }, null, 2));
+/** Kept for older callers; chat always uses teacher lessons only. */
+export function setForgeChatTeacherOnly(_enabled: boolean): ForgeChatTrainingStatus {
   const status = trainingStatus();
   notifyForgeChat(status);
   return status;
@@ -358,7 +350,12 @@ function loadIndex(): ForgeChatIndex | null {
     const stat = fs.statSync(indexPath());
     if (cachedIndex && cachedIndex.mtime === stat.mtimeMs) return cachedIndex.index;
     const parsed = JSON.parse(fs.readFileSync(indexPath(), "utf8")) as ForgeChatIndex;
-    if (parsed?.version === 3 && Array.isArray(parsed.documents)) {
+    // Reject any index written by the old build that still carries built-in records.
+    if (
+      parsed?.version === 3
+      && Array.isArray(parsed.documents)
+      && parsed.documents.every((document) => document?.source === "Chat lesson")
+    ) {
       const corpusStat = fs.statSync(corpusPath());
       // A quick quit can save a lesson after the 1.2s rebuild. Do not trust an older index;
       // fall through and rebuild it instead of returning an empty result.
@@ -374,11 +371,14 @@ function loadIndex(): ForgeChatIndex | null {
     const records = readCorpus();
     if (!records.length) return null;
     const index = buildForgeChatIndex(records);
+    // With the Forge chat target off, use the existing lessons in memory but do not rebuild or
+    // write the trained index/card. Turning the target on resumes training normally.
+    if (!chatTrainingEnabled) return index;
     atomicWrite(indexPath(), JSON.stringify(index));
-    // A new schema or seed pack can make the old status say 38 examples while the index has
-    // 100. Rebuild the saved status once so the Trainer card matches the index it is using.
+    // A new schema can make the old card disagree with the teacher-only index. Rebuild it once
+    // so the Trainer card matches the index it is using.
     try {
-      trainForgeChat(`Rebuilt the chat memory with ${records.length.toLocaleString()} examples after an index update.`);
+      trainForgeChat(`Rebuilt the chat memory with ${records.length.toLocaleString()} teacher lesson${records.length === 1 ? "" : "s"} after an index update.`);
     } catch {
       // The index is still usable; the next explicit retrain can update the card.
     }
@@ -403,60 +403,27 @@ export function forgeChatKnowledgeBlock(query: string, maxChars = KNOWLEDGE_CHAR
   if (!query.trim()) return "";
   const index = loadIndex();
   if (!index || index.count === 0) return "";
-  const matches = searchForgeChatIndex(index, query, 12);
+  // Filter before scoring so a built-in record from an old cached index can never raise the
+  // strongest score and push a real teacher lesson below the relevance threshold.
+  const matches = searchForgeChatIndex(index, query, 12).filter((match) => match.source === "Chat lesson");
   if (!matches.length) return "";
-  const chatLessons = index.documents.filter((document) => document.source === "Chat lesson").length;
-  const teacherOnly = teacherOnlyFor(chatLessons);
   // A weak second reference can make a small local model splice two unrelated code blocks
   // together. Keep only references close to the best match; a broad request still has several
   // close candidates, while a specific request gets one clear answer.
   const strongest = matches[0].score;
-  const relevant = matches.filter((match) => match.score >= strongest * 0.55);
-  // The teacher's own lessons come first. Once teacher lessons exist, built-ins are off by
-  // default. A saved choice can turn the fallback back on.
-  const selected: typeof matches = [];
-  const add = (match: (typeof matches)[number]) => {
-    if (selected.length >= 6 || selected.some((picked) => picked.id === match.id)) return;
-    selected.push(match);
-  };
-  const localSources = new Set<string>();
-  for (const match of relevant) {
-    if (match.source === "Forge AI built-in") continue;
-    // Every chat turn shares the source "Chat lesson", so use the record id there; otherwise only
-    // one learned turn could ever reach the prompt.
-    const key = match.source === "Chat lesson" ? `chat:${match.id}` : match.source;
-    if (localSources.has(key)) continue;
-    localSources.add(key);
-    add(match);
-    if (localSources.size >= 4) break;
-  }
-  const builtIn = teacherOnly ? [] : relevant.filter((match) => match.source === "Forge AI built-in");
-  for (const match of builtIn) {
-    if (selected.length >= 4) break;
-    if (!selected.some((picked) => picked.kind === match.kind)) add(match);
-  }
-  for (const match of builtIn) {
-    if (selected.length >= 4) break;
-    add(match);
-  }
-  const hasLocal = index.documents.some((document) => document.source !== "Forge AI built-in");
+  const selected = matches.filter((match) => match.score >= strongest * 0.55).slice(0, 4);
+  if (!selected.length) return "";
   const guide = [
     "Pick only the references that answer this request. Adapt the idea; do not copy names, assets or code blindly.",
     "For code: name the script type and location, keep game-changing state on the server, validate remote input, and give one test.",
     "For a plan: state the core loop, the server-owned state, the first milestone and what to verify.",
     "If the references do not cover a fact, say so. Never invent an API or a test result.",
   ].join("\n");
-  const header = hasLocal
-    ? [
-        "## Forge V1.0 local lessons",
-        "Forge V1.0 learned these patterns on this PC from finished chats.",
-        guide,
-      ].join("\n")
-    : [
-        "## Forge V1.0 built-in patterns",
-        "No game files are added to Forge V1.0. These are built-in Roblox patterns from this build.",
-        guide,
-      ].join("\n");
+  const header = [
+    "## Forge V1.0 local lessons",
+    "Forge V1.0 learned these patterns on this PC from finished chats.",
+    guide,
+  ].join("\n");
   const parts: string[] = [];
   let used = header.length;
   for (const match of selected) {
@@ -483,7 +450,7 @@ export type ForgeChatIngestResult = {
 export function importForgeChatFiles(_targets: string[]): Promise<ForgeChatIngestResult> {
   return Promise.resolve({
     ok: false,
-    message: "Forge V1.0 learns from finished chats only. It does not read game files; add games to Forge 3D instead.",
+    message: "Forge V1.0 learns from finished chats only. It does not read game files.",
     status: trainingStatus(),
   });
 }
@@ -596,11 +563,12 @@ async function pickForgeChatFiles(): Promise<ForgeChatIngestResult> {
 
 export function forgeChatTrainingStatus(): ForgeChatTrainingStatus {
   const status = trainingStatus();
-  // An upgrade can change the seed pack and the check count while the saved card still shows
-  // the previous build. Rebuild once so the card, index and the first chat use one version.
-  if (status.quality > 0 && status.checks === FORGE_CHAT_CHECK_COUNT) return status;
+  if (!chatTrainingEnabled) return status;
+  // A saved card from the built-in era has no trainedAt for the teacher-only corpus. Rebuild once
+  // so the card, index and the first chat use the same rules.
+  if (status.trainedAt && status.checks === FORGE_CHAT_CHECK_COUNT) return status;
   try {
-    return trainForgeChat("Updated the chat memory to the current built-in pattern pack.");
+    return trainForgeChat("Updated the chat memory for teacher lessons only.");
   } catch {
     return status;
   }

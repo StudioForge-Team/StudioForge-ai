@@ -4,6 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import {
   ModelFileError,
+  coarseScaleFromText,
   headsOf,
   isSupportedSpatial,
   modelLayoutKey,
@@ -185,6 +186,8 @@ type ModelHead = {
   image: { size: number; channels: number };
   textVolume: boolean;
   textCoarse: boolean;
+  textFeat: boolean;
+  coarseScale?: number;
   meta: ModelMeta;
 };
 
@@ -316,6 +319,7 @@ function readModelHead(file: string): ModelHead | null {
   const colourGrid = numberFrom(headText, "colourGrid");
   const weightCount = numberFrom(headText, "weightCount");
   if (!grid || !colourGrid || !weightCount) return null;
+  const coarseScale = coarseScaleFromText(headText);
   const image = headText.match(/\bimage["']?\s*:\s*\{\s*["']?size["']?\s*:\s*(\d+)(?:\s*,\s*["']?channels["']?\s*:\s*(\d+))?/);
   return {
     arch,
@@ -329,6 +333,8 @@ function readModelHead(file: string): ModelHead | null {
     image: { size: image ? Number(image[1]) : 0, channels: image && image[2] ? Number(image[2]) : 1 },
     textVolume: /\btextVolume["']?\s*:\s*true/.test(headText),
     textCoarse: /\btextCoarse["']?\s*:\s*true/.test(headText),
+    textFeat: /\btextFeat["']?\s*:\s*true/.test(headText),
+    ...(coarseScale !== null ? { coarseScale } : {}),
     meta: metaFrom(readSlice(file, -32_768, 32_768) ?? ""),
   };
 }
@@ -441,6 +447,8 @@ function descriptorFromModel(model: OwnModel, kind: ModelKind, id: string): Mode
     image: { size: Number(model.image?.size) || 0, channels: Number(model.image?.channels) || 1 },
     textVolume: model.textVolume === true,
     textCoarse: model.textCoarse === true,
+    textFeat: model.textFeat === true,
+    ...(model.coarseScale !== undefined ? { coarseScale: Number(model.coarseScale) } : {}),
     meta: model.meta ?? {},
   };
   return descriptorFromHead(
@@ -713,9 +721,18 @@ function newerThanInstalled(file: string): boolean {
  */
 function localModelBeats(current: OwnModel | null, candidate: OwnModel): boolean {
   if (!current || !validationAllows(current, candidate)) return false;
+  const currentRevision = Number(current.meta?.modelRevision ?? 0) || 0;
+  const candidateRevision = Number(candidate.meta?.modelRevision ?? 0) || 0;
+  const sameGrid = Number(current.grid ?? 0) === Number(candidate.grid ?? 0);
+  if (candidateRevision > currentRevision && sameGrid) return true;
   if (shouldUpgrade(stepsOf(current), stepsOf(candidate))) return true;
   const currentScore = Number(current?.meta?.imageIou);
   const candidateScore = Number(candidate.meta?.imageIou);
+  const currentText = Number(current.meta?.textIou);
+  const candidateText = Number(candidate.meta?.textIou);
+  if (Number.isFinite(currentScore) && Number.isFinite(candidateScore)
+    && Number.isFinite(currentText) && Number.isFinite(candidateText)
+    && candidateScore >= currentScore - 0.002 && candidateText >= currentText + 0.005) return true;
   // A prompted correction is allowed the same 0.002 general-quality tolerance the focused
   // trainer uses. Without this, a pass that clearly improved its prompt could be exported and
   // then silently rejected because general IoU moved by a thousandth.
@@ -732,7 +749,38 @@ function localModelBeats(current: OwnModel | null, candidate: OwnModel): boolean
 function compatibleUpgrade(current: OwnModel | null, candidate: OwnModel): boolean {
   if (!isSupportedSpatial(candidate)) return false;
   if (!current) return true;
+  const currentRevision = Number(current.meta?.modelRevision ?? 0) || 0;
+  const candidateRevision = Number(candidate.meta?.modelRevision ?? 0) || 0;
+  const sameGrid = Number(current.grid ?? 0) === Number(candidate.grid ?? 0);
+  if (candidateRevision > currentRevision && sameGrid) return true;
   return shouldUpgrade(stepsOf(current), stepsOf(candidate));
+}
+
+/**
+ * Models trained on different devices keep separate step counters, so a public checkpoint from
+ * another PC can have fewer steps yet a better held-out score. Accept it only when the layout is
+ * identical, image IoU improves by the publisher's margin, and text IoU stays within the same
+ * tolerance the trainer uses. A different grid or layout still needs the normal step margin, so a
+ * fresh 64³ install is never swapped for an old 32³ checkpoint just because their scores differ.
+ */
+function trainedDataUpgrade(current: OwnModel | null, candidate: OwnModel): boolean {
+  if (!isSupportedSpatial(candidate)) return false;
+  if (!current) return true;
+  const currentRevision = Number(current.meta?.modelRevision ?? 0) || 0;
+  const candidateRevision = Number(candidate.meta?.modelRevision ?? 0) || 0;
+  const sameGrid = Number(current.grid ?? 0) === Number(candidate.grid ?? 0);
+  if (candidateRevision > currentRevision && sameGrid) return true;
+  if (modelLayoutKey(current) !== modelLayoutKey(candidate)) return false;
+  const currentScore = Number(current.meta?.imageIou);
+  const candidateScore = Number(candidate.meta?.imageIou);
+  if (!Number.isFinite(currentScore) || !Number.isFinite(candidateScore)) return false;
+  const currentText = Number(current.meta?.textIou);
+  const candidateText = Number(candidate.meta?.textIou);
+  if (Number.isFinite(currentText) && Number.isFinite(candidateText) && candidateText < currentText - 0.003) return false;
+  const imageBetter = candidateScore >= currentScore + 0.002;
+  const textBetter = Number.isFinite(currentText) && Number.isFinite(candidateText)
+    && candidateText >= currentText + 0.005 && candidateScore >= currentScore - 0.002;
+  return imageBetter || textBetter;
 }
 
 function candidatesForAuto(installed: OwnModel | null): Candidate[] {
@@ -775,8 +823,13 @@ function chooseAuto(installed: OwnModel | null, candidates: Candidate[]): OwnMod
       && localModelBeats(installed, candidate.model))
     .sort((left, right) => stepsOf(right.model) - stepsOf(left.model))[0];
   if (localRecent) return localRecent.model;
+  const currentRevision = Number(installed?.meta?.modelRevision ?? 0) || 0;
+  const installedGrid = Number(installed?.grid ?? 0);
   const upgraded = candidates
-    .filter((candidate) => shouldUpgrade(currentSteps, stepsOf(candidate.model)) && validationAllows(installed, candidate.model))
+    .filter((candidate) => (shouldUpgrade(currentSteps, stepsOf(candidate.model))
+      || ((Number(candidate.model.meta?.modelRevision ?? 0) || 0) > currentRevision
+        && installedGrid > 0 && Number(candidate.model.grid ?? 0) === installedGrid))
+      && validationAllows(installed, candidate.model))
     .sort((left, right) => stepsOf(right.model) - stepsOf(left.model))[0];
   return upgraded?.model ?? null;
 }
@@ -896,7 +949,7 @@ export function importModelTextIfPreferred(text: string, source: string): ModelS
   const candidate = validateModel(parseModelFile(text));
   if (!isSupportedSpatial(candidate)) return null;
   const current = getActiveModel();
-  if (!compatibleUpgrade(current, candidate)) return null;
+  if (!compatibleUpgrade(current, candidate) && !trainedDataUpgrade(current, candidate)) return null;
   if (!validationAllows(current, candidate)) return null;
   return installModelObject(candidate, source);
 }
@@ -1073,7 +1126,12 @@ export function adoptDownloadedModel(): ModelStatus | null {
       // keeps the best-validation checkpoint). Parsing the 55 MB payload is what made the whole
       // app hitch at the end of every pass.
       const candidateSteps = Number(head.meta.steps ?? 0) || 0;
-      if (candidateSteps <= stepsOf(getActiveModel()) && !(local && newerThanInstalled(file))) {
+      const currentRevision = Number(getActiveModel().meta?.modelRevision ?? 0) || 0;
+      const candidateRevision = Number(head.meta.modelRevision ?? 0) || 0;
+      const sameGrid = Number(head.grid ?? 0) === Number(getActiveModel().grid ?? 0);
+      if (candidateSteps <= stepsOf(getActiveModel())
+        && !(sameGrid && candidateRevision > currentRevision)
+        && !(local && newerThanInstalled(file))) {
         alreadyHandled(file, stamp);
         continue;
       }

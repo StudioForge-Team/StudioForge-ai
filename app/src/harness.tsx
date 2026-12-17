@@ -22,6 +22,8 @@ const flow = params.get("flow") ?? "";
 const keep = params.get("keep") === "1";
 const theme = params.get("theme") === "light" ? "light" : "dark";
 const themeId = params.get("themeId") ?? "studioforge-default";
+const signedIn = params.get("signedIn") === "1";
+const demoBoard = params.get("board") ?? "";
 const image = `data:image/svg+xml,${encodeURIComponent(
   `<svg xmlns="http://www.w3.org/2000/svg" width="640" height="400"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#ff8a4c"/><stop offset="1" stop-color="#ff2e6e"/></linearGradient></defs><rect width="640" height="400" fill="#0b1020"/><path d="M0 310 C90 210 150 360 240 260 S390 210 640 290 V400 H0Z" fill="url(#g)" opacity=".9"/><circle cx="480" cy="110" r="54" fill="#ffcf70" opacity=".9"/><text x="32" y="70" fill="#f8fbff" font-family="system-ui" font-size="28" font-weight="700">Lava Cavern</text><text x="32" y="104" fill="#aab8d8" font-family="system-ui" font-size="15">harness reference frame</text></svg>`,
 )}`;
@@ -198,14 +200,14 @@ const connectedStudio = {
 };
 
 const account = {
-  configured: false,
-  signedIn: false,
+  configured: signedIn,
+  signedIn,
   owner: false,
-  email: "",
-  displayName: "Harness",
+  email: signedIn ? "studioforge@example.com" : "",
+  displayName: signedIn ? "StudioForge AI" : "Harness",
   avatarUrl: "",
   lastSavedAt: null,
-  autoSave: false,
+  autoSave: true,
   secureStorage: true,
 };
 
@@ -271,6 +273,21 @@ let failNextSettingsGet = false;
   },
 };
 const profile = { detail: "Balanced", maxTextureResolution: 2048, maxTextureBytes: 0, freeDiskBytes: 0, cores: 8, ramGb: 16, note: "harness" };
+const storyContributeStatus = () => ({
+  supported: true, enabled: false, share: 25, startAtLogin: false, runWhenClosed: false,
+  deviceMode: "auto", cpuThreadsOverride: 0, gpuMemoryShare: 80, batchSize: 0,
+  targets: { forge: true, chat: true }, state: "off", nextRunAt: 0, lastPassAt: 0, lastExitCode: null,
+  running: false, steps: 0, target: 0, loss: null, validation: null, history: [], passStartedAt: 0,
+  batch: 8, rate: 0, gpu: "", device: "CPU", cpuThreads: 6, duty: 0.25, machineShare: 25,
+  message: "", lastModel: "", focusPrompt: "", focusMatches: 0, focusIou: null, manual: false,
+  focusSubject: "", focusFamily: "", focusRecognised: false,
+});
+let harnessContribute = storyContributeStatus();
+const copyContributeStatus = () => ({
+  ...harnessContribute,
+  targets: { ...harnessContribute.targets },
+  history: [...harnessContribute.history],
+});
 const api = {
   admin: { onCommand: () => () => undefined },
   settings: {
@@ -291,8 +308,14 @@ const api = {
     },
     setDisplayName: async () => ({ ok: true, displayName: "Harness" }),
     setGuard: async () => ({ ok: true, askBeforeEdits: false }),
-    setAiMeshTool: async () => ({ ok: true, allowAiMeshTool: false }),
-    setTips: async () => ({ ok: true, showTips: false }),
+    setAiMeshTool: async (input: { allowAiMeshTool?: boolean } = {}) => {
+      if (typeof input.allowAiMeshTool === "boolean") settings.allowAiMeshTool = input.allowAiMeshTool;
+      return { ok: true, allowAiMeshTool: settings.allowAiMeshTool };
+    },
+    setTips: async (input: { showTips?: boolean } = {}) => {
+      if (typeof input.showTips === "boolean") settings.showTips = input.showTips;
+      return { ok: true, showTips: settings.showTips };
+    },
     setPopup: async () => ({ ok: true }),
     select: async (input: { providerId?: string; baseUrl?: string; model?: string; name?: string; vision?: boolean; context?: number; reasoning?: HarnessReasoning }) => {
       if (failSettingsSelect) return { ok: false, message: "Harness select failed." };
@@ -315,7 +338,7 @@ const api = {
     push: async () => ({ ok: true }),
     probe: async () => ({ ok: true, found: false }),
     restoreSettings: empty,
-    setAutoSave: async () => ({ ok: true, autoSave: false }),
+    setAutoSave: async () => ({ ok: true, autoSave: true }),
     signOut: async () => ({ ok: true, ...account }),
     signIn: async () => ({ ok: false, message: "Harness", ...account }),
     signUp: async () => ({ ok: false, message: "Harness", ...account }),
@@ -382,31 +405,66 @@ const api = {
     answer: empty,
   },
   updates: {
-    status: async () => ({ state: "idle", currentVersion: "0.1.27" }),
-    check: async () => ({ state: "idle", currentVersion: "0.1.27" }),
+    status: async () => ({
+      phase: "idle", version: "0.1.27", availableVersion: null, percent: 0, transferred: 0, total: 0,
+      bytesPerSecond: 0, releaseName: null, releaseNotes: "", releaseDate: null,
+      message: "Updates are checked automatically, and you can check now.", canCheck: true, canInstall: false,
+    }),
+    check: async () => ({
+      phase: "up-to-date", version: "0.1.27", availableVersion: null, percent: 0, transferred: 0, total: 0,
+      bytesPerSecond: 0, releaseName: null, releaseNotes: "", releaseDate: null,
+      message: "StudioForge AI is up to date.", canCheck: true, canInstall: false,
+    }),
     install: empty,
     log: async () => ({ path: "", lines: [] }),
     onStatus: () => () => undefined,
   },
   contribute: {
-    status: async () => ({ supported: true, enabled: false, steps: 0, history: [] }),
-    save: async () => ({ supported: true, enabled: false, steps: 0, history: [] }),
-    focus: async () => ({ supported: true, enabled: false, steps: 0, history: [] }),
-    stop: async () => ({ supported: true, enabled: false, steps: 0, history: [] }),
+    status: async () => copyContributeStatus(),
+    save: async (patch: Partial<ReturnType<typeof storyContributeStatus>> = {}) => {
+      harnessContribute = {
+        ...harnessContribute,
+        ...patch,
+        targets: { ...harnessContribute.targets, ...(patch.targets ?? {}) },
+      };
+      return copyContributeStatus();
+    },
+    focus: async () => copyContributeStatus(),
+    stop: async () => copyContributeStatus(),
   },
-  leaderboard: { get: emptyList, donations: emptyList, saveDonation: empty },
+  leaderboard: {
+    get: async () => ({
+      entries: demoBoard === "one"
+        ? [{ id: "local", name: "StudioForge AI", avatar: "", gpu: "CPU", steps: 42707, updated: new Date().toISOString(), me: true }]
+        : [],
+    }),
+    donations: emptyList,
+    saveDonation: empty,
+  },
   account: {
-    profile: async () => ({ ok: true, signedIn: false, email: "", name: "Harness", avatar: "" }),
-    saveProfile: async () => ({ ok: true, signedIn: false, email: "", name: "Harness", avatar: "" }),
+    profile: async () => ({ ok: true, signedIn, email: account.email, name: account.displayName, avatar: account.avatarUrl }),
+    saveProfile: async () => ({ ok: true, signedIn, email: account.email, name: account.displayName, avatar: account.avatarUrl }),
   },
   trained: {
-    status: async () => ({ installed: true, steps: 48, source: "bundled", summary: "harness" }),
-    list: async () => ({ models: [] }),
-    select: empty,
-    useAuto: empty,
+    status: async () => ({
+      installed: true, hasInstalledCopy: true, name: "Forge 3D", grid: 32, mode: "auto", selectionId: "",
+      imageIou: 0.664, textIou: null, source: "installed", summary: "smooth 32³ · image 32³×3 · 606 words", bytes: 6500000,
+      steps: 17714, loss: 0, scenes: 13982, trainedAt: "2026-12-14T10:00:00.000Z",
+      trainerRunning: false, trainerExportPath: "", trainerExportAt: "", trainerSteps: 0, trainerLoss: 0,
+      styles: ["smooth", "block"], blockLoss: 0, texturePrior: true, modelRevision: 3, loadError: "",
+    }),
+    list: async () => ({
+      models: [{
+        id: "installed", name: "Forge 3D", kind: "installed", file: "", builtIn: false, grid: 32,
+        steps: 17714, imageIou: 0.664, textIou: null, modelRevision: 3, active: true,
+      }],
+      mode: "auto", activeId: "installed",
+    }),
+    select: async () => ({ ok: true, status: await api.trained.status() }),
+    useAuto: async () => ({ ok: true, status: await api.trained.status() }),
     onChange: () => () => undefined,
-    import: empty,
-    remove: empty,
+    import: async () => ({ ok: false, canceled: true, status: await api.trained.status() }),
+    remove: async () => ({ ok: true, status: await api.trained.status() }),
     reveal: empty,
     styles: async () => ({ styles: ["smooth", "block"] }),
     importPath: empty,
@@ -483,22 +541,29 @@ const api = {
     setTraining: async () => ({ ok: true, message: "Harness" }),
   },
   forge: {
-    status: async () => ({ supported: true, installed: true, enabled: true, active: true, folder: "", modelId: "bundled", modelName: "Forge 3D", modelSteps: 0, modelScenes: 0, imageIou: null, textIou: null, corpusScenes: 0, files: 0, scenes: 0, lastImportAt: "", lastSource: "", message: "" }),
-    pick: empty,
-    use: empty,
-    reveal: empty,
-    chatStatus: async () => ({ folder: "", examples: 8, chatLessons: 0, teacherOnly: false, coding: 2, planning: 2, speech: 3, building: 1, files: 0, selectedFiles: 0, contributedFiles: 0, trainedAt: "", lastSource: "", quality: 0, smartsHistory: [], previousQuality: 0, checks: 0, message: "" }),
-    setChatTeacherOnly: async () => ({ folder: "", examples: 8, chatLessons: 0, teacherOnly: false, coding: 2, planning: 2, speech: 3, building: 1, files: 0, selectedFiles: 0, contributedFiles: 0, trainedAt: "", lastSource: "", quality: 0, smartsHistory: [], previousQuality: 0, checks: 0, message: "" }),
-    retrainChat: empty,
-    learnChats: async () => ({ folder: "", examples: 8, chatLessons: 0, teacherOnly: false, coding: 2, planning: 2, speech: 3, building: 1, files: 0, selectedFiles: 0, contributedFiles: 0, trainedAt: "", lastSource: "", quality: 0, smartsHistory: [], previousQuality: 0, checks: 0, message: "" }),
-    onChatChange: () => () => undefined,
+    status: async () => ({
+      supported: true, installed: true, enabled: true, active: false, folder: "", modelId: "bundled", modelName: "Forge 3D",
+      modelSteps: 17714, modelScenes: 13982, imageIou: 0.664, textIou: null, corpusScenes: 13982, files: 0, scenes: 0,
+      lastImportAt: "", lastSource: "", message: "",
+    }),
+    pick: async () => ({ ok: false, canceled: true, message: "Harness", status: await api.forge.status() }),
+    use: async () => ({ ok: true, message: "Harness", status: await api.forge.status() }),
+    install: async () => ({ ok: true, message: "Harness", status: await api.forge.status() }),
+    disable: async () => ({ ok: true, message: "Harness", status: await api.forge.status() }),
+    remove: async () => ({ ok: true, message: "Harness", status: await api.forge.status() }),
+    reveal: async () => ({ ok: true, message: "Harness" }),
     onChange: () => () => undefined,
+    chatStatus: async () => ({ folder: "", examples: 0, chatLessons: 0, teacherOnly: true, coding: 0, planning: 0, speech: 0, building: 0, files: 0, selectedFiles: 0, contributedFiles: 0, trainedAt: "", lastSource: "", quality: 0, smartsHistory: [], previousQuality: 0, checks: 0, message: "" }),
+    setChatTeacherOnly: async () => ({ folder: "", examples: 0, chatLessons: 0, teacherOnly: true, coding: 0, planning: 0, speech: 0, building: 0, files: 0, selectedFiles: 0, contributedFiles: 0, trainedAt: "", lastSource: "", quality: 0, smartsHistory: [], previousQuality: 0, checks: 0, message: "" }),
+    retrainChat: empty,
+    learnChats: async () => ({ folder: "", examples: 0, chatLessons: 0, teacherOnly: true, coding: 0, planning: 0, speech: 0, building: 0, files: 0, selectedFiles: 0, contributedFiles: 0, trainedAt: "", lastSource: "", quality: 0, smartsHistory: [], previousQuality: 0, checks: 0, message: "" }),
+    onChatChange: () => () => undefined,
   },
   localReference: {
-    status: async () => ({ state: "idle" }),
-    download: empty,
-    cancel: empty,
-    remove: empty,
+    status: async () => ({ state: "idle", installed: false, supported: true, message: "", totalBytes: 0 }),
+    download: async () => ({ ok: true, message: "Harness", status: await api.localReference.status() }),
+    cancel: async () => ({ ok: true, status: await api.localReference.status() }),
+    remove: async () => ({ ok: true, message: "Harness", status: await api.localReference.status() }),
     reveal: empty,
     onProgress: () => () => undefined,
   },
@@ -510,8 +575,8 @@ const api = {
   },
   runs: { list: async () => [] },
   monitor: {
-    state: async () => ({ running: false }),
-    runs: async () => ({ runs: [] }),
+    state: async () => ({ live: false, displayName: "StudioForge AI", active: null, runs: [], history: [], updatedAt: "" }),
+    runs: async () => ({ live: false, displayName: "StudioForge AI", active: null, runs: [], history: [], updatedAt: "" }),
     reveal: async () => ({ ok: true, path: "" }),
   },
   training: {
@@ -522,8 +587,8 @@ const api = {
     onImported: () => () => undefined,
   },
   uninstall: {
-    info: async () => ({ appData: "", userData: "", install: "" }),
-    run: async () => ({ ok: false }),
+    info: async () => ({ supported: false, version: "0.1.27", installDir: null, platform: "win32", reason: "The uninstaller is not available in this build." }),
+    run: async () => ({ ok: false, message: "The uninstaller is not available in this build." }),
   },
 };
 

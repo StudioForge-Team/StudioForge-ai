@@ -18,9 +18,9 @@ interpolated, and the two prompt heads are rebuilt at the new resolution.
 | App output | 44,032 values | 360,448 values |
 
 The app's TypeScript inference reads `grid` and `colourGrid` from the installed checkpoint, so
-both models coexist: choose either in **Settings → 3D model** and the next build uses it, with
-no restart. Removing the installed copy returns to the built-in 64³ model; the automatic mode
-follows the newest export that passes its quality checks.
+both models coexist: the app picks the best available checkpoint automatically (bundled, trainer
+export, imports or Downloads) with no picker, and follows the newest valid export that passes its
+quality checks.
 
 ## Train it
 
@@ -54,9 +54,9 @@ The runner writes:
 
 ## Install it
 
-In the app: **Settings → 3D model → Import model file**, choose `own-model-64.json`. The next
-build uses 64³ and pins that file. The model card reports the installed checkpoint; remove it
-to fall back to the built-in 64³ model.
+Copy `own-model-64.json` to your Downloads folder or the StudioForge imports folder. The app
+installs it automatically, and the next build uses 64³. The automatic policy follows the newest
+export that passes validation; no picker is needed.
 
 ## Corpus and quality
 

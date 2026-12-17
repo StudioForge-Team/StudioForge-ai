@@ -541,7 +541,8 @@ const api = {
     status: () => ipcRenderer.invoke("reference:status") as Promise<SdxsStatus>,
     download: () =>
       ipcRenderer.invoke("reference:download") as Promise<{ ok: boolean; message?: string; status: SdxsStatus }>,
-    cancel: () => ipcRenderer.invoke("reference:cancel") as Promise<{ ok: boolean; status: SdxsStatus }>,
+    cancel: () =>
+      ipcRenderer.invoke("reference:cancel") as Promise<{ ok: boolean; status: SdxsStatus }>,
     remove: () =>
       ipcRenderer.invoke("reference:remove") as Promise<{ ok: boolean; message?: string; status: SdxsStatus }>,
     reveal: () => ipcRenderer.invoke("reference:reveal") as Promise<{ ok: boolean; message?: string }>,

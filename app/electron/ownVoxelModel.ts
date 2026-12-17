@@ -49,6 +49,10 @@ export type OwnModel = {
   textVolume?: boolean;
   /** v7 spatial models also add a supervised prompt-to-8³ occupancy residual. */
   textCoarse?: boolean;
+  /** v8 spatial models predict frozen image-encoder feature deltas from the prompt. */
+  textFeat?: boolean;
+  /** Multiplier applied to the prompt-to-coarse residual; older files without it use 0.5. */
+  coarseScale?: number;
   meta?: { name?: string; steps?: number; loss?: number; scenes?: number; trainedAt?: string; source?: string; styles?: string; image?: string; texture?: string; valLoss?: number; bestStep?: number; imageIou?: number; textIou?: number; focusPrompt?: string; focusIou?: number; frame?: string; modelRevision?: number };
 };
 

@@ -3,7 +3,6 @@ import type { UpdateStatus } from "../electron/updateState";
 import { updatePhaseLabel } from "../electron/updateState";
 import { UpdateLogDialog } from "./UpdateLogDialog";
 import { Icon } from "./icons";
-import { updateLabel } from "./releaseLog";
 import studioforgeMark from "./assets/studioforge-icon.png";
 
 const sf = window.sf;
@@ -104,10 +103,13 @@ export function UpdateCard({ onDialogChange }: { onDialogChange?: (open: boolean
               {status && <span className={`chip ${tone(status)}`}>{updatePhaseLabel(status)}</span>}
             </div>
             <p className="localai-sub">
-              {status ? `StudioForge AI · ${updateLabel(status.version)}` : "Reading this build's update…"}
-              {manual
-                ? " · macOS updates arrive as a new DMG. Your chats and settings stay in place."
-                : status?.canCheck ? " · downloaded over HTTPS and verified against the installer's SHA-512. Updates install only when you choose Restart." : " · install a newer release over this build; chats and settings stay in place."}
+              {status
+                ? manual
+                  ? "StudioForge AI · macOS updates use a new DMG. Chats and settings stay in place."
+                  : status.phase === "disabled"
+                    ? "StudioForge AI · Install a newer release over this build. Chats and settings stay in place."
+                    : "StudioForge AI · Updates download over HTTPS. Chats and settings stay in place."
+                : "Reading this build's update…"}
             </p>
           </div>
         </div>
@@ -138,7 +140,7 @@ export function UpdateCard({ onDialogChange }: { onDialogChange?: (open: boolean
           </div>
         )}
 
-        {status && !active && status.phase !== "ready" && (
+        {status && !active && !["idle", "disabled", "ready"].includes(status.phase) && (
           <div className={status.phase === "error" ? "localai-note error-text" : "localai-sub"} role="status">
             {status.message}
           </div>
@@ -183,13 +185,6 @@ export function UpdateCard({ onDialogChange }: { onDialogChange?: (open: boolean
           </button>
         </div>
 
-        {status?.phase === "disabled" && (
-          <div className="localai-footer muted small">
-            {manual
-              ? "This unsigned macOS build cannot use Squirrel.Mac. Download the new DMG and drag it into Applications; your chats and settings stay in place."
-              : "This build installs updates from a new release; your chats and settings stay in place."}
-          </div>
-        )}
       </section>
 
       <UpdateLogDialog open={logOpen} onClose={() => setLogOpen(false)} />

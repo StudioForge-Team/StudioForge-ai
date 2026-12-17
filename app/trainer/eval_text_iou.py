@@ -2,10 +2,14 @@
 
 This is the protocol used to compare the shipped 14,961-step checkpoint with candidates:
 
-  * the cached public Cap3D/ABO corpus (default: the bundled 7,867-scene cache);
-  * seed 1234, a 5% identity-based holdout (max 512 scenes), so appended corpus rows do
-    not move existing scenes between train and validation;
-  * the checkpoint's own voxel frame (the shipped checkpoint used `legacy`);
+  * the cached public Cap3D/ABO corpus (default: build/bundle/trainer/scenes_cache.npz,
+    10,867 scenes);
+  * seed 1234, a 5% identity-based holdout (max 512 scenes), split by source id exactly
+    like train_unet.py, so appended corpus rows do not move existing scenes between
+    train and validation and repeated captions cannot leak across the split;
+  * prompt tokens from train_anywhere.Tokeniser, which mirrors the app's TypeScript
+    tokenise() (same trigram order, subword fill and 16-token cap);
+  * the checkpoint's own voxel frame (the quick-trained baseline used `legacy`);
   * batch 16, exactly the validation batching in train_unet.py;
   * image input replaced by zeros (the app's "no reference image" path);
   * occupancy IoU at threshold 0.5, per-batch mean then mean across batches;
@@ -37,7 +41,7 @@ if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
 import train_anywhere as data  # noqa: E402
-from train_unet import GRID, SpatialModel, build_dataset, stable_validation_split  # noqa: E402
+from train_unet import GRID, SpatialModel, build_dataset, saved_coarse_scale, stable_validation_split  # noqa: E402
 
 
 def evaluate(checkpoint: str, cache: str, seed: int, val_fraction: float, limit: int,
@@ -55,7 +59,10 @@ def evaluate(checkpoint: str, cache: str, seed: int, val_fraction: float, limit:
     import train_unet
     grid = train_unet.set_grid(int(saved.get("grid", 32)))
     occupancy, colour, texts, tokeniser = build_dataset(cache, 1, frame)
-    identities = [str(text) for text in texts]
+    # Match train_unet.py: split by source identity, not by caption. Repeated captions such
+    # as "a green bush" would otherwise fold many different scenes into one identity and
+    # let scenes with the same wording leak across the split.
+    identities = data.scene_identities(data.cache_summary(cache), texts)
     val_indices, train_indices, signature = stable_validation_split(
         identities, val_fraction, 512, seed, frame
     )
@@ -64,6 +71,10 @@ def evaluate(checkpoint: str, cache: str, seed: int, val_fraction: float, limit:
 
     model = SpatialModel(grid=grid)
     model.load_state_dict(saved["model"])
+    try:
+        model.coarse_scale = saved_coarse_scale(saved)
+    except ValueError as error:
+        raise SystemExit(str(error))
     model.eval()
     batch = max(1, min(16, len(val_indices)))
     loader = DataLoader(

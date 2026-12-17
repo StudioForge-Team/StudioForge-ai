@@ -42,7 +42,7 @@ async function loadTrainer(root) {
   }
 }
 
-test("a built-in-only index says that no game files are added", async () => {
+test("an empty teacher-only index says that no game files are added", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "studioforge-chat-empty-"));
   const oldLocalAppData = process.env.LOCALAPPDATA;
   process.env.LOCALAPPDATA = root;
@@ -52,11 +52,14 @@ test("a built-in-only index says that no game files are added", async () => {
     assert.equal(result.status.files, 0);
     assert.equal(result.status.selectedFiles, 0);
     assert.equal(result.status.previousQuality, 0);
+    assert.equal(result.status.examples, 0);
+    assert.equal(result.status.quality, 0);
+    assert.equal(result.status.coding, 0);
+    assert.equal(result.status.planning, 0);
     assert.ok(result.status.checks > 0);
+    assert.match(result.message, /no game files are added/i);
     const block = trainer.forgeChatKnowledgeBlock("DataStore save coins", 8_000);
-    assert.match(block, /No game files are added/);
-    assert.doesNotMatch(block, /learned these patterns on this PC/);
-    assert.match(block, /built-in Roblox patterns/i);
+    assert.equal(block, "", "teacher lessons only: built-ins never enter the prompt");
   } finally {
     if (oldLocalAppData === undefined) delete process.env.LOCALAPPDATA;
     else process.env.LOCALAPPDATA = oldLocalAppData;
@@ -85,11 +88,12 @@ test("an old index and a stale card are rebuilt together on the first lookup", a
     }, null, 2), "utf8");
 
     const block = trainer.forgeChatKnowledgeBlock("kill brick", 9_000);
-    assert.match(block, /Kill brick/i);
+    assert.equal(block, "", "built-ins stay out of the prompt");
     const status = trainer.forgeChatTrainingStatus();
-    assert.equal(status.examples, 100);
+    assert.equal(status.teacherOnly, true);
+    assert.equal(status.examples, 0);
     assert.equal(status.checks, 100);
-    assert.equal(status.quality, 100);
+    assert.equal(status.quality, 0);
     assert.equal(JSON.parse(fs.readFileSync(indexPath, "utf8")).version, 3);
     assert.match(status.message, /Reference coverage/);
   } finally {
@@ -99,7 +103,7 @@ test("an old index and a stale card are rebuilt together on the first lookup", a
   }
 });
 
-test("a specific request gets the whole stamina example, not a weaker health-bar example", async () => {
+test("a built-in topic returns no prompt block while teacher lessons are forced", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "studioforge-chat-focus-"));
   const oldLocalAppData = process.env.LOCALAPPDATA;
   process.env.LOCALAPPDATA = root;
@@ -107,10 +111,7 @@ test("a specific request gets the whole stamina example, not a weaker health-bar
     const trainer = await loadTrainer(root);
     trainer.retrainForgeChat();
     const block = trainer.forgeChatKnowledgeBlock("sprint stamina bar", 9_600);
-    assert.match(block, /Sprint stamina/i);
-    assert.match(block, /remote:FireClient/);
-    assert.match(block, /StarterPlayerScripts/);
-    assert.doesNotMatch(block, /Health bar that follows/i);
+    assert.equal(block, "");
   } finally {
     if (oldLocalAppData === undefined) delete process.env.LOCALAPPDATA;
     else process.env.LOCALAPPDATA = oldLocalAppData;
@@ -118,7 +119,7 @@ test("a specific request gets the whole stamina example, not a weaker health-bar
   }
 });
 
-test("the trainer refuses game files and keeps the chat index built-in only", async () => {
+test("the trainer refuses game files and keeps the chat index teacher-only", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "studioforge-chat-trainer-"));
   const oldLocalAppData = process.env.LOCALAPPDATA;
   process.env.LOCALAPPDATA = root;
@@ -152,14 +153,14 @@ test("the trainer refuses game files and keeps the chat index built-in only", as
     assert.equal(learned.status.selectedFiles, 0);
     assert.equal(learned.status.contributedFiles, 0);
     const block = trainer.forgeChatKnowledgeBlock("DataStore save coins", 8_000);
-    assert.match(block, /No game files are added/);
-    assert.doesNotMatch(block, /ShopService|actual-private-key/);
+    assert.equal(block, "", "no game files or built-ins enter the prompt");
 
     // Train now rebuilds only the chat index; it does not touch Forge 3D or the file picker.
     const retrained = trainer.retrainForgeChat();
     assert.equal(retrained.ok, true);
     assert.ok(retrained.status.trainedAt);
-    assert.ok(retrained.status.quality > 0);
+    assert.equal(retrained.status.quality, 0);
+    assert.equal(retrained.status.examples, 0);
     assert.match(retrained.message, /Reference coverage/);
     assert.equal(retrained.status.files, 0);
     assert.equal(retrained.status.selectedFiles, 0);
@@ -327,15 +328,20 @@ test("two learned chat turns can reach one prompt", async () => {
   }
 });
 
-test("the first teacher lesson turns built-ins off, and the switch can restore them", async () => {
+test("teacher lessons are always the only chat reference and the old switch stays on", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "studioforge-chat-teacher-only-"));
   const oldLocalAppData = process.env.LOCALAPPDATA;
   process.env.LOCALAPPDATA = root;
   try {
     const trainer = await loadTrainer(root);
     const starter = trainer.forgeChatTrainingStatus();
-    assert.equal(starter.teacherOnly, false);
-    assert.equal(starter.examples, 100);
+    assert.equal(starter.teacherOnly, true);
+    assert.equal(starter.examples, 0);
+    assert.equal(starter.coding, 0);
+    assert.equal(starter.planning, 0);
+    assert.equal(starter.speech, 0);
+    assert.equal(starter.building, 0);
+    assert.equal(trainer.forgeChatKnowledgeBlock("DataStore save coins", 8_000), "");
 
     const learned = trainer.rememberForgeChatTurn(
       "How do I save coins with DataStoreService?",
@@ -343,21 +349,41 @@ test("the first teacher lesson turns built-ins off, and the switch can restore t
     );
     assert.equal(learned.teacherOnly, true);
     assert.equal(learned.examples, 1);
+    assert.equal(learned.coding, 1);
+    assert.equal(learned.planning, 0);
     trainer.flushForgeChatLearning();
     const local = trainer.forgeChatKnowledgeBlock("DataStore coins", 8_000);
     assert.match(local, /DataStoreService/);
     assert.match(local, /local lessons/i);
     assert.doesNotMatch(local, /built-in Roblox patterns/i);
 
-    const restored = trainer.setForgeChatTeacherOnly(false);
-    assert.equal(restored.teacherOnly, false);
-    assert.equal(restored.examples, 101);
-    const builtin = trainer.forgeChatKnowledgeBlock("sprint stamina bar", 9_600);
-    assert.match(builtin, /Sprint stamina/i);
+    const ignored = trainer.setForgeChatTeacherOnly(false);
+    assert.equal(ignored.teacherOnly, true);
+    assert.equal(ignored.examples, 1);
+    const stillLocal = trainer.forgeChatKnowledgeBlock("sprint stamina bar", 9_600);
+    assert.doesNotMatch(stillLocal, /Sprint stamina/i);
+  } finally {
+    if (oldLocalAppData === undefined) delete process.env.LOCALAPPDATA;
+    else process.env.LOCALAPPDATA = oldLocalAppData;
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
 
-    const only = trainer.setForgeChatTeacherOnly(true);
-    assert.equal(only.teacherOnly, true);
-    assert.equal(only.examples, 1);
+test("a teacher lesson is recalled even when a built-in pattern would have outranked it", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "studioforge-chat-lesson-wins-"));
+  const oldLocalAppData = process.env.LOCALAPPDATA;
+  process.env.LOCALAPPDATA = root;
+  try {
+    const trainer = await loadTrainer(root);
+    trainer.rememberForgeChatTurn(
+      "How do I keep player inventory between servers?",
+      "Store the player's inventory in a DataStore when they leave, then load it when they join. Keep a backup copy of each player's items.",
+    );
+    trainer.flushForgeChatLearning();
+    const block = trainer.forgeChatKnowledgeBlock("how do I save player progress", 8_000);
+    assert.match(block, /inventory/i);
+    assert.match(block, /local lessons/i);
+    assert.doesNotMatch(block, /built-in/i);
   } finally {
     if (oldLocalAppData === undefined) delete process.env.LOCALAPPDATA;
     else process.env.LOCALAPPDATA = oldLocalAppData;

@@ -1,3 +1,4 @@
+import { coarseScaleOf } from "./modelFile";
 import { SPATIAL_UNET } from "./ownUnetWeights";
 import type { OwnModel } from "./ownVoxelModel";
 
@@ -17,7 +18,7 @@ let decoded: { model: OwnModel; data: Float32Array; tensors: Tensors } | null = 
 
 type Tensors = ReturnType<typeof readTensors>;
 
-function readTensors(flat: Float32Array, hasTextVolume: boolean, hasTextCoarse: boolean, grid: number) {
+function readTensors(flat: Float32Array, hasTextVolume: boolean, hasTextCoarse: boolean, hasTextFeat: boolean, grid: number) {
   let at = 0;
   const side = Math.floor(grid / 8);
   const coarse = Math.floor(grid / 4);
@@ -82,6 +83,15 @@ function readTensors(flat: Float32Array, hasTextVolume: boolean, hasTextCoarse: 
     occupancyB: take(1),
     colourW: take(3 * 16),
     colourB: take(3),
+    // v8 only: prompt-to-image-feature teacher heads.
+    textFeatCond0W: hasTextFeat ? take(256 * 256) : new Float32Array(0),
+    textFeatCond0B: hasTextFeat ? take(256) : new Float32Array(0),
+    textFeatCond2W: hasTextFeat ? take(256 * 256) : new Float32Array(0),
+    textFeatCond2B: hasTextFeat ? take(256) : new Float32Array(0),
+    textFeatSpatial0W: hasTextFeat ? take(256 * 256) : new Float32Array(0),
+    textFeatSpatial0B: hasTextFeat ? take(256) : new Float32Array(0),
+    textFeatSpatial2W: hasTextFeat ? take(64 * side ** 2 * 256) : new Float32Array(0),
+    textFeatSpatial2B: hasTextFeat ? take(64 * side ** 2) : new Float32Array(0),
   };
   if (at !== flat.length) throw new Error(`Spatial model weights are ${at} values, file has ${flat.length}.`);
   return tensors;
@@ -112,6 +122,7 @@ function tensorsFor(model: OwnModel): Tensors {
     flat,
     model.textVolume === true,
     model.textCoarse === true,
+    model.textFeat === true,
     Number.isInteger(model.grid) && model.grid >= 32 ? model.grid : 32,
   );
   decoded = { model, data: flat, tensors };
@@ -415,6 +426,7 @@ export function spatialForward(model: OwnModel, tokens: ArrayLike<number>, image
   const SIDE = Math.floor(GRID / 8);
   const COARSE = Math.floor(GRID / 4);
   const COLOUR_GRID = Number.isInteger(model.colourGrid) && model.colourGrid >= 2 ? model.colourGrid : 16;
+  const coarseScale = coarseScaleOf(model);
   const t = tensorsFor(model);
   const pooled = new Float32Array(64);
   let total = 0;
@@ -440,6 +452,9 @@ export function spatialForward(model: OwnModel, tokens: ArrayLike<number>, image
       for (let i = 0; i < 64; i += 1) pooled[i] += t.embedding[base + i] * weight;
     }
   }
+  const pixels = new Float32Array(3 * GRID * GRID);
+  const hasReference = !!imageInput && (imageInput.length >= pixels.length || imageInput.length === GRID * GRID);
+  const coarseAllowed = applyCoarse === undefined ? !hasReference : applyCoarse;
   let text = linear(pooled, t.text1W, t.text1B, 256);
   for (let i = 0; i < text.length; i += 1) text[i] = silu(text[i]);
   text = linear(text, t.text2W, t.text2B, 256);
@@ -455,10 +470,18 @@ export function spatialForward(model: OwnModel, tokens: ArrayLike<number>, image
     for (let i = 0; i < coarseSeed.length; i += 1) coarseSeed[i] = silu(coarseSeed[i]);
     textCoarse = linear(coarseSeed, t.textCoarse2W, t.textCoarse2B, COARSE ** 3);
   }
-
-  const pixels = new Float32Array(3 * GRID * GRID);
-  const hasReference = !!imageInput && (imageInput.length >= pixels.length || imageInput.length === GRID * GRID);
-  const coarseAllowed = applyCoarse === undefined ? !hasReference : applyCoarse;
+  let condDelta: Float32Array | null = null;
+  let spatialDelta: Float32Array | null = null;
+  // The feature teacher was fitted against the zero-image branch, so it must never run when a
+  // real reference image is present, even if the coarse head is also allowed for generated drafts.
+  if (model.textFeat === true && !hasReference) {
+    const condSeed = linear(text, t.textFeatCond0W, t.textFeatCond0B, 256);
+    for (let i = 0; i < condSeed.length; i += 1) condSeed[i] = silu(condSeed[i]);
+    condDelta = linear(condSeed, t.textFeatCond2W, t.textFeatCond2B, 256);
+    const spatialSeed = linear(text, t.textFeatSpatial0W, t.textFeatSpatial0B, 256);
+    for (let i = 0; i < spatialSeed.length; i += 1) spatialSeed[i] = silu(spatialSeed[i]);
+    spatialDelta = linear(spatialSeed, t.textFeatSpatial2W, t.textFeatSpatial2B, 64 * SIDE * SIDE);
+  }
   if (imageInput && imageInput.length >= pixels.length) {
     for (let i = 0; i < pixels.length; i += 1) pixels[i] = Number(imageInput[i]);
   } else if (imageInput && imageInput.length === GRID * GRID) {
@@ -486,7 +509,7 @@ export function spatialForward(model: OwnModel, tokens: ArrayLike<number>, image
   const projected = linear(image, t.imageProjectionW, t.imageProjectionB, 256);
   const condition = new Float32Array(256);
   const combined = new Float32Array(256);
-  for (let i = 0; i < 256; i += 1) combined[i] = (text[i] ?? 0) + projected[i];
+  for (let i = 0; i < 256; i += 1) combined[i] = (text[i] ?? 0) + projected[i] + (condDelta ? condDelta[i] : 0);
   const conditioned = linear(combined, t.conditionW, t.conditionB, 256);
   for (let i = 0; i < 256; i += 1) condition[i] = silu(conditioned[i]);
 
@@ -499,7 +522,7 @@ export function spatialForward(model: OwnModel, tokens: ArrayLike<number>, image
         let sum = t.imageSpatialB[channel];
         for (let input = 0; input < 128; input += 1) sum += h3.data[input * spatialPlane + cell] * t.imageSpatialW[channel * 128 + input];
         const index = channel * SIDE ** 3 + z * spatialPlane + cell;
-        constant[index] += sum;
+        constant[index] += sum + (spatialDelta ? spatialDelta[channel * spatialPlane + cell] : 0);
         if (textVolume) constant[index] += textVolume[index];
       }
     }
@@ -525,7 +548,7 @@ export function spatialForward(model: OwnModel, tokens: ArrayLike<number>, image
       const cx = Math.floor((i % GRID) / factor);
       const cy = Math.floor((Math.floor(i / GRID) % GRID) / factor);
       const cz = Math.floor(Math.floor(i / (GRID * GRID)) / factor);
-      sum += 0.5 * textCoarse[cx + cy * COARSE + cz * COARSE * COARSE];
+      sum += coarseScale * textCoarse[cx + cy * COARSE + cz * COARSE * COARSE];
     }
     occupancy[i] = sum;
   }

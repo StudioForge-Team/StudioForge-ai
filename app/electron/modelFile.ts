@@ -14,6 +14,27 @@ function numberField(text: string, key: string): number | null {
   return match ? Number(match[1]) : null;
 }
 
+export const DEFAULT_COARSE_SCALE = 0.5;
+export const COARSE_SCALE_MIN = 0.05;
+export const COARSE_SCALE_MAX = 2;
+
+export function validCoarseScale(value: unknown): boolean {
+  const scale = Number(value);
+  return Number.isFinite(scale) && scale >= COARSE_SCALE_MIN && scale <= COARSE_SCALE_MAX;
+}
+
+export function coarseScaleFromText(text: string): number | null {
+  if (!/\bcoarseScale["']?\s*:/.test(text)) return null;
+  const match = text.match(/\bcoarseScale["']?\s*:\s*(-?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?)/);
+  return match ? Number(match[1]) : Number.NaN;
+}
+
+export function coarseScaleOf(model: { coarseScale?: unknown }): number {
+  return model.coarseScale !== undefined && validCoarseScale(model.coarseScale)
+    ? Number(model.coarseScale)
+    : DEFAULT_COARSE_SCALE;
+}
+
 /** Pull the object literal out of `export const OWN_VOXEL_MODEL = { ... };` (or plain JSON). */
 function objectText(text: string): string {
   const trimmed = text.trim();
@@ -106,6 +127,7 @@ export function parseModelFile(text: string): OwnModel {
     const imageIou = numberField(body, "imageIou");
     const textIou = numberField(body, "textIou");
     const modelRevision = numberField(body, "modelRevision");
+    const coarseScale = coarseScaleFromText(body);
     if (steps !== null) meta.steps = steps;
     if (scenes !== null) meta.scenes = scenes;
     if (valLoss !== null) meta.valLoss = valLoss;
@@ -122,6 +144,8 @@ export function parseModelFile(text: string): OwnModel {
       subwords: numberField(body, "subwords") ?? 0,
       textVolume: /\btextVolume\s*:\s*true/.test(body),
       textCoarse: /\btextCoarse\s*:\s*true/.test(body),
+      textFeat: /\btextFeat\s*:\s*true/.test(body),
+      ...(coarseScale !== null ? { coarseScale } : {}),
       ...(weightCount !== null ? { weightCount } : {}),
       ...(image ? { image: { size: Number(image[1]), channels: image[2] ? Number(image[2]) : 1 } } : {}),
       ...(Object.keys(meta).length ? { meta } : {}),
@@ -153,7 +177,7 @@ export const SPATIAL_HIDDEN = 256;
  * a file whose declared count differs would decode shifted garbage at build time, so it must be
  * rejected before it can be installed. Both shipped layouts are 32³/16³ and 64³/32³.
  */
-export function expectedSpatialWeightCount(grid: number, textVolume: boolean, textCoarse: boolean): number {
+export function expectedSpatialWeightCount(grid: number, textVolume: boolean, textCoarse: boolean, textFeat = false): number {
   const side = Math.floor(grid / 8);
   const coarse = Math.floor(grid / 4);
   const block = (channels: number): number => channels * 2
@@ -173,6 +197,13 @@ export function expectedSpatialWeightCount(grid: number, textVolume: boolean, te
   if (textCoarse) {
     count += SPATIAL_HIDDEN * SPATIAL_HIDDEN + SPATIAL_HIDDEN;
     count += coarse ** 3 * SPATIAL_HIDDEN + coarse ** 3;
+  }
+  if (textFeat) {
+    // Two 256 -> 256 -> 256 condition MLP layers and two 256 -> 256 -> 1024 spatial MLP layers.
+    count += SPATIAL_HIDDEN * SPATIAL_HIDDEN + SPATIAL_HIDDEN;
+    count += SPATIAL_HIDDEN * SPATIAL_HIDDEN + SPATIAL_HIDDEN;
+    count += SPATIAL_HIDDEN * SPATIAL_HIDDEN + SPATIAL_HIDDEN;
+    count += 64 * side ** 2 * SPATIAL_HIDDEN + 64 * side ** 2;
   }
   count += 32 * 3 * 9 + 32;
   count += 32 + 32;
@@ -212,6 +243,8 @@ type SpatialLayout = {
   image?: { size?: unknown; channels?: unknown };
   textVolume?: boolean;
   textCoarse?: boolean;
+  textFeat?: boolean;
+  coarseScale?: unknown;
 };
 
 /**
@@ -225,13 +258,17 @@ export function supportsSpatialLayout(model: SpatialLayout): boolean {
   const weights = Number(model.weightCount);
   if (model.arch !== "spatial-unet") return false;
   if (grid !== 32 && grid !== 64) return false;
+  if (model.textFeat === true && grid !== 32) return false;
+  if (model.coarseScale !== undefined && !validCoarseScale(model.coarseScale)) return false;
   if (colour !== (grid === 32 ? 16 : 32)) return false;
   if (Number(model.hidden) !== SPATIAL_HIDDEN || Number(model.embed) !== SPATIAL_EMBED) return false;
   if (Number(model.subwords) !== 512) return false;
   const vocabLength = Array.isArray(model.vocab) ? model.vocab.length : Number(model.vocabLength);
   if (vocabLength !== SPATIAL_VOCAB_SIZE) return false;
   if (!model.image || Number(model.image.size) !== grid || Number(model.image.channels ?? 1) !== 3) return false;
-  if (!Number.isFinite(weights) || weights !== expectedSpatialWeightCount(grid, model.textVolume === true, model.textCoarse === true)) return false;
+  if (!Number.isFinite(weights) || weights !== expectedSpatialWeightCount(
+    grid, model.textVolume === true, model.textCoarse === true, model.textFeat === true,
+  )) return false;
   return true;
 }
 
@@ -270,6 +307,9 @@ export function validateModel(model: OwnModel): OwnModel {
       && Number.isInteger(model.texture.height) && model.texture.height >= 4 && model.texture.height <= 128));
   if (!sizesOk) throw new ModelFileError("The model's layer sizes are missing or invalid.");
   if (!Array.isArray(model.vocab) || model.vocab.length < 2) throw new ModelFileError("The model has no vocabulary.");
+  if (model.coarseScale !== undefined && !validCoarseScale(model.coarseScale)) {
+    throw new ModelFileError("The spatial model has an invalid prompt residual scale.");
+  }
   const attentionResidual = model.arch === "attn-residual";
   const spatial = model.arch === "spatial-unet";
   if (spatial && (!Number.isInteger(model.weightCount) || (model.weightCount ?? 0) <= 0)) {

@@ -34,6 +34,6 @@ export const MATERIAL_MODEL = {
     "weightedHeldOutMae": 0.00083,
     "bestEpoch": 120,
     "epochs": 120,
-    "seconds": 71.1
+    "seconds": 71.4
   }
 } as const;

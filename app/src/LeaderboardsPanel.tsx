@@ -87,34 +87,21 @@ export function LeaderboardsPanel({
             me: entry.me,
           };
         });
-  const categories: Array<{ category: LeaderboardCategory; themeId: ThemeId; board: string; rule: string }> = [
-    {
-      category: "donations",
-      themeId: DONATION_LEADERBOARD_THEME_ID,
-      board: "Donations",
-      rule: "Top 3 on the donations board when the month closes",
-    },
-    {
-      category: "training",
-      themeId: TRAINING_LEADERBOARD_THEME_ID,
-      board: "Training",
-      rule: "Top 3 on the training board when the month closes",
-    },
+  const categories: Array<{ category: LeaderboardCategory; themeId: ThemeId }> = [
+    { category: "donations", themeId: DONATION_LEADERBOARD_THEME_ID },
+    { category: "training", themeId: TRAINING_LEADERBOARD_THEME_ID },
   ];
 
   return (
-    <section className="community-view" aria-labelledby="leaderboards-title">
+    <section className="community-view leaderboards-view" aria-labelledby="leaderboards-title">
       <header className="community-head">
         <div>
           <div className="tm-eyebrow">STUDIOFORGE LABS <span> / </span> COMMUNITY</div>
           <div className="tm-title-row">
             <h1 id="leaderboards-title" className="tm-title">Leaderboards</h1>
-            <span className="tm-chip">Updated live</span>
+            <span className="tm-chip">This PC</span>
           </div>
-          <p className="tm-sub">
-            Donations and training contributions, ranked on this PC. Only signed-in accounts are
-            listed; shared status files placed in Downloads join the boards too.
-          </p>
+          <p className="tm-sub">Top donors and 3D training contributors.</p>
         </div>
         <div className="tm-actions">
           {signedIn ? (
@@ -136,16 +123,13 @@ export function LeaderboardsPanel({
 
       {!signedIn && (
         <section className="cm-card cm-signin-callout" aria-labelledby="leaderboard-signin-title">
-          <div className="cm-award-mark" aria-hidden="true"><Icon name="user" size={18} /></div>
+          <span className="cm-award-mark" aria-hidden="true"><Icon name="user" size={17} /></span>
           <div className="grow-min">
-            <h2 id="leaderboard-signin-title" className="tm-card-title">An account puts you on the board</h2>
-            <p className="tm-card-sub">
-              Sign in and set a name and photo in Account. Signed-out PCs stay off both boards, and
-              the top-three category presets are awarded to signed-in accounts.
-            </p>
+            <h2 id="leaderboard-signin-title" className="tm-card-title">Sign in to join the boards</h2>
+            <p className="tm-card-sub">Your name and photo appear on both boards.</p>
           </div>
-          <button type="button" className="btn primary" onClick={() => onOpenAccount(true)}>
-            <Icon name="user" size={14} />Sign in or sign up
+          <button type="button" className="btn primary small-btn" onClick={() => onOpenAccount(true)}>
+            <Icon name="user" size={13} />Sign in
           </button>
         </section>
       )}
@@ -154,47 +138,39 @@ export function LeaderboardsPanel({
         <LeaderboardBoard
           id="donation-board-title"
           title="Donations"
-          subtitle="All-time total · top 3 when the month closes earn Patron."
-          badge={<span className="tm-chip on">All time</span>}
+          subtitle="All-time total"
+          icon="heart"
           rows={donationRows}
-          loadingText="Reading donation status files…"
-          emptyText={signedIn ? "No donations recorded for this board yet." : "Sign in and donate to appear on this board."}
-          note="Every donation from a signed-in account is saved under that account's profile. Other donors appear when their donation-status.json is shared into Downloads; nothing is uploaded."
+          loadingText="Loading donations…"
+          emptyText={signedIn ? "No donations yet." : "Sign in and donate to appear here."}
         />
         <LeaderboardCard signedIn={signedIn} />
       </div>
 
-      <section className="cm-category-section" aria-labelledby="category-presets-title">
-        <div className="cm-section-head">
+      <section className="cm-rewards" aria-labelledby="category-presets-title">
+        <div className="cm-rewards-head">
           <div>
-            <h2 id="category-presets-title" className="tm-card-title">Leaderboard presets</h2>
-            <p className="tm-card-sub">
-              The top three on each board when a month closes earn that category's preset. The
-              boards are read once after the close — the next one is {closeLabel} — and a preset
-              stays owned once it is awarded. Nothing is awarded mid-month.
+            <h2 id="category-presets-title" className="cm-rewards-title">Monthly rewards</h2>
+            <p className="cm-rewards-sub">
+              Top 3 each month earn a theme. Next reset: {closeLabel}.
             </p>
           </div>
-          {!signedIn && (
-            <p className="cm-board-note">
-              <Icon name="user" size={11} /> Sign in to be eligible.
-            </p>
-          )}
+          {!signedIn && <span className="tm-chip">Sign in to enter</span>}
         </div>
-        <div className="cm-category-grid">
-          {categories.map(({ category, themeId, board, rule }) => {
+        <div className="cm-reward-grid">
+          {categories.map(({ category, themeId }) => {
             const theme = themeById(themeId);
             const owned = ownedThemes.includes(themeId);
             return (
-              <article key={category} className={`cm-category-card ${owned ? "owned" : ""}`}>
+              <article key={category} className={`cm-reward-card ${owned ? "owned" : ""}`}>
                 <span
-                  className="cm-category-swatch"
+                  className="cm-reward-swatch"
                   aria-hidden="true"
                   style={{ background: `linear-gradient(135deg, ${theme.preview.dark.accent}, ${theme.preview.dark.accentAlt ?? theme.preview.dark.accent})` }}
                 />
-                <div className="cm-category-copy">
-                  <span className="cm-board-label">{board} preset</span>
+                <div className="cm-reward-copy">
                   <h3>{theme.name}</h3>
-                  <p>{rule}. {theme.description}</p>
+                  <p>{theme.description}</p>
                 </div>
                 <span className={`cm-award-pill ${owned ? "owned" : ""}`}>
                   {owned ? <><Icon name="check" size={11} />Owned</> : <><Icon name="lock" size={11} />Top 3</>}

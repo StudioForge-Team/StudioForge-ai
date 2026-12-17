@@ -42,25 +42,23 @@ export function PromptTrainingCard({ status, onStatus, onMessage }: Props) {
   };
 
   const focusActive = Boolean(status.focusPrompt) && (status.running || status.state === "starting");
+  const forgeTargetOn = status.targets?.forge !== false;
 
   return (
     <section className="tm-card tm-prompt" aria-labelledby="prompt-training-title">
       <div className="tm-card-head">
         <div>
           <h2 id="prompt-training-title" className="tm-card-title">Prompt training</h2>
-          <p className="tm-prompt-invite">
-            Are you not getting what you want? Then you could train it to what you want.
-          </p>
+          <p className="tm-prompt-invite">Train the exact thing you want.</p>
           <p className="tm-card-sub">
-            Type the wording you want it to learn. StudioForge builds a target from that prompt,
-            finds the closest corpus scenes, and runs one focused pass. The next automatic pass
-            returns to normal training.
+            Type what you want it to learn. StudioForge finds close scenes and runs one focused
+            pass. Automatic training resumes afterwards.
           </p>
         </div>
         <span className={`tm-chip ${focusActive ? "on" : ""}`}>{focusActive ? "Focused" : "One pass"}</span>
       </div>
 
-      <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+      <div className="tm-prompt-row">
         <input
           className="input"
           value={prompt}
@@ -71,22 +69,25 @@ export function PromptTrainingCard({ status, onStatus, onMessage }: Props) {
           onKeyDown={(event) => {
             if (event.key === "Enter" && !busy) void start();
           }}
-          style={{ flex: "1 1 280px", minWidth: 0 }}
         />
         <button
           type="button"
           className="btn primary"
-          disabled={busy || prompt.trim().length < 3}
+          disabled={busy || prompt.trim().length < 3 || !forgeTargetOn}
           onClick={() => void start()}
         >
           <Icon name={busy ? "loader" : status.running ? "refresh" : "play"} size={14} />{busy ? "Preparing…" : status.running ? "Restart for this prompt" : "Train this prompt"}
         </button>
       </div>
 
-      <p className="tm-card-sub" style={{ marginTop: 8 }}>
-        {status.enabled
-          ? "A prompt pass can replace the running pass; automatic training resumes afterwards."
-          : "Prompt training runs one focused pass even while automatic training is off."}
+      <p className="tm-card-sub tm-prompt-note">
+        {!forgeTargetOn
+          ? "Turn on Forge 3D training to train a prompt."
+          : status.running
+            ? "A prompt pass restarts the running pass. The last checkpoint stays."
+            : status.enabled
+              ? "A prompt pass replaces the running pass. Automatic training resumes after."
+              : "Runs one focused pass even while automatic training is off."}
       </p>
       {status.focusPrompt && (
         <div className="tm-prompt-focus">
@@ -100,11 +101,6 @@ export function PromptTrainingCard({ status, onStatus, onMessage }: Props) {
             <span className="muted small"> · prompt fit {status.focusIou.toFixed(4)}</span>
           )}
         </div>
-      )}
-      {status.running && (
-        <p className="tm-card-sub" style={{ marginTop: 8 }}>
-          A pass is running now. Starting a prompt pass restarts it; its last saved checkpoint stays.
-        </p>
       )}
     </section>
   );

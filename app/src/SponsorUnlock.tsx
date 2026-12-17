@@ -23,6 +23,12 @@ export function SponsorUnlock({ onUnlocked }: { onUnlocked: (total: number) => v
   const progress = upcoming
     ? Math.min(100, Math.round((total / upcoming.minTotal) * 100))
     : 100;
+  const firstTier = SPONSOR_UNLOCKS[0];
+  const secondTier = SPONSOR_UNLOCKS[1];
+  const firstUnlockCopy = firstTier
+    ? `${firstTier.minTotal <= 1 ? "Any donation" : `$${firstTier.minTotal}`} unlocks ${firstTier.name}.`
+    : "";
+  const secondUnlockCopy = secondTier ? `$${secondTier.minTotal} unlocks ${secondTier.name}.` : "";
 
   const submit = async () => {
     if (!code.trim() || busy) return;
@@ -44,8 +50,8 @@ export function SponsorUnlock({ onUnlocked }: { onUnlocked: (total: number) => v
     setStatus({
       ok: true,
       message: unlocked.length > 0
-        ? `Verified — $${savedTotal} donated. ${unlocked.join(", ")} unlocked and ready above.`
-        : `Verified — $${savedTotal} donated. Thank you.`,
+        ? `$${savedTotal} donated. ${unlocked.join(", ")} unlocked.`
+        : `$${savedTotal} donated. Thank you.`,
     });
     onUnlocked(result.total);
   };
@@ -65,10 +71,9 @@ export function SponsorUnlock({ onUnlocked }: { onUnlocked: (total: number) => v
       <div className="sponsor-unlock-head">
         <div className="sponsor-unlock-mark" aria-hidden="true"><Icon name="heart" size={17} /></div>
         <div className="grow-min">
-          <h4 id="sponsor-unlock-title">Donation presets</h4>
+          <h4 id="sponsor-unlock-title">Donation themes</h4>
           <p>
-            One donation keeps every preset you reach. Codes are checked on this PC and each
-            one works once — no account, sign-in or network call.
+            Donate on GitHub, then paste the code from your thank-you message.
           </p>
         </div>
         <span className={`sponsor-unlock-total ${total > 0 ? "on" : ""}`}>
@@ -109,7 +114,7 @@ export function SponsorUnlock({ onUnlocked }: { onUnlocked: (total: number) => v
           </div>
           <span className="sponsor-progress-copy">
             {total === 0
-              ? `Any amount unlocks Ember. $${upcoming.minTotal} unlocks ${upcoming.name}.`
+              ? [firstUnlockCopy, secondUnlockCopy].filter(Boolean).join(" ")
               : `$${Math.max(0, upcoming.minTotal - total)} more unlocks ${upcoming.name}.`}
           </span>
         </div>
@@ -129,7 +134,7 @@ export function SponsorUnlock({ onUnlocked }: { onUnlocked: (total: number) => v
           type="text"
           value={code}
           onChange={(event) => setCode(event.target.value)}
-          placeholder="Paste your SF1.… donation code"
+          placeholder="Paste your donation code"
           spellCheck={false}
           autoComplete="off"
           aria-label="Donation code"
@@ -152,7 +157,7 @@ export function SponsorUnlock({ onUnlocked }: { onUnlocked: (total: number) => v
         <a href={SPONSOR_URL} target="_blank" rel="noreferrer">
           <Icon name="external" size={12} />Donate on GitHub
         </a>
-        <span>After donating, the code arrives with your thank-you message.</span>
+        <span>Codes work once and stay on this PC.</span>
       </div>
     </section>
   );

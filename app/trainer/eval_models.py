@@ -22,33 +22,13 @@ import torch
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import train_anywhere as data  # noqa: E402
-from train_unet import GRID, SpatialModel, build_dataset  # noqa: E402
+from train_unet import GRID, SpatialModel, build_dataset, saved_coarse_scale  # noqa: E402
 
 DEFAULT_MLP = os.path.join(os.environ.get("LOCALAPPDATA", "."), "StudioForge", "contribute", "own-model.json")
 DEFAULT_UNET = os.path.join(os.environ.get("LOCALAPPDATA", "."), "StudioForge", "trainer", "own-unet.pt")
 
 
-# ---------------------------------------------------------------- app tokeniser (TS port)
-
-def fnv1a(text: str) -> int:
-    value = 0x811C9DC5
-    for byte in text.encode("utf8"):
-        value ^= byte
-        value = (value * 0x01000193) & 0xFFFFFFFF
-    return value
-
-
-def subword_ids(word: str, buckets: int) -> list[int]:
-    if buckets <= 0:
-        return []
-    padded = f"^{word}$"
-    seen: list[int] = []
-    for index in range(len(padded) - 2):
-        token = 1 + (fnv1a(padded[index:index + 3]) % buckets)
-        if token not in seen:
-            seen.append(token)
-    return seen
-
+# ---------------------------------------------------------------- app tokeniser
 
 def tokenise(prompt: str, lookup: dict[str, int], buckets: int) -> list[int]:
     words = [word for word in "".join(c if c.isalnum() else " " for c in prompt.lower()).split() if len(word) >= 2]
@@ -60,7 +40,7 @@ def tokenise(prompt: str, lookup: dict[str, int], buckets: int) -> list[int]:
         if known is not None:
             tokens.append(known)
             continue
-        pieces = subword_ids(word, buckets)
+        pieces = data.subword_ids(word, buckets)
         if pieces:
             tokens.extend(pieces[: max(1, 16 - len(tokens))])
         else:
@@ -202,6 +182,7 @@ def main() -> int:
         raise SystemExit("eval_models compares the 32³ MLP ensemble; use eval_text_iou.py for a 64³ checkpoint")
     unet = SpatialModel(grid=grid)
     unet.load_state_dict(saved["model"])
+    unet.coarse_scale = saved_coarse_scale(saved)
     unet.eval()
     print(f"U-Net: step {saved.get('step'):,} recorded image IoU {saved.get('imageIou', 0):.4f}", flush=True)
 

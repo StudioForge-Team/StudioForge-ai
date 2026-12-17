@@ -14,7 +14,7 @@ body:
     attributes:
       label: StudioForge AI version
       description: Shown in Settings, or in the file name of the installer you used.
-      placeholder: "0.1.20"
+      placeholder: "0.1.28"
     validations:
       required: true
   - type: dropdown

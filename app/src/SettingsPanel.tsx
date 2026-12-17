@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { createPortal } from "react-dom";
 import { ForgeCard } from "./ForgeCard";
 import { LocalReferenceCard } from "./LocalReferenceCard";
@@ -11,19 +11,27 @@ import { FORGE_3D_NAME } from "../electron/modelBrand";
 import type { ThemeId } from "./themes";
 
 type AiToolState = { allowed: boolean; available: boolean; saving: boolean };
+type SettingsTab = "settings" | "themes" | "addons" | "uninstall";
+const TABS: ReadonlyArray<{ id: SettingsTab; label: string; icon: "settings" | "sliders" | "layers" | "trash" }> = [
+  { id: "settings", label: "Settings", icon: "settings" },
+  { id: "themes", label: "Themes", icon: "sliders" },
+  { id: "addons", label: "Add-ons", icon: "layers" },
+  { id: "uninstall", label: "Uninstall", icon: "trash" },
+];
+const TAB_ORDER: SettingsTab[] = TABS.map((item) => item.id);
 
 const sf = window.sf;
 
 function errorText(err: unknown): string {
   const text = err instanceof Error ? err.message : String(err ?? "");
-  return text.replace(/^Error invoking remote method '[^']+': (Error: )?/, "").trim() || "The add-on could not finish that step.";
+  return text.replace(/^Error invoking remote method '[^']+': (Error: )?/, "").trim() || "That setting could not be saved.";
 }
 
 /** Settings, themes, add-ons and uninstall controls in one dialog. */
 export function SettingsPanel({ onClose, onChanged, accountSignedIn, theme, themeId, ownedThemes, onThemeChange, onThemeRedeem, onAppearanceChange }: {
   onClose: () => void;
-  accountSignedIn: boolean;
   onChanged: () => void;
+  accountSignedIn: boolean;
   theme: "dark" | "light";
   themeId: ThemeId;
   ownedThemes: readonly ThemeId[];
@@ -31,12 +39,19 @@ export function SettingsPanel({ onClose, onChanged, accountSignedIn, theme, them
   onThemeRedeem: (themeId: ThemeId) => void;
   onAppearanceChange: (appearance: "dark" | "light") => void;
 }) {
-  const [tab, setTab] = useState<"settings" | "themes" | "addons" | "uninstall">("settings");
+  const [tab, setTab] = useState<SettingsTab>("settings");
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const tabsRef = useRef<Record<SettingsTab, HTMLButtonElement | null>>({ settings: null, themes: null, addons: null, uninstall: null });
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
   const [aiTool, setAiTool] = useState<AiToolState | null>(null);
   const [tips, setTips] = useState<boolean | null>(null);
   // Nested dialogs capture Escape themselves; Settings must not close underneath them.
   const [releaseLogOpen, setReleaseLogOpen] = useState(false);
+  const releaseLogOpenRef = useRef(releaseLogOpen);
+  releaseLogOpenRef.current = releaseLogOpen;
 
   const refreshTips = async () => {
     const prefs = await sf.settings.get() as { showTips?: boolean };
@@ -70,18 +85,73 @@ export function SettingsPanel({ onClose, onChanged, accountSignedIn, theme, them
   }, []);
 
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || releaseLogOpen) return;
-      e.stopPropagation();
-      onClose();
+    bodyRef.current?.scrollTo({ top: 0 });
+  }, [tab]);
+
+  const moveTab = (key: string) => {
+    const index = TAB_ORDER.indexOf(tab);
+    let next = index;
+    if (key === "ArrowRight") next = (index + 1) % TAB_ORDER.length;
+    else if (key === "ArrowLeft") next = (index - 1 + TAB_ORDER.length) % TAB_ORDER.length;
+    else if (key === "Home") next = 0;
+    else if (key === "End") next = TAB_ORDER.length - 1;
+    else return;
+    const id = TAB_ORDER[next];
+    setTab(id);
+    tabsRef.current[id]?.focus();
+  };
+
+  const onTabKey = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (!["ArrowRight", "ArrowLeft", "Home", "End"].includes(event.key)) return;
+    event.preventDefault();
+    moveTab(event.key);
+  };
+
+  useEffect(() => {
+    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const dialog = dialogRef.current;
+    dialog?.querySelector<HTMLElement>('.settings-tabs [role="tab"][aria-selected="true"]')?.focus({ preventScroll: true });
+    const focusables = (): HTMLElement[] => {
+      if (!dialog) return [];
+      return [...dialog.querySelectorAll<HTMLElement>('button:not([disabled]), a[href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])')]
+        .filter((el) => el.getClientRects().length > 0);
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (releaseLogOpenRef.current) return;
+      if (event.key === "Escape") {
+        event.stopPropagation();
+        onCloseRef.current();
+        return;
+      }
+      if (event.key !== "Tab") return;
+      const items = focusables();
+      if (items.length === 0) {
+        event.preventDefault();
+        return;
+      }
+      const first = items[0];
+      const last = items[items.length - 1];
+      const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      if (event.shiftKey) {
+        if (!active || active === first || !dialog?.contains(active)) {
+          event.preventDefault();
+          last.focus();
+        }
+      } else if (!active || active === last || !dialog?.contains(active)) {
+        event.preventDefault();
+        first.focus();
+      }
     };
     window.addEventListener("keydown", onKey, true);
-    return () => window.removeEventListener("keydown", onKey, true);
-  }, [onClose, releaseLogOpen]);
+    return () => {
+      window.removeEventListener("keydown", onKey, true);
+      if (opener?.isConnected) opener.focus({ preventScroll: true });
+    };
+  }, []);
 
   const title = tab === "settings" ? "Settings" : tab === "themes" ? "Themes" : tab === "addons" ? "Add-ons" : "Uninstall";
   const subtitle = tab === "settings"
-    ? "Forge V1.0 is the default chat model. Forge 3D and the optional tools are below."
+    ? "The 3D model, updates, popups and AI tools."
     : tab === "themes"
       ? "Choose a preset. Dark and light are appearances of the selected theme."
       : tab === "addons"
@@ -101,57 +171,37 @@ export function SettingsPanel({ onClose, onChanged, accountSignedIn, theme, them
 
   return createPortal(
     <div className="menu-backdrop" onClick={onClose}>
-      <div className="menu skills-menu settings-menu" role="dialog" aria-label="Settings" onClick={(e) => e.stopPropagation()}>
+      <div ref={dialogRef} className="menu skills-menu settings-menu" role="dialog" aria-modal="true" aria-labelledby="settings-dialog-title" onClick={(e) => e.stopPropagation()}>
         <div className="menu-head">
           <div>
-            <div className="menu-title">{title}</div>
+            <div className="menu-title" id="settings-dialog-title">{title}</div>
             <div className="muted menu-sub">{subtitle}</div>
           </div>
-          <button className="icon-btn" onClick={onClose} aria-label="Close">
+          <button type="button" className="icon-btn" onClick={onClose} aria-label="Close">
             ×
           </button>
         </div>
 
-        <div className="settings-tabs" role="tablist" aria-label="Settings sections" style={{ display: "flex", flexWrap: "wrap", gap: 8, padding: "0 20px 12px" }}>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === "settings"}
-            className={`btn small-btn ${tab === "settings" ? "primary" : "ghost"}`}
-            onClick={() => setTab("settings")}
-          >
-            <Icon name="settings" size={13} />Settings
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === "themes"}
-            className={`btn small-btn ${tab === "themes" ? "primary" : "ghost"}`}
-            onClick={() => setTab("themes")}
-          >
-            <Icon name="sliders" size={13} />Themes
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === "addons"}
-            className={`btn small-btn ${tab === "addons" ? "primary" : "ghost"}`}
-            onClick={() => setTab("addons")}
-          >
-            <Icon name="layers" size={13} />Add-ons
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === "uninstall"}
-            className={`btn small-btn ${tab === "uninstall" ? "danger" : "ghost"}`}
-            onClick={() => setTab("uninstall")}
-          >
-            <Icon name="trash" size={13} />Uninstall
-          </button>
+        <div className="settings-tabs" role="tablist" aria-label="Settings sections" onKeyDown={onTabKey}>
+          {TABS.map(({ id, label, icon }) => (
+            <button
+              key={id}
+              ref={(el) => { tabsRef.current[id] = el; }}
+              id={`settings-tab-${id}`}
+              type="button"
+              role="tab"
+              aria-selected={tab === id}
+              aria-controls="settings-tabpanel"
+              tabIndex={tab === id ? 0 : -1}
+              className={`btn small-btn ${tab === id ? (id === "uninstall" ? "danger" : "primary") : "ghost"}`}
+              onClick={() => setTab(id)}
+            >
+              <Icon name={icon} size={13} />{label}
+            </button>
+          ))}
         </div>
 
-        <div className="skills-body">
+        <div className="skills-body" id="settings-tabpanel" role="tabpanel" aria-labelledby={`settings-tab-${tab}`} ref={bodyRef}>
           {tab === "uninstall" && <UninstallCard />}
           {tab === "themes" && (
             <ThemesCard
@@ -166,7 +216,7 @@ export function SettingsPanel({ onClose, onChanged, accountSignedIn, theme, them
           )}
 
           {tab === "addons" && (
-            <div>
+            <div className="settings-stack">
               <div className="section-head"><Icon name="layers" size={14} />Add-ons</div>
               <ForgeCard onChanged={onChanged} />
               <LocalReferenceCard />
@@ -174,7 +224,7 @@ export function SettingsPanel({ onClose, onChanged, accountSignedIn, theme, them
           )}
 
           {tab === "settings" && (
-            <div>
+            <div className="settings-stack">
               <div className="section-head"><Icon name="cube" size={14} />{FORGE_3D_NAME}</div>
               <ModelImportCard onChanged={onChanged} />
 
@@ -191,8 +241,7 @@ export function SettingsPanel({ onClose, onChanged, accountSignedIn, theme, them
                       <span className={`chip ${tips === false ? "" : "free"}`}>{tips === false ? "Off" : "On"}</span>
                     </div>
                     <p className="localai-sub">
-                      Occasional, dismissible prompts about local AI and training. They appear at most once every two weeks
-                      and stop completely when this is off.
+                      Occasional tips about local AI and training.
                     </p>
                   </div>
                 </div>
@@ -205,8 +254,8 @@ export function SettingsPanel({ onClose, onChanged, accountSignedIn, theme, them
                   />
                   <span className="ai-tool-switch" aria-hidden="true" />
                   <span className="ai-tool-toggle-copy">
-                    <strong>{tips === false ? "Popups off" : "Show tips"}</strong>
-                    <small>{tips === false ? "No prompts will appear. Turn this on to see them again." : "Tips appear at most once every two weeks."}</small>
+                    <strong>{tips === false ? "Off" : "Show tips"}</strong>
+                    <small>{tips === false ? "No tips will appear." : "At most once every two weeks."}</small>
                   </span>
                 </label>
               </section>
@@ -223,7 +272,7 @@ export function SettingsPanel({ onClose, onChanged, accountSignedIn, theme, them
                       </span>
                     </div>
                     <p className="localai-sub">
-                      Lets chat build a .glb with the trained 3D model on this PC: it reads the description, uses the learned surface and colours plus a subject plan, and meshes it here. No connection, no download, no GPU. Saves to Downloads, and chat can import the model into the open place.
+                      Chat builds a .glb on this PC, saves it to Downloads and can add it to the open place.
                     </p>
                   </div>
                 </div>
@@ -237,19 +286,18 @@ export function SettingsPanel({ onClose, onChanged, accountSignedIn, theme, them
                   <span className="ai-tool-switch" aria-hidden="true" />
                   <span className="ai-tool-toggle-copy">
                     <strong>{aiTool?.saving ? "Saving…" : aiTool?.allowed ? "Enabled" : "Off"}</strong>
-                    <small>The tool only appears in chat while this is enabled.</small>
+                    <small>Only shows in chat while enabled.</small>
                   </span>
                 </label>
                 <p className="localai-sub">
-                  Rigging is separate and needs no download. With Studio connected, chat builds segmented MeshParts with
-                  real Motor6D joints in Workspace.GeneratedRigs.
+                  Rigging uses jointed MeshParts in Workspace.GeneratedRigs. No download needed.
                 </p>
               </section>
 
               {msg && <p className={`localai-sub ${msg.ok ? "" : "danger"}`}>{msg.text}</p>}
 
               <div className="localai-footer muted small">
-                {FORGE_3D_NAME} runs on this PC. The online keyless providers work in Models; no paid APIs are required.
+                {FORGE_3D_NAME} runs on this PC. No paid APIs.
               </div>
             </div>
           )}

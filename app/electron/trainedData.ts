@@ -8,6 +8,7 @@ import { forgetOwnField } from "./ownTrainer";
 import { setRuntimeTextModel, setRuntimeTextModelLoader } from "./ownTextModelRuntime";
 import {
   MAX_TRAINED_DATA_FILE_BYTES,
+  TRAINED_DATA_FILE_NAMES,
   parseTrainedDataManifest,
   type TrainedDataFileName,
   type TrainedDataManifest,
@@ -35,10 +36,18 @@ export type TrainedDataSyncResult = {
   message?: string;
 };
 
+type InstalledFileState = { sha256: string; size: number };
+
 type InstalledState = {
   version: string;
   installedAt: string;
+  files?: Partial<Record<TrainedDataFileName, InstalledFileState>>;
 };
+
+/** How often a running app checks for a model trained and published by another device. */
+const DEFAULT_SYNC_POLL_MS = 5 * 60_000;
+
+export type TrainedDataSyncOptions = { pollMs?: number };
 
 export type TrainedDataPaths = {
   dir: string;
@@ -62,9 +71,24 @@ export function trainedDataPaths(): TrainedDataPaths {
 
 function readState(file: string): InstalledState | null {
   try {
-    const value = JSON.parse(fs.readFileSync(file, "utf8")) as Partial<InstalledState>;
+    const value = JSON.parse(fs.readFileSync(file, "utf8")) as Partial<InstalledState> & { files?: unknown };
     if (typeof value.version !== "string" || !value.version) return null;
-    return { version: value.version, installedAt: typeof value.installedAt === "string" ? value.installedAt : "" };
+    const files: Partial<Record<TrainedDataFileName, InstalledFileState>> = {};
+    if (value.files && typeof value.files === "object" && !Array.isArray(value.files)) {
+      const stored = value.files as Record<string, unknown>;
+      for (const name of TRAINED_DATA_FILE_NAMES) {
+        const entry = stored[name] as Partial<InstalledFileState> | undefined;
+        if (entry && typeof entry.sha256 === "string" && /^[a-f0-9]{64}$/i.test(entry.sha256)
+          && typeof entry.size === "number" && Number.isSafeInteger(entry.size) && entry.size > 0) {
+          files[name] = { sha256: entry.sha256.toLowerCase(), size: entry.size };
+        }
+      }
+    }
+    return {
+      version: value.version,
+      installedAt: typeof value.installedAt === "string" ? value.installedAt : "",
+      ...(Object.keys(files).length ? { files } : {}),
+    };
   } catch {
     return null;
   }
@@ -164,7 +188,16 @@ function replaceFile(source: string, destination: string): void {
  * verified before the installed model is replaced, so a dropped connection leaves the app with
  * its previous working weights. If GitHub is unavailable, the bundled model remains the fallback.
  */
-export async function syncTrainedData(): Promise<TrainedDataSyncResult> {
+let syncInFlight: Promise<TrainedDataSyncResult> | null = null;
+
+/** One sync at a time, shared by the startup sync and the periodic background checks. */
+export function syncTrainedData(): Promise<TrainedDataSyncResult> {
+  if (syncInFlight) return syncInFlight;
+  syncInFlight = syncTrainedDataOnce().finally(() => { syncInFlight = null; });
+  return syncInFlight;
+}
+
+async function syncTrainedDataOnce(): Promise<TrainedDataSyncResult> {
   const paths = trainedDataPaths();
   const previous = readState(paths.state);
 
@@ -190,25 +223,52 @@ export async function syncTrainedData(): Promise<TrainedDataSyncResult> {
   const directory = path.join(paths.dir, `.download-${process.pid}-${Date.now()}`);
   try {
     fs.mkdirSync(directory, { recursive: true });
-    const downloaded = new Map<TrainedDataFileName, string>();
+    const entries = new Map(manifest.files.map((file) => [file.name, file]));
+    const local = new Map<TrainedDataFileName, { path: string; reused: boolean }>();
     for (const file of manifest.files) {
-      downloaded.set(file.name, await downloadFile(baseUrl, file, directory));
+      // A training pass usually replaces only own-model.json. The 55 MB text model and the
+      // silhouette field stay byte-identical, so keep the verified local copies instead of
+      // downloading them again on every check.
+      const known = file.name === "own-model.json" ? undefined : previous?.files?.[file.name];
+      const existing = file.name === "text-model.json" ? paths.textModel : file.name === "own-field.bin" ? paths.ownField : "";
+      let reused = false;
+      if (known && existing && known.sha256 === file.sha256 && known.size === file.size) {
+        try {
+          reused = fs.statSync(existing).size === file.size;
+        } catch {
+          reused = false;
+        }
+      }
+      if (reused) {
+        local.set(file.name, { path: existing, reused: true });
+      } else {
+        local.set(file.name, { path: await downloadFile(baseUrl, file, directory), reused: false });
+      }
     }
 
-    // Validate both JSON models before replacing anything the app is already using.
-    const activeText = fs.readFileSync(downloaded.get("own-model.json")!, "utf8");
+    // Validate changed JSON models before replacing anything the app is already using.
+    const activeText = fs.readFileSync(local.get("own-model.json")!.path, "utf8");
     validateModel(parseModelFile(activeText));
-    const textModel = validateModel(parseModelFile(fs.readFileSync(downloaded.get("text-model.json")!, "utf8")));
+    const textEntry = local.get("text-model.json")!;
+    const textModel = textEntry.reused
+      ? null
+      : validateModel(parseModelFile(fs.readFileSync(textEntry.path, "utf8")));
 
-    replaceFile(downloaded.get("own-field.bin")!, paths.ownField);
-    replaceFile(downloaded.get("text-model.json")!, paths.textModel);
+    if (!local.get("own-field.bin")!.reused) replaceFile(local.get("own-field.bin")!.path, paths.ownField);
+    if (!textEntry.reused) replaceFile(textEntry.path, paths.textModel);
     // Public trained data must not downgrade a newer bundled/local model. The text model and
     // field are still updated; only the main checkpoint is gated by the same upgrade rules as
     // user imports and the trainer watcher.
     importModelTextIfPreferred(activeText, "GitHub trained data");
-    setRuntimeTextModel(textModel);
+    if (textModel) setRuntimeTextModel(textModel);
+    else registerTextModelLoader();
     forgetOwnField();
-    writeState(paths.state, { version: manifest.version, installedAt: new Date().toISOString() });
+    const files: Partial<Record<TrainedDataFileName, InstalledFileState>> = {};
+    for (const name of TRAINED_DATA_FILE_NAMES) {
+      const entry = entries.get(name)!;
+      files[name] = { sha256: entry.sha256, size: entry.size };
+    }
+    writeState(paths.state, { version: manifest.version, installedAt: new Date().toISOString(), files });
 
     return { status: "updated", changed: true, version: manifest.version };
   } catch (error) {
@@ -232,13 +292,19 @@ export async function syncTrainedData(): Promise<TrainedDataSyncResult> {
 let started = false;
 
 /**
- * Startup entry point. The network work starts after the window paints; a failed sync is never
- * fatal and the next launch retries it.
+ * Startup entry point and periodic poll. The first check starts after the window paints; a failed
+ * check is never fatal and the next poll (or next launch) retries it. Other devices that publish
+ * a newly trained model therefore update this install while it stays open.
  */
-export function startTrainedDataSync(onInstalled: (status: ModelStatus) => void): void {
+export function startTrainedDataSync(onInstalled: (status: ModelStatus) => void, options: TrainedDataSyncOptions = {}): void {
   if (started) return;
   started = true;
-  const timer = setTimeout(() => {
+  const requestedPoll = Number(options.pollMs);
+  const pollMs = Number.isFinite(requestedPoll) && requestedPoll >= 1_000 ? requestedPoll : DEFAULT_SYNC_POLL_MS;
+  let busy = false;
+  const run = () => {
+    if (busy) return;
+    busy = true;
     void syncTrainedData().then((result) => {
       if (result.changed) onInstalled(modelStatus());
       if (result.status === "error" || result.status === "offline") {
@@ -246,7 +312,10 @@ export function startTrainedDataSync(onInstalled: (status: ModelStatus) => void)
       }
     }).catch((error: unknown) => {
       console.warn("[trained-data] sync failed:", error instanceof Error ? error.message : error);
-    });
-  }, 1_000);
-  timer.unref?.();
+    }).finally(() => { busy = false; });
+  };
+  const first = setTimeout(run, 1_000);
+  first.unref?.();
+  const poll = setInterval(run, pollMs);
+  poll.unref?.();
 }

@@ -5,8 +5,8 @@ using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text;
 
-[assembly: AssemblyTitle("StudioForge Contribute - turn off in Settings > Lend a little of this PC")]
-[assembly: AssemblyDescription("Runs StudioForge AI's local contribution training. Turn it off with the switch in StudioForge AI > Settings & add-ons > Lend a little of this PC, or quit StudioForge AI.")]
+[assembly: AssemblyTitle("StudioForge Contribute - turn off in StudioForge AI > Trainer")]
+[assembly: AssemblyDescription("Runs StudioForge AI's local contribution training. Turn it off with the Automatic training switch in StudioForge AI > Trainer, or quit StudioForge AI.")]
 [assembly: AssemblyProduct("StudioForge")]
 [assembly: AssemblyCompany("StudioForge")]
 [assembly: AssemblyCopyright("Copyright StudioForge")]

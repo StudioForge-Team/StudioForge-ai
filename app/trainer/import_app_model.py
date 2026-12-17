@@ -25,7 +25,7 @@ if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
 from export_unet import ORDER  # noqa: E402
-from train_unet import SpatialModel, set_grid  # noqa: E402
+from train_unet import SpatialModel, saved_coarse_scale, set_grid  # noqa: E402
 
 
 def convert(model_path: str, out_path: str) -> dict:
@@ -36,7 +36,14 @@ def convert(model_path: str, out_path: str) -> dict:
 
     grid = int(metadata.get("grid", 32))
     set_grid(grid)
+    try:
+        coarse_scale = saved_coarse_scale(metadata)
+    except ValueError as error:
+        raise SystemExit(str(error))
     model = SpatialModel(grid=grid)
+    model.coarse_scale = coarse_scale
+    if metadata.get("textFeat") is True and grid == 32:
+        model.enable_text_feat()
     template = model.state_dict()
 
     order = list(ORDER)
@@ -44,6 +51,8 @@ def convert(model_path: str, out_path: str) -> dict:
         order = [name for name in order if not name.startswith("text_volume.")]
     if not metadata.get("textCoarse"):
         order = [name for name in order if not name.startswith("text_coarse.")]
+    if not metadata.get("textFeat") or grid != 32:
+        order = [name for name in order if not name.startswith("text_feat.")]
 
     payload = np.frombuffer(base64.b64decode(metadata["weights"]), dtype=np.float32)
     state: dict[str, torch.Tensor] = {}
@@ -77,6 +86,7 @@ def convert(model_path: str, out_path: str) -> dict:
         "frame": str(meta.get("frame", "legacy")),
         "ema": bool(meta.get("ema", False)),
         "modelRevision": int(meta.get("modelRevision", 3)),
+        "coarseScale": coarse_scale,
         "seed": 1234,
         # Only the heads present in the installed model: an untrained optional head must not
         # come back to life with random weights when this checkpoint is exported again.

@@ -10,7 +10,6 @@ const {
   normalizeTrainingTargets,
   trainingTargetArg,
   trainingTargetLabel,
-  trainingTargetShares,
 } = require("../dist-electron/trainingTargets.js");
 
 function tagged(type, value) {
@@ -102,13 +101,13 @@ test("nested models in one folder stay separate scenes", () => {
 
 test("Forge installed, enabled and active state has one source", () => {
   const installed = { installed: true, enabled: true };
-  const model = { hasInstalledCopy: true, selectionId: "installed" };
+  const model = { hasInstalledCopy: true };
   assert.deepEqual(forgeLifecycle(installed, model, "installed"), {
     installed: true,
     enabled: true,
     active: true,
   });
-  assert.deepEqual(forgeLifecycle(installed, { ...model, selectionId: "bundled" }, "bundled"), {
+  assert.deepEqual(forgeLifecycle(installed, model, "bundled"), {
     installed: true,
     enabled: true,
     active: false,
@@ -123,33 +122,47 @@ test("Forge installed, enabled and active state has one source", () => {
     enabled: false,
     active: true,
   });
-  assert.deepEqual(forgeLifecycle(installed, { hasInstalledCopy: false, selectionId: "" }, "bundled"), {
+  assert.deepEqual(forgeLifecycle(installed, { hasInstalledCopy: false }, "bundled"), {
     installed: false,
     enabled: false,
     active: false,
   });
 });
 
-test("Trainer balances the two data targets and keeps one on", () => {
-  const both = normalizeTrainingTargets({ modeler: true, forge: true });
-  assert.equal(trainingTargetArg(both), "modeler,forge");
-  assert.deepEqual(trainingTargetShares(both), { modeler: 50, forge: 50 });
-  assert.match(trainingTargetLabel(both), /50\/50/);
+test("Trainer has Forge 3D and Forge chat targets with no library modeler target", () => {
+  const both = normalizeTrainingTargets(undefined);
+  assert.deepEqual(both, { forge: true, chat: true });
+  assert.equal(trainingTargetArg(both), "forge");
+  assert.equal(trainingTargetLabel(both), "Forge 3D + Forge chat");
+  assert.equal("modeler" in both, false);
 
-  const forge = normalizeTrainingTargets({ modeler: false, forge: true });
+  const forge = normalizeTrainingTargets({ forge: true, chat: false });
   assert.equal(trainingTargetArg(forge), "forge");
-  assert.deepEqual(trainingTargetShares(forge), { modeler: 0, forge: 100 });
   assert.equal(trainingTargetLabel(forge), "Forge 3D only");
 
-  const modeler = normalizeTrainingTargets({ modeler: true, forge: false });
-  assert.equal(trainingTargetArg(modeler), "modeler");
-  assert.deepEqual(trainingTargetShares(modeler), { modeler: 100, forge: 0 });
+  const chat = normalizeTrainingTargets({ forge: false, chat: true });
+  assert.equal(trainingTargetArg(chat), "");
+  assert.equal(trainingTargetLabel(chat), "Forge chat only");
+
+  // Old { modeler, forge } settings migrate to the single Forge 3D target and start chat on.
+  assert.deepEqual(normalizeTrainingTargets({ modeler: true, forge: false }), {
+    forge: true,
+    chat: true,
+  });
+  assert.deepEqual(normalizeTrainingTargets({ modeler: false, forge: true }), {
+    forge: true,
+    chat: true,
+  });
 
   // The master switch is the off button. Saving both targets off restores a usable default
   // instead of making the enabled trainer do nothing.
-  assert.deepEqual(normalizeTrainingTargets({ modeler: false, forge: false }), {
-    modeler: true,
+  assert.deepEqual(normalizeTrainingTargets({ forge: false, chat: false }), {
     forge: true,
+    chat: true,
+  });
+  assert.deepEqual(normalizeTrainingTargets({ modeler: false, forge: false }), {
+    forge: true,
+    chat: true,
   });
 });
 

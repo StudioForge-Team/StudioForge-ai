@@ -3,7 +3,7 @@ import type { ContributionPoint } from "../electron/contribute";
 import type { ForgeChatSmartsPoint } from "../electron/forgeTypes";
 import { FORGE_CHAT_NAME } from "./chat/forgeChatModel";
 
-type Tab = "modeler" | "chat";
+type Tab = "forge" | "chat";
 
 type Props = {
   history: ContributionPoint[];
@@ -13,13 +13,13 @@ type Props = {
   chatExamples?: number;
   chatLessons?: number;
   chatTeacherOnly?: boolean;
-  modelerTotal?: number | null;
+  forgeTotal?: number | null;
 };
 
 function Tabs({ tab, setTab }: { tab: Tab; setTab: (next: Tab) => void }) {
   return (
     <div className="tm-chart-tabs" role="tablist" aria-label="Training model">
-      <button type="button" role="tab" aria-selected={tab === "modeler"} className={tab === "modeler" ? "on" : ""} onClick={() => setTab("modeler")}>
+      <button type="button" role="tab" aria-selected={tab === "forge"} className={tab === "forge" ? "on" : ""} onClick={() => setTab("forge")}>
         Forge 3D
       </button>
       <button type="button" role="tab" aria-selected={tab === "chat"} className={tab === "chat" ? "on" : ""} onClick={() => setTab("chat")}>
@@ -67,12 +67,12 @@ export function TrainingChart({
   live = false,
   enabled = null,
   chatHistory = [],
-  modelerTotal = null,
+  forgeTotal = null,
   chatExamples = 0,
   chatLessons = 0,
   chatTeacherOnly = false,
 }: Props) {
-  const [tab, setTab] = useState<Tab>("modeler");
+  const [tab, setTab] = useState<Tab>("forge");
 
   if (tab === "chat") {
     const copy = [
@@ -101,9 +101,9 @@ export function TrainingChart({
     latestByRun.set(key, Math.max(latestByRun.get(key) ?? 0, point.step));
     steps.push([...latestByRun.values()].reduce((sum, value) => sum + value, 0));
   }
-  const total = modelerTotal ?? (steps.length ? steps[steps.length - 1] : 0);
+  const total = forgeTotal ?? (steps.length ? steps[steps.length - 1] : 0);
   const value = total;
-  const line = modelerTotal !== null && modelerTotal > 0 ? [...steps, modelerTotal] : steps;
+  const line = forgeTotal !== null && forgeTotal > 0 ? [...steps, forgeTotal] : steps;
   const copy = enabled === false
     ? "Training is off. Turn on Trainer above."
     : enabled === true && steps.length === 0

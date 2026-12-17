@@ -68,6 +68,10 @@ ORDER = [
     "block4.film.weight", "block4.film.bias",
     "occupancy.weight", "occupancy.bias",
     "colour.weight", "colour.bias",
+    "text_feat.cond.0.weight", "text_feat.cond.0.bias",
+    "text_feat.cond.2.weight", "text_feat.cond.2.bias",
+    "text_feat.spatial.0.weight", "text_feat.spatial.0.bias",
+    "text_feat.spatial.2.weight", "text_feat.spatial.2.bias",
 ]
 
 
@@ -112,9 +116,16 @@ def metadata_from_saved(saved: dict, image_iou: float | None = None,
     state = model.state_dict()
     has_text_volume = "text_volume.2.weight" in state and "text_volume.2.weight" in saved["model"]
     has_text_coarse = "text_coarse.2.weight" in state and "text_coarse.2.weight" in saved["model"]
+    has_text_feat = "text_feat.cond.0.weight" in state and "text_feat.cond.0.weight" in saved["model"]
+    try:
+        coarse_scale = train_unet.saved_coarse_scale(saved)
+    except ValueError as error:
+        raise SystemExit(str(error))
     order = ORDER if has_text_volume else [name for name in ORDER if not name.startswith("text_volume.")]
     if not has_text_coarse:
         order = [name for name in order if not name.startswith("text_coarse.")]
+    if not has_text_feat:
+        order = [name for name in order if not name.startswith("text_feat.")]
     missing = [name for name in order if name not in state]
     if missing:
         raise SystemExit(f"checkpoint is missing {missing}")
@@ -124,7 +135,7 @@ def metadata_from_saved(saved: dict, image_iou: float | None = None,
     vocab = load_vocab(vocab_path)
     metadata = {
         "trained": True,
-        "version": 8 if grid != 32 else (7 if (has_text_volume or has_text_coarse) else 6),
+        "version": 8 if (grid != 32 or has_text_feat) else (7 if (has_text_volume or has_text_coarse) else 6),
         "arch": "spatial-unet",
         "grid": grid,
         "colourGrid": colour_grid,
@@ -142,6 +153,8 @@ def metadata_from_saved(saved: dict, image_iou: float | None = None,
         "texturePrior": True,
         "textVolume": bool(has_text_volume),
         "textCoarse": bool(has_text_coarse),
+        "textFeat": bool(has_text_feat),
+        "coarseScale": coarse_scale,
         "weights": base64.b64encode(payload).decode("ascii"),
         "meta": {
             "steps": int(saved.get("step", 0)),
@@ -204,14 +217,21 @@ def main() -> int:
     parser.add_argument("--image-iou", type=float, default=None, help="measured ensemble image+text IoU")
     parser.add_argument("--text-iou", type=float, default=None, help="measured ensemble text-only IoU")
     parser.add_argument("--vocab", default="", help="606-word vocabulary JSON (defaults to trainer/vocab.json)")
-    parser.add_argument("--out", default=os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "electron", "ownUnetWeights.ts"))
-    parser.add_argument("--out-json", default="", help="also write a pure JSON model the app can import")
+    default_ts = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "electron", "ownUnetWeights.ts")
+    parser.add_argument("--out", default="", help="TypeScript model output; defaults to electron/ownUnetWeights.ts unless --out-json is used alone")
+    parser.add_argument("--out-json", default="", help="write a pure JSON model the app can import")
     args = parser.parse_args()
+    if not args.out and not args.out_json:
+        args.out = default_ts
+    elif not args.out:
+        # Exporting an importable JSON candidate must not overwrite the bundled app model.
+        args.out = ""
 
     saved = torch.load(args.checkpoint, map_location="cpu", weights_only=False)
     metadata = metadata_from_saved(saved, args.image_iou, args.text_iou, args.vocab)
-    write_ts(args.out, metadata)
-    print(f"wrote {args.out} · {metadata['weightCount']:,} floats · {os.path.getsize(args.out) / 1e6:.1f} MB")
+    if args.out:
+        write_ts(args.out, metadata)
+        print(f"wrote {args.out} · {metadata['weightCount']:,} floats · {os.path.getsize(args.out) / 1e6:.1f} MB")
     if args.out_json:
         write_json(args.out_json, metadata)
         print(f"wrote {args.out_json}")

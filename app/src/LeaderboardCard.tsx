@@ -30,7 +30,7 @@ export function LeaderboardCard({ signedIn }: { signedIn: boolean }) {
         id: entry.id,
         name: entry.name,
         avatar: entry.avatar,
-        meta: entry.gpu && entry.gpu !== "unknown GPU" ? entry.gpu : "Training contributor",
+        meta: entry.gpu && entry.gpu !== "unknown GPU" ? entry.gpu : "Contributor",
         value: entry.steps.toLocaleString(),
         unit: "steps",
         me: entry.me,
@@ -39,19 +39,17 @@ export function LeaderboardCard({ signedIn }: { signedIn: boolean }) {
   return (
     <LeaderboardBoard
       id="training-board-title"
-      title="Forge 3D training"
-      subtitle="Most Forge 3D training steps · top 3 when the month closes earn Artisan."
+      title="Training"
+      subtitle="Forge 3D steps"
+      icon="trophy"
       badge={
         <span className={`tm-chip ${rank ? "on" : ""}`}>
           {rank ? `You're #${rank}` : signedIn ? "No passes yet" : "Sign in to join"}
         </span>
       }
       rows={rows}
-      loadingText="Reading contributor files…"
-      emptyText={signedIn
-        ? "No contributor files found yet. A finished contribution pass writes one to the app's private contribution folder."
-        : "Sign in from Account, then finish a contribution pass to appear here."}
-      note={`Ranked by total Forge 3D steps across every run. ${signedIn ? "Your account profile is shown on this PC's row." : "Signed-out PCs are not listed."} Shared run-status.json files from Downloads join automatically.`}
+      loadingText="Loading training…"
+      emptyText={signedIn ? "No training passes yet." : "Sign in and finish a training pass."}
     />
   );
 }

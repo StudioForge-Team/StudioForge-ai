@@ -1,12 +1,14 @@
-name: Windows secure release
+name: Windows release build
 
-# The public installer cannot be built on a GitHub-hosted Windows runner. The NSIS package
-# needs the portable Windows Python + PyTorch runtime (app/trainer/runtime) and the private
-# u2netp / scenes / own-unet assets that are not in this repository. The secure installer is
-# built locally on a Windows PC with those assets and the same relay variables.
+# The NSIS installer cannot be built on a GitHub-hosted Windows runner: it needs the portable
+# Windows Python + PyTorch runtime (app/trainer/runtime) and the private u2netp / scenes /
+# own-unet assets that are not in this repository. The installer is built locally on Windows and
+# attached to the rolling release by the maintainer.
 #
-# This workflow verifies and publishes the relay-configured app build. It never reads a Z.ai
-# key or app/free-keys.local.json. The Z.ai key lives only in the relay Worker's secrets.
+# This workflow verifies the app build and publishes its app bundle ZIP. When the repository
+# variables STUDIOFORGE_RELAY_URL and STUDIOFORGE_RELAY_TOKEN are set, it builds with the shared
+# relay. Otherwise it builds keyless, with no relay address and no owner keys. It never reads a
+# Z.ai key or app/free-keys.local.json.
 
 on:
   workflow_dispatch:
@@ -27,7 +29,7 @@ defaults:
 
 jobs:
   windows:
-    name: Relay-configured Windows build
+    name: Windows app build
     runs-on: windows-latest
     timeout-minutes: 90
     env:
@@ -46,16 +48,6 @@ jobs:
           cache: npm
           cache-dependency-path: app/package-lock.json
 
-      - name: Check the relay variables
-        shell: pwsh
-        run: |
-          if (-not $env:STUDIOFORGE_RELAY_URL) {
-            throw "Set the repository variable STUDIOFORGE_RELAY_URL to the deployed relay URL."
-          }
-          if (-not $env:STUDIOFORGE_RELAY_TOKEN) {
-            throw "Set the repository variable STUDIOFORGE_RELAY_TOKEN to the relay app token."
-          }
-
       - name: Check the tag matches package.json
         if: startsWith(github.ref, 'refs/tags/')
         shell: bash
@@ -70,8 +62,16 @@ jobs:
         run: npm ci
 
       - name: Write the relay configuration
-        # This is the secure build. Do not run keys:free and do not add a Z.ai key.
-        run: npm run relay:build
+        # Never run keys:free here. Build with the shared relay when its public URL and app token
+        # are configured; otherwise write an empty relay module so the build stays keyless.
+        shell: pwsh
+        run: |
+          if ($env:STUDIOFORGE_RELAY_URL -and $env:STUDIOFORGE_RELAY_TOKEN) {
+            npm run relay:build
+          } else {
+            Write-Host "Relay variables are not set; building keyless."
+            npm run relay:ensure
+          }
 
       - name: Build the app
         run: npm run build

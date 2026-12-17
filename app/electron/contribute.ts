@@ -1,9 +1,10 @@
-/**
- * Trainer: an automatic, user-sized training loop that trains the shared 3D U-Net from the 3D
- * modeler and Forge 3D data sets. Turning the switch on starts passes immediately and queues the
- * next one after each pass; turning it off stops the current pass and the queue. When both data
- * sets are on, each batch is balanced 50/50. The slider is an average share of the machine, spent
- * as a duty cycle so the trainer never pins a core or spins the fans.
+/*
+ * Trainer: an automatic, user-sized training loop for two separate local targets. Forge 3D is
+ * the 3D modeler: one spatial U-Net trained on every 3D scene in the corpus. Forge chat is the
+ * local chat memory, trained from finished chats only. Turning the switch on starts passes
+ * immediately and queues the next one after each pass; turning it off stops the current pass and
+ * the queue. The slider is an average share of the machine, spent as a duty cycle so the trainer
+ * never pins a core or spins the fans.
  *
  * The packaged trainer uses its own CPU PyTorch runtime, so this works on a clean PC. If a
  * system Python already has CUDA torch or torch-directml, the same trainer uses that GPU instead.
@@ -15,6 +16,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { trainerEnv, trainerPython } from "./trainerRuntime";
+import { retrainForgeChat, setForgeChatTrainingEnabled } from "./forgeChatTraining";
 import { detectGpuRuntime } from "./trainerGpu";
 import { gpuTrainerBudget, trainerBudget } from "./trainerBudget";
 import { savedDisplayName } from "./profile";
@@ -26,9 +28,7 @@ import {
   normalizeTrainingTargets,
   trainingTargetArg,
   trainingTargetLabel,
-  trainingTargetShares,
   type TrainingTargets,
-  type TrainingTargetShares,
 } from "./trainingTargets";
 
 export type TrainingDeviceMode = "auto" | "gpu" | "cuda" | "directml" | "cpu";
@@ -45,7 +45,7 @@ export type ContributionSettings = {
   gpuMemoryShare: number;
   /** 0 uses the GPU/CPU default; otherwise a fixed training batch size. */
   batchSize: number;
-  /** Which data sets the shared U-Net learns from; both are balanced per batch. */
+  /** Forge 3D trains the 3D modeler; Forge chat trains local chat memory from finished chats. */
   targets: TrainingTargets;
 };
 export type ContributionState = "off" | "starting" | "training" | "waiting" | "paused" | "blocked" | "background";
@@ -99,8 +99,6 @@ export type ContributionStatus = ContributionSettings & {
   focusSubject: string;
   focusFamily: string;
   focusRecognised: boolean;
-  /** Equal pass duty for the enabled data sets, in percent. */
-  targetShare: TrainingTargetShares;
 };
 
 // 10% of the machine is enough for a pass to make steady progress and still be invisible in Task
@@ -173,7 +171,6 @@ let status: ContributionStatus = {
   focusSubject: "",
   focusFamily: "",
   focusRecognised: false,
-  targetShare: trainingTargetShares(DEFAULT_TRAINING_TARGETS),
 };
 
 type FocusRequest = FocusScene & { requestedAt: number };
@@ -295,6 +292,7 @@ function load() {
   } catch {
     settings = { ...DEFAULTS };
   }
+  setForgeChatTrainingEnabled(settings.targets.chat);
   loadHistory();
   status = { ...status, ...settings, state: settings.enabled ? "waiting" : "off", nextRunAt: 0 };
 }
@@ -461,6 +459,59 @@ function snapshotRecoveryCheckpoint(checkpoint: string): void {
   }
 }
 
+function runChatOnlyPass(): void {
+  const previous = status;
+  status = {
+    ...status,
+    ...settings,
+    state: "training",
+    nextRunAt: 0,
+    running: true,
+    message: "training Forge chat from finished chats…",
+    lastModel: "",
+    manual: false,
+    focusPrompt: "",
+    focusMatches: 0,
+    focusIou: null,
+    focusSubject: "",
+    focusFamily: "",
+    focusRecognised: false,
+  };
+  let exitCode = 0;
+  try {
+    const result = retrainForgeChat();
+    status.message = result.message || "Forge chat memory is up to date.";
+  } catch (error) {
+    exitCode = 1;
+    status.message = `Forge chat training failed: ${error instanceof Error ? error.message : String(error)}`;
+  }
+  status = {
+    ...status,
+    // A chat pass leaves the last 3D steps, loss, validation and history untouched.
+    steps: previous.steps,
+    target: previous.target,
+    loss: previous.loss,
+    validation: previous.validation,
+    history: previous.history,
+    batch: previous.batch,
+    rate: previous.rate,
+    device: previous.device,
+    gpu: previous.gpu,
+    cpuThreads: previous.cpuThreads,
+    duty: previous.duty,
+    machineShare: previous.machineShare,
+    running: false,
+    state: settings.enabled ? "waiting" : "off",
+    lastPassAt: Date.now(),
+    lastExitCode: exitCode,
+  };
+  if (settings.enabled) schedule(exitCode === 0 ? 15 * 60_000 : 30_000);
+  else {
+    status.nextRunAt = 0;
+    nextRunAt = 0;
+  }
+}
+
 async function runPass(epoch: number) {
   if (epoch !== runEpoch || (!settings.enabled && !manualFocus) || child) return;
   if (Date.now() < nextRunAt) {
@@ -491,6 +542,13 @@ async function runPass(epoch: number) {
   const passSteps = focus ? Math.min(unetSteps, 1_200) : unetSteps;
   const targets = normalizeTrainingTargets(settings.targets);
   const targetLabel = trainingTargetLabel(targets);
+  // Forge chat is a fast local index rebuild. With only chat enabled, skip the Python 3D pass
+  // and the corpus preparation entirely; finished chats also train it as they happen.
+  if (!targets.forge) {
+    focusRequest = null;
+    runChatOnlyPass();
+    return;
+  }
   const outDir = contributeDir();
   fs.mkdirSync(outDir, { recursive: true });
   // A stale marker from a previous quit must never stop the next pass before it starts.
@@ -592,9 +650,8 @@ async function runPass(epoch: number) {
           "--focus-file", focus.file,
           "--focus-scenes", "96",
         ] : []),
-        // Both data sets feed the same U-Net. The trainer balances batches 50/50 when both are on;
-        // a single selected target owns every batch.
-        "--targets", trainingTargetArg(targets),
+        // Forge 3D is the single 3D modeler target; its Python pass trains on every 3D scene.
+        "--targets", trainingTargetArg(targets), // always "forge" on this branch
         // A pass is a fixed, quiet slice of the day. Closing the app drops this marker; the
         // trainer stops at the next step, validates and saves instead of being killed mid-pass.
         "--stop-file", stopFile,
@@ -860,7 +917,6 @@ export function contributionStatus(): ContributionStatus {
     ...status,
     ...settings,
     supported: TRAINER_SUPPORTED,
-    targetShare: trainingTargetShares(settings.targets),
   };
 }
 
@@ -872,6 +928,10 @@ export function contributionStatus(): ContributionStatus {
 export async function startFocusTraining(rawPrompt: string): Promise<ContributionStatus> {
   if (!TRAINER_SUPPORTED) {
     status.message = "Trainer is available on Windows only.";
+    return contributionStatus();
+  }
+  if (!normalizeTrainingTargets(settings.targets).forge) {
+    status.message = "Turn on Forge 3D training to train a prompt.";
     return contributionStatus();
   }
   const prompt = normalizeFocusPrompt(rawPrompt);
@@ -921,6 +981,7 @@ export function saveContribution(next: Partial<ContributionSettings>): Contribut
   }
   const wasEnabled = settings.enabled;
   const deviceChanged = next.deviceMode !== undefined && next.deviceMode !== settings.deviceMode;
+  const previousTargets = normalizeTrainingTargets(settings.targets);
   settings = {
     enabled: next.enabled ?? settings.enabled,
     share: next.share === undefined ? settings.share : Math.min(MAX_SHARE, Math.max(5, Math.round(next.share))),
@@ -936,6 +997,12 @@ export function saveContribution(next: Partial<ContributionSettings>): Contribut
     batchSize: next.batchSize === undefined ? settings.batchSize : normalizeBatchSize(next.batchSize),
     targets: next.targets === undefined ? settings.targets : normalizeTrainingTargets(next.targets),
   };
+  const targetsChanged = previousTargets.forge !== settings.targets.forge || previousTargets.chat !== settings.targets.chat;
+  setForgeChatTrainingEnabled(settings.targets.chat);
+  if (!settings.targets.forge) {
+    focusRequest = null;
+    status.focusPrompt = "";
+  }
   // A GPU failure disables GPU passes for the session so the next pass can finish on CPU. Choosing
   // a different explicit device is a user request to retry; do not keep the old failure stuck.
   if (deviceChanged && settings.deviceMode !== "cpu") gpuDisabled = false;
@@ -945,6 +1012,12 @@ export function saveContribution(next: Partial<ContributionSettings>): Contribut
     status.state = "starting";
     status.message = "training is on; the first pass starts shortly";
     schedule(5_000);
+  } else if (settings.enabled && targetsChanged && !child && !starting && status.state !== "training") {
+    // A target change can wake a chat-only pass into a 3D pass (or the reverse) without waiting
+    // out the long chat-only interval. A running pass finishes normally first.
+    status.state = "starting";
+    status.message = "training targets updated; the next pass starts shortly";
+    schedule(2_000);
   } else if (!settings.enabled) {
     focusRequest = null;
     manualFocus = false;

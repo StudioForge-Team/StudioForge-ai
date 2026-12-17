@@ -25,8 +25,13 @@ test("the generator does not render category labels beside a result or brief", (
 test("a stale build is hidden when settings change", () => {
   const app = source("App.tsx");
   assert.match(app, /\{meshPreview && !meshIsStale \? \(/, "the old preview can still be shown after a settings change");
-  assert.match(app, /Preview hidden/, "a stale preview needs an explicit hidden state");
-  assert.match(app, /The settings changed since this build\. Rebuild the mesh to preview it\./, "the hidden state must explain how to refresh it");
+  const hiddenAt = app.indexOf("Preview hidden");
+  assert.ok(hiddenAt >= 0, "a stale preview needs an explicit hidden state");
+  const hiddenState = app.slice(Math.max(0, hiddenAt - 500), hiddenAt + 700);
+  assert.match(hiddenState, /Settings changed\. Rebuild to refresh this preview\./, "the hidden state must explain how to refresh it");
+  const resultNoteAt = app.indexOf('meshIsStale && <div className="generator-result-note"');
+  assert.ok(resultNoteAt >= 0, "the stale-result note moved");
+  assert.match(app.slice(resultNoteAt, resultNoteAt + 300), /Settings changed\. Rebuild to refresh this preview\./, "the result note must match the hidden-state refresh hint");
 });
 
 test("editing or choosing a prompt clears the previous preview and result", () => {

@@ -6,7 +6,7 @@ the image branch learns to turn a reference outline into occupancy.
     python train_anywhere.py --steps 4000 --shards 0,1,2 --grid 32 --hidden 256
     python train_anywhere.py --self-test          # no download, 60 steps, verifies the pipeline
 
-Output: own-model.json (import in StudioForge: Settings -> 3D model -> Import model file).
+Output: own-model.json (the app installs newer exports from Downloads, imports or its trainer folder automatically).
 
 Data: Cap3D/ABO point clouds from Hugging Face (CC-BY-4.0). Downloads are resumable and the
 voxelised corpus is cached to scenes_cache.npz, so every later run skips both steps.
@@ -72,8 +72,16 @@ def fnv1a(text: str) -> int:
 
 
 def subword_ids(word: str, buckets: int) -> list[int]:
+    """Match electron/ownVoxelModel.ts: insertion order, duplicates removed, 1-based ids."""
+    if buckets <= 0:
+        return []
     padded = f"^{word}$"
-    return sorted({1 + (fnv1a(padded[i:i + 3]) % buckets) for i in range(max(0, len(padded) - 2))})
+    seen: list[int] = []
+    for index in range(len(padded) - 2):
+        token = 1 + (fnv1a(padded[index:index + 3]) % buckets)
+        if token not in seen:
+            seen.append(token)
+    return seen
 
 
 def build_vocab(buckets: int = 512) -> list[str]:
@@ -96,14 +104,31 @@ class Tokeniser:
         self.buckets = buckets
 
     def encode(self, text: str) -> list[int]:
+        """Exact port of the app's tokenise(): same words, order, subword fill and cap."""
         import re
 
         tokens: list[int] = []
         for word in re.findall(r"[a-z0-9]{2,}", str(text).lower()):
-            tokens.extend([self.index[word]] if word in self.index else subword_ids(word, self.buckets)[:3])
             if len(tokens) >= 16:
                 break
-        return tokens[:16] or [0]
+            known = self.index.get(word)
+            if known is not None:
+                tokens.append(known)
+                continue
+            pieces = subword_ids(word, self.buckets) if self.buckets > 0 else []
+            if pieces:
+                tokens.extend(pieces[:max(1, 16 - len(tokens))])
+            else:
+                tokens.append(0)
+        if not tokens:
+            tokens.append(0)
+        return tokens[:16]
+
+
+def scene_identities(summary: dict | None, fallback) -> list[str]:
+    """One identity rule for the validation split: source ids, or captions if absent."""
+    identities = [str(value) for value in ((summary or {}).get("ids") or [])]
+    return identities if len(identities) == len(fallback) else [str(value) for value in fallback]
 
 
 # ---------------------------------------------------------------- data
@@ -1542,7 +1567,7 @@ def main() -> int:
     if world_size > 1:
         dist.barrier()
         dist.destroy_process_group()
-    print("import it: StudioForge -> Settings -> 3D model -> Import model file")
+    print("the app installs this export automatically from Downloads, its imports folder or its trainer folder")
     return 0
 
 

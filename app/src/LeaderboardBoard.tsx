@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { Avatar } from "./Avatar";
+import { Icon } from "./icons";
 
 export type LeaderboardRow = {
   id: string;
@@ -16,7 +17,7 @@ function rankTone(place: number): string {
 }
 
 /**
- * Shared card and scrollable participant list for both community boards. Keeping the markup in
+ * Shared card and compact participant list for both community boards. Keeping the markup in
  * one place is what makes donations and training line up row for row.
  */
 export function LeaderboardBoard({
@@ -27,56 +28,64 @@ export function LeaderboardBoard({
   rows,
   loadingText,
   emptyText,
-  note,
+  icon = "trophy",
 }: {
   id: string;
   title: string;
   subtitle: string;
-  badge: ReactNode;
+  badge?: ReactNode;
   rows: LeaderboardRow[] | null;
   loadingText: string;
   emptyText: string;
-  note: ReactNode;
+  icon?: "trophy" | "heart";
 }) {
   return (
-    <section className="tm-card cm-leaderboard-card" aria-labelledby={id}>
-      <div className="tm-card-head">
-        <div>
-          <h2 id={id} className="tm-card-title">{title}</h2>
-          <p className="tm-card-sub">{subtitle}</p>
+    <section className="cm-board-card" aria-labelledby={id}>
+      <div className="cm-board-head">
+        <span className="cm-board-mark" aria-hidden="true"><Icon name={icon} size={16} /></span>
+        <div className="cm-board-heading">
+          <h2 id={id} className="cm-board-title">{title}</h2>
+          <p className="cm-board-sub">{subtitle}</p>
         </div>
-        {badge}
+        {badge && <div className="cm-board-badge">{badge}</div>}
       </div>
 
-      <div className="cm-board-scroll" role="region" aria-label={`${title} participants`} tabIndex={0}>
+      <div className="cm-board-scroll" role="region" aria-label={`${title} participants`} tabIndex={rows && rows.length > 6 ? 0 : undefined}>
         {rows === null ? (
-          <p className="tm-empty">{loadingText}</p>
+          <div className="cm-board-empty"><p>{loadingText}</p></div>
         ) : rows.length === 0 ? (
-          <p className="tm-empty">{emptyText}</p>
+          <div className="cm-board-empty">
+            <span className="cm-board-empty-mark" aria-hidden="true"><Icon name={icon} size={16} /></span>
+            <p>{emptyText}</p>
+          </div>
         ) : (
-          <div className="cm-board">
-            {rows.map((row, index) => (
-              <div className={`cm-board-row ${row.me ? "me" : ""}`} key={row.id}>
-                <span className={`cm-rank ${rankTone(index + 1)}`}>{index + 1}</span>
-                <Avatar src={row.avatar} name={row.name} size={25} />
-                <span className="cm-board-copy">
-                  <span className="cm-board-name">
-                    {row.name}
-                    {row.me && <span className="chip">you</span>}
+          <div className="cm-board-list">
+            {rows.map((row, index) => {
+              const place = index + 1;
+              return (
+                <div
+                  className={`cm-board-row ${row.me ? "is-me" : ""} ${place <= 3 ? `is-top is-top-${place}` : ""}`}
+                  key={row.id}
+                >
+                  <span className={`cm-rank ${rankTone(place)}`}>{place}</span>
+                  <Avatar src={row.avatar} name={row.name} size={30} />
+                  <span className="cm-board-copy">
+                    <span className="cm-board-name">
+                      <span className="cm-board-name-text">{row.name}</span>
+                      {row.me && <span className="cm-you">you</span>}
+                    </span>
+                    {row.meta && <span className="cm-board-meta">{row.meta}</span>}
                   </span>
-                  {row.meta && <span className="cm-board-meta">{row.meta}</span>}
-                </span>
-                <span className="cm-board-amount">
-                  {row.value}
-                  {row.unit && <span className="cm-board-unit">{row.unit}</span>}
-                </span>
-              </div>
-            ))}
+                  <span className="cm-board-amount">
+                    {row.value}
+                    {row.unit && <span className="cm-board-unit">{row.unit}</span>}
+                  </span>
+                </div>
+              );
+            })}
           </div>
         )}
       </div>
-
-      <p className="cm-board-note">{note}</p>
     </section>
   );
 }

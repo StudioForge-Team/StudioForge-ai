@@ -89,3 +89,52 @@ test("a batch of finished replies from other models becomes local lessons", asyn
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("the Forge chat target gates automatic lesson learning", () => {
+  const root = path.join(os.tmpdir(), `sf-chat-target-${process.pid}-${Date.now()}`);
+  const previous = process.env.LOCALAPPDATA;
+  process.env.LOCALAPPDATA = root;
+  const mock = {
+    app: { getPath: (name) => name === "temp" ? os.tmpdir() : root, getAppPath: () => process.cwd() },
+    BrowserWindow: { getAllWindows: () => [] },
+    dialog: { showOpenDialog: async () => ({ canceled: true, filePaths: [] }) },
+    ipcMain: { handle: () => undefined },
+  };
+  const load = Module._load;
+  Module._load = function (request, parent, isMain) {
+    if (request === "electron") return mock;
+    return load.call(this, request, parent, isMain);
+  };
+  try {
+    const trainer = require("../dist-electron/forgeChatTraining.js");
+    trainer.setForgeChatTrainingEnabled(false);
+    assert.equal(
+      trainer.rememberForgeChatTurn(
+        "Write a coin pickup.",
+        "Use a server Script with a Touched event, a debounce and a leaderstats coin reward so one pickup pays once.",
+      ),
+      null,
+    );
+    assert.equal(trainer.forgeChatTrainingStatus().chatLessons, 0);
+    const chatDir = path.join(root, "StudioForge", "forge", "chat-training");
+    assert.equal(fs.existsSync(path.join(chatDir, "index.json")), false, "target off must not rebuild the chat index");
+    trainer.setForgeChatTrainingEnabled(true);
+    const learned = trainer.rememberForgeChatTurn(
+      "Write a coin pickup.",
+      "Use a server Script with a Touched event, a debounce and a leaderstats coin reward so one pickup pays once.",
+    );
+    assert.equal(learned.chatLessons, 1);
+    trainer.flushForgeChatLearning();
+    assert.equal(trainer.forgeChatTrainingStatus().chatLessons, 1);
+  } finally {
+    try {
+      require("../dist-electron/forgeChatTraining.js").setForgeChatTrainingEnabled(true);
+    } catch {
+      // The module may not have loaded yet.
+    }
+    Module._load = load;
+    if (previous === undefined) delete process.env.LOCALAPPDATA;
+    else process.env.LOCALAPPDATA = previous;
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

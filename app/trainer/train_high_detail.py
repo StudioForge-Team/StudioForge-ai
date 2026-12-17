@@ -11,7 +11,7 @@ order of magnitude slower, so use a small --steps value to prove the pipeline fi
     python trainer/train_high_detail.py --base own-model.json --prepare
     python trainer/train_high_detail.py --base own-model.json --steps 20000 --batch 8
 
-The app installs the result with Settings -> 3D model -> Import model file.
+The app installs the result automatically when own-model-64.json is in Downloads or the StudioForge imports folder.
 """
 from __future__ import annotations
 
@@ -76,7 +76,7 @@ def main() -> int:
         command += ["--test-report", os.path.abspath(args.test_report)]
     run(command)
     print(f"\nHigh-detail model written to {os.path.abspath(args.out)}", flush=True)
-    print("Install it with Settings -> 3D model -> Import model file.", flush=True)
+    print("Copy own-model-64.json to Downloads to install it automatically.", flush=True)
     return 0
 
 

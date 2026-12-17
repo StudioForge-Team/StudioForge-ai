@@ -51,7 +51,7 @@ import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-from torch.utils.data import ConcatDataset, DataLoader, WeightedRandomSampler
+from torch.utils.data import ConcatDataset, DataLoader
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import train_anywhere as data  # noqa: E402
@@ -101,6 +101,49 @@ class FiLMBlock(nn.Module):
         return x + h * (1.0 + scale) + shift
 
 
+class TextFeatureHead(nn.Module):
+    """Tiny prompt heads that predict the frozen image encoder's condition and spatial deltas.
+
+    Trained by regression against the frozen image branch, without backprop through the 3D
+    decoder. At text-only inference their predictions are added to the zero-image branch, so the
+    frozen decoder gets image-like guidance from the prompt alone. The reference-image path never
+    uses them.
+    """
+
+    def __init__(self, condition: int = 256, side: int = 4):
+        super().__init__()
+        self.cond = nn.Sequential(
+            nn.Linear(condition, 256),
+            nn.SiLU(),
+            nn.Linear(256, condition),
+        )
+        self.spatial = nn.Sequential(
+            nn.Linear(condition, 256),
+            nn.SiLU(),
+            nn.Linear(256, 64 * side * side),
+        )
+
+
+DEFAULT_COARSE_SCALE = 0.9
+LEGACY_COARSE_SCALE = 0.5
+COARSE_SCALE_MIN = 0.05
+COARSE_SCALE_MAX = 2.0
+
+
+def valid_coarse_scale(value: float) -> bool:
+    return math.isfinite(value) and COARSE_SCALE_MIN <= value <= COARSE_SCALE_MAX
+
+
+def saved_coarse_scale(saved: dict | None, default: float = LEGACY_COARSE_SCALE) -> float:
+    """Read the prompt residual scale from a checkpoint; old files default to 0.5."""
+    if not saved or saved.get("coarseScale") is None:
+        return default
+    value = float(saved["coarseScale"])
+    if not valid_coarse_scale(value):
+        raise ValueError(f"coarseScale {value} is outside {COARSE_SCALE_MIN}-{COARSE_SCALE_MAX}")
+    return value
+
+
 class SpatialModel(nn.Module):
     """Text + three silhouettes -> grid³ occupancy and 16³ colour."""
 
@@ -108,8 +151,10 @@ class SpatialModel(nn.Module):
                  grid: int | None = None):
         super().__init__()
         self.grid = int(grid or GRID)
+        self.condition_width = condition
         self.base_side = self.grid // 8
         self.coarse_side = self.grid // 4
+        self.text_feat = None
         self.embedding = nn.Embedding(vocab, 64, padding_idx=0)
         self.attention = nn.Linear(64, 1)
         nn.init.zeros_(self.attention.weight)
@@ -136,10 +181,10 @@ class SpatialModel(nn.Module):
         )
         nn.init.zeros_(self.text_coarse[2].weight)
         nn.init.zeros_(self.text_coarse[2].bias)
-        # The coarse head is a residual prior, not a replacement for the decoder. A 0.5 scale
-        # was selected on the held-out corpus; it keeps the image path's detail while fixing
-        # the prompt-only volume. Keep this value in sync with ownUnetInference.ts.
-        self.coarse_scale = 0.5
+        # The coarse head is a residual prior, not a replacement for the decoder. Checkpoints and
+        # app exports record the chosen value as coarseScale; 0.5 stays the default for older
+        # files that predate the field. New training passes use 0.9 unless resumed.
+        self.coarse_scale = LEGACY_COARSE_SCALE
 
         self.image = nn.Sequential(
             nn.Conv2d(3, 32, 3, stride=2, padding=1),
@@ -176,6 +221,14 @@ class SpatialModel(nn.Module):
         self.occupancy = nn.Conv3d(base // 4, 1, 1)
         self.colour = nn.Conv3d(base // 4, 3, 1)
 
+    def enable_text_feat(self) -> "TextFeatureHead":
+        """Attach the optional prompt-to-image-feature heads (32³ layout only)."""
+        if self.text_feat is None:
+            if self.grid != 32:
+                raise ValueError("text-feature heads are defined for the 32³ layout only")
+            self.text_feat = TextFeatureHead(self.condition_width, self.grid // 8)
+        return self.text_feat
+
     def load_state_dict(self, state_dict, strict: bool = True, assign: bool = False):
         """Load a checkpoint, adapting the three resolution-shaped tensors.
 
@@ -183,7 +236,16 @@ class SpatialModel(nn.Module):
         heads change size with the grid. A 32³ checkpoint can therefore initialize a 64³
         model: the constant is interpolated to the new grid, and the prompt heads start at
         their zero initialisation. Any other shape mismatch is still an error.
+
+        A checkpoint with ``text_feat.*`` tensors attaches those heads on a 32³ model. On a
+        different grid they are dropped, because the spatial delta map has a grid-specific shape.
         """
+        if any(name.startswith("text_feat.") for name in state_dict):
+            if self.grid == 32:
+                self.enable_text_feat()
+            else:
+                state_dict = {name: tensor for name, tensor in state_dict.items()
+                              if not name.startswith("text_feat.")}
         own = self.state_dict()
         adapted = {}
         for name, tensor in state_dict.items():
@@ -253,12 +315,13 @@ class SpatialModel(nn.Module):
         return super().load_state_dict(state_dict, strict=False, assign=assign)
 
     def forward(self, tokens: torch.Tensor, image: torch.Tensor, return_coarse: bool = False,
-                apply_coarse: bool = True):
+                apply_coarse: bool = True, apply_feature: bool | None = None):
         # The public callers keep the two-output signature; training also asks for the coarse
         # logits so they can be supervised directly against an 8³ target. The coarse residual is
         # used only on the no-reference path; with a real silhouette the decoder already has the
         # detail and the prior must not perturb the reference result.
 
+        use_feature = apply_coarse if apply_feature is None else apply_feature
         mask = tokens.ne(0)
         embedded = self.embedding(tokens)
         scores = self.attention(embedded).squeeze(-1).masked_fill(~mask, -1e4)
@@ -273,8 +336,16 @@ class SpatialModel(nn.Module):
         image8 = self.image[3:6](image16)
         feature = self.image[6:](image8)
         pixels = feature.mean((2, 3))
-        condition = self.condition(text + self.image_projection(pixels))
-        spatial = self.image_spatial(feature).unsqueeze(2).expand(-1, -1, self.base_side, -1, -1)
+        condition_input = text + self.image_projection(pixels)
+        spatial_map = self.image_spatial(feature)
+        # The teacher predicts deltas from the zero-image branch only; never apply it on top of a
+        # real silhouette (generated drafts can have apply_coarse=True together with an image).
+        if (use_feature and self.text_feat is not None and not bool(raw_image.any())):
+            side = self.grid // 8
+            condition_input = condition_input + self.text_feat.cond(text)
+            spatial_map = spatial_map + self.text_feat.spatial(text).reshape(-1, 64, side, side)
+        condition = self.condition(condition_input)
+        spatial = spatial_map.unsqueeze(2).expand(-1, -1, self.base_side, -1, -1)
         x = self.block1(self.constant.expand(tokens.shape[0], -1, -1, -1, -1) + spatial + volume_prior, condition)
         skip8 = self.image_skip8(image8).unsqueeze(2).expand(-1, -1, self.grid // 4, -1, -1)
         x = self.block2(self.up1(x) + skip8, condition)
@@ -446,30 +517,18 @@ def stable_validation_split(identities, fraction: float, cap: int, seed: int, fr
     return val_indices, train_indices, signature
 
 
-TRAINING_TARGETS = ("modeler", "forge")
-
-
-def scene_source(identity: str) -> str:
-    """Forge packs use a forge: prefix; everything else is 3D-modeler data."""
-    return "forge" if str(identity).startswith("forge:") else "modeler"
+TRAINING_TARGETS = ("forge",)
 
 
 def parse_targets(value: str) -> list[str]:
-    """Read --targets without letting a typo silently train nothing."""
+    """Read --targets. Forge 3D is the single 3D modeler target; library data is not separate."""
     targets = [part.strip().lower() for part in str(value).split(",") if part.strip()]
     unknown = [target for target in targets if target not in TRAINING_TARGETS]
     if unknown:
-        raise SystemExit(f"unknown training target(s): {', '.join(unknown)}; use modeler,forge")
+        raise SystemExit(f"unknown training target(s): {', '.join(unknown)}; use forge")
     if not targets:
         raise SystemExit("at least one training target is required")
     return list(dict.fromkeys(targets))
-
-
-def source_counts(identities, indices) -> dict[str, int]:
-    counts = {target: 0 for target in TRAINING_TARGETS}
-    for index in indices:
-        counts[scene_source(identities[int(index)])] += 1
-    return counts
 
 
 def load_focus_pack(path: str, prompt: str, frame: str = data.FRAME_LEGACY) -> tuple[np.ndarray, np.ndarray]:
@@ -564,8 +623,8 @@ def main() -> int:
     parser.add_argument("--steps", type=int, default=12000)
     parser.add_argument("--batch", type=int, default=8)
     parser.add_argument("--lr", type=float, default=8e-4)
-    parser.add_argument("--targets", default="modeler,forge",
-                        help="comma-separated training data: modeler, forge, or both; both are balanced per batch")
+    parser.add_argument("--targets", default="forge",
+                        help="kept for compatibility; Forge 3D is the only 3D target and trains on every scene")
     parser.add_argument("--val-fraction", type=float, default=0.05)
     parser.add_argument("--eval-every", type=int, default=500)
     parser.add_argument("--threads", type=int, default=max(1, (os.cpu_count() or 4) - 2))
@@ -624,9 +683,13 @@ def main() -> int:
                         help="occupancy resolution; 64 is the high-detail model")
     parser.add_argument("--frame", choices=["auto", "centred", "legacy"], default="auto",
                         help="voxel frame for new passes; a resumed checkpoint keeps its own")
+    parser.add_argument("--coarse-scale", type=float, default=None,
+                        help="prompt residual multiplier; fresh passes default 0.9, resumed checkpoints keep their saved value")
     parser.add_argument("--seed", type=int, default=1234)
     parser.add_argument("--smoke", action="store_true")
     args = parser.parse_args()
+    if args.coarse_scale is not None and not valid_coarse_scale(args.coarse_scale):
+        parser.error(f"--coarse-scale must be between {COARSE_SCALE_MIN} and {COARSE_SCALE_MAX}")
     if args.anchor_real_cache and args.anchor_weight <= 0:
         raise SystemExit(
             "--anchor-real-cache needs --anchor-weight above 0; without a teacher there is nothing to anchor to"
@@ -702,6 +765,16 @@ def main() -> int:
 
     frame = resolve_frame()
     print(f"voxel frame {frame}", flush=True)
+
+    if args.coarse_scale is not None:
+        coarse_scale = float(args.coarse_scale)
+    elif resume_payload:
+        try:
+            coarse_scale = saved_coarse_scale(resume_payload)
+        except ValueError as error:
+            raise SystemExit(str(error))
+    else:
+        coarse_scale = DEFAULT_COARSE_SCALE
 
     focus_prompt = args.focus_prompt.strip().replace("  ", " ")
     # Prompt passes need to score caption matches over the corpus, so they keep the array path.
@@ -791,52 +864,22 @@ def main() -> int:
     # Split and report by source identity, not by caption. Many Roblox scenes share a caption
     # such as "a green bush"; using the caption made them one identity and hid their held-out
     # rows. The caption list stays separate for short-prompt augmentation.
-    identities = [str(value) for value in (summary["ids"] if summary else [])]
-    if len(identities) != scenes:
-        identities = caption_texts if len(caption_texts) == scenes else [str(index) for index in range(scenes)]
+    identities = data.scene_identities(
+        summary, caption_texts if len(caption_texts) == scenes else [str(index) for index in range(scenes)]
+    )
     val_indices, train_indices, val_signature = stable_validation_split(
         identities, args.val_fraction, 512, args.seed, frame)
     targets = parse_targets(args.targets)
-    available_counts = source_counts(identities, np.concatenate([train_indices, val_indices]))
-    # A fresh install has modeler scenes before the first Roblox import. Do not block all
-    # training because one requested source is empty; say so and train the sources that exist.
-    empty_targets = [target for target in targets if available_counts[target] == 0]
-    if empty_targets:
-        targets = [target for target in targets if target not in empty_targets]
-        print(
-            f"no scenes for {', '.join(empty_targets)} yet; training {', '.join(targets) or 'nothing'}",
-            flush=True,
-        )
-    if not targets:
-        raise SystemExit(
-            "the selected training targets have no scenes; add data in Settings → Add-ons or enable another target"
-        )
-    # Filter by the source id before building the data sets. Forge and modeler rows share one
-    # corpus and one U-Net, so these switches select data, not a second model.
-    train_indices = np.asarray(
-        [index for index in train_indices if scene_source(identities[int(index)]) in targets],
-        dtype=np.int64,
-    )
-    val_indices = np.asarray(
-        [index for index in val_indices if scene_source(identities[int(index)]) in targets],
-        dtype=np.int64,
-    )
-    selected_counts = source_counts(identities, np.concatenate([train_indices, val_indices]))
-    missing = [target for target in targets if selected_counts[target] == 0]
-    if missing:
-        raise SystemExit(
-            f"no training scenes for {', '.join(missing)}; add data in Settings → Add-ons or enable another target"
-        )
     scenes = len(train_indices) + len(val_indices)
+    if scenes == 0:
+        raise SystemExit("no 3D training scenes found; add Forge 3D games or scene packs")
+    selected_counts = {"forge": scenes}
     print(
         f"validation {len(val_indices):,} held out of {scenes:,} selected scenes · split {val_signature} · "
         f"targets {','.join(targets)}",
         flush=True,
     )
-    print(
-        f"selected data · modeler {selected_counts['modeler']:,} · forge {selected_counts['forge']:,}",
-        flush=True,
-    )
+    print(f"selected data · Forge 3D {scenes:,} scenes", flush=True)
     # The planned target must be trained on, never used as a general validation scene.
     if focus_index is not None:
         val_indices = val_indices[val_indices != focus_index]
@@ -907,29 +950,10 @@ def main() -> int:
 
     val_data = data.Scenes(occupancy, colour, tokeniser, 1, val_indices, None, blocks=False, store=store)
     pin_memory = backend == "cuda"
-    sampler = None
-    if not focus_prompt and len(targets) > 1 and len(train_data) > 0:
-        # One shared U-Net, two data sets. Weight each item by the inverse of its source count so
-        # an epoch gives each enabled target the same number of samples. The sampler draws with
-        # replacement; the pass already stops on time, so coverage matters less than balance.
-        per_source = {target: max(1, selected_counts[target]) for target in targets}
-        aug = max(1, len(train_data) // max(1, len(train_indices)))
-        weights = []
-        for position in range(len(train_indices)):
-            source = scene_source(identities[int(train_indices[position])])
-            weights.extend([1.0 / per_source[source]] * aug)
-        sampler = WeightedRandomSampler(
-            weights=torch.as_tensor(weights, dtype=torch.double),
-            num_samples=len(train_data),
-            replacement=True,
-            generator=torch.Generator().manual_seed(args.seed),
-        )
-        print(f"balanced loader · {len(targets)} targets · batch {args.batch} · 50/50 target duty", flush=True)
     train_loader = DataLoader(
         train_data,
         batch_size=args.batch,
-        sampler=sampler,
-        shuffle=sampler is None,
+        shuffle=True,
         drop_last=True,
         num_workers=0,
         pin_memory=pin_memory,
@@ -947,11 +971,13 @@ def main() -> int:
         print(f"focus evaluation {len(focus_eval_indices):,} scenes", flush=True)
 
     model = SpatialModel(grid=GRID).to(device)
-    print(f"parameters {sum(p.numel() for p in model.parameters()):,}", flush=True)
+    model.coarse_scale = coarse_scale
+    print(f"parameters {sum(p.numel() for p in model.parameters()):,} · coarse scale {model.coarse_scale:g}", flush=True)
     resumed_score: float | None = None
     resumed_text = 0.0
     resumed_step = 0
     resumed_signature = ""
+    initial_revision = 0
     if resume_payload:
         model.load_state_dict(resume_payload["model"])
         resumed_step = int(resume_payload.get("step", 0))
@@ -976,6 +1002,10 @@ def main() -> int:
                     order = [name for name in order if not name.startswith("text_volume.")]
                 if payload.get("textCoarse") is False:
                     order = [name for name in order if not name.startswith("text_coarse.")]
+                if payload.get("textFeat") is True and source_grid == 32:
+                    source.enable_text_feat()
+                elif payload.get("textFeat") is not True:
+                    order = [name for name in order if not name.startswith("text_feat.")]
                 raw = base64.b64decode(payload["weights"])
                 values = np.frombuffer(raw, dtype=np.float32)
                 state = source.state_dict()
@@ -995,9 +1025,20 @@ def main() -> int:
                 # target is a different grid; every other weight transfers exactly.
                 model.load_state_dict(source.state_dict())
                 meta = payload.get("meta") or {}
+                if args.coarse_scale is None and not resume_payload:
+                    raw_scale = payload.get("coarseScale")
+                    if raw_scale is None:
+                        # JSON without the field was trained with the legacy 0.5 coefficient.
+                        coarse_scale = LEGACY_COARSE_SCALE
+                    else:
+                        coarse_scale = float(raw_scale)
+                        if not valid_coarse_scale(coarse_scale):
+                            raise ValueError(f"invalid coarseScale {coarse_scale}")
+                    model.coarse_scale = coarse_scale
                 resumed_step = int(meta.get("steps", 0))
                 resumed_score = float(meta.get("imageIou", 0)) or None
                 resumed_text = float(meta.get("textIou", 0))
+                initial_revision = int(meta.get("modelRevision", 0) or 0)
                 print(f"initialized from {args.init_from_model} at step {resumed_step:,} · image+text IoU {resumed_score or 0:.4f}", flush=True)
         except Exception as error:
             print(f"could not initialize from {args.init_from_model}: {error}; starting fresh", flush=True)
@@ -1037,6 +1078,7 @@ def main() -> int:
     anchor_teacher = None
     if args.anchor_weight > 0:
         anchor_teacher = SpatialModel(grid=GRID)
+        anchor_teacher.coarse_scale = model.coarse_scale
         anchor_teacher.load_state_dict(
             {name: tensor.detach().clone() for name, tensor in model.state_dict().items()}
         )
@@ -1107,7 +1149,30 @@ def main() -> int:
     # them away made every pass pay the bias-correction cold start over again.
     if isinstance(resume_payload.get("optimiser"), dict):
         try:
-            optimiser.load_state_dict(resume_payload["optimiser"])
+            saved_optimiser = resume_payload["optimiser"]
+            saved_groups = saved_optimiser.get("param_groups")
+            current_sizes = [len(group["params"]) for group in optimiser.param_groups]
+            # A cached-head checkpoint can predate the appended feature-teacher parameters. Keep
+            # the saved moments for every existing layer and let AdamW initialise the new heads.
+            if (isinstance(saved_groups, list) and len(saved_groups) == len(optimiser.param_groups)
+                    and all(len(group.get("params", [])) <= size for group, size in zip(saved_groups, current_sizes))):
+                saved_state = saved_optimiser.get("state")
+                used_ids = set(saved_state.keys()) if isinstance(saved_state, dict) else set()
+                for group in saved_groups:
+                    used_ids.update(int(value) for value in group.get("params", []))
+                next_id = (max(used_ids) + 1) if used_ids else 0
+                groups_copy = []
+                for group, size in zip(saved_groups, current_sizes):
+                    group_copy = dict(group)
+                    params = [int(value) for value in group.get("params", [])]
+                    if len(params) < size:
+                        extra = list(range(next_id, next_id + size - len(params)))
+                        next_id += len(extra)
+                        params.extend(extra)
+                    group_copy["params"] = params
+                    groups_copy.append(group_copy)
+                saved_optimiser = {**saved_optimiser, "param_groups": groups_copy}
+            optimiser.load_state_dict(saved_optimiser)
             # The checkpoint carries the previous pass's learning rate in its param groups. This
             # pass's --lr is the rate it should actually train at, so restore it after the load.
             for group in optimiser.param_groups:
@@ -1183,6 +1248,9 @@ def main() -> int:
                         focus_iou: float | None = None) -> None:
         directory = os.path.dirname(os.path.abspath(args.out))
         os.makedirs(directory, exist_ok=True)
+        revision = max(5, initial_revision, int(resume_payload.get("modelRevision", 5) or 5))
+        if model.text_feat is not None:
+            revision = max(revision, 6)
         payload = {
             "format": 1,
             "arch": "spatial-unet",
@@ -1202,9 +1270,11 @@ def main() -> int:
             "seed": args.seed,
             "valSignature": val_signature,
             "frame": frame,
-            # Candidate architecture: prompt-conditioned 4³ volume prior. Bumped from the
-            # shipped revision 2 so the app's loader can adopt the new weights explicitly.
-            "modelRevision": 3,
+            "coarseScale": float(model.coarse_scale),
+            # Revision 5 marks the aligned-tokeniser protocol: Python training tokens now
+            # match electron/ownVoxelModel.ts, so absolute validation scores from earlier
+            # revisions are not directly comparable. 64³ exports map this to revision 4.
+            "modelRevision": revision,
             "focusPrompt": focus_prompt,
             "focusIou": focus_iou,
             # Optimiser moments and the weight average carry the pass's learning into the next
@@ -1230,14 +1300,8 @@ def main() -> int:
             image,
         )
 
-    last_forge_text: float | None = None
-    last_forge_image: float | None = None
-    last_modeler_text: float | None = None
-    last_modeler_image: float | None = None
-
     @torch.no_grad()
     def evaluate_weights(weights=None) -> tuple[float, float]:
-        nonlocal last_forge_text, last_forge_image, last_modeler_text, last_modeler_image
         backup = None
         if weights is not None:
             backup = {name: tensor.detach().clone() for name, tensor in model.state_dict().items()}
@@ -1245,19 +1309,8 @@ def main() -> int:
         model.eval()
         ious: list[float] = []
         image_ious: list[float] = []
-        forge_text: list[float] = []
-        forge_image: list[float] = []
-        modeler_text: list[float] = []
-        modeler_image: list[float] = []
-        val_offset = 0
         for batch in val_loader:
             tokens, truth, _colour_truth, image = unpack(batch)
-            batch_size = int(truth.shape[0])
-            source_flags = [
-                scene_source(identities[int(val_indices[val_offset + index])])
-                for index in range(batch_size)
-                if val_offset + index < len(val_indices)
-            ]
             for use_image in (False, True):
                 with torch.autocast(device_type=autocast_device, dtype=amp_dtype, enabled=amp_enabled):
                     logits, _ = model(
@@ -1270,24 +1323,13 @@ def main() -> int:
                 per_scene = (intersection / union.clamp(min=1))
                 score = per_scene.mean().item()
                 (image_ious if use_image else ious).append(score)
-                forge_target = forge_image if use_image else forge_text
-                modeler_target = modeler_image if use_image else modeler_text
-                for index, source in enumerate(source_flags):
-                    target = forge_target if source == "forge" else modeler_target
-                    target.append(per_scene[index].item())
-            val_offset += batch_size
         if backup is not None:
             model.load_state_dict(backup)
         model.train()
-        last_forge_text = float(np.mean(forge_text)) if forge_text else None
-        last_forge_image = float(np.mean(forge_image)) if forge_image else None
-        last_modeler_text = float(np.mean(modeler_text)) if modeler_text else None
-        last_modeler_image = float(np.mean(modeler_image)) if modeler_image else None
-        if last_forge_text is not None:
-            print(f"  held-out Forge AI · text IoU {last_forge_text:.4f} · image+text IoU {last_forge_image:.4f}", flush=True)
-        if last_modeler_text is not None:
-            print(f"  held-out 3D modeler · text IoU {last_modeler_text:.4f} · image+text IoU {last_modeler_image:.4f}", flush=True)
-        return float(np.mean(ious)), float(np.mean(image_ious))
+        text_iou = float(np.mean(ious)) if ious else 0.0
+        image_iou = float(np.mean(image_ious)) if image_ious else 0.0
+        print(f"  held-out Forge 3D · text IoU {text_iou:.4f} · image+text IoU {image_iou:.4f}", flush=True)
+        return text_iou, image_iou
 
     @torch.no_grad()
     def evaluate_focus(weights=None) -> float | None:

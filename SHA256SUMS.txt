@@ -1,4 +1,4 @@
-# Windows keyless build (no owner keys, no relay). Old macOS and older Windows assets are owner-key builds; do not publish them.
-b684dffada981a0dd19e1bbed3eddea3ad7f1680314f0081f760d47e752baeff *StudioForge.Installer.exe
-555e0585537b5bb84a7e2abc840dc49648164b5b78f1f802948f2c363a04d2a8 *StudioForge-0.1.27-win-x64-portable.zip
-b23f0e909eba28dcfa1dd361360111fc521de873aa52aba03d7e7a33cf60e18a *latest.yml
+# Windows keyless build (no owner keys, no relay). macOS builds on this release are unsigned keyless builds.
+821e567213bf3e0d07f6c3eb4f595d3ae4c68fc46a3389923d08320fa8890f57 *StudioForge.Installer.exe
+702cffa593b4f62ed43648a40ff3d0d96aa3b84139c1a452b9bee17229ed3b4a *StudioForge-0.1.28-win-x64-portable.zip
+e8dc9ad11a13ede717ff05b00ee0ba4063cad2de5d90011d799bfd21865c51f7 *latest.yml

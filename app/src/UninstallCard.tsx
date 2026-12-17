@@ -16,7 +16,7 @@ const OPTIONS: Array<{ id: DataChoice; title: string; note: string }> = [
   {
     id: "preferences",
     title: "Settings & skills",
-    note: "Removes your model choices, behavior preferences and custom skills.",
+    note: "Removes your preferences and custom skills.",
   },
   {
     id: "chats",

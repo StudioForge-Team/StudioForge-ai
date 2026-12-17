@@ -223,6 +223,7 @@ def evaluate_checkpoint(
     grid = train_unet.set_grid(int(saved.get("grid", 32)))
     model = SpatialModel(grid=grid)
     model.load_state_dict(saved["model"])
+    model.coarse_scale = train_unet.saved_coarse_scale(saved)
     model.eval()
 
     tokeniser = data.Tokeniser(data.build_vocab(512), 512)

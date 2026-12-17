@@ -7,6 +7,7 @@ import { PromptTrainingCard } from "./PromptTrainingCard";
 import { Icon } from "./icons";
 import { FORGE_CHAT_NAME } from "./chat/forgeChatModel";
 import { FORGE_3D_NAME } from "../electron/modelBrand";
+import { FORGE_CHAT_TARGET_NAME } from "../electron/trainingTargets";
 
 const sf = window.sf;
 
@@ -38,17 +39,20 @@ function statusLabel(status: ContributionStatus): string {
   return "Waiting";
 }
 
-function targetName(target: "modeler" | "forge"): string {
-  return target === "forge" ? FORGE_3D_NAME : "3D modeler";
+function targetName(target: "forge" | "chat"): string {
+  return target === "forge" ? FORGE_3D_NAME : FORGE_CHAT_TARGET_NAME;
 }
 
 function targetText(status: ContributionStatus): string {
-  if (status.targets.modeler && status.targets.forge) return "both targets (50/50)";
-  return status.targets.forge ? targetName("forge") : "the 3D modeler";
+  if (status.targets.forge && status.targets.chat) return "both targets";
+  return status.targets.forge ? targetName("forge") : targetName("chat");
 }
 
 function statusText(status: ContributionStatus, now: number): string {
   if (!status.enabled) {
+    if (status.targets.chat) {
+      return "Automatic 3D passes are off. Forge chat still learns from finished chats while its target is on.";
+    }
     return "Training is off. Turn it on to start a pass; passes repeat while StudioForge stays open.";
   }
   const next = secondsUntil(status.nextRunAt, now);
@@ -130,10 +134,10 @@ export function TrainingMonitor() {
     };
   }, []);
 
-  const setTarget = async (target: "modeler" | "forge", enabled: boolean) => {
+  const setTarget = async (target: "forge" | "chat", enabled: boolean) => {
     if (!status) return;
     const targets = { ...status.targets, [target]: enabled };
-    if (!targets.modeler && !targets.forge) {
+    if (!targets.forge && !targets.chat) {
       setMessage({ ok: false, text: "Keep at least one training target on." });
       return;
     }
@@ -162,24 +166,6 @@ export function TrainingMonitor() {
       setStatus(await sf.contribute.save({ share }));
     } catch (problem) {
       setMessage({ ok: false, text: problem instanceof Error ? problem.message : String(problem) });
-    }
-  };
-
-  const setTeacherOnly = async (enabled: boolean) => {
-    setBusy("settings");
-    setMessage(null);
-    try {
-      setChat(await sf.forge.setChatTeacherOnly(enabled));
-      setMessage({
-        ok: true,
-        text: enabled
-          ? "Chat now uses teacher lessons only. Built-in patterns are off."
-          : "Built-in patterns can fill gaps when no teacher lesson matches.",
-      });
-    } catch (problem) {
-      setMessage({ ok: false, text: problem instanceof Error ? problem.message : String(problem) });
-    } finally {
-      setBusy(null);
     }
   };
 
@@ -231,15 +217,15 @@ export function TrainingMonitor() {
       ? (running ? "latest check" : "last validation")
       : `EMA ${validation.emaImage.toFixed(4)}`
     : "waiting for a check";
-  const savedModelerHistory = (monitor?.history ?? []).map((point) => ({
+  const savedForgeHistory = (monitor?.history ?? []).map((point) => ({
     at: point.t,
     step: point.steps,
     loss: point.smooth || point.block,
     run: point.run,
   })).filter((point) => Number.isFinite(point.step) && Number.isFinite(point.loss));
   // Saved history carries the run key; the live status only carries the current pass.
-  const modelerHistory = savedModelerHistory.length >= 2 ? savedModelerHistory : status.history;
-  const targets = status.targets ?? { modeler: true, forge: true };
+  const forgeHistory = savedForgeHistory.length >= 2 ? savedForgeHistory : status.history;
+  const targets = status.targets ?? { forge: true, chat: true };
   const coreCount = Math.max(1, navigator.hardwareConcurrency || 8);
   const cpuThreadChoices = Array.from({ length: Math.min(coreCount, 16) }, (_, index) => index + 1);
   if (coreCount > 16) cpuThreadChoices.push(coreCount);
@@ -257,11 +243,8 @@ export function TrainingMonitor() {
             </span>
           </div>
           <p className="tm-sub">
-            The 3D modeler learns from the modeler library and Roblox scenes on this PC. The chat teacher is
-            separate: it learns from every finished chat, whichever model wrote the reply, and has no fixed
-            lesson limit. Built-in patterns are starter examples only; the first teacher lesson turns them
-            off by default. When both targets are on, each batch is split 50/50. Every pass validates
-            held-out scenes and only installs weights that improve the score.
+            {FORGE_3D_NAME} trains the 3D modeler on local scenes. {FORGE_CHAT_TARGET_NAME} learns
+            from finished chats while its target is on.
           </p>
         </div>
         <div className="tm-actions">
@@ -390,26 +373,13 @@ export function TrainingMonitor() {
               <div className="grow-min">
                 <h2 id="trainer-targets-title" className="tm-card-title">Training targets</h2>
                 <p className="tm-live-copy">
-                  Both targets train the same 3D model. When both are on, every batch has an equal number
-                  of 3D modeler and Roblox scenes, so each gets half of the pass resources.
+                  {FORGE_3D_NAME} trains the 3D modeler. {FORGE_CHAT_TARGET_NAME} trains the local
+                  chat memory. They train separately and stay on this PC.
                 </p>
               </div>
-              <span className="chip">{targets.modeler && targets.forge ? "50% / 50%" : `${targetName(targets.forge ? "forge" : "modeler")} 100%`}</span>
+              <span className="chip">{targets.forge && targets.chat ? "Both on" : targetName(targets.chat ? "chat" : "forge")}</span>
             </div>
-            <div style={{ display: "grid", gap: 6, marginTop: 8 }}>
-              <label className={`ai-tool-toggle ${targets.modeler ? "" : "disabled"}`}>
-                <input
-                  type="checkbox"
-                  checked={targets.modeler}
-                  disabled={busy !== null}
-                  onChange={(event) => void setTarget("modeler", event.target.checked)}
-                />
-                <span className="ai-tool-switch" aria-hidden="true" />
-                <span className="ai-tool-toggle-copy">
-                  <strong>{targetName("modeler")}</strong>
-                  <small>General props, characters and scenes. {targets.modeler && targets.forge ? "Half of every batch." : "The full pass."}</small>
-                </span>
-              </label>
+            <div className="tm-target-list">
               <label className={`ai-tool-toggle ${targets.forge ? "" : "disabled"}`}>
                 <input
                   type="checkbox"
@@ -420,7 +390,20 @@ export function TrainingMonitor() {
                 <span className="ai-tool-switch" aria-hidden="true" />
                 <span className="ai-tool-toggle-copy">
                   <strong>{targetName("forge")}</strong>
-                  <small>Roblox place and toolbox scenes for the 3D model. Add them in Settings → Add-ons. {targets.modeler && targets.forge ? "Half of every batch." : "The full pass."}</small>
+                  <small>The 3D modeler. Trains on every 3D scene in the local corpus.</small>
+                </span>
+              </label>
+              <label className={`ai-tool-toggle ${targets.chat ? "" : "disabled"}`}>
+                <input
+                  type="checkbox"
+                  checked={targets.chat}
+                  disabled={busy !== null}
+                  onChange={(event) => void setTarget("chat", event.target.checked)}
+                />
+                <span className="ai-tool-switch" aria-hidden="true" />
+                <span className="ai-tool-toggle-copy">
+                  <strong>{targetName("chat")}</strong>
+                  <small>Local chat memory. Learns from finished chats while this target is on, even with automatic passes off. Never reads game files.</small>
                 </span>
               </label>
             </div>
@@ -510,30 +493,15 @@ export function TrainingMonitor() {
           <span className={`tm-chip ${running ? "on" : ""}`}>{running ? "Live" : "Saved"}</span>
         </div>
         <TrainingChart
-          history={modelerHistory}
-          modelerTotal={monitor ? monitor.runs.reduce((sum, run) => sum + run.steps, 0) : null}
+          history={forgeHistory}
+          forgeTotal={monitor ? monitor.runs.reduce((sum, run) => sum + run.steps, 0) : null}
           live={running}
           enabled={status.enabled}
           chatHistory={chat?.smartsHistory ?? []}
           chatExamples={chat?.examples ?? 0}
           chatLessons={chat?.chatLessons ?? 0}
-          chatTeacherOnly={chat?.teacherOnly ?? false}
+          chatTeacherOnly
         />
-        {chat && (
-          <label
-            className="tm-check"
-            title="Use only lessons learned from finished chats. Built-in patterns stay off."
-            style={{ marginTop: 10 }}
-          >
-            <input
-              type="checkbox"
-              checked={chat.teacherOnly ?? false}
-              disabled={busy !== null}
-              onChange={(event) => void setTeacherOnly(event.target.checked)}
-            />
-            Teacher lessons only
-          </label>
-        )}
       </section>
 
       <p className="tm-foot muted small">
