@@ -7,7 +7,7 @@
 [![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4?logo=windows&logoColor=white)](#windows)
 [![macOS](https://img.shields.io/badge/macOS-Apple%20Silicon%20%7C%20Intel-000000?logo=apple&logoColor=white)](#macos)
 [![Electron](https://img.shields.io/badge/Electron-45-47848F?logo=electron&logoColor=white)](#built-with)
-[![Version](https://img.shields.io/badge/version-0.1.28-6b8cff)](#release-details)
+[![Version](https://img.shields.io/badge/version-0.1.29-6b8cff)](#release-details)
 [![License](https://img.shields.io/badge/license-proprietary-555)](LICENSE)
 
 **The AI game maker for Roblox Studio.**<br />
@@ -137,7 +137,7 @@ npm run build          # typecheck, Electron build, renderer build
 npm run package        # Windows x64 installer and win-unpacked build
 ```
 
-The test suite needs Python 3 with `numpy` and `torch` for the trainer reference checks. The Windows package also needs the local trainer runtime under `app/trainer/runtime/` and the bundled model assets. `app/.npmrc` sets `legacy-peer-deps=true` so `npm ci` works on npm 10 with the current TypeScript peer ranges.
+The test suite discovers every `app/test/*.test.{cjs,mjs,js}` file automatically. It needs Python 3 with `numpy` and `torch` for the trainer reference checks. The Windows package also needs the local trainer runtime under `app/trainer/runtime/` and the bundled model assets. `app/.npmrc` sets `legacy-peer-deps=true` so `npm ci` works on npm 10 with the current TypeScript peer ranges.
 
 ### Repository layout
 
@@ -157,14 +157,16 @@ CI runs typecheck and tests on Linux, and builds on macOS and Windows. Tag pushe
 
 ## Release details
 
-- **Version:** 0.1.28
-- **Windows installer:** `StudioForge.Installer.exe` (354,936,524 bytes) — keyless build with no owner keys and no relay address
-- **SHA-256 (Windows installer):** `821e567213bf3e0d07f6c3eb4f595d3ae4c68fc46a3389923d08320fa8890f57`
-- **Windows portable:** `StudioForge-0.1.28-win-x64-portable.zip` (435,322,610 bytes) — keyless build with no owner keys and no relay address; unzip and run `win-unpacked\StudioForge AI.exe`; no installation
-- **SHA-256 (Windows portable):** `702cffa593b4f62ed43648a40ff3d0d96aa3b84139c1a452b9bee17229ed3b4a`
-- **macOS:** `StudioForge-0.1.28-arm64.dmg` (200,479,545 bytes) and `StudioForge-0.1.28-x64.dmg` (204,511,802 bytes), plus matching update zips `StudioForge-0.1.28-arm64.zip` (195,853,436 bytes) and `StudioForge-0.1.28-x64.zip` (199,904,129 bytes) — unsigned keyless builds
-- **SHA-256 (macOS):** arm64 DMG `6521ad3549690897f570b7fe6c869f83734b554a1b5368890019443768429e94`; arm64 ZIP `003ba877047c7e029b74ea0a78b93cc68c8bc94afed9f9f8111097d7363441d9`; x64 DMG `ac20251571364ec5f45ef157ca1780a7075330ce597839a1049cdb057432f86d`; x64 ZIP `93bf6fb5fa3b47b52c1118a60e28bb84f0ddd01d82f351c752804cd9b8c9ef04`
-- **Checksums:** [SHA256SUMS.txt](SHA256SUMS.txt) covers the Windows installer, portable zip, macOS DMGs and update zips, `latest.yml`, and `latest-mac.yml`; the two `latest` manifests also carry SHA-512 hashes for every file they list.
+- **Version:** 0.1.29
+- **Windows installer:** `StudioForge.Installer.exe` (354,939,318 bytes) — keyless build with no owner keys and no relay address
+- **SHA-256 (Windows installer):** `f50cb1c3219ece61b896de3daa2cb2e7289e027c6395266a24126c46e7de2f9e`
+- **Windows portable:** `StudioForge-0.1.29-win-x64-portable.zip` (435,323,870 bytes) — keyless build with no owner keys and no relay address; unzip and run `win-unpacked\StudioForge AI.exe`; no installation
+- **SHA-256 (Windows portable):** `44981ff2a401d00b9ac72a343628e1505115612fe7459834e7c4fcf131c74933`
+- **Windows app bundle:** `StudioForge-0.1.29-windows-app.zip` (63,212,711 bytes) — built app bundle for inspection, not an installer; it does not include the bundled models or trainer runtime
+- **SHA-256 (Windows app bundle):** `0098934c97cd1b941a32009f4b6e2e6d1728bce598cb9800303d6429fbfcf20f`
+- **macOS:** `StudioForge-0.1.29-arm64.dmg` (200,472,552 bytes) and `StudioForge-0.1.29-x64.dmg` (204,514,951 bytes), plus matching update zips `StudioForge-0.1.29-arm64.zip` (195,854,489 bytes) and `StudioForge-0.1.29-x64.zip` (199,905,182 bytes) — unsigned keyless builds
+- **SHA-256 (macOS):** arm64 DMG `6ff08deec1e9142677c0c740ebfe98d4b9e1f37ec74766d4585b61431376b79d`; arm64 ZIP `e792070a5baeb840755c225e8540d683ab9495940dcff0ded685ce4ac9d7c517`; x64 DMG `ff1627d454183a5f753b61494e3c99df3ade0ff460351633d230c7ae84615a95`; x64 ZIP `bc4e5b0dc0b320f1f58570240fc97c49f91f5a1c04f2368edab7dd43e32f26ff`
+- **Checksums:** [SHA256SUMS.txt](SHA256SUMS.txt) covers the Windows installer, portable zip, app bundle zip, macOS DMGs and update zips, `latest.yml`, and `latest-mac.yml`; the two `latest` manifests also carry SHA-512 hashes for every file they list.
 - **Updates:** Windows builds check the release feed and install an update only when you choose **Restart**. On macOS, download the new `.dmg` until the build is signed and notarized.
 - **Changelog:** [CHANGELOG.md](CHANGELOG.md)
 - **License:** [Proprietary](LICENSE)
