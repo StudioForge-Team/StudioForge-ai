@@ -28,10 +28,10 @@ test("a stale build is hidden when settings change", () => {
   const hiddenAt = app.indexOf("Preview hidden");
   assert.ok(hiddenAt >= 0, "a stale preview needs an explicit hidden state");
   const hiddenState = app.slice(Math.max(0, hiddenAt - 500), hiddenAt + 700);
-  assert.match(hiddenState, /Settings changed\. Rebuild to refresh this preview\./, "the hidden state must explain how to refresh it");
+  assert.match(hiddenState, /The settings changed since this build\. Rebuild the mesh to preview it\./, "the hidden state must explain how to refresh it");
   const resultNoteAt = app.indexOf('meshIsStale && <div className="generator-result-note"');
   assert.ok(resultNoteAt >= 0, "the stale-result note moved");
-  assert.match(app.slice(resultNoteAt, resultNoteAt + 300), /Settings changed\. Rebuild to refresh this preview\./, "the result note must match the hidden-state refresh hint");
+  assert.match(app.slice(resultNoteAt, resultNoteAt + 300), /The prompt, detail or engine changed since this preview\. Rebuild the mesh before using it\./, "the result note must match the hidden-state refresh hint");
 });
 
 test("editing or choosing a prompt clears the previous preview and result", () => {

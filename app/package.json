@@ -1,7 +1,7 @@
 {
   "name": "studioforge-ai",
   "productName": "StudioForge AI",
-  "version": "0.1.28",
+  "version": "0.1.29",
   "description": "AI coding assistant for Roblox Studio",
   "author": "StudioForge",
   "main": "dist-electron/main.js",
@@ -381,7 +381,7 @@
     "benchmark:roblox": "npm run build:electron && node scripts/roblox-benchmark.cjs",
     "build:chat": "tsc -p tsconfig.chat.json",
     "build:models": "npm run relay:ensure && tsc -p tsconfig.models.json",
-    "test": "npm run build:chat && npm run build:models && npm run build:electron && node --test test/chatSession.test.cjs test/chatTranscript.test.cjs test/chatComposer.test.cjs test/chatImage.test.cjs test/appMenu.test.cjs test/chatStream.test.cjs test/cloudChats.test.cjs test/modelChoices.test.cjs test/modelQuality.test.cjs test/modelCatalog.test.cjs test/modelMetadata.test.cjs test/keylessProviders.test.cjs test/freeKeyProviders.test.cjs test/freeKeysCore.test.cjs test/contextWindow.test.cjs test/busyFallback.test.cjs test/saveData.test.cjs test/pathSafety.test.cjs test/providerRetry.test.cjs test/keylessFallback.test.cjs test/relayProvider.test.cjs test/meshOutput.test.cjs test/meshProfile.test.cjs test/sponsorCodes.test.cjs test/moderation.test.cjs test/ownerAccess.test.cjs test/streak.test.cjs test/leaderboardPeriod.test.cjs test/voxelFrame.test.cjs test/frameInvariance.test.cjs test/meshQuality.test.cjs test/textureQuality.test.cjs test/meshPlacement.test.cjs test/visualReview.test.cjs test/generatorRegression.test.cjs test/materialModel.test.cjs test/trainerOutput.test.cjs test/highResModel.test.cjs test/workerOffload.test.cjs test/modelStore.test.cjs test/uiBuilder.test.cjs test/uiLayout.test.cjs test/luauPreflight.test.cjs test/toolCallRepair.test.cjs test/robloxRecipes.test.cjs test/robloxReview.test.cjs test/robloxReviewIntegration.test.cjs test/robloxQuality.test.cjs test/robloxBenchmark.test.cjs test/robloxRuntime.test.cjs test/studioRequest.test.cjs test/forgeData.test.cjs test/forgePack.test.cjs test/forgeChatTraining.test.cjs test/forgeChatTrainer.test.cjs test/forgeChatPlacement.test.cjs test/forgeRoute.test.cjs test/trainedDataManifest.test.mjs test/trainedDataPublish.test.mjs test/trainedDataSync.test.cjs",
+    "test": "npm run build:chat && npm run build:models && npm run build:electron && node scripts/run-tests.mjs",
     "build": "npm run typecheck && npm run build:electron && npm run build:renderer",
     "start": "npm run build && electron .",
     "package": "npm run check:trainer && npm run typecheck && node scripts/build-contribute-launcher.cjs && node scripts/bundle-model.mjs && npm run stage:assets && npm run build:material && npm run build:renderer && electron-builder --win --x64 --publish never && node scripts/check-teacher-pack.cjs",

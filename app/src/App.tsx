@@ -2019,10 +2019,10 @@ export function App() {
     effectiveTextureSettings.resolution >= 4096 ? 1 : effectiveTextureSettings.resolution >= 2048 ? 2 : 3,
   );
   const textureRoughness = effectiveTextureSettings.roughness > 0.05
-    ? `Matte +${Math.round(effectiveTextureSettings.roughness * 100)}%`
+    ? `matte +${Math.round(effectiveTextureSettings.roughness * 100)}%`
     : effectiveTextureSettings.roughness < -0.05
-      ? `Polished ${Math.abs(Math.round(effectiveTextureSettings.roughness * 100))}%`
-      : "Balanced finish";
+      ? `polished ${Math.abs(Math.round(effectiveTextureSettings.roughness * 100))}%`
+      : "balanced finish";
   const meshProgressTimer = useRef<number | null>(null);
   const pendingMeshProgress = useRef<MeshProgress | null>(null);
   // Progress arrives from a worker that can emit several updates in one burst. Repainting the
@@ -2603,6 +2603,7 @@ export function App() {
   // A preview is only insertable while it still describes the current prompt and detail.
   const meshIsStale = !!meshResult && (meshResult.prompt !== meshPrompt || meshResult.detail !== effectiveModelDetail || meshResult.style !== meshStyle || meshResult.engine !== meshEngine || meshResult.referenceIds !== meshReferenceSignature || meshResult.textureRequested !== meshTexture);
   const robloxClass = meshResult?.insertAs === "tool" ? "Tool" : meshResult?.insertAs === "accessory" ? "Accessory" : "Model";
+  const trainedSource = trainedInfo?.source?.includes("bundled") ? "bundled trainer" : "trained on this PC";
   const meshStuds = meshResult
     ? `${meshResult.size.x.toFixed(1)} × ${meshResult.size.y.toFixed(1)} × ${meshResult.size.z.toFixed(1)}`
     : "";
@@ -2952,12 +2953,12 @@ export function App() {
                 <div>
                   <div className="generator-eyebrow">STUDIOFORGE LABS <span> / </span> 3D MODELER</div>
                   <h1 id="generator-title">Sculpt a Roblox mesh</h1>
-                  <p className="muted">Describe an object. Forge 3D builds and paints it on this PC.</p>
+                  <p className="muted">Forge 3D, built in. The prompt is read into a deliberate part plan — proportions, layered materials, a closed surface — then meshed and texture-baked on this PC. No download and no API key: the local shape and trained material models do the work; a subject outside the built-in knowledge still gets a planned object rather than a blob. Ask for any subject as a character, or press Rig after a build.</p>
                 </div>
                 <div className="generator-engine generator-engine-single" role="status" aria-label="Mesh engine: Forge 3D">
                   <span className="generator-engine-active">Forge 3D</span>
                   <span className="generator-engine-runtime">
-                    {trainedInfo?.installed ? `${trainedInfo.steps.toLocaleString()} steps · local` : "Built in · local"}
+                    {trainedInfo?.installed ? `${trainedInfo.steps.toLocaleString()} steps · ${trainedSource}` : "built in · trained models"}
                   </span>
                 </div>
               </header>
@@ -2972,7 +2973,7 @@ export function App() {
                 <div className="generator-preview-empty">
                   <span className="generator-preview-icon"><Icon name="cube" size={30} /></span>
                   <strong>{meshIsStale ? "Preview hidden" : meshResult ? "Your mesh is ready to save" : "Your mesh will appear here"}</strong>
-                  <span>{meshIsStale ? "Settings changed. Rebuild to refresh this preview." : meshResult ? "Too large to preview. Save the .glb and open it in Studio." : "Describe a model to start."}</span>
+                  <span>{meshIsStale ? "The settings changed since this build. Rebuild the mesh to preview it." : meshResult ? "Too large to preview here. Use Save a copy, then open the .glb in Studio." : "Describe a model to start."}</span>
                 </div>
               )}
 
@@ -2997,18 +2998,18 @@ export function App() {
                         setMeshPreview(null);
                         setMeshResult(null);
                       }}
-                      placeholder="A golden sword, a red dragon, or a pizza as a character…"
+                      placeholder="Describe a Roblox asset: a golden sword, a red dragon, or a pizza as a character…"
                       maxLength={800}
                       rows={7}
                       disabled={generatingMesh}
                       aria-label="Describe the 3D mesh to create"
                     />
-                    <span className="generator-prompt-meta"><span>Shape, materials, details.</span><span>{modelDescription.length}/800</span></span>
+                    <span className="generator-prompt-meta"><span>Include the silhouette, materials and defining features.</span><span>{modelDescription.length}/800</span></span>
                   </label>
                   <div className="generator-reference">
                     <div className="generator-reference-head">
-                      <span><Icon name="image" size={13} /> Image <small>optional</small></span>
-                      <span>{meshMultiView && meshReferences.length ? `${meshReferences.length}/4 views` : "PNG, JPG, WebP, GIF · 20 MB"}</span>
+                      <span><Icon name="image" size={13} /> Image <small>{meshMultiView ? "optional · up to 4 views" : "optional · single image"}</small></span>
+                      <span>{meshMultiView && meshReferences.length ? `${meshReferences.length}/4 views · 20 MB max each` : "PNG, JPG, WebP or GIF · 20 MB max each"}</span>
                     </div>
                     {meshMultiView ? (
                       <>
@@ -3024,8 +3025,9 @@ export function App() {
                           aria-label="Add reference views by clicking, dropping or pasting"
                         >
                           <span className="generator-dropzone-icon"><Icon name="image" size={24} /></span>
-                          <strong>{pickingMeshReference ? "Opening the image picker…" : "Click, drag or paste an image"}</strong>
-                          <span>PNG, JPG, WebP, GIF · 20 MB</span>
+                          <strong>{pickingMeshReference ? "Opening the image picker…" : "Click / Drag & Drop / Paste Image"}</strong>
+                          <span>Supported formats: .png, .jpg, .jpeg, .webp, .gif</span>
+                          <span>Max size: 20MB</span>
                         </button>
                         <div className="generator-reference-slots" data-single="false">
                           {MESH_VIEWS.map((view) => {
@@ -3103,7 +3105,7 @@ export function App() {
                             </button>
                             <span className="generator-reference-single-copy">
                               <strong title={meshReference.name}>{meshReference.name}</strong>
-                              <small>Click, drop or paste to replace</small>
+                              <small>Click, drop or paste to replace · 20 MB max</small>
                             </span>
                             <button
                               type="button"
@@ -3124,7 +3126,7 @@ export function App() {
                             <span className="generator-reference-slot-plus"><Icon name="plus" size={16} /></span>
                             <span className="generator-reference-single-copy">
                               <strong>{pickingMeshReference ? "Opening the image picker…" : "Add a reference image"}</strong>
-                              <small>Click, drop or paste</small>
+                              <small>Click, drag & drop or paste · PNG, JPG, WebP, GIF · 20 MB</small>
                             </span>
                           </button>
                         )}
@@ -3134,7 +3136,9 @@ export function App() {
                       <span className="generator-multiview-copy">
                         <strong>Multi-view</strong>
                         <small>
-                          {meshMultiView ? "Add front, right, back and left views." : "Turn on to add four views."}
+                          {meshMultiView
+                            ? "Front, right, back and left carve the depth and paint each side."
+                            : "Single image. Turn Multi-view on to add front, right, back and left views."}
                         </small>
                       </span>
                       <button
@@ -3169,6 +3173,18 @@ export function App() {
                       ))}
                     </div>
                   </div>
+                  <div className="generator-result-note">
+                    <span className="generator-info-mark">i</span>
+                    <span>Built and painted. Save the .glb, or insert it into the open place with no upload.</span>
+                  </div>
+                  <div className="generator-ai-note">
+                    <span className="muted small">
+                      {trainedInfo?.installed
+                        ? `${FORGE_3D_NAME} · ${trainedInfo.steps.toLocaleString()} trained steps · local inference`
+                        : `${FORGE_3D_NAME} · bundled local weights`}
+                    </span>
+                    <span className="generator-badge">StudioForge Model</span>
+                  </div>
                   {meshProgress && (
                     <div className="generator-progress" role="status" aria-live="polite">
                       <div className="generator-progress-head">
@@ -3190,7 +3206,7 @@ export function App() {
                   {meshApiBlocked && (
                     <div className="generator-result-note">
                       <span className="generator-info-mark">!</span>
-                      <span>Enable <strong>Allow Mesh / Image APIs</strong> in Game Settings → Security, or save the .glb and import it.</span>
+                      <span>Studio's EditableMesh API is off. Enable <strong>Allow Mesh / Image APIs</strong> in Game Settings → Security, then retry. Or save the .glb and import it.</span>
                     </div>
                   )}
                   {meshResult && (
@@ -3288,7 +3304,7 @@ export function App() {
                     <button className="btn primary generator-submit" onClick={() => void buildMesh()} disabled={(!meshPrompt && !meshReference) || generatingMesh}>
                       <Icon name={generatingMesh ? "loader" : "cube"} size={16} />
                       {generatingMesh
-                        ? "Building…"
+                        ? "Running the draft, revision and texture passes…"
                         : meshResult ? "Rebuild mesh" : meshReference ? "Build from image" : "Build mesh"}
                       <span aria-hidden="true">→</span>
                     </button>
@@ -3325,7 +3341,7 @@ export function App() {
                       </button>
                     )}
                   </div>
-                  {meshIsStale && <div className="generator-result-note"><span className="generator-info-mark">i</span><span>Settings changed. Rebuild to refresh this preview.</span></div>}
+                  {meshIsStale && <div className="generator-result-note"><span className="generator-info-mark">i</span><span>The prompt, detail or engine changed since this preview. Rebuild the mesh before using it.</span></div>}
                 </div>
 
                 <aside className="generator-settings" aria-label="Mesh settings">
@@ -3333,10 +3349,11 @@ export function App() {
 
                   <fieldset className="generator-setting-group">
                     <legend>Model style</legend>
+                    <p className="generator-setting-hint">Smooth is the trained surface model; Brick is the block head, built from merged cubes.</p>
                     <div className="generator-option-list" role="radiogroup" aria-label="Model style">
                       {([
-                        ["smooth", "Smooth", "Trained surface"],
-                        ["block", "Brick", "Block style"],
+                        ["smooth", "Smooth", "Trained surface · the main model"],
+                        ["block", "Brick", "Trained block head · Brick Maker look"],
                       ] as const).map(([style, label, hint]) => (
                         <button key={style} type="button" role="radio" aria-checked={meshStyle === style} className={`generator-option ${meshStyle === style ? "selected" : ""}`} disabled={generatingMesh} onClick={() => setMeshStyle(style)}>
                           <span className="generator-radio" aria-hidden="true" />
@@ -3349,25 +3366,27 @@ export function App() {
 
                   <fieldset className="generator-setting-group">
                     <legend>Texture</legend>
+                    <p className="generator-setting-hint">On by default. Bakes geometry-aware base colour, normal, AO and metallic-roughness maps with edge wear, cavity grime and micro-normal detail, so the mesh does not export as plain vertex colour. Auto matches map size to this PC's CPU, RAM and free disk; manual 4096 is a final-pass option and takes longer.</p>
                     <div className="generator-option-list">
                       <button type="button" role="switch" aria-checked={meshTexture} className={`generator-option ${meshTexture ? "selected" : ""}`} disabled={generatingMesh} onClick={toggleMeshTexture}>
                         <span className="generator-radio" aria-hidden="true" />
-                        <span className="generator-option-copy"><strong>{meshTexture ? "Textured" : "Texture off"}</strong><small>{meshTexture ? "Colour and surface maps" : "Vertex colours only"}</small></span>
+                        <span className="generator-option-copy"><strong>{meshTexture ? "Textured" : "Texture off"}</strong><small>{meshTexture ? "Geometry-aware PBR · click to turn off" : "Vertex colours only · click to turn back on"}</small></span>
                         <span className="generator-recommended">{meshTexture ? "ON" : "OFF"}</span>
                       </button>
                     </div>
                     <div className="generator-texture-controls" aria-label="Texture quality controls">
                       <div className="generator-texture-row">
-                        <span>Mode</span>
+                        <span>Settings</span>
                         <div className="generator-resolution" role="radiogroup" aria-label="Texture settings mode">
                           <button type="button" role="radio" aria-checked={textureAuto} className={textureAuto ? "selected" : ""} disabled={generatingMesh || !meshTexture} onClick={() => chooseTextureMode(true)}>Auto</button>
                           <button type="button" role="radio" aria-checked={!textureAuto} className={!textureAuto ? "selected" : ""} disabled={generatingMesh || !meshTexture} onClick={() => chooseTextureMode(false)}>Manual</button>
                         </div>
                       </div>
                       {textureAuto && meshTexture && (
-                        <div className="generator-texture-auto" title="Chosen from this PC's performance and the prompt.">
-                          <strong>Auto-picked</strong>
-                          <span>{effectiveTextureSettings.resolution} px · {textureSamples}× sample{textureSamples === 1 ? "" : "s"} · {Math.round(effectiveTextureSettings.materialDetail * 100)}% detail</span>
+                        <div className="generator-texture-auto" title="Chosen from this PC's performance, free disk, the prompt, model style, reference and topology detail.">
+                          <strong>Auto-picked for this build</strong>
+                          <span>{effectiveTextureSettings.resolution} px · {textureSamples}× sample{textureSamples === 1 ? "" : "s"} · {Math.round(effectiveTextureSettings.materialDetail * 100)}% material detail</span>
+                          <small>{meshProfile ? meshProfile.summary : "Checking this PC's CPU, memory and free disk…"}</small>
                           <small>{textureRoughness} · {Math.round(effectiveTextureSettings.realism * 100)}% realism · {Math.round(effectiveTextureSettings.variation * 100)}% variation</small>
                         </div>
                       )}
@@ -3431,19 +3450,20 @@ export function App() {
 
                   <fieldset className="generator-setting-group">
                     <legend>Topology detail</legend>
+                    <p className="generator-setting-hint">Auto matches detail to this PC's CPU and memory; free disk can lower the texture budget. Pick a size to override it.</p>
                     <div className="generator-option-list" role="radiogroup" aria-label="Mesh detail">
                       <button type="button" role="radio" aria-checked={modelDetailAuto} className={`generator-option ${modelDetailAuto ? "selected" : ""}`} disabled={generatingMesh} onClick={() => setModelDetailAuto(true)}>
                         <span className="generator-radio" aria-hidden="true" />
                         <span className="generator-option-copy">
                           <strong>Auto</strong>
-                          <small>{meshProfile ? meshProfile.detail : "Checking this PC…"}</small>
+                          <small>{meshProfile ? `${meshProfile.detail} · ${meshProfile.cores} cores · ${Math.round(meshProfile.memoryGb)} GB RAM` : "Checking this PC's performance…"}</small>
                         </span>
                         <span className="generator-recommended">AUTO</span>
                       </button>
                       {([
-                        ["Game-ready", "Fast build"],
-                        ["Balanced", "Standard detail"],
-                        ["Detailed", "High detail"],
+                        ["Game-ready", "Fastest build · lower detail"],
+                        ["Balanced", "Default · 160³ scan · 20k triangle aware"],
+                        ["Detailed", "Maximum surface detail · 192³ scan"],
                       ] as const).map(([detail, hint]) => (
                         <button key={detail} type="button" role="radio" aria-checked={!modelDetailAuto && modelDetail === detail} className={`generator-option ${!modelDetailAuto && modelDetail === detail ? "selected" : ""}`} disabled={generatingMesh} onClick={() => { setModelDetail(detail); setModelDetailAuto(false); }}>
                           <span className="generator-radio" aria-hidden="true" />
@@ -3471,7 +3491,7 @@ export function App() {
 
                   <div className="generator-destination">
                     <div className="generator-destination-icon"><Icon name="panel-right" size={17} /></div>
-                    <div><strong>Output</strong><span>{meshResult ? (meshResult.insertAs === "tool" ? "StarterPack · Tool" : meshResult.insertAs === "accessory" ? "Workspace.GeneratedMeshes · Accessory" : "Workspace.GeneratedMeshes · Model") : "Tool, accessory or model"}</span></div>
+                    <div><strong>Output</strong><span>{meshResult ? (meshResult.insertAs === "tool" ? "StarterPack · Tool" : meshResult.insertAs === "accessory" ? "Workspace.GeneratedMeshes · Accessory" : "Workspace.GeneratedMeshes · Model") : "Tool / Accessory / Model"}</span></div>
                   </div>
 
                   <div className="generator-settings-foot">
@@ -3491,7 +3511,7 @@ export function App() {
               </div>
               <footer className="generator-footer">
                 <button className="generator-back" onClick={() => setView("chat")}><Icon name="arrow-left" size={13} />Back to chat</button>
-                <span>{FORGE_3D_NAME} · runs on this PC</span>
+                <span>{FORGE_3D_NAME} · this PC · local inference + painted reference · no upload</span>
               </footer>
             </div>
           </section>

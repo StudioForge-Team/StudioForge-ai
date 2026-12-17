@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.1.29 — 2026-12-17
+
+### Restored and fixed
+
+- Restored the full Forge 3D modeler copy and notes that had been shortened in 0.1.28: the header explanation, reference upload guidance, multi-view description, model style and texture hints, topology details, output and footer text, result notes, and API-blocked and stale-preview messages.
+- Restored the full Settings copy, including the model subtitle, popup tips, AI tool descriptions, rigging notes, and footer.
+- Changed `npm test` to discover every `test/*.test.{cjs,mjs,js}` file automatically. This adds the five test files that the hand-maintained list had missed: `chatMode`, `chatRequest`, `forgeChatLearn`, `thinkingPolicy`, and `toolCallText`.
+- Rewrote `KEY_SYSTEMS.md` for the keyless architecture. It no longer gives owner-key or BYOK setup steps; it documents keyless providers, optional relay secrets, privacy notes, and key safety.
+- Guarded both release workflows so manual dispatch runs are build-only and cannot overwrite published release assets.
+- Recorded the Windows app bundle ZIP in the release details and checksums alongside the installer, portable zip, macOS builds, and update manifests.
+
 ## 0.1.28 — 2026-12-17
 
 ### Restored and improved

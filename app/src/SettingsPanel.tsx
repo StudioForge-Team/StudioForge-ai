@@ -24,7 +24,7 @@ const sf = window.sf;
 
 function errorText(err: unknown): string {
   const text = err instanceof Error ? err.message : String(err ?? "");
-  return text.replace(/^Error invoking remote method '[^']+': (Error: )?/, "").trim() || "That setting could not be saved.";
+  return text.replace(/^Error invoking remote method '[^']+': (Error: )?/, "").trim() || "The add-on could not finish that step.";
 }
 
 /** Settings, themes, add-ons and uninstall controls in one dialog. */
@@ -151,7 +151,7 @@ export function SettingsPanel({ onClose, onChanged, accountSignedIn, theme, them
 
   const title = tab === "settings" ? "Settings" : tab === "themes" ? "Themes" : tab === "addons" ? "Add-ons" : "Uninstall";
   const subtitle = tab === "settings"
-    ? "The 3D model, updates, popups and AI tools."
+    ? "Forge V1.0 is the default chat model. Forge 3D and the optional tools are below."
     : tab === "themes"
       ? "Choose a preset. Dark and light are appearances of the selected theme."
       : tab === "addons"
@@ -241,7 +241,8 @@ export function SettingsPanel({ onClose, onChanged, accountSignedIn, theme, them
                       <span className={`chip ${tips === false ? "" : "free"}`}>{tips === false ? "Off" : "On"}</span>
                     </div>
                     <p className="localai-sub">
-                      Occasional tips about local AI and training.
+                      Occasional, dismissible prompts about local AI and training. They appear at most once every two weeks
+                      and stop completely when this is off.
                     </p>
                   </div>
                 </div>
@@ -254,8 +255,8 @@ export function SettingsPanel({ onClose, onChanged, accountSignedIn, theme, them
                   />
                   <span className="ai-tool-switch" aria-hidden="true" />
                   <span className="ai-tool-toggle-copy">
-                    <strong>{tips === false ? "Off" : "Show tips"}</strong>
-                    <small>{tips === false ? "No tips will appear." : "At most once every two weeks."}</small>
+                    <strong>{tips === false ? "Popups off" : "Show tips"}</strong>
+                    <small>{tips === false ? "No prompts will appear. Turn this on to see them again." : "Tips appear at most once every two weeks."}</small>
                   </span>
                 </label>
               </section>
@@ -272,7 +273,7 @@ export function SettingsPanel({ onClose, onChanged, accountSignedIn, theme, them
                       </span>
                     </div>
                     <p className="localai-sub">
-                      Chat builds a .glb on this PC, saves it to Downloads and can add it to the open place.
+                      Lets chat build a .glb with the trained 3D model on this PC: it reads the description, uses the learned surface and colours plus a subject plan, and meshes it here. No connection, no download, no GPU. Saves to Downloads, and chat can import the model into the open place.
                     </p>
                   </div>
                 </div>
@@ -286,18 +287,19 @@ export function SettingsPanel({ onClose, onChanged, accountSignedIn, theme, them
                   <span className="ai-tool-switch" aria-hidden="true" />
                   <span className="ai-tool-toggle-copy">
                     <strong>{aiTool?.saving ? "Saving…" : aiTool?.allowed ? "Enabled" : "Off"}</strong>
-                    <small>Only shows in chat while enabled.</small>
+                    <small>The tool only appears in chat while this is enabled.</small>
                   </span>
                 </label>
                 <p className="localai-sub">
-                  Rigging uses jointed MeshParts in Workspace.GeneratedRigs. No download needed.
+                  Rigging is separate and needs no download. With Studio connected, chat builds segmented MeshParts with
+                  real Motor6D joints in Workspace.GeneratedRigs.
                 </p>
               </section>
 
               {msg && <p className={`localai-sub ${msg.ok ? "" : "danger"}`}>{msg.text}</p>}
 
               <div className="localai-footer muted small">
-                {FORGE_3D_NAME} runs on this PC. No paid APIs.
+                {FORGE_3D_NAME} runs on this PC. The online keyless providers work in Models; no paid APIs are required.
               </div>
             </div>
           )}
