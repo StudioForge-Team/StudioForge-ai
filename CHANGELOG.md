@@ -23,6 +23,8 @@
 
 - Fixed the CI `npm ci` peer-dependency conflict by adding `app/.npmrc` with `legacy-peer-deps=true`.
 - Updated the Windows release workflow so it builds keyless when the shared relay variables are not set, instead of failing the tag run.
-- Removed old owner-key macOS and Windows assets from the rolling release and refreshed release notes, README, checksums, and templates.
+- Made optional workflow artifact uploads non-blocking, and allowed manual Windows release dispatches, so a full Actions artifact quota cannot block release asset uploads.
+- Removed old owner-key macOS and Windows assets from the rolling release and replaced them with keyless 0.1.28 DMG, ZIP, installer, portable zip, and update manifests.
+- Refreshed release notes, README, checksums, and templates.
 - Added contributing guidelines, issue and pull-request templates, Dependabot configuration, and this changelog.
 - Fixed link casing and stale release values in the README.

@@ -162,9 +162,9 @@ CI runs typecheck and tests on Linux, and builds on macOS and Windows. Tag pushe
 - **SHA-256 (Windows installer):** `821e567213bf3e0d07f6c3eb4f595d3ae4c68fc46a3389923d08320fa8890f57`
 - **Windows portable:** `StudioForge-0.1.28-win-x64-portable.zip` (435,322,610 bytes) — keyless build with no owner keys and no relay address; unzip and run `win-unpacked\StudioForge AI.exe`; no installation
 - **SHA-256 (Windows portable):** `702cffa593b4f62ed43648a40ff3d0d96aa3b84139c1a452b9bee17229ed3b4a`
-- **macOS:** `StudioForge-0.1.28-arm64.dmg` and `StudioForge-0.1.28-x64.dmg`, plus matching `.zip` files — unsigned keyless builds
-- **macOS sizes/hashes:** built by the `v0.1.28` release workflow; sizes and SHA-256 values are recorded here and in [SHA256SUMS.txt](SHA256SUMS.txt) when the build finishes
-- **Checksums:** [SHA256SUMS.txt](SHA256SUMS.txt) covers the Windows installer, portable zip, and `latest.yml`; `latest.yml` and `latest-mac.yml` carry SHA-512 hashes for every file they list.
+- **macOS:** `StudioForge-0.1.28-arm64.dmg` (200,479,545 bytes) and `StudioForge-0.1.28-x64.dmg` (204,511,802 bytes), plus matching update zips `StudioForge-0.1.28-arm64.zip` (195,853,436 bytes) and `StudioForge-0.1.28-x64.zip` (199,904,129 bytes) — unsigned keyless builds
+- **SHA-256 (macOS):** arm64 DMG `6521ad3549690897f570b7fe6c869f83734b554a1b5368890019443768429e94`; arm64 ZIP `003ba877047c7e029b74ea0a78b93cc68c8bc94afed9f9f8111097d7363441d9`; x64 DMG `ac20251571364ec5f45ef157ca1780a7075330ce597839a1049cdb057432f86d`; x64 ZIP `93bf6fb5fa3b47b52c1118a60e28bb84f0ddd01d82f351c752804cd9b8c9ef04`
+- **Checksums:** [SHA256SUMS.txt](SHA256SUMS.txt) covers the Windows installer, portable zip, macOS DMGs and update zips, `latest.yml`, and `latest-mac.yml`; the two `latest` manifests also carry SHA-512 hashes for every file they list.
 - **Updates:** Windows builds check the release feed and install an update only when you choose **Restart**. On macOS, download the new `.dmg` until the build is signed and notarized.
 - **Changelog:** [CHANGELOG.md](CHANGELOG.md)
 - **License:** [Proprietary](LICENSE)

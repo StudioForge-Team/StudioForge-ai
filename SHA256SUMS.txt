@@ -1,4 +1,9 @@
-# Windows keyless build (no owner keys, no relay). macOS builds on this release are unsigned keyless builds.
+# StudioForge 0.1.28 keyless builds (no owner keys, no relay). macOS builds are unsigned.
 821e567213bf3e0d07f6c3eb4f595d3ae4c68fc46a3389923d08320fa8890f57 *StudioForge.Installer.exe
 702cffa593b4f62ed43648a40ff3d0d96aa3b84139c1a452b9bee17229ed3b4a *StudioForge-0.1.28-win-x64-portable.zip
 e8dc9ad11a13ede717ff05b00ee0ba4063cad2de5d90011d799bfd21865c51f7 *latest.yml
+6521ad3549690897f570b7fe6c869f83734b554a1b5368890019443768429e94 *StudioForge-0.1.28-arm64.dmg
+003ba877047c7e029b74ea0a78b93cc68c8bc94afed9f9f8111097d7363441d9 *StudioForge-0.1.28-arm64.zip
+ac20251571364ec5f45ef157ca1780a7075330ce597839a1049cdb057432f86d *StudioForge-0.1.28-x64.dmg
+93bf6fb5fa3b47b52c1118a60e28bb84f0ddd01d82f351c752804cd9b8c9ef04 *StudioForge-0.1.28-x64.zip
+67e32ca177dd468ce07e442b6bb39059fdb913188c3c19fa4b339634f1f4340f *latest-mac.yml
