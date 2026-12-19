@@ -96,12 +96,15 @@ test("a single equals in an if or while condition becomes a comparison", () => {
   assert.equal(result.errors.length, 0);
 });
 
-test("an unclosed bracket is refused with its line", () => {
+test("an unclosed bracket at the end of a script is closed and verified", () => {
   const result = preflightLuau("local t = {\n\t1,\n\t2", "Edit");
-  assert.equal(result.fixes.length, 0);
-  assert.equal(result.errors.length, 1);
-  assert.match(result.errors[0], /Line 1/);
-  assert.match(result.errors[0], /\{/);
+  assert.equal(result.errors.length, 0);
+  assert.equal(result.code, "local t = {\n\t1,\n\t2}");
+  assert.ok(result.fixes.some((fix) => /missing "\}" added/.test(fix)));
+
+  const mismatched = preflightLuau("local t = { 1, 2 )", "Edit");
+  assert.equal(mismatched.errors.length, 1);
+  assert.match(mismatched.errors[0], /has no matching/);
 });
 
 test("valid nested blocks without else are counted exactly", () => {
@@ -165,8 +168,29 @@ test("a missing end is refused with the open block line", () => {
   assert.match(result.errors[0], /missing "end"/);
 });
 
-test("an extra end, a bad until and an until without repeat are refused", () => {
-  assert.match(preflightLuau("print(1)\nend", "Edit").errors[0], /closes no block/);
+test("a missing close before an end is repaired, and the missing block end is still refused", () => {
+  const code = [
+    "local function connect(part)",
+    "    if part:IsA(\"BasePart\") then",
+    "        part.Touched:Connect(function(hit)",
+    "            print(hit)",
+    "    end",
+    "end",
+    "print(\"top\")",
+  ].join("\n");
+  const result = preflightLuau(code, "Server");
+  assert.equal(result.errors.length, 1);
+  assert.match(result.errors[0], /Line 1/);
+  assert.match(result.errors[0], /missing "end"/);
+  assert.ok(result.fixes.some((fix) => /missing "\)" added at the end of line 5/.test(fix)));
+  assert.match(result.code, /    end\)\nend\nprint\("top"\)/);
+});
+
+test("a stray end is removed, while a bad until and an until without repeat are refused", () => {
+  const stray = preflightLuau("print(1)\nend", "Edit");
+  assert.equal(stray.errors.length, 0);
+  assert.equal(stray.code, "print(1)\n");
+  assert.ok(stray.fixes.some((fix) => /stray "end" on line 2 removed/.test(fix)));
   assert.match(preflightLuau("repeat\nprint(1)\nend", "Edit").errors[0], /Use "until"/);
   assert.match(preflightLuau("print(1)\nuntil true", "Edit").errors[0], /no matching "repeat"/);
 });
@@ -247,8 +271,9 @@ test("a statement if/else does not hide a missing function end", () => {
     "    end",
   ].join("\n");
   const result = preflightLuau(code, "Server");
-  assert.equal(result.errors.length, 1);
-  assert.match(result.errors[0], /function.*never closed/);
+  assert.equal(result.errors.length, 0);
+  assert.match(result.code, /\nend$/);
+  assert.ok(result.fixes.some((fix) => /missing final "end"/.test(fix)));
 
   const balanced = [
     "local function f()",
@@ -302,6 +327,113 @@ test("a Script in a client container is checked as client code", () => {
   assert.equal(server.errors.length, 1);
 });
 
+test("common weak-model Luau mistakes are repaired", () => {
+  const code = [
+    "local ReplicatedStorage = game:getService(\"Replicatedstorage\")",
+    "local DataStoreService = game:GetService(\"DataStoreService\")",
+    "local store = DataStoreService:getDataStore(\"Saves\")",
+    "local value = null",
+    "if value != nil && true then",
+    "    local part = workspace:findFirstChild(\"Part\")",
+    "    if part then part:destroy() end",
+    "end",
+    "local params = RaycastParams.new()",
+    "params.FilterType = Enum.RaycastFilterType.Blacklist",
+  ].join("\n");
+  const result = preflightLuau(code, "Server");
+  assert.match(result.code, /GetService\("ReplicatedStorage"\)/);
+  assert.match(result.code, /:GetDataStore\(/);
+  assert.match(result.code, /local value = nil/);
+  assert.match(result.code, /if value ~= nil and true then/);
+  assert.match(result.code, /workspace:FindFirstChild\("Part"\)/);
+  assert.match(result.code, /part:Destroy\(\)/);
+  assert.match(result.code, /Enum\.RaycastFilterType\.Exclude/);
+  assert.equal(result.errors.length, 0);
+  assert.ok(result.fixes.some((fix) => /Replicatedstorage/.test(fix)));
+  assert.ok(result.fixes.some((fix) => /!= changed to ~=/.test(fix)));
+  assert.ok(result.fixes.some((fix) => /null changed to nil/.test(fix)));
+});
+
+test("a closing paren placed after the next end is moved to the function end", () => {
+  const code = [
+    "local function connect(part)",
+    "    if part then",
+    "        part.Touched:Connect(function(hit)",
+    "            print(hit)",
+    "        end",
+    "    end)",
+    "end",
+  ].join("\n");
+  const result = preflightLuau(code, "Server");
+  assert.equal(result.errors.length, 0);
+  assert.match(result.code, /        end\)\n    end\nend$/);
+  assert.ok(result.fixes.some((fix) => /moved "\)" from line 6/.test(fix)));
+});
+
+test("parser-guided repairs fix common weak-model syntax shapes", () => {
+  const cases = [
+    ["local x = = 5", /local x = 5/, /stray "="/],
+    ["for i = = 1, 10 do end", /for i = 1, 10 do end/, /stray "="/],
+    ["local x 5", /local x = 5/, /missing "="/],
+    ["local x = 5 5", /local x = 5\s*$/, /extra "5"/],
+    ["local x = foo(1 2)", /foo\(1 , 2\)/, /missing ","/],
+    ["local x = foo(1, 2))", /foo\(1, 2\)/, /extra "\)"/],
+    ["local function f(a b) end", /function f\(a , b\) end/, /missing ","/],
+    ["for i = 1, 10 print(i) end", /for i = 1, 10 do print\(i\) end/, /missing "do"/],
+    ["for i, v pairs(t) do end", /for i, v in pairs\(t\) do end/, /missing "in"/],
+    ["local x = {a = 1 b = 2}", /\{a = 1 , b = 2\}/, /missing ","/],
+    ["local x = foo(, 1)", /foo\( 1\)/, /stray ","/],
+    ["local function f(= 1) end", /local function f\(\) end/, /default value removed/],
+    ["local x = 5 end", /local x = 5\s*$/, /stray "end"/],
+  ];
+  for (const [input, code, fix] of cases) {
+    const result = preflightLuau(input, "Edit");
+    assert.equal(result.errors.length, 0, `${input}: ${result.errors.join("; ")}`);
+    assert.match(result.code, code, input);
+    assert.ok(result.fixes.some((item) => fix.test(item)), `${input}: ${result.fixes.join("; ")}`);
+  }
+});
+
+test("an elseif condition with one equals becomes a comparison", () => {
+  const result = preflightLuau("if a == 1 then\n    print(1)\nelseif b = 2 then\n    print(2)\nend", "Edit");
+  assert.match(result.code, /elseif b == 2 then/);
+  assert.equal(result.errors.length, 0);
+});
+
+test("a four-argument UDim2.fromOffset becomes UDim2.new", () => {
+  const result = preflightLuau("local hint = Instance.new(\"TextLabel\")\nhint.Size = UDim2.fromOffset(0.6, 0, 0, 32)", "Edit");
+  assert.match(result.code, /UDim2\.new\(0\.6, 0, 0, 32\)/);
+  assert.equal(result.errors.length, 0);
+  assert.ok(result.fixes.some((fix) => /UDim2\.fromOffset with 4 arguments/.test(fix)));
+  const two = preflightLuau("local a = UDim2.fromOffset(100, 40)", "Edit");
+  assert.equal(two.code, "local a = UDim2.fromOffset(100, 40)");
+  assert.deepEqual(two.fixes, []);
+});
+
+test("a declared null name and strings or comments are not changed", () => {
+  for (const source of [
+    "local null = 1\nprint(null)",
+    "local a, null = 1, 2\nprint(null)",
+    "for null in pairs({}) do print(null) end",
+    "local function f(null) return null end",
+  ]) {
+    const declared = preflightLuau(source, "Edit");
+    assert.equal(declared.code, source, source);
+    assert.deepEqual(declared.fixes, [], source);
+  }
+  const text = "-- game:GetService(\"Replicatedstorage\") and x != y\nprint(\"game:GetService('Replicatedstorage') != null\")";
+  const result = preflightLuau(text, "Edit");
+  assert.equal(result.code, text);
+  assert.deepEqual(result.fixes, []);
+});
+
+test("method case repair skips user method definitions and type annotations", () => {
+  const source = "local obj = {}\nfunction obj:destroy() end\nlocal x: clone = nil\nobj:destroy()";
+  const result = preflightLuau(source, "Edit");
+  assert.equal(result.code, "local obj = {}\nfunction obj:destroy() end\nlocal x: clone = nil\nobj:Destroy()");
+  assert.deepEqual(result.fixes, [":destroy() changed to :Destroy()"]);
+});
+
 test("a complete new script is checked, while a partial replacement only gets repairs", () => {
   const full = preflightStudioWrite("multi_edit", {
     file_path: "ServerScriptService/Main",
@@ -318,4 +450,20 @@ test("a complete new script is checked, while a partial replacement only gets re
   assert.equal(partial.errors.length, 0);
   assert.equal(partial.args.edits[0].new_string, "task.wait(1)");
   assert.deepEqual(partial.fixes, ["wait() changed to task.wait()"]);
+
+  for (const fragment of [
+    "    if x > 0 then\n        print(x)",
+    "    local x = foo(1",
+    "    local t = {\n        1,",
+    "    print(1))",
+  ]) {
+    const result = preflightStudioWrite("multi_edit", {
+      file_path: "ServerScriptService/Main",
+      className: "Script",
+      edits: [{ old_string: "old line", new_string: fragment }],
+    });
+    assert.equal(result.errors.length, 0, fragment);
+    assert.equal(result.args.edits[0].new_string, fragment, `fragment changed: ${fragment}`);
+    assert.deepEqual(result.fixes, [], fragment);
+  }
 });

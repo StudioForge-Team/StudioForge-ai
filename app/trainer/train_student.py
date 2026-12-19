@@ -1,13 +1,15 @@
 """Train the Forge student with one command.
 
 This is the easy path for a normal user. The AI teacher makes every lesson: on the
-first run it writes a full Luau course (values, loops, functions, tables, errors,
-closures, metatables and more), then adds new lessons every round. No lesson list is
-stored in the app. The student starts from random weights (there is no pretrained
-base), learns on this PC, and must pass the code check. After it passes, the trainer
-keeps adding lessons and continues training from our own checkpoint. A compact model,
-word tokens, and length-bucketed batches make a full round finish in under a minute
-on a normal CPU.
+first run it writes a full Luau and Roblox course (values, loops, functions, tables,
+errors, closures, metatables, Roblox services and scripts, and complete two-script
+games: obby, tycoon, simulator and arena), then adds new lessons every round. No
+lesson list is stored in the app. The student starts from random weights (there is no
+pretrained base), learns on this PC, and must pass the code check. After it passes,
+the trainer keeps adding lessons and continues training from our own checkpoint. A
+compact model, word tokens, and length-bucketed batches make a full round finish
+quickly on a normal CPU. The larger context window keeps a complete game lesson
+together.
 
     python trainer/train_student.py
 
@@ -27,7 +29,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 TRAINER = ROOT / "trainer"
-CONTEXT = 768
+if str(TRAINER) not in sys.path:
+    sys.path.insert(0, str(TRAINER))
+from forge_teacher import PLANNED as COURSE_LESSONS  # noqa: E402
+CONTEXT = 1536
 
 
 def run(command: list[str]) -> int:
@@ -94,7 +99,10 @@ def resume_lr(torch_module, checkpoint: Path) -> str:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--target", type=int, default=100, help="lessons the AI teacher makes before the first training; one full course pass is about 100")
+    parser.add_argument(
+        "--target", type=int, default=COURSE_LESSONS,
+        help=f"lessons the AI teacher makes before the first training; one full course pass is {COURSE_LESSONS}",
+    )
     parser.add_argument("--batch", type=int, default=10, help="new lessons the AI teacher adds each round")
     parser.add_argument("--rounds", type=int, default=0, help="rounds to run; 0 keeps going until stopped")
     parser.add_argument("--steps", type=int, default=1400)

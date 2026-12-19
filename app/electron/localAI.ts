@@ -4,7 +4,7 @@ import fsp from "node:fs/promises";
 import path from "node:path";
 
 /**
- * Shared resumable downloader for the remaining local add-ons.
+ * Shared resumable downloader for the remaining local tools.
  *
  * The old downloaded language-model chat add-on has been removed. Forge 3D uses
  * the app's own spatial model, so no language-model runtime or GGUF download is installed.

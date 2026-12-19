@@ -9,7 +9,7 @@ import { setOwnFieldDirectory } from "./ownTrainer";
 import { setMaterialModelCheckpoint } from "./materialModel";
 import { loadInstalledModel, startModelImportWatcher } from "./modelStore";
 import { startTrainedDataSync } from "./trainedData";
-import { contributionStatus, finishContribution, nudgeContribution, registerContribution, saveContribution, startFocusTraining, stopContribution, type ContributionSettings } from "./contribute";
+import { contributionStatus, finishContribution, nudgeContribution, nudgeForgeChatContribution, registerContribution, saveContribution, startFocusTraining, stopContribution, trainingResourceSettings, type ContributionSettings } from "./contribute";
 import { growMoreScenes, registerTrainingData, trainingDataFolder, trainingDataStatus, triggerTrainingImport } from "./trainingData";
 import { contributionLeaderboard, donationLeaderboard, writeDonationStatus } from "./leaderboard";
 import { cleanDisplayName, checkDisplayName } from "./nameModeration";
@@ -19,8 +19,10 @@ import { savedAvatar, savedDisplayName } from "./profile";
 import { migrateLegacyDownloads } from "./storageMigration";
 import { registerUninstallIpc } from "./uninstall";
 import { registerForgeIpc } from "./forgeData";
-import { registerForgeChatIpc, forgeChatKnowledgeBlock, flushForgeChatLearning, rememberForgeChatTurn } from "./forgeChatTraining";
-import { forgeChatMemoryBlock } from "./forgeChatCorpus";
+import { registerForgeChatIpc, forgeChatKnowledgeBlock, forgeChatTrainingStatus, flushForgeChatLearning, getForgeChatTeacherMode, rememberForgeChatTurn, setForgeChatTeacherRunner, setForgeChatUpdatedListener } from "./forgeChatTraining";
+import { requestForgeChatLocalTeacherLesson, requestForgeChatTeacherLesson } from "./forgeChatTeacher";
+import { forgeChatConversationContext, forgeChatLessonQuestion, forgeChatMemoryBlock } from "./forgeChatCorpus";
+import { forgeChatReplyRepairPrompt, reviewForgeChatReply } from "./forgeChatReply";
 import { currentAccount, registerSupabaseSaveIpc } from "./supabaseSave";
 import { seedBundledTrainerAssets, pruneBundledAddonDuplicates } from "./bundledAssets";
 import { cleanupStorage } from "./storageCleanup";
@@ -46,9 +48,9 @@ import {
   keyedModelContext,
 } from "./freeKeyProviders";
 import { AIHORDE_MODELS, listableModels, mapModels, modelAcceptsImages, OVH_MODELS, publishedContextWindow, rawModelList, type RawModel, type ReasoningCapability } from "./modelList";
-import { FORGE_CHAT_BASE_URL, FORGE_CHAT_CONTEXT, FORGE_CHAT_MODEL, FORGE_CHAT_NAME, FORGE_CHAT_PROVIDER, FORGE_CHAT_REASONING, FORGE_CHAT_REQUEST_CONTEXT, FORGE_CHAT_VOICE, FORGE_TRANSPORT, forgeBusyError, isForgeProvider, resolveForgeEngineReply, withForgeThinking } from "./forgeChat";
+import { FORGE_CHAT_BASE_URL, FORGE_CHAT_CONTEXT, FORGE_CHAT_MODEL, FORGE_CHAT_NAME, FORGE_CHAT_PROVIDER, FORGE_CHAT_REASONING, FORGE_CHAT_REPLY_RESERVE_TOKENS, FORGE_CHAT_REQUEST_CONTEXT, FORGE_CHAT_SAMPLING, FORGE_CHAT_VOICE, FORGE_TRANSPORT, forgeBusyError, forgeKnowledgeBudgetChars, forgeMemoryBudgetChars, isForgeProvider, resolveForgeEngineReply, withForgeThinking } from "./forgeChat";
 import { resolveThinkingLevel } from "./thinkingPolicy";
-import { ensureLocalForgeEngine, stopLocalForgeEngine } from "./localForgeEngine";
+import { detectLocalEngineGpu, ensureLocalForgeEngine, ensureLocalTeacherEngine, localForgeEngineAvailable, releaseLocalTeacherEngine, stopLocalForgeEngine, stopLocalTeacherEngine } from "./localForgeEngine";
 import { buildChatRequestBody } from "./chatRequest";
 import { freeDefaults } from "./freeDefault";
 import { normalizeReasoning } from "./modelReasoning";
@@ -74,10 +76,9 @@ import {
 import { expandEnvelopeCalls, extractTextToolCalls, localToolInstructions, normalizeToolName, parseToolArguments, toLocalChatMessages } from "./toolCallText";
 import { repairToolName, textToolAliases } from "./toolCallRepair";
 import { prepareStudioRequest, reviewRepairDecision } from "./studioRequest";
-import { robloxTurnGuidanceForMode } from "./robloxRecipes";
 import { readChatStream, streamWithCompletionFallback, EmptyReplyError, requireVisibleReply, IncompleteToolCallError, StreamStallError } from "./chatStream";
-import { advanceRound, continuationPrompt, emptyLoopState, exhaustedMessage, LOOP_LIMITS, looksLikeStudioBuildRequest, missingWorkPrompt, WriteRecoveryGuard, WriteRecoveryRegistry } from "./toolLoopGuard";
-import { estimateJsonTokens, estimateTokens, fitConversation, isContextOverflow, shrinkConversation } from "./contextWindow";
+import { advanceRound, continuationPrompt, emptyLoopState, exhaustedMessage, LOOP_LIMITS, looksLikeGameRequest, looksLikeStepsReply, looksLikeStudioBuildRequest, missingWorkPrompt, optsOutOfStudioBuild, WriteRecoveryGuard, WriteRecoveryRegistry } from "./toolLoopGuard";
+import { estimateJsonTokens, estimateTokens, fitBudgetTokens, fitConversation, isContextOverflow, shrinkConversation } from "./contextWindow";
 import {
   BUSY_OR_UNAVAILABLE,
   FREE_MODEL_CHOICE,
@@ -97,6 +98,7 @@ import { normalizeChatMode } from "./modes";
 import { installAppMenu } from "./appMenu";
 import { uiForTurn, uiPromptBlock } from "./uiPlaybook";
 import { TRAINING_PACKS, autoTrainingBlock, autoTrainingPacks, enabledTrainingPacks, findTrainingPack, trainingIndexLines } from "./training";
+import { ROBLOX_GAME_FACTS } from "./robloxGameFacts";
 import { DEVICE_MATRIX, devicePassPackBody, wantsDevicePass } from "./devicePass";
 import { appendCaptureMessage, captureNote, saveCaptures, type Capture } from "./captures";
 /** A user-written skill, stored locally. Its body is sent to the model only when it asks for it. */
@@ -171,7 +173,7 @@ function skillIndexPrompt(studioConnected = false): string {
     : "";
   const offPacks = (s.disabledPacks ?? []).filter((name) => findTrainingPack(name));
   const offLine = offPacks.length > 0 ? `\nOff in Skills, do not load or rely on: ${offPacks.join(", ")}.` : "";
-  return `You are ${ASSISTANT_NAME}, the coding assistant for a Roblox game open in Roblox Studio. Never name or describe the underlying model or provider.\n${studio}${mine}${packBlock}${offLine}\n\nSkill use: load the single most specific skill once, then apply it to the user's current request immediately. Do not load a skill just to inspect it, do not load several for one task, and do not repeat a skill already loaded in this turn. If a Reference block already appears above for this request, it is loaded; use it instead of loading the same pack again. A skill or Reference block is guidance; its examples and procedures do not replace the user's actual request.\n\nYou can call ask_user to ask one focused question with optional choices when you genuinely need a decision or information you cannot find with a tool. Ask instead of ending your reply with a question. Do not ask about choices you can make safely. Prefer native function calls; if native calls are unavailable, use the JSON envelope in the Tool protocol below. Text such as \`ask_user(...)\` or \`execute_luau{...}\` is not a tool call and does not run.\n\n${ROBLOX_RULES}\n\n${studioConnected ? STUDIO_SYSTEM_PROMPT : "Roblox Studio is not connected, so you cannot read or change the place yet. Say so plainly if asked to."}`;
+  return `You are ${ASSISTANT_NAME}, the coding assistant for a Roblox game open in Roblox Studio. Never name or describe the underlying model or provider.\n${studio}${mine}${packBlock}${offLine}\n\nSkill use: load the single most specific skill once, then apply it to the user's current request immediately. Do not load a skill just to inspect it, do not load several for one task, and do not repeat a skill already loaded in this turn. If a Reference block already appears above for this request, it is loaded; use it instead of loading the same pack again. A skill or Reference block is guidance; its examples and procedures do not replace the user's actual request.\n\nYou can call ask_user to ask one focused question with optional choices when you genuinely need a decision or information you cannot find with a tool. Ask instead of ending your reply with a question. Do not ask about choices you can make safely. Prefer native function calls; if native calls are unavailable, use the JSON envelope in the Tool protocol below. Text such as \`ask_user(...)\` or \`execute_luau{...}\` is not a tool call and does not run.\n\n${ROBLOX_RULES}\n\n${ROBLOX_GAME_FACTS}\n\n${studioConnected ? STUDIO_SYSTEM_PROMPT : "Roblox Studio is not connected, so you cannot read or change the place yet. Say so plainly if asked to."}`;
 }
 
 // Windows groups taskbar buttons, notifications and the startup list by the process's
@@ -1009,7 +1011,21 @@ if (seededTrainerAssets.copied.length) {
 }
 
 /* ---- Optional: a small, user-sized training contribution from this PC. ---- */
+// Forge chat auto-training refines each finished chat with the teacher the user picked: the free
+// online routes (Best keyless AI) or the on-PC engine under the Trainer's CPU/GPU limits (Local AI).
+setForgeChatTeacherRunner(async (input, context) => {
+  if (context.mode === "local") {
+    await ensureLocalTeacherEngine(trainingResourceSettings());
+    try {
+      return await requestForgeChatLocalTeacherLesson(input, { signal: context.signal });
+    } finally {
+      releaseLocalTeacherEngine();
+    }
+  }
+  return requestForgeChatTeacherLesson(input, { signal: context.signal });
+});
 registerContribution();
+setForgeChatUpdatedListener(() => nudgeForgeChatContribution());
 registerForgeIpc();
 registerForgeChatIpc();
 registerUninstallIpc({
@@ -1199,7 +1215,7 @@ ipcMain.handle("studio:tools", async () => {
 });
 ipcMain.handle("studio:setActive", (_e, id: string) => bridge.setActive(id));
 
-/** The screen sizes a full device pass covers, so the panel can list them without guessing. */
+/** The screen sizes a full device pass covers, so a caller can list them without guessing. */
 ipcMain.handle("studio:devices", () =>
   DEVICE_MATRIX.map((d) => ({ id: d.id, label: d.label, form: d.form, width: d.width, height: d.height, core: d.core })),
 );
@@ -1557,28 +1573,27 @@ ipcMain.handle("chat:send", async (e, messages: Array<{ role: string; content: s
     .filter((m) => m.role === "user")
     .slice(-2)
     .map((m) => messageText(m.content));
+  // A game or build request is a work order: it must end with real Studio writes, not with steps.
+  // The user opts out by asking for steps or a plan, choosing Plan mode, or saying not to build.
+  const latestRequest = recentUser[recentUser.length - 1] ?? "";
+  let studioBuildRequest = Boolean(studioTarget) && !planMode && looksLikeStudioBuildRequest(latestRequest);
+  let gameBuildRequest = studioBuildRequest && looksLikeGameRequest(latestRequest);
+  let workNudgeLimit = studioBuildRequest ? (gameBuildRequest ? 3 : 2) : 0;
   const uiGuidance = uiPromptBlock(uiForTurn(recentUser));
-  // A matching request gets a complete, correct pattern before the model writes its own version.
-  // Include the previous user turn so a short follow-up ("do it now") still gets the pattern.
-  const robloxGuidance = robloxTurnGuidanceForMode(requestedMode, recentUser.slice(-2).join("\n"));
   // A device pass outranks the other packs: its request naturally mentions phones and tablets, so
   // the responsive pack would otherwise match first and the procedure would never arrive.
   const deviceTurn = wantsDevicePass(recentUser[recentUser.length - 1], recentUser.slice(0, -1));
   // A matching subject gets its deep pack now instead of spending a tool round to ask for it.
   const autoPacks = deviceTurn ? [] : autoTrainingPacks(recentUser[recentUser.length - 1] ?? "", s.disabledPacks);
   const trainingGuidance = deviceTurn ? "" : autoTrainingBlock(recentUser[recentUser.length - 1] ?? "", s.disabledPacks);
-  // Forge AI owns a voice and a local pattern memory. The memory is trained from local Roblox
-  // files the user owns or has permission to use; it is retrieved for the current request only.
+  // Forge AI owns a voice and a local pattern memory. The memory is trained from finished chats
+  // only, and chat lessons are refined by a separate teacher model; it is retrieved for the
+  // current request only.
   const forgeTurn = isForgeProvider(s.providerId);
   const forgeVoice = forgeTurn ? `\n\n${FORGE_CHAT_VOICE}` : "";
-  const forgeKnowledge = forgeTurn ? forgeChatKnowledgeBlock(recentUser[recentUser.length - 1] ?? "") : "";
-  const forgeKnowledgeGuidance = forgeKnowledge ? `\n\n${forgeKnowledge}` : "";
-  // The original 5M history stays local. If the local engine cannot take all of it, retrieve the
-  // older turns that match this request instead of losing continuity at the 16K request limit.
-  const forgeMemory = forgeTurn && estimateTokens(messages) > FORGE_TRANSPORT.contextWindow
-    ? forgeChatMemoryBlock(messages, recentUser[recentUser.length - 1] ?? "")
+  const forgeConversationContext = forgeTurn
+    ? forgeChatConversationContext(messages, recentUser[recentUser.length - 1] ?? "")
     : "";
-  const forgeMemoryGuidance = forgeMemory ? `\n\n${forgeMemory}` : "";
   // These bodies are already in the system prompt; loading one again would only duplicate it.
   const preloadedSkills = new Set<string>(deviceTurn ? ["sf-device-pass"] : autoPacks.map((pack) => pack.name));
   const deviceGuidance = deviceTurn ? `## Reference: full device pass (built-in training)\n${devicePassPackBody()}` : "";
@@ -1600,8 +1615,42 @@ ipcMain.handle("chat:send", async (e, messages: Array<{ role: string; content: s
   const insertGuidance = !planMode && studioTarget
     ? "\n\nMesh import tool: insert_3d_model takes a saved .glb path and rebuilds it inside the open place as one real MeshPart in Workspace.GeneratedMeshes, from the model's own triangles and colours. Nothing is uploaded and no asset id or 3D Importer is involved. Use it after generate_3d_model, or for any .glb the user points at; it needs Edit mode. Before placing it, inspect the place (get_studio_state, inspect_instance or screen_capture) and decide the model's size, base point and facing direction from the surrounding ground, walkways, spawn and nearby props. Pass size, position [x, y, z] (bottom-centre, not centre) and rotation so it lands in a clear, reachable, intentional spot. Do not rely on the default grid when the user wants it in their game; use it only for a quick preview. Then verify the model exists and is clear of walls and other objects. It is a Studio write and follows the approval setting."
     : "";
+  const systemCoreHead = `${skillIndexPrompt(Boolean(studioTarget))}${localToolInstructions(defs)}${open ? `\n\n[Studio now] ${open}` : ""}${uiGuidance ? `\n\n${uiGuidance}` : ""}${trainingGuidance ? `\n\n${trainingGuidance}` : ""}${deviceGuidance ? `\n\n${deviceGuidance}` : ""}${aiMeshGuidance}${rigGuidance}${insertGuidance}${imageGuidance}${soundGuidance}${uiBuildGuidance}${planModeGuidance(requestedMode)}${buildGuidance(requestedMode)}`;
+  const systemTail = `\n\n${identity}${forgeVoice}${depth}${contextPolicy}`;
+  // Forge holds back a smaller reply reserve, so its local lessons and recent turns get more of
+  // the 16K window. Each added block is capped so the core instructions are never trimmed to make
+  // room for it.
+  const messageBudgetTokens = forgeTurn
+    ? fitBudgetTokens(FORGE_TRANSPORT.contextWindow, { reserveTokens: FORGE_CHAT_REPLY_RESERVE_TOKENS, extraTokens: toolTokenCost })
+    : fitBudgetTokens(FORGE_TRANSPORT.contextWindow, { extraTokens: toolTokenCost });
+  const forgeKnowledge = forgeTurn
+    ? forgeChatKnowledgeBlock(
+      recentUser[recentUser.length - 1] ?? "",
+      forgeKnowledgeBudgetChars(messageBudgetTokens, systemCoreHead.length + systemTail.length),
+      forgeConversationContext,
+    )
+    : "";
+  const forgeKnowledgeGuidance = forgeKnowledge ? `\n\n${forgeKnowledge}` : "";
+  const systemHead = `${systemCoreHead}${forgeKnowledgeGuidance}`;
+  // The original 5M history stays local. Retrieve older relevant turns when the real request
+  // (system prompt, tool schemas and history) exceeds the local 16K window, not only when the
+  // raw history alone does. Otherwise fitConversation could trim old turns before memory ran.
+  const memoryProbeTokens = estimateTokens([
+    { role: "system", content: `${systemHead}${systemTail}` },
+    ...messages,
+  ]);
+  const memoryBudgetTokens = forgeTurn
+    ? messageBudgetTokens
+    : fitBudgetTokens(FORGE_TRANSPORT.contextWindow, { extraTokens: toolTokenCost });
+  const forgeMemoryCap = forgeTurn
+    ? forgeMemoryBudgetChars(messageBudgetTokens, systemHead.length + systemTail.length)
+    : 6_000;
+  const forgeMemory = forgeTurn && memoryProbeTokens > memoryBudgetTokens
+    ? forgeChatMemoryBlock(messages, recentUser[recentUser.length - 1] ?? "", forgeMemoryCap)
+    : "";
+  const forgeMemoryGuidance = forgeMemory ? `\n\n${forgeMemory}` : "";
   let convo: Array<Record<string, unknown>> = [
-    { role: "system", content: `${skillIndexPrompt(Boolean(studioTarget))}${localToolInstructions(defs)}${open ? `\n\n[Studio now] ${open}` : ""}${uiGuidance ? `\n\n${uiGuidance}` : ""}${trainingGuidance ? `\n\n${trainingGuidance}` : ""}${deviceGuidance ? `\n\n${deviceGuidance}` : ""}${aiMeshGuidance}${rigGuidance}${insertGuidance}${imageGuidance}${soundGuidance}${uiBuildGuidance}${planModeGuidance(requestedMode)}${buildGuidance(requestedMode)}${robloxGuidance ? `\n\n${robloxGuidance}` : ""}${forgeKnowledgeGuidance}${forgeMemoryGuidance}\n\n${identity}${forgeVoice}${depth}${contextPolicy}` },
+    { role: "system", content: `${systemHead}${forgeMemoryGuidance}${systemTail}` },
     ...messages,
   ];
   const seen = new Map<string, { content: string; stamp: number }>();
@@ -1660,14 +1709,18 @@ ipcMain.handle("chat:send", async (e, messages: Array<{ role: string; content: s
   // Free models often stop at a small output ceiling. Continue a finished text reply instead
   // of turning that normal stop into an error; keep the automatic passes bounded.
   let continuations = 0;
+  // A local Forge code answer gets one hidden correction pass when the Luau check finds a defect.
+  let forgeRepairRounds = 0;
   // A cut-off reply after a Studio write is unfinished work, not an unfinished sentence.
   let wroteThisTurn = false;
-  // A build request that ends with prose and no write gets one push to actually do it.
+  // True only after a place-changing Studio call succeeded. Nudges and learning use this, not the
+  // attempt flag, so a failed write or a read-only call cannot end a build request with steps.
+  let changedThisTurn = false;
+  // A build request that ends with prose and no write gets pushed back to do the work.
   let workNudges = 0;
   let substitutionNoted = false;
   // A long chat is compacted before the request when the model publishes a window.
   let contextCompacted = false;
-  const MAX_WORK_NUDGES = 1;
   const MAX_REPLY_CONTINUATIONS = 4;
   controller.signal.addEventListener("abort", () => {
     if (currentWrite) writeRecovery.recordFailure(currentWrite.name, currentWrite.summary, currentWrite.args);
@@ -1679,7 +1732,10 @@ ipcMain.handle("chat:send", async (e, messages: Array<{ role: string; content: s
       // Clear old tool output and older back-and-forth before the provider can reject the size.
       // This keeps every user request and only drops them when the window is truly full.
       const beforeTokens = estimateTokens(convo);
-      if (fitConversation(convo, s.modelContext, { extraTokens: toolTokenCost }) && !contextCompacted) {
+      if (fitConversation(convo, s.modelContext, {
+        extraTokens: toolTokenCost,
+        ...(isForgeProvider(s.providerId) ? { reserveTokens: FORGE_CHAT_REPLY_RESERVE_TOKENS } : {}),
+      }) && !contextCompacted) {
         contextCompacted = true;
         send({
           type: "status",
@@ -1881,6 +1937,7 @@ ipcMain.handle("chat:send", async (e, messages: Array<{ role: string; content: s
           // Keep this non-fatal: the partial answer is useful and the reader can ask for more.
           send({ type: "delta", text: "\n\n_(Reply cut off by the model's output limit.)_" });
         }
+        let writeWarningShown = false;
         if (writeRecovery.needsFreshInspection()) {
           // The model ended its reply while a write was still unverified. Try the bounded
           // recovery read now so a successful write is not reported as an unfinished turn.
@@ -1888,21 +1945,64 @@ ipcMain.handle("chat:send", async (e, messages: Array<{ role: string; content: s
           if (!verified) {
             send({ type: "retract" });
             send({ type: "delta", text: "A Studio write may have changed the place, but I have not verified its result yet. I can't claim the change is complete until I inspect it." });
+            writeWarningShown = true;
           }
         }
-        if (studioTarget && !planMode && !wroteThisTurn && workNudges < MAX_WORK_NUDGES && looksLikeStudioBuildRequest(recentUser[recentUser.length - 1] ?? "")) {
-          // The user asked for a change, the turn is about to end, and nothing was written.
-          // Describing the feature now is how a build turns into a paragraph that does not exist.
+        if (studioBuildRequest && !changedThisTurn && workNudges < workNudgeLimit) {
+          // The user asked for a game or a change, the turn is about to end, and nothing was written.
+          // Describing steps now is how a build turns into a paragraph that does not exist.
           workNudges++;
           convo.push({ role: "assistant", content: result.text });
-          convo.push({ role: "user", content: missingWorkPrompt() });
+          convo.push({ role: "user", content: missingWorkPrompt(gameBuildRequest) });
           send({ type: "retract" });
-          send({ type: "status", message: "No Studio change was made yet — doing the work instead of describing it…" });
+          send({
+            type: "status",
+            message: gameBuildRequest
+              ? "No game was built yet — building it in Studio instead of writing steps…"
+              : "No Studio change was made yet — doing the work instead of describing it…",
+          });
           continue;
         }
-        if (assistantText && assistantText.trim().length >= 40) {
-          // Any finished reply is practice for Forge V1.0, whichever model wrote it.
-          const turnQuestion = recentUser[recentUser.length - 1] ?? "";
+        // A nudged build turn with no successful place change is a failed build, even when the
+        // reply does not look like a list. Never store it as a lesson for Forge V1.0.
+        const failedBuildTurn = studioBuildRequest && !changedThisTurn && workNudges > 0;
+        if (failedBuildTurn && looksLikeStepsReply(result.text)) {
+          // The model ignored every push and still answered with a list. Say plainly that nothing ran.
+          send({ type: "delta", text: "\n\nNothing was changed in Studio: the reply above lists steps instead of building. Retry or switch models, or say \"plan only\" if you want steps." });
+        }
+        // Forge V1.0 answers get a fast local check before the turn ends. Safe repairs are applied
+        // at once; a code error, a missing code example or an unfinished answer gets one clear
+        // correction request when the turn did not already write to Studio.
+        if (!failedBuildTurn && !writeWarningShown && forgeTurn && !result.truncated && assistantText) {
+          const replyCheck = reviewForgeChatReply(assistantText, {
+            request: latestRequest,
+            context: forgeConversationContext,
+            codeExpected: !wroteThisTurn && !changedThisTurn,
+          });
+          if (replyCheck.errors.length > 0 && forgeRepairRounds < 1) {
+            forgeRepairRounds += 1;
+            convo.push({ role: "assistant", content: assistantText });
+            convo.push({ role: "user", content: forgeChatReplyRepairPrompt(replyCheck) });
+            send({ type: "retract" });
+            send({ type: "status", message: "Forge V1.0 found an issue in its answer — asking for one improved answer…" });
+            continue;
+          }
+          if (replyCheck.text !== assistantText) {
+            const repaired = replyCheck.text;
+            send({ type: "retract" });
+            send({ type: "delta", text: repaired });
+            assistantText = repaired;
+            const notes = [...new Set(replyCheck.fixes)].slice(0, 3).join("; ");
+            send({ type: "status", message: notes ? `Forge V1.0 preflight fixed: ${notes}` : "Forge V1.0 preflight fixed the Luau code." });
+          }
+        }
+        if (assistantText && assistantText.trim().length >= 40 && !failedBuildTurn && !writeWarningShown) {
+          // Any finished reply is practice for Forge V1.0, whichever model wrote it. A short
+          // follow-up is stored with the request before it so the lesson keeps its subject.
+          const turnQuestion = forgeChatLessonQuestion(
+            recentUser.length > 1 ? recentUser[recentUser.length - 2] : "",
+            recentUser[recentUser.length - 1] ?? "",
+          );
           const learned = assistantText;
           setImmediate(() => {
             try { rememberForgeChatTurn(turnQuestion, learned); } catch { /* learning must not break the reply */ }
@@ -2043,6 +2143,12 @@ ipcMain.handle("chat:send", async (e, messages: Array<{ role: string; content: s
           send({ type: "question", id, questionId, question, options, at: Date.now() });
           const answer = await askUser(questionId, requestId);
           const answered = answer.trim();
+          if (answered && optsOutOfStudioBuild(answered)) {
+            // The user changed the order mid-turn ("just give me steps", "no"): stop pushing to build.
+            studioBuildRequest = false;
+            gameBuildRequest = false;
+            workNudgeLimit = 0;
+          }
           if (answered) loop.progress++;
           send({
             type: "tool",
@@ -2393,6 +2499,7 @@ ipcMain.handle("chat:send", async (e, messages: Array<{ role: string; content: s
           if (readCurrent) writeRecovery.recordInspection(name, args, outLen <= MAX_TOOL_CHARS);
           if (placeWriting) {
             writeRecovery.recordSuccess(name, summary, args);
+            changedThisTurn = true;
           }
           loop.progress++;
           loop.failedCalls = 0;
@@ -2642,7 +2749,7 @@ async function streamRound(
       } catch {
         requestConvo = JSON.parse(JSON.stringify(requestConvo)) as Array<Record<string, unknown>>;
       }
-      fitConversation(requestConvo, FORGE_TRANSPORT.contextWindow, { extraTokens: toolTokenCost });
+      fitConversation(requestConvo, FORGE_TRANSPORT.contextWindow, { extraTokens: toolTokenCost, reserveTokens: FORGE_CHAT_REPLY_RESERVE_TOKENS });
     }
     const localProvider = forgeTurn || s.providerId === "ollama" || s.providerId === "lmstudio";
     // Keyless routes keep the longer deadline because their shared queue can start after 20 seconds.
@@ -2653,7 +2760,7 @@ async function streamRound(
     // different from a silent connection and needs its own, longer deadline.
     const progressMs = localProvider ? 180_000 : 120_000;
     // Optional fields are dropped on retry: some compatible servers reject parameters they do not implement.
-    type Optional = { options: boolean; reasoning: boolean; stream: boolean; tools: boolean };
+    type Optional = { options: boolean; reasoning: boolean; stream: boolean; tools: boolean; sampling: boolean };
     // One shared body builder: the payload test inspects this same reasoning_effort field.
     const body = (o: Optional) =>
       buildChatRequestBody({
@@ -2665,6 +2772,7 @@ async function streamRound(
         reasoning: s.modelReasoning,
         thinking: s.thinking,
         toolDefs: o.tools ? toolDefs : undefined,
+        sampling: o.sampling && forgeTurn ? FORGE_CHAT_SAMPLING : undefined,
       });
     const post = (o: Optional, requestSignal: AbortSignal = signal) =>
       fetchChat(
@@ -2686,7 +2794,8 @@ async function streamRound(
     // retry must not put back fields the server has already rejected.
     let optionalFields = true;
     let nativeTools = Boolean(toolDefs?.length);
-    let res = await post({ options: optionalFields, reasoning: optionalFields, stream: true, tools: nativeTools });
+    let samplingFields = forgeTurn;
+    let res = await post({ options: optionalFields, reasoning: optionalFields, stream: true, tools: nativeTools, sampling: samplingFields });
     if (rejected(res)) {
       let detail = await res.text().catch(() => "");
       if (isContextOverflow(detail)) {
@@ -2695,23 +2804,42 @@ async function streamRound(
         {
           // Use the published window when there is one; otherwise fit to the size just rejected.
           const fitWindow = s.modelContext ?? Math.max(8_192, estimateTokens(convo) + toolTokenCost + 4_096);
+          // Forge sends a fitted clone (`requestConvo`). Rebuild that clone after every compaction
+          // so the retry sends the smaller conversation, not the stale oversized copy.
+          const refreshForgeRequest = (targetTokens?: number) => {
+            if (!forgeTurn) return;
+            let copy: Array<Record<string, unknown>>;
+            try {
+              copy = structuredClone(convo);
+            } catch {
+              copy = JSON.parse(JSON.stringify(convo)) as Array<Record<string, unknown>>;
+            }
+            requestConvo = withForgeThinking(copy, forgeThinking);
+            fitConversation(requestConvo, fitWindow, {
+              extraTokens: toolTokenCost,
+              reserveTokens: FORGE_CHAT_REPLY_RESERVE_TOKENS,
+              ...(targetTokens ? { targetTokens } : {}),
+            });
+          };
           for (const fraction of [0.55, 0.25]) {
             if (res.ok) break;
             const target = Math.max(2_048, Math.floor(estimateTokens(convo) * fraction));
             if (!fitConversation(convo, fitWindow, { targetTokens: target, extraTokens: toolTokenCost })) continue;
+            refreshForgeRequest(target);
             send({ type: "status", message: "Compacting older chat to fit this model's context window…" });
-            res = await post({ options: optionalFields, reasoning: optionalFields, stream: true, tools: nativeTools });
+            res = await post({ options: optionalFields, reasoning: optionalFields, stream: true, tools: nativeTools, sampling: samplingFields });
             if (!res.ok) detail = await res.text().catch(() => "");
           }
-        }
-        // Then fall back to the fixed stages for a host whose real limit is smaller than published.
-        for (let level = 0; level < 4 && !res.ok; level++) {
-          if (!shrinkConversation(convo, level)) continue;
-          send({ type: "status", message: "Shortening older chat context to fit this model…" });
-          res = await post({ options: true, reasoning: true, stream: true, tools: nativeTools });
-          if (res.ok) break;
-          detail = await res.text().catch(() => "");
-          if (!isContextOverflow(detail)) break;
+          // Then fall back to the fixed stages for a host whose real limit is smaller than published.
+          for (let level = 0; level < 4 && !res.ok; level++) {
+            if (!shrinkConversation(convo, level)) continue;
+            refreshForgeRequest();
+            send({ type: "status", message: "Shortening older chat context to fit this model…" });
+            res = await post({ options: true, reasoning: true, stream: true, tools: nativeTools, sampling: samplingFields });
+            if (res.ok) break;
+            detail = await res.text().catch(() => "");
+            if (!isContextOverflow(detail)) break;
+          }
         }
         if (!res.ok) throw new Error(httpMessage(res.status, detail, s.providerId));
       } else {
@@ -2719,7 +2847,8 @@ async function streamRound(
         console.warn(`[chat] provider rejected optional request settings (HTTP ${res.status}): ${detail.slice(0, 300)}`);
         optionalFields = false;
         nativeTools = false;
-        res = await post({ options: optionalFields, reasoning: optionalFields, stream: true, tools: nativeTools });
+        samplingFields = false;
+        res = await post({ options: optionalFields, reasoning: optionalFields, stream: true, tools: nativeTools, sampling: samplingFields });
         if (rejected(res)) {
           const again = await res.text().catch(() => "");
           throw new Error(`The provider rejected the chat request (HTTP ${res.status}). ${again.slice(0, 300)}`);
@@ -2747,7 +2876,7 @@ async function streamRound(
             message: `${s.modelName || s.model} is busy — retrying this model in ${seconds}s. Choose another model if it stays busy.`,
           });
           await abortable(new Promise<void>((resolve) => setTimeout(resolve, waitMs)), signal);
-          res = await post({ options: optionalFields, reasoning: optionalFields, stream: true, tools: nativeTools });
+          res = await post({ options: optionalFields, reasoning: optionalFields, stream: true, tools: nativeTools, sampling: samplingFields });
           if (!res.ok || !res.body) {
             const retryDetail = await res.text().catch(() => "");
             if (res.status === 429) {
@@ -2785,7 +2914,7 @@ async function streamRound(
         const timer = setTimeout(() => fallbackAbort.abort(), COMPLETION_FALLBACK_TIMEOUT_MS);
         try {
           const fallback = await post(
-            { options: false, reasoning: false, stream: false, tools: nativeTools },
+            { options: false, reasoning: false, stream: false, tools: nativeTools, sampling: false },
             AbortSignal.any([signal, fallbackAbort.signal]),
           );
           if (!fallback.ok) {
@@ -3029,11 +3158,22 @@ function httpMessage(status: number, detail: string, providerId?: string): strin
 app.whenReady().then(() => {
   // Warm the local Forge engine so the first chat does not wait for model load.
   void ensureLocalForgeEngine().catch(() => undefined);
+  // Probe the local engine once so the Trainer can show CPU-only status before the first lesson.
+  void detectLocalEngineGpu();
+  // If local engine files arrive while the Trainer is closed, notice within a few seconds and
+  // retry waiting lessons instead of waiting for the longer retry timer.
+  const localTeacherWatch = setInterval(() => {
+    try {
+      if (getForgeChatTeacherMode() === "local" && localForgeEngineAvailable()) forgeChatTrainingStatus();
+    } catch {
+      // The watcher must never stop the app.
+    }
+  }, 5_000);
+  localTeacherWatch.unref?.();
   // The bar stays hidden on Windows and Linux, but the roles register the standard edit keys.
   installAppMenu(Menu, process.platform, app.name);
   refreshReasoningLevels();
   createWindow();
-  // Forge AI chat learns new Roblox files from Downloads by itself; no Settings card is needed.
 
   // Pull the public trained weights after the window paints. The bundled model remains the
   // offline fallback; only the learned payloads are downloaded, never the training assets.
@@ -3094,6 +3234,7 @@ app.on("before-quit", (event) => {
   quitRequested = true;
   flushForgeChatLearning();
   stopLocalForgeEngine();
+  stopLocalTeacherEngine();
   if (uninstallRequested) {
     // The uninstaller is about to remove the app and selected data. Do not spend the quit on a
     // final training pass that could recreate trainer files while they are being deleted.

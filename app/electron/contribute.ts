@@ -2,9 +2,10 @@
  * Trainer: an automatic, user-sized training loop for two separate local targets. Forge 3D is
  * the 3D modeler: one spatial U-Net trained on every 3D scene in the corpus. Forge chat is the
  * local chat memory, trained from finished chats only. Turning the switch on starts passes
- * immediately and queues the next one after each pass; turning it off stops the current pass and
- * the queue. The slider is an average share of the machine, spent as a duty cycle so the trainer
- * never pins a core or spins the fans.
+ * immediately and successful passes repeat with no cooldown; chat-only training runs at once
+ * when new chat lessons arrive. Turning it off stops the current pass and the queue. The slider
+ * is an average share of the machine, spent as a duty cycle so the trainer never pins a core or
+ * spins the fans.
  *
  * The packaged trainer uses its own CPU PyTorch runtime, so this works on a clean PC. If a
  * system Python already has CUDA torch or torch-directml, the same trainer uses that GPU instead.
@@ -16,7 +17,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { trainerEnv, trainerPython } from "./trainerRuntime";
-import { retrainForgeChat, setForgeChatTrainingEnabled } from "./forgeChatTraining";
+import { flushForgeChatLearning, retrainForgeChat, setForgeChatTrainingEnabled } from "./forgeChatTraining";
 import { detectGpuRuntime } from "./trainerGpu";
 import { gpuTrainerBudget, trainerBudget } from "./trainerBudget";
 import { savedDisplayName } from "./profile";
@@ -45,7 +46,7 @@ export type ContributionSettings = {
   gpuMemoryShare: number;
   /** 0 uses the GPU/CPU default; otherwise a fixed training batch size. */
   batchSize: number;
-  /** Forge 3D trains the 3D modeler; Forge chat trains local chat memory from finished chats. */
+  /** Forge 3D trains the 3D modeler; Forge chat trains local chat memory from finished chats only. */
   targets: TrainingTargets;
 };
 export type ContributionState = "off" | "starting" | "training" | "waiting" | "paused" | "blocked" | "background";
@@ -63,7 +64,7 @@ export type ContributionStatus = ContributionSettings & {
   supported: boolean;
   /** The lifecycle of the automatic loop, separate from the persisted on/off switch. */
   state: ContributionState;
-  /** Epoch time of the next scheduled pass; 0 while a pass is running or training is off. */
+  /** Epoch time of the next scheduled pass; 0 while running, off, immediate, or chat-only idle. */
   nextRunAt: number;
   /** Epoch time of the last pass that exited, or 0 before the first one. */
   lastPassAt: number;
@@ -141,6 +142,8 @@ let settings: ContributionSettings = { ...DEFAULTS };
 let child: ChildProcessWithoutNullStreams | null = null;
 let nextRunAt = 0;
 let timer: NodeJS.Timeout | null = null;
+/** A wake-up arrived during an in-flight start; run it as soon as that start settles. */
+let nudgePending = false;
 let status: ContributionStatus = {
   ...DEFAULTS,
   supported: TRAINER_SUPPORTED,
@@ -389,8 +392,8 @@ function releaseTrainerLock() {
 
 function schedule(delayMs: number) {
   if (timer) clearTimeout(timer);
-  const wait = Math.max(5_000, delayMs);
-  nextRunAt = Date.now() + wait;
+  const wait = Math.max(0, delayMs);
+  nextRunAt = wait > 0 ? Date.now() + wait : 0;
   status.nextRunAt = nextRunAt;
   timer = setTimeout(() => {
     timer = null;
@@ -403,9 +406,9 @@ export async function startRun() {
   // probe is in flight can start a duplicate trainer before `child` exists.
   if ((!settings.enabled && !manualFocus) || child) return;
   if (starting) {
-    // An in-flight start is between the asynchronous GPU probe and the spawn. Retry shortly
-    // instead of dropping this wake-up; a queued focus request must survive that window.
-    schedule(5_000);
+    // An in-flight start is between the asynchronous GPU probe and the spawn. Remember the
+    // wake-up and run it as soon as that start settles, so no extra cooldown is added.
+    nudgePending = true;
     return;
   }
   const backgroundPid = backgroundPassPid();
@@ -435,6 +438,10 @@ export async function startRun() {
     await runPass(epoch);
   } finally {
     starting = false;
+    if (nudgePending) {
+      nudgePending = false;
+      if (settings.enabled) schedule(0);
+    }
   }
 }
 
@@ -479,8 +486,14 @@ function runChatOnlyPass(): void {
   };
   let exitCode = 0;
   try {
-    const result = retrainForgeChat();
-    status.message = result.message || "Forge chat memory is up to date.";
+    // A just-learned chat lesson already has a pending rebuild; flush it instead of training twice.
+    const flushed = flushForgeChatLearning();
+    if (flushed) {
+      status.message = flushed.message || "Forge chat memory is up to date.";
+    } else {
+      const result = retrainForgeChat();
+      status.message = result.message || "Forge chat memory is up to date.";
+    }
   } catch (error) {
     exitCode = 1;
     status.message = `Forge chat training failed: ${error instanceof Error ? error.message : String(error)}`;
@@ -505,8 +518,16 @@ function runChatOnlyPass(): void {
     lastPassAt: Date.now(),
     lastExitCode: exitCode,
   };
-  if (settings.enabled) schedule(exitCode === 0 ? 15 * 60_000 : 30_000);
-  else {
+  if (settings.enabled) {
+    if (exitCode === 0) {
+      // No cooldown: chat-only training waits for the next chat update instead of a timer.
+      status.nextRunAt = 0;
+      nextRunAt = 0;
+      status.message = "Chat memory is up to date. New finished chats train it at once.";
+    } else {
+      schedule(30_000);
+    }
+  } else {
     status.nextRunAt = 0;
     nextRunAt = 0;
   }
@@ -822,8 +843,8 @@ async function runPass(epoch: number) {
       // for the training pass that follows instead of dropping it when preparation succeeds.
       if (manualFocus && focusRequest && code === 0) {
         status.state = "waiting";
-        status.message = "training data is ready; the prompt pass starts shortly";
-        schedule(5_000);
+        status.message = "training data is ready; starting the prompt pass";
+        schedule(0);
         return;
       }
       manualFocus = false;
@@ -835,8 +856,8 @@ async function runPass(epoch: number) {
     }
     status.state = "waiting";
     if (code === 0 && preparing) {
-      status.message = "training data is ready; the first training pass starts in a moment";
-      schedule(5_000);
+      status.message = "training data is ready; starting the first training pass";
+      schedule(0);
       return;
     }
     if (code === 0) {
@@ -854,9 +875,9 @@ async function runPass(epoch: number) {
         status.message = `training stopped (exit ${code ?? "?"}); retrying shortly`;
       }
     }
-    // Continuous training while the switch is on, with a small breath between passes so the
-    // model folder watcher and the rest of the app can run. A failed pass waits longer.
-    schedule(code === 0 ? 10_000 : 30_000);
+    // Continuous training while the switch is on, with no cooldown after a successful pass.
+    // A failed pass waits 30 seconds before it retries.
+    schedule(code === 0 ? 0 : 30_000);
   });
 }
 
@@ -882,8 +903,8 @@ function stopRun() {
   // continues with the next pass. Turning the switch off is what stops training entirely.
   if (settings.enabled) {
     status.state = "paused";
-    status.message = "paused; next pass starts shortly";
-    schedule(10_000);
+    status.message = "paused; next pass starts now";
+    schedule(0);
   } else {
     manualFocus = false;
     status.state = "off";
@@ -904,8 +925,8 @@ export function registerContribution() {
   // Enabled training is active for as long as StudioForge is open, not only after a button.
   if (settings.enabled) {
     status.state = "waiting";
-    status.message = "training is on; the first pass starts shortly";
-    schedule(5_000);
+    status.message = "training is on; starting the first pass";
+    schedule(0);
   } else {
     status.state = "off";
     status.message = "Training is off.";
@@ -917,6 +938,21 @@ export function contributionStatus(): ContributionStatus {
     ...status,
     ...settings,
     supported: TRAINER_SUPPORTED,
+  };
+}
+
+/** Current Trainer hardware limits; Local AI reads these for its own engine server. */
+export function trainingResourceSettings(): {
+  deviceMode: TrainingDeviceMode;
+  share: number;
+  cpuThreadsOverride: number;
+  gpuMemoryShare: number;
+} {
+  return {
+    deviceMode: settings.deviceMode,
+    share: settings.share,
+    cpuThreadsOverride: settings.cpuThreadsOverride,
+    gpuMemoryShare: settings.gpuMemoryShare,
   };
 }
 
@@ -970,7 +1006,7 @@ export async function startFocusTraining(rawPrompt: string): Promise<Contributio
   }
   nextRunAt = 0;
   status.nextRunAt = 0;
-  schedule(800);
+  schedule(0);
   return contributionStatus();
 }
 
@@ -1010,14 +1046,13 @@ export function saveContribution(next: Partial<ContributionSettings>): Contribut
   applyLoginItem();
   if (settings.enabled && !wasEnabled) {
     status.state = "starting";
-    status.message = "training is on; the first pass starts shortly";
-    schedule(5_000);
+    status.message = "training is on; starting the first pass";
+    schedule(0);
   } else if (settings.enabled && targetsChanged && !child && !starting && status.state !== "training") {
-    // A target change can wake a chat-only pass into a 3D pass (or the reverse) without waiting
-    // out the long chat-only interval. A running pass finishes normally first.
+    // A target change starts the next pass at once. A running pass finishes normally first.
     status.state = "starting";
-    status.message = "training targets updated; the next pass starts shortly";
-    schedule(2_000);
+    status.message = "training targets updated; starting the next pass";
+    schedule(0);
   } else if (!settings.enabled) {
     focusRequest = null;
     manualFocus = false;
@@ -1035,6 +1070,13 @@ export function saveContribution(next: Partial<ContributionSettings>): Contribut
 
 export function stopContribution() {
   stopRun();
+  // Stopping the loop cancels the fresh timer that stopRun queued for the next pass.
+  if (timer) {
+    clearTimeout(timer);
+    timer = null;
+  }
+  nextRunAt = 0;
+  status = { ...status, state: "off", running: false, nextRunAt: 0, message: "Training stopped." };
   stopBackgroundPass();
   // Closing the app releases ownership so the next launch can train immediately.
   releaseTrainerLock();
@@ -1109,8 +1151,22 @@ export async function finishContribution(timeoutMs = 30_000): Promise<void> {
   };
 }
 
-/** A fresh data import is worth learning now rather than waiting for the short cooldown. */
+/** A fresh data import or new chat lesson starts the next pass at once. */
 export function nudgeContribution() {
   if (!settings.enabled || child) return;
-  schedule(5_000);
+  if (starting) {
+    nudgePending = true;
+    return;
+  }
+  schedule(0);
+}
+
+/** New chat lessons wake chat-only automatic training at once, with no cooldown timer. */
+export function nudgeForgeChatContribution() {
+  if (!settings.enabled || child || !settings.targets.chat) return;
+  if (starting) {
+    nudgePending = true;
+    return;
+  }
+  schedule(0);
 }

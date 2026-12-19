@@ -287,7 +287,7 @@ export async function importForgeFiles(targets: string[]): Promise<{ ok: boolean
     writeState(state);
     return { ok: false, message: state.message, status: forgeStatus() };
   }
-  // These files train Forge 3D only. Forge chat learns from finished chats in Trainer.
+  // These files train Forge 3D only. Forge chat learns from finished chats only.
   // The normal watcher merges the new packs into the corpus and the normal training
   // loop learns them. A manual "check now" makes the card update immediately and lets
   // us report rejected packs instead of claiming every built scene was learned.

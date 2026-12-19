@@ -1,4 +1,4 @@
-"""Reject a student checkpoint unless it writes valid Luau for a seen and a new prompt.
+"""Reject a student checkpoint unless it writes valid Luau and a valid Roblox server Script.
 
 This is a generation gate, not a loss check. A low training loss can still produce
 broken code. Run it after training:
@@ -28,6 +28,7 @@ from forge_teacher import STAGES, valid_lesson  # noqa: E402
 
 SEEN = "Write a Lua function that adds two numbers and returns the result"
 NEW = "How do I print the numbers from 1 to 5 using a for loop in Lua?"
+ROBLOX = "How do I write a server Script in ServerScriptService that creates a Part in workspace and sets its Anchored property?"
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SYNTAX_HELPER = os.path.join(ROOT, "scripts", "check-luau-syntax.cjs")
@@ -110,16 +111,21 @@ def benchmark(model, lessons_path: str, count: int, seed: int, code_only: bool =
         raise SystemExit("no lessons to score")
     rng = random.Random(seed)
     picks = sorted(rng.sample(range(len(rows)), min(count, len(rows))))
+    context = int(getattr(getattr(model, "cfg", None), "context", 768) or 768)
     results = []
     for index in picks:
         messages = rows[index].get("messages") or []
         user = next((m["content"] for m in messages if m.get("role") == "user"), "")
         answer = next((m["content"] for m in messages if m.get("role") == "assistant"), "")
-        expected = code_answer(answer) if code_only else answer
-        limit = max(120, min(900, len(expected.encode("utf-8")) + 60))
-        text = model.generate(user, limit, 0.0)
         stage_name = rows[index].get("stage")
         stage = next((item for item in STAGES if item["name"] == stage_name), None)
+        # Roblox lessons keep their placement text, and a full game needs more tokens than
+        # a short plain-Lua snippet. Never ask for more tokens than the trained window.
+        expected = code_answer(answer) if code_only and not (stage is not None and stage["roblox"]) else answer
+        window_cap = min(2600, max(120, context - 96))
+        cap = window_cap if stage is not None and stage.get("full_game") else min(900, window_cap)
+        limit = max(120, min(cap, len(expected.encode("utf-8")) + 60))
+        text = model.generate(user, limit, 0.0)
         if stage is not None:
             ok, reason = valid_lesson(user, text, stage)
             reasons = [] if ok else [reason]
@@ -179,6 +185,18 @@ def main() -> int:
         reasons = check(text)
         results.append({"case": label, "prompt": prompt, "ok": not reasons, "reasons": reasons, "output": text})
         ok = ok and not reasons
+    # A checkpoint must also write a valid Roblox server Script, not only plain Luau.
+    roblox_stage = next(stage for stage in STAGES if stage["name"] == "roblox-basics")
+    roblox_text = model.generate(ROBLOX, args.max_new, 0.0)
+    roblox_ok, roblox_reason = valid_lesson(ROBLOX, roblox_text, roblox_stage)
+    results.append({
+        "case": "roblox",
+        "prompt": ROBLOX,
+        "ok": roblox_ok,
+        "reasons": [] if roblox_ok else [roblox_reason],
+        "output": roblox_text,
+    })
+    ok = ok and roblox_ok
     print(json.dumps({"ok": ok, "checkpoint": os.path.abspath(args.checkpoint), "results": results}, indent=2))
     if not ok:
         print("The trainer will add more lessons and try again.", flush=True)

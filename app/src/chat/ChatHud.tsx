@@ -35,7 +35,7 @@ export function ChatHud({
   return (
     <div className="chat-hud">
       <div className="chat-hud-copy">
-        <span className="chat-hud-kicker">{FORGE_CHAT_NAME} · Active mission</span>
+        <span className="chat-hud-kicker">{FORGE_CHAT_NAME} · {empty ? "Ready" : "Active mission"}</span>
         <h1 className="chat-hud-title" title={title}>{title}</h1>
       </div>
       <div className="chat-hud-meta">

@@ -1,18 +1,14 @@
 /**
- * Forge AI chat training data from local Roblox files.
+ * Forge AI chat corpus and local retrieval index.
  *
- * This is a local retrieval model, not a second set of neural weights. It reads Roblox places
- * and Toolbox models the user owns or has permission to use, including private/copylocked exports,
- * turns their scripts and structure into coding, planning and building examples, and builds a
- * small BM25 index. Forge AI receives the most relevant examples with a chat request. Nothing is
- * uploaded by this module.
+ * This is a local retrieval model, not a second set of neural weights. The live corpus holds
+ * only lessons learned from finished chats on this PC. A small built-in seed pack exists for
+ * evaluation checks; neither built-in patterns nor Roblox game files enter the live index or
+ * the chat prompt. Nothing in this module uploads data.
  *
- * The corpus is deliberately text-only: names, code and instance structure. Asset ids, binary
- * meshes and images stay out, and common secrets are redacted before a record is stored.
+ * Common secrets are redacted before a record is stored.
  */
 import crypto from "node:crypto";
-import fs from "node:fs";
-import path from "node:path";
 import { FORGE_CHAT_SEED_PACK } from "./forgeChatSeedPack";
 
 export type ForgeChatKind = "coding" | "planning" | "speech" | "building";
@@ -22,86 +18,20 @@ export type ForgeChatRecord = {
   kind: ForgeChatKind;
   title: string;
   text: string;
-  /** The Roblox file this came from, or "Forge AI built-in" for a seed example. */
+  /** "Chat lesson" for a learned lesson, or "Forge AI built-in" for a seed example. */
   source: string;
   tags: string[];
+  /** Teacher model that refined this chat lesson, or "skipped" when it had no reusable answer. */
+  trainedBy?: string;
+  /** Structured source turn fields; older records only carry the display text. */
+  question?: string;
+  answer?: string;
+  /** When this lesson was learned, for recency ranking. Older records have no value. */
+  createdAt?: number;
 };
-
-export type ForgeChatFile = {
-  file: string;
-  source: string;
-  sourceId: string;
-  records: ForgeChatRecord[];
-  scripts: number;
-  parts: number;
-};
-
-type InstanceView = {
-  referent: string;
-  parent: string;
-  children: string[];
-  name: string;
-  className: string;
-  properties: Record<string, unknown>;
-};
-type Dom = {
-  root: () => InstanceView;
-  snapshot: () => { rootRef: string; instances: InstanceView[] };
-};
-type RbxDomModule = {
-  readBinary: (data: Uint8Array) => Dom;
-  readXml: (data: Uint8Array) => Dom;
-  reflection?: { isA: (className: string, superclassName: string) => boolean };
-};
-
-/** A very large place can still be indexed, but not at the cost of the whole app's memory. */
-export const MAX_CHAT_SOURCE_BYTES = 128 * 1024 * 1024;
-const MAX_CODE_CHARS = 12_000;
-const MAX_CODE_CHUNK_CHARS = 4_000;
-const MAX_CODE_CHUNKS_PER_SCRIPT = 3;
-const MAX_PLANNING_CHARS = 3_000;
-const MAX_BUILDING_CHARS = 2_000;
-const MAX_SCRIPTS_PER_FILE = 24;
-/** Room for every chunk (24 × 3) plus the planning and building records. */
-const MAX_FILE_RECORDS = 80;
-
-let parser: RbxDomModule | null = null;
-function rbx(): RbxDomModule {
-  if (!parser) parser = require("rbx-dom") as RbxDomModule;
-  return parser;
-}
 
 function hash(value: string): string {
   return crypto.createHash("sha1").update(value).digest("hex").slice(0, 16);
-}
-
-function sourceOf(view: InstanceView): string {
-  const raw = view.properties.Source;
-  if (typeof raw === "string") return raw;
-  if (!raw || typeof raw !== "object") return "";
-  const properties = raw as Record<string, unknown>;
-  for (const key of ["string", "String", "value", "Value"]) {
-    if (typeof properties[key] === "string") return properties[key] as string;
-  }
-  return "";
-}
-
-function isPart(view: InstanceView): boolean {
-  try {
-    return rbx().reflection?.isA(view.className, "BasePart") === true;
-  } catch {
-    return /^(Part|WedgePart|CornerWedgePart|TrussPart|MeshPart|UnionOperation|NegativePart|CylinderPart|BallPart)$/i.test(view.className);
-  }
-}
-
-function readDom(file: string): Dom {
-  const stat = fs.statSync(file);
-  if (stat.size > MAX_CHAT_SOURCE_BYTES) throw new Error("the file is too large to train on");
-  const bytes = fs.readFileSync(file);
-  if (bytes.length < 8) throw new Error("the file is empty");
-  const head = bytes.subarray(0, 64).toString("latin1");
-  const xml = /\.(rbxlx|rbxmx)$/i.test(file) || /^\s*<\?xml|^<roblox\s/.test(head);
-  return xml ? rbx().readXml(bytes) : rbx().readBinary(bytes);
 }
 
 /** Keep the pattern, but never send a token, webhook or password in a training example. */
@@ -124,66 +54,6 @@ export function redactForgeChatText(value: string): string {
     ));
 }
 
-export function cleanForgeChatSource(value: string): string {
-  const normalized = redactForgeChatText(value.replace(/\r\n?/g, "\n")).trim();
-  return normalized.length > MAX_CODE_CHARS
-    ? `${normalized.slice(0, MAX_CODE_CHARS)}\n-- [rest of this script omitted from the training example]`
-    : normalized;
-}
-
-function splitCleanedForgeChatSource(normalized: string, maxChars: number): string[] {
-  if (!normalized) return [];
-  const chunks: string[] = [];
-  let current = "";
-  for (const line of normalized.split("\n")) {
-    let rest = line;
-    while (rest.length > maxChars) {
-      if (current.trim()) chunks.push(current.trim());
-      current = "";
-      chunks.push(rest.slice(0, maxChars));
-      rest = rest.slice(maxChars);
-    }
-    if (current && current.length + rest.length + 1 > maxChars) {
-      chunks.push(current.trim());
-      current = "";
-    }
-    current += `${rest}\n`;
-  }
-  if (current.trim()) chunks.push(current.trim());
-  return chunks.filter((chunk) => chunk.length >= 24);
-}
-
-/** Split long code at line boundaries so later parts of a private game remain searchable. */
-export function splitForgeChatSource(value: string, maxChars = MAX_CODE_CHUNK_CHARS): string[] {
-  return splitCleanedForgeChatSource(cleanForgeChatSource(value), maxChars);
-}
-
-const TAG_RULES: Array<[RegExp, string]> = [
-  [/\bDataStoreService\b|\bUpdateAsync\b|\bSetAsync\b|\bGetAsync\b/i, "datastore"],
-  [/\bRemoteEvent\b|\bRemoteFunction\b|\bFireServer\b|\bFireClient\b/i, "remotes"],
-  [/\bHumanoid\b|\bTakeDamage\b|\bHitbox\b|\bRaycast\b/i, "combat"],
-  [/\bPathfindingService\b|\bMoveTo\b|\bNavigateTo\b/i, "pathfinding"],
-  [/\bScreenGui\b|\bTextButton\b|\bTextLabel\b|\bUIListLayout\b|\bTweenService\b/i, "ui"],
-  [/\bTool\b|\bHandle\b|\bActivated\b|\bEquipped\b/i, "tools"],
-  [/\bVehicleSeat\b|\bHingeConstraint\b|\bWheel\b/i, "vehicles"],
-  [/\bMarketplaceService\b|\bProcessReceipt\b|\bPromptGamePassPurchase\b/i, "monetization"],
-  [/\bSoundService\b|\bSoundGroup\b|\bSound\b/i, "audio"],
-  [/\bHeartbeat\b|\bStepped\b|\bRenderStepped\b|\btask\.wait\b|\btask\.spawn\b/i, "scheduling"],
-  [/\bCollectionService\b|\bGetTagged\b|\bAddTag\b/i, "tags"],
-  [/\b--!strict\b|\btypeof\s*\(|\bexport type\b/i, "typed-luau"],
-];
-
-function tagsFor(text: string, extra: string[] = []): string[] {
-  const tags = new Set<string>(extra);
-  for (const [pattern, tag] of TAG_RULES) if (pattern.test(text)) tags.add(tag);
-  for (const word of text.match(/\b[A-Za-z][A-Za-z0-9_]{2,23}\b/g) ?? []) {
-    if (/^(LocalScript|ModuleScript|Script|Model|Frame|Part|Workspace|ReplicatedStorage|ServerScriptService|StarterGui|StarterPack|ServerStorage|Players|Lighting|SoundService)$/i.test(word)) {
-      tags.add(word.toLowerCase());
-    }
-  }
-  return [...tags].slice(0, 24);
-}
-
 function record(kind: ForgeChatKind, source: string, title: string, text: string, tags: string[]): ForgeChatRecord {
   const body = redactForgeChatText(text).trim();
   return {
@@ -196,116 +66,7 @@ function record(kind: ForgeChatKind, source: string, title: string, text: string
   };
 }
 
-/** Read one Roblox place or Toolbox model into chat examples. */
-export function readForgeChatFile(file: string): ForgeChatFile {
-  const dom = readDom(file);
-  const views = dom.snapshot().instances;
-  const source = path.basename(file);
-  const sourceId = crypto.createHash("sha1").update(path.resolve(file).toLowerCase()).digest("hex").slice(0, 16);
-  const classes = new Map<string, number>();
-  const services: string[] = [];
-  const models: string[] = [];
-  const uiNames: string[] = [];
-  const toolNames: string[] = [];
-  const scripts: InstanceView[] = [];
-  let parts = 0;
-
-  for (const view of views) {
-    if (!view || typeof view.className !== "string") continue;
-    classes.set(view.className, (classes.get(view.className) ?? 0) + 1);
-    if (/^(Workspace|ReplicatedStorage|ReplicatedFirst|ServerScriptService|ServerStorage|StarterGui|StarterPack|StarterPlayer|Lighting|SoundService|Players|Teams|Chat|LocalizationService)$/.test(view.className)) {
-      services.push(view.className);
-    }
-    if (view.className === "Model" && models.length < 24) models.push(view.name || "Model");
-    if (/^(ScreenGui|BillboardGui|SurfaceGui|Frame|TextLabel|TextButton|ImageLabel|ImageButton|ScrollingFrame|UIListLayout|UIGridLayout)$/.test(view.className) && uiNames.length < 16) {
-      uiNames.push(view.name || view.className);
-    }
-    if (view.className === "Tool" && toolNames.length < 12) toolNames.push(view.name || "Tool");
-    if (/^(Script|LocalScript|ModuleScript)$/.test(view.className)) scripts.push(view);
-    if (isPart(view)) parts += 1;
-  }
-
-  const codingRecords: ForgeChatRecord[] = [];
-  const supplementalRecords: ForgeChatRecord[] = [];
-  const scriptSources = scripts
-    .map((script) => ({
-      script,
-      code: cleanForgeChatSource(sourceOf(script)),
-    }))
-    .filter((entry) => entry.code.length >= 24)
-    .sort((a, b) => b.code.length - a.code.length);
-
-  for (const { script, code } of scriptSources.slice(0, MAX_SCRIPTS_PER_FILE)) {
-    const tags = tagsFor(`${script.name} ${code}`, ["coding", script.className.toLowerCase()]);
-    const chunks = splitCleanedForgeChatSource(code, MAX_CODE_CHUNK_CHARS).slice(0, MAX_CODE_CHUNKS_PER_SCRIPT);
-    for (const [index, chunk] of chunks.entries()) {
-      const part = chunks.length > 1 ? ` — part ${index + 1} of ${chunks.length}` : "";
-      codingRecords.push(record(
-        "coding",
-        source,
-        `${script.name || "Script"} (${script.className}) from ${source}${part}`,
-        `Roblox ${script.className} "${script.name || "Script"}" from ${source}. Tags: ${tags.join(", ")}.\n\n\`\`\`lua\n${chunk}\n\`\`\``,
-        tags,
-      ));
-    }
-  }
-
-  const systems = [...new Set(scriptSources.flatMap((entry) => tagsFor(entry.code)))];
-  const classSummary = [...classes.entries()]
-    .sort((a, b) => b[1] - a[1])
-    .slice(0, 14)
-    .map(([name, count]) => `${name} ×${count}`)
-    .join(", ");
-  if (scripts.length > 0 || uiNames.length > 0 || systems.length > 0) {
-    const text = [
-      `Roblox game structure from ${source}.`,
-      `- Services: ${[...new Set(services)].join(", ") || "not listed"}`,
-      `- Systems seen: ${systems.join(", ") || "general Luau"}`,
-      `- Instance groups: ${classSummary || "none"}`,
-      models.length ? `- Models: ${models.slice(0, 12).join(", ")}` : "",
-      uiNames.length ? `- UI: ${uiNames.slice(0, 10).join(", ")}` : "",
-      toolNames.length ? `- Tools: ${toolNames.slice(0, 8).join(", ")}` : "",
-      `Use this as a planning reference: identify the core loop, the server-owned state, and the UI before writing code.`,
-    ].filter(Boolean).join("\n").slice(0, MAX_PLANNING_CHARS);
-    supplementalRecords.push(record(
-      "planning",
-      source,
-      `Game plan from ${source}`,
-      text,
-      tagsFor(`${source} ${text}`, ["planning", ...systems.slice(0, 8)]),
-    ));
-  }
-
-  if (parts > 0 && scripts.length === 0) {
-    const text = [
-      `Toolbox model "${models[0] || path.basename(file, path.extname(file))}" from ${source}.`,
-      `- ${parts} visible parts across ${models.length || 1} model${models.length === 1 ? "" : "s"}.`,
-      `- Classes: ${classSummary || "BasePart"}.`,
-      `- This is a building reference for scale, part count and material choices. Rebuild the idea for the current game; do not copy the asset blindly.`,
-    ].join("\n").slice(0, MAX_BUILDING_CHARS);
-    supplementalRecords.push(record(
-      "building",
-      source,
-      `Toolbox build from ${source}`,
-      text,
-      tagsFor(`${source} ${classSummary}`, ["building", "toolbox"]),
-    ));
-  }
-
-  // Planning and building records describe the whole file, so never let coding chunks squeeze
-  // them out of a large private game.
-  const codingLimit = Math.max(1, MAX_FILE_RECORDS - supplementalRecords.length);
-  return {
-    file,
-    source,
-    sourceId,
-    records: [...codingRecords.slice(0, codingLimit), ...supplementalRecords].slice(0, MAX_FILE_RECORDS),
-    scripts: scripts.length,
-    parts,
-  };
-}
-
-/** The built-in examples make the trainer useful before the user adds a game. */
+/** The built-in seed pack is used by evaluation checks; it never enters the live chat index. */
 export function forgeChatSeedRecords(): ForgeChatRecord[] {
   const starter: ForgeChatRecord[] = [
     record(
@@ -628,6 +389,18 @@ const TERM_ALIASES: Record<string, string> = {
   cheats: "security",
 };
 
+/** Words that point back at the previous turn without naming a new subject. */
+const FOLLOW_UP_REFERENCE = /\b(?:it|its|this|that|these|those|them|they|their|same|again|instead)\b/i;
+/** Action and error words with no subject of their own; "fix it" must borrow a subject from chat. */
+const FOLLOW_UP_GENERIC_TERMS = new Set([
+  "fix", "fixes", "fixed", "fixing", "change", "changes", "changed", "update", "updates",
+  "repair", "repairs", "correct", "corrects", "adjust", "tweak", "broken", "broke", "break",
+  "error", "errors", "issue", "issues", "problem", "problems", "bug", "bugs", "buggy",
+  "add", "remove", "make", "use", "build", "create", "work", "working", "help",
+  "it", "its", "this", "that", "these", "those", "them", "they", "their", "one", "ones",
+  "same", "again", "instead", "also", "too", "another", "there", "then", "more", "less", "better",
+]);
+
 /** Query-only synonyms. The index keeps the original words; a query can reach more records. */
 const QUERY_SYNONYMS: Record<string, string[]> = {
   coins: ["cash", "money", "currency", "reward"],
@@ -797,43 +570,182 @@ function memoryText(content: unknown): string {
 export function forgeChatMemoryBlock(
   messages: Array<Record<string, unknown>>,
   latestUserText: string,
-  maxChars = 5_000,
+  maxChars = 6_000,
 ): string {
-  const terms = [...new Set(tokenizeForgeChat(latestUserText))].slice(0, 16);
-  if (!terms.length || !Array.isArray(messages) || messages.length < 8) return "";
+  const baseTerms = [...new Set(tokenizeForgeChat(latestUserText))].slice(0, 16);
+  if (!baseTerms.length || !Array.isArray(messages) || messages.length < 8) return "";
+  const queryPairs = termPairs(baseTerms);
   const older = messages.slice(0, -6);
-  const candidates: Array<{ role: string; text: string; score: number; at: number }> = [];
-  for (const message of older) {
+  const candidates: Array<{ role: string; text: string; flat: string; score: number; at: number; index: number }> = [];
+  for (const [index, message] of older.entries()) {
     if (!message || (message.role !== "user" && message.role !== "assistant")) continue;
     const text = memoryText(message.content).trim();
-    if (text.length < 80) continue;
-    const lower = text.toLowerCase();
+    if (text.length < 40) continue;
+    const flat = text.replace(/\s+/g, " ").trim();
+    const lowerFlat = flat.toLowerCase();
+    const tokens = new Set(tokenizeForgeChat(text));
+    if (!tokens.size) continue;
     let score = 0;
     let at = -1;
-    for (const term of terms) {
-      const index = lower.indexOf(term);
-      if (index < 0) continue;
-      score += 1 + (message.role === "user" ? 0.4 : 0);
-      if (at < 0 || index < at) at = index;
+    for (const term of baseTerms) {
+      let position = -1;
+      if (tokens.has(term)) {
+        score += 2;
+        position = lowerFlat.indexOf(term);
+        // The token may be a canonical alias: "cash" is stored as "coins", so find the
+        // original synonym in the text for excerpt placement.
+        if (position < 0) {
+          for (const synonym of QUERY_SYNONYMS[term] ?? []) {
+            const found = lowerFlat.indexOf(synonym);
+            if (found >= 0) {
+              position = found;
+              break;
+            }
+          }
+        }
+        if (position < 0) position = 0;
+      } else {
+        // Related words (cash -> coins, phone -> mobile) still recall the right turn.
+        for (const synonym of QUERY_SYNONYMS[term] ?? []) {
+          const found = tokens.has(synonym) ? lowerFlat.indexOf(synonym) : -1;
+          if (found >= 0) {
+            position = found;
+            score += 0.9;
+            break;
+          }
+        }
+      }
+      if (position >= 0 && (at < 0 || position < at)) at = position;
     }
-    if (score > 0 && at >= 0) candidates.push({ role: message.role, text, score, at });
+    if (score <= 0) continue;
+    for (const pair of queryPairs) {
+      if (lowerFlat.includes(pair)) score += 1.2;
+    }
+    if (message.role === "user") score *= 1.25;
+    // Later turns are closer to the current task than the opening turns.
+    score *= 1 + 0.35 * (index / Math.max(1, older.length - 1));
+    // A message that holds code or a dotted path often stores a project fact worth recalling.
+    if (/```|\b[A-Za-z_]\w*\.[A-Za-z_]/.test(text)) score += 0.3;
+    candidates.push({ role: message.role, text, flat, score, at: Math.max(0, at), index });
   }
-  if (!candidates.length) return "";
-  const picked = candidates.sort((a, b) => b.score - a.score).slice(0, 4);
-  const header = "## Earlier chat memory\nThese excerpts come from earlier turns in this chat. The local engine may not receive the full 5M local history; use them for continuity.";
+  const picked = candidates.sort((a, b) => b.score - a.score || b.index - a.index).slice(0, 6);
+  const pickedTexts = new Set(picked.map((item) => item.flat));
+  const userRequests: string[] = [];
+  for (const message of older) {
+    if (!message || message.role !== "user") continue;
+    const text = memoryText(message.content).replace(/\s+/g, " ").trim();
+    if (text.length < 12 || pickedTexts.has(text)) continue;
+    userRequests.push(text);
+  }
+  // Keep the opening request too: in a long chat the latest five turns can lose the original goal.
+  const chosenRequests = userRequests.length <= 5
+    ? userRequests
+    : [userRequests[0], ...userRequests.slice(-4)];
+  const requests = chosenRequests.map((text) => (text.length > 180 ? `${text.slice(0, 177).trimEnd()}…` : text));
+  if (!picked.length && !requests.length) return "";
+  const header = "## Earlier chat memory\nThese excerpts come from earlier turns in this chat. The local engine may not receive the full 5M local history; use them for continuity and keep earlier goals and names straight.";
   const parts: string[] = [header];
   let used = header.length;
+  if (requests.length) {
+    const lines: string[] = [];
+    let digestUsed = used + "Earlier requests in this chat:".length + 1;
+    const digestCap = Math.max(400, Math.floor(maxChars * 0.4));
+    for (const request of requests) {
+      const line = `- ${request}`;
+      if (digestUsed + line.length + 1 > digestCap) continue;
+      lines.push(line);
+      digestUsed += line.length + 1;
+    }
+    if (lines.length) {
+      const digest = `Earlier requests in this chat:\n${lines.join("\n")}`;
+      parts.push(digest);
+      used += digest.length + 1;
+    }
+  }
+  const shown = new Set<string>();
   for (const item of picked) {
-    const start = Math.max(0, item.at - 350);
-    const end = Math.min(item.text.length, start + 1_100);
-    const prefix = start > 0 ? "…" : "";
-    const suffix = end < item.text.length ? "…" : "";
-    const section = `- ${item.role === "user" ? "You" : "Forge"}: ${prefix}${item.text.slice(start, end).replace(/\s+/g, " ").trim()}${suffix}`;
-    if (used + section.length > maxChars) continue;
+    const width = 1_100;
+    const start = Math.max(0, Math.min(Math.max(0, item.flat.length - width), item.at - 250));
+    const end = Math.min(item.flat.length, start + width);
+    const excerpt = `${start > 0 ? "…" : ""}${item.flat.slice(start, end).trim()}${end < item.flat.length ? "…" : ""}`;
+    if (!excerpt || shown.has(excerpt)) continue;
+    const section = `- ${item.role === "user" ? "You" : "Forge"}: ${excerpt}`;
+    if (used + section.length + 1 > maxChars) continue;
+    shown.add(excerpt);
     parts.push(section);
     used += section.length + 1;
   }
   return parts.length > 1 ? parts.join("\n") : "";
+}
+
+/**
+ * The question stored with a lesson. A short follow-up such as "fix it" or "make it mobile" is
+ * joined to the request before it, so a later search can still find the lesson by its subject.
+ */
+export function forgeChatLessonQuestion(previousUser: string, latestUser: string): string {
+  const latest = (latestUser ?? "").replace(/\s+/g, " ").trim();
+  const previous = (previousUser ?? "").replace(/\s+/g, " ").trim();
+  if (!latest) return "";
+  if (!previous || latest.length > 140) return latest.slice(0, 300);
+  const contentTerms = [...new Set(tokenizeForgeChat(latest))].filter((term) => !FOLLOW_UP_GENERIC_TERMS.has(term));
+  const referential = FOLLOW_UP_REFERENCE.test(latest) || (latest.length <= 64 && contentTerms.length === 0);
+  if (!referential) return latest.slice(0, 300);
+  const earlier = previous.length > 180 ? `${previous.slice(0, 177).trimEnd()}…` : previous;
+  return `${earlier} Follow-up: ${latest}`.slice(0, 300);
+}
+
+/**
+ * Clip the recent turns before the current request into a short retrieval context. Follow-up
+ * questions like "make it mobile" borrow their subject from here without changing the chat history.
+ */
+export function forgeChatConversationContext(
+  messages: Array<Record<string, unknown>>,
+  latestUserText = "",
+  maxChars = 1_400,
+): string {
+  if (!Array.isArray(messages) || !messages.length) return "";
+  const turns: Array<{ role: "user" | "assistant"; text: string }> = [];
+  for (const message of messages) {
+    if (!message || (message.role !== "user" && message.role !== "assistant")) continue;
+    const text = memoryText(message.content).replace(/\s+/g, " ").trim();
+    if (text) turns.push({ role: message.role, text });
+  }
+  const latest = latestUserText.replace(/\s+/g, " ").trim();
+  const last = turns[turns.length - 1];
+  if (last && last.role === "user" && latest && last.text === latest) turns.pop();
+  if (!turns.length) return "";
+  const chosen: Array<{ role: "user" | "assistant"; text: string }> = [];
+  let users = 0;
+  for (let index = turns.length - 1; index >= 0 && users < 2; index -= 1) {
+    if (turns[index].role === "user") {
+      chosen.unshift(turns[index]);
+      users += 1;
+    }
+  }
+  for (let index = turns.length - 1; index >= 0; index -= 1) {
+    if (turns[index].role === "assistant") {
+      chosen.push(turns[index]);
+      break;
+    }
+  }
+  // Allocate the budget from the newest turn back so the latest reply is never clipped away
+  // by two long user turns.
+  const kept: string[] = [];
+  let used = 0;
+  for (let index = chosen.length - 1; index >= 0; index -= 1) {
+    const piece = chosen[index].text.slice(0, 600);
+    const room = maxChars - used - (kept.length ? 1 : 0);
+    if (room <= 0) break;
+    if (piece.length <= room) {
+      kept.unshift(piece);
+      used += piece.length + (kept.length > 1 ? 1 : 0);
+      continue;
+    }
+    if (room > 40) kept.unshift(`…${piece.slice(piece.length - (room - 1)).trimStart()}`);
+    else if (!kept.length) kept.unshift(piece.slice(0, room));
+    break;
+  }
+  return kept.join(" ").trim();
 }
 
 function intentBoost(kind: ForgeChatKind, query: string): number {
@@ -852,59 +764,132 @@ function intentBoost(kind: ForgeChatKind, query: string): number {
   return boost;
 }
 
-/** BM25 search with synonyms, field coverage and exact-phrase reranking. */
+/** True when the request asks for a complete game loop, not one isolated feature. */
+export function isForgeChatFullGameQuery(query: string): boolean {
+  return /\b(?:full|complete|whole|entire|playable)[ -](?:[a-z0-9-]+[ -]){0,3}(?:game|obby|tycoon|simulator|arena|minigame)\b(?!\s*(?:pass|passes|page|icon|menu)\b)|\b(?:game|core) loop\b/i.test(query);
+}
+
+/** Prefer a lesson that shows the whole loop (both scripts, saving and a HUD) for a full-game request. */
+function fullGameBonus(kind: ForgeChatKind, query: string, text: string): number {
+  if (kind !== "coding" || !isForgeChatFullGameQuery(query)) return 0;
+  let bonus = 0;
+  if ((text.match(/```/g) ?? []).length >= 4) bonus += 1.4;
+  const hasClient = /\bLocalScript\b|\bStarterPlayerScripts\b/i.test(text);
+  const hasServer = /\bServer Script\b|\bServerScriptService\b/i.test(text);
+  if (hasClient && hasServer) bonus += 0.8;
+  if (/\bleaderstats\b/i.test(text)) bonus += 0.25;
+  if (/\bDataStoreService\b/i.test(text)) bonus += 0.25;
+  if (/\bRemoteEvent\b/i.test(text)) bonus += 0.25;
+  if (/\bScreenGui\b/i.test(text)) bonus += 0.25;
+  return bonus;
+}
+
+/** BM25 search with synonyms, field coverage, follow-up context and exact-phrase reranking. */
 export function searchForgeChatIndex(
   index: ForgeChatIndex,
   query: string,
   limit = 4,
+  context = "",
 ): ForgeChatMatch[] {
   const baseTerms = [...new Set(tokenizeForgeChat(query))].slice(0, 24);
   if (!baseTerms.length || !index.documents.length) return [];
-  const terms = expandForgeChatQuery(query);
   const baseSet = new Set(baseTerms);
+  const contextTokens = tokenizeForgeChat(context);
+  const contextTerms: string[] = [];
+  for (let index = contextTokens.length - 1; index >= 0 && contextTerms.length < 32; index -= 1) {
+    const term = contextTokens[index];
+    if (!baseSet.has(term) && !contextTerms.includes(term)) contextTerms.push(term);
+  }
+  contextTerms.reverse();
+  // Only a genuine referential follow-up borrows subject words from context. A short but
+  // self-contained request like "make a shop" or "save coins" uses no context at all; "make it
+  // mobile" keeps "it" weak and can never match a lesson that lacks "mobile".
+  const contentBaseTerms = baseTerms.filter((term) => !FOLLOW_UP_GENERIC_TERMS.has(term));
+  const pureFollowUp = contextTerms.length > 0 && contentBaseTerms.length === 0;
+  const referential = contextTerms.length > 0
+    && (pureFollowUp || (contentBaseTerms.length > 0 && FOLLOW_UP_REFERENCE.test(query)));
+  const weights = new Map<string, number>();
+  for (const term of expandForgeChatQuery(query)) {
+    if (pureFollowUp && baseSet.has(term)) weights.set(term, 0.2);
+    else weights.set(term, baseSet.has(term) ? 1 : 0.55);
+  }
+  if (referential) {
+    const contextWeight = pureFollowUp ? 0.6 : 0.15;
+    for (const term of contextTerms) {
+      if (!weights.has(term)) weights.set(term, contextWeight);
+      for (const synonym of QUERY_SYNONYMS[term] ?? []) {
+        if (!weights.has(synonym)) weights.set(synonym, contextWeight * 0.55);
+      }
+    }
+  }
+  // Coverage stays anchored on the request; a pure follow-up borrows its subject from context.
+  const coverageWeights = new Map<string, number>();
+  if (pureFollowUp) {
+    for (const term of contextTerms.slice(-8)) coverageWeights.set(term, 1);
+  } else {
+    for (const term of baseTerms) {
+      coverageWeights.set(term, referential && FOLLOW_UP_GENERIC_TERMS.has(term) ? 0.15 : 1);
+    }
+  }
+  const coverageTotal = Math.max(0.001, [...coverageWeights.values()].reduce((sum, value) => sum + value, 0));
   const queryPairs = termPairs(baseTerms).slice(0, 12);
+  const contextPairs = pureFollowUp ? termPairs(contextTerms.slice(-4)) : [];
   const phraseText = baseTerms.join(" ");
   const k1 = 1.2;
   const b = 0.75;
   const scored: ForgeChatMatch[] = [];
   for (const document of index.documents) {
+    const hasTerm = (term: string): boolean => Boolean(document.tf[term])
+      || (QUERY_SYNONYMS[term] ?? []).some((synonym) => Boolean(document.tf[synonym]));
+    if (referential) {
+      if (pureFollowUp) {
+        if (!contextTerms.some(hasTerm)) continue;
+      } else if (!contentBaseTerms.some(hasTerm)) {
+        continue;
+      }
+    }
     let score = 0;
-    for (const term of terms) {
+    for (const [term, weight] of weights) {
       const freq = document.tf[term] ?? 0;
       if (!freq) continue;
       const docsWithTerm = index.df[term] ?? 0;
       const idf = Math.log(1 + (index.count - docsWithTerm + 0.5) / (docsWithTerm + 0.5));
       const denominator = freq + k1 * (1 - b + b * (document.length / Math.max(1, index.avgLength)));
-      const synonymWeight = baseSet.has(term) ? 1 : 0.55;
-      score += synonymWeight * idf * ((freq * (k1 + 1)) / denominator);
+      score += weight * idf * ((freq * (k1 + 1)) / denominator);
     }
     if (score <= 0) continue;
-    // Coverage uses the user's words, not every synonym. One rare synonym must not beat a
-    // record that covers the whole request.
-    const matched = new Set<string>();
-    for (const term of baseTerms) {
+    // Coverage uses the request's words (and context on a follow-up), not every synonym. One rare
+    // synonym must not beat a record that covers the whole request.
+    let coverage = 0;
+    for (const [term, weight] of coverageWeights) {
       if (document.tf[term]) {
-        matched.add(term);
+        coverage += weight;
         continue;
       }
       const synonyms = QUERY_SYNONYMS[term] ?? [];
-      if (synonyms.some((synonym) => document.tf[synonym])) matched.add(term);
+      if (synonyms.some((synonym) => document.tf[synonym])) coverage += weight;
     }
-    score += (matched.size / baseTerms.length) * 3.2;
+    score += (coverage / coverageTotal) * 3.2;
     const title = new Set(tokenizeForgeChat(document.title));
     const tags = new Set(document.tags.flatMap((tag) => tokenizeForgeChat(tag)));
     let titleHits = 0;
     let tagHits = 0;
-    for (const term of baseTerms) {
-      if (title.has(term)) titleHits += 1;
-      if (tags.has(term)) tagHits += 1;
+    let fieldTotal = 0;
+    for (const [term, weight] of coverageWeights) {
+      fieldTotal += weight;
+      if (title.has(term)) titleHits += weight;
+      if (tags.has(term)) tagHits += weight;
     }
-    score += (titleHits / baseTerms.length) * 1.3;
-    score += (tagHits / baseTerms.length) * 1.1;
+    const fieldDenominator = Math.max(0.001, fieldTotal);
+    score += (titleHits / fieldDenominator) * 1.3;
+    score += (tagHits / fieldDenominator) * 1.1;
     for (const pair of queryPairs) {
       if (document.phrases[pair]) {
         score += 0.6 + Math.min(1.4, document.phrases[pair] * 0.25);
       }
+    }
+    for (const pair of contextPairs) {
+      if (document.phrases[pair]) score += 0.25 + Math.min(0.5, document.phrases[pair] * 0.1);
     }
     const titleAndTags = `${document.title} ${document.tags.join(" ")}`.toLowerCase();
     if (phraseText.length >= 5 && titleAndTags.includes(phraseText)) score += 1.8;
@@ -912,10 +897,21 @@ export function searchForgeChatIndex(
     if (phraseText.length >= 9 && document.text.toLowerCase().replace(/\s+/g, " ").includes(phraseText)) {
       score += 0.8;
     }
-    // A learned lesson answers a real user on this PC. Give it a small edge over a built-in
-    // example so the teacher's newest practice wins a close match.
+    // A learned lesson answers a real user on this PC. A teacher-refined lesson gets a little
+    // more weight than a raw turn so the cleaner version wins a close match.
     const teacherBoost = document.source === "Chat lesson" ? 0.4 : 0;
-    scored.push({ ...document, score: score + intentBoost(document.kind, query) + teacherBoost });
+    const refinedBoost = document.trainedBy && document.trainedBy !== "skipped" ? 0.25 : 0;
+    // A newer lesson on the same subject is usually the corrected or improved answer. The boost
+    // fades over about three weeks and older records without a timestamp keep their score.
+    const created = typeof document.createdAt === "number" && Number.isFinite(document.createdAt) ? document.createdAt : 0;
+    const recencyBoost = created > 0
+      ? 0.45 * Math.exp(-Math.max(0, Date.now() - created) / (21 * 86_400_000))
+      : 0;
+    scored.push({
+      ...document,
+      score: score + intentBoost(document.kind, pureFollowUp ? `${query} ${context}` : query) + teacherBoost + refinedBoost
+        + recencyBoost + fullGameBonus(document.kind, query, document.text),
+    });
   }
   return scored.sort((a, b) => b.score - a.score).slice(0, Math.max(1, Math.min(12, limit)));
 }

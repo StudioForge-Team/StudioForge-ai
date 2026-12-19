@@ -96,4 +96,71 @@ test("the benchmark has one documented command and reports the shipped, stress a
   const readme = fs.readFileSync(path.join(__dirname, "..", "benchmark", "README.md"), "utf8");
   assert.match(readme, /npm run benchmark:roblox/);
   assert.match(readme, /npm run harness:roblox-runtime/);
+  assert.match(readme, /STUDIOFORGE_BENCH_PROMPTS=benchmark\/roblox-fullgame-prompts\.json/);
+  assert.match(script, /STUDIOFORGE_BENCH_PROMPTS/);
+  assert.match(script, /never defined in this script/);
+  assert.match(script, /Edit-mode map setup block is not a Script/);
+  assert.match(script, /function postJson\(/);
+  assert.doesNotMatch(script, /AbortSignal\.timeout/);
+  assert.doesNotMatch(script, /recipe/i, "the benchmark must not supply or restore recipes");
+});
+
+test("every full-game prompt check passes on a test-only sample game", () => {
+  const { SAMPLE_GAMES } = require("./fixtures/robloxSampleGames.cjs");
+  const full = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "benchmark", "roblox-fullgame-prompts.json"), "utf8"));
+  const sampleFor = {
+    "full-obby": "checkpoint-obby",
+    "full-arena": "round-arena",
+    "full-simulator": "simulator-loop",
+    "full-tycoon": "tycoon-loop",
+  };
+  for (const prompt of full) {
+    const sample = SAMPLE_GAMES.find((item) => item.id === sampleFor[prompt.id]);
+    assert.ok(sample, `${prompt.id}: no sample game`);
+    for (const entry of prompt.required) {
+      const side = entry.role === "client" ? "Client" : "Server";
+      const code = sample.scripts.find((script) => script.context === side).code;
+      for (const check of entry.behaviors) {
+        if (check.pattern) {
+          assert.match(code, new RegExp(check.pattern, "m"), `${prompt.id}: ${sample.id} misses ${check.label}`);
+        } else if (check.absent) {
+          assert.doesNotMatch(code, new RegExp(check.absent, "m"), `${prompt.id}: ${sample.id} trips ${check.label}`);
+        }
+      }
+    }
+  }
+});
+
+test("client no-grant checks do not flag a comparison", () => {
+  const full = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "benchmark", "roblox-fullgame-prompts.json"), "utf8"));
+  const absent = full.flatMap((prompt) => prompt.required.flatMap((entry) => entry.behaviors))
+    .map((check) => check.absent)
+    .filter((source) => source && /Value/.test(source));
+  assert.ok(absent.length >= 3, "expected the full-game client no-grant checks");
+  for (const source of absent) {
+    const pattern = new RegExp(source, "m");
+    assert.doesNotMatch("if wins.Value == 0 then end", pattern, source);
+    assert.doesNotMatch("if cash.Value == 0 then end", pattern, source);
+    assert.doesNotMatch("if cash.Value ~= 0 then end", pattern, source);
+    assert.ok(pattern.test("wins.Value = 0") || pattern.test("cash.Value = 0"), `${source} must match a grant`);
+    assert.ok(pattern.test("wins.Value += 1") || pattern.test("cash.Value += 1"), `${source} must match a += grant`);
+  }
+});
+
+test("the full-game prompt set requires complete server and client loops", () => {
+  const full = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "benchmark", "roblox-fullgame-prompts.json"), "utf8"));
+  assert.deepEqual(full.map((entry) => entry.id), ["full-obby", "full-arena", "full-simulator", "full-tycoon"]);
+  for (const prompt of full) {
+    assert.ok(prompt.request.length > 300, `${prompt.id}: request is too short`);
+    assert.deepEqual(new Set(prompt.required.map((entry) => entry.role)), new Set(["server", "client"]));
+    for (const entry of prompt.required) {
+      assert.ok(["Script", "LocalScript"].includes(entry.className));
+      assert.ok(entry.behaviors.length >= 6, `${prompt.id}: too few capability checks`);
+      assert.ok(entry.behaviors.some((check) => check.absent), `${prompt.id}: no client/server safety check`);
+      for (const check of entry.behaviors) {
+        if (check.pattern) assert.doesNotThrow(() => new RegExp(check.pattern, "m"), `${prompt.id}: bad pattern`);
+        if (check.absent) assert.doesNotThrow(() => new RegExp(check.absent, "m"), `${prompt.id}: bad absent pattern`);
+      }
+    }
+  }
 });

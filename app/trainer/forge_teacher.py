@@ -2,8 +2,11 @@
 
 The teacher teaches Luau code in small steps: values, decisions, loops, functions,
 tables, text and math, errors, multiple returns, scopes, closures, iterators,
-metatables, string patterns and small complete programs. Each lesson adds one new
-piece, so the student builds up to writing Lua code it was never shown.
+metatables, string patterns and small complete programs. It then teaches Roblox
+Studio scripts: services and parts, events and GUI, DataStore saving, and complete
+two-script games (obby, tycoon, simulator and round-based arena) with a server Script
+and a client LocalScript. Each lesson adds one new piece, so the student builds up to
+writing Roblox games it was never shown.
 
 The default best preset uses the app's free, keyless Kilo gateway and Nemotron 3 Ultra
 (550B). The local preset uses the small local engine at 127.0.0.1:11435 and keeps all
@@ -75,11 +78,23 @@ SYSTEM = (
     "and one short sentence that says what the code prints. Keep the answer under 100 words."
 )
 
+ROBLOX_SYSTEM = (
+    "You are a Roblox Luau programming teacher. A small student model learns one Roblox feature or "
+    "one complete game at a time. Give a short, correct, complete answer for exactly the question. "
+    "Use only real Roblox APIs: game:GetService with a real service, Instance.new with a real class, "
+    "RemoteEvent, DataStoreService, leaderstats, Teams, ScreenGui and UDim2. Use Players.LocalPlayer "
+    "only in a LocalScript, and keep game-changing state, cost checks and saving on the server in a "
+    "Script in ServerScriptService. Never invent functions, properties, services or classes. "
+    "Never use require(), io, or a json library, and never set Script.Source. When code is requested, "
+    "use one or two ```lua blocks, say where each script goes, and include one quick test or expected result."
+)
+
 TOPIC_SYSTEM = (
-    "You plan a Luau coding course for a beginner who starts with zero coding knowledge. "
+    "You plan a Luau and Roblox coding course for a beginner who starts with zero coding knowledge. "
     "The course moves from plain Luau syntax to functions, tables, multiple returns, scopes, "
-    "closures, iterators, metatables, string patterns and small complete Luau programs, "
-    "one small piece at a time. "
+    "closures, iterators, metatables, string patterns and small complete Luau programs, then to "
+    "Roblox Studio scripts with services, events, GUI and saving, and finally to complete two-script "
+    "Roblox games, one small piece at a time. "
     "Write one new practice question for the given stage. The question must ask the student "
     "to write code. Do not write the answer or code. Do not repeat a recent question. "
     "Return only one question, with no label, number, or explanation."
@@ -215,6 +230,108 @@ STAGES = (
         "roblox": False,
         "lessons": 5,
         "max_chars": 1300,
+    },
+    {
+        "name": "roblox-basics",
+        "learn": "game:GetService for Players and Workspace, workspace parts, Instance.new for Part and IntValue, properties such as Position, Size, Anchored and Color, parenting with Parent, and a server Script in ServerScriptService that changes the world when the game starts",
+        "question": "ask for a small server Script (8 to 18 lines) in ServerScriptService that uses game:GetService and Instance.new or a workspace part, sets two or three real properties, and parents the part to workspace",
+        "teach": "one server Script (8 to 18 lines) for ServerScriptService that uses game:GetService, creates or changes a Part in workspace with real properties, and sets Parent",
+        "roblox": True,
+        "lessons": 5,
+        "max_chars": 1800,
+    },
+    {
+        "name": "roblox-events",
+        "learn": "Touched and Activated events with :Connect, a server Script and a client LocalScript that talk through a RemoteEvent in ReplicatedStorage with FireServer and OnServerEvent, and MouseButton1Click on a GUI button",
+        "question": "ask for a small two-script Roblox example (server Script in ServerScriptService and client LocalScript in StarterPlayerScripts) that connects one event and sends one message with a RemoteEvent",
+        "teach": "two short scripts (server and client, 8 to 20 lines each) that connect a real event and use a RemoteEvent from ReplicatedStorage with FireServer and OnServerEvent",
+        "roblox": True,
+        "lessons": 4,
+        "max_chars": 3200,
+    },
+    {
+        "name": "roblox-saving",
+        "learn": "leaderstats with IntValue, DataStoreService, GetDataStore, GetAsync and SetAsync guarded with pcall, defaults when the saved value is nil, Players.PlayerAdded, Players.PlayerRemoving, game:BindToClose, and why saving runs only on the server",
+        "question": "ask for a server Script (15 to 30 lines) in ServerScriptService that creates leaderstats for a player, loads one saved value with pcall and saves it again when the player leaves",
+        "teach": "one server Script (15 to 30 lines) for ServerScriptService with leaderstats, DataStoreService, GetAsync and SetAsync inside pcall, PlayerAdded and PlayerRemoving",
+        "roblox": True,
+        "lessons": 4,
+        "max_chars": 3200,
+    },
+    {
+        "name": "roblox-gui",
+        "learn": "ScreenGui in PlayerGui, TextLabel, TextButton and Frame, UIListLayout or UDim2 sizing, updating a label from leaderstats, and a TextButton that calls RemoteEvent:FireServer with a server-side check",
+        "question": "ask for a client LocalScript (12 to 25 lines) in StarterPlayerScripts that builds a small ScreenGui HUD with a TextLabel and TextButton, shows a leaderstats value, and calls one RemoteEvent when the button is clicked",
+        "teach": "one client LocalScript (12 to 25 lines) for StarterPlayerScripts with a ScreenGui, TextLabel, TextButton and one RemoteEvent:FireServer call",
+        "roblox": True,
+        "lessons": 4,
+        "max_chars": 3200,
+    },
+    {
+        "name": "full-game-obby",
+        "learn": "a complete checkpoint obby: server-owned Stage and Wins in leaderstats, checkpoint and finish parts with debounced Touched events, a saved Stage with DataStoreService in pcall, and a client HUD that shows Stage and Wins",
+        "question": "ask for a complete checkpoint obby as two scripts (a server Script in ServerScriptService and a client LocalScript in StarterPlayerScripts) with leaderstats, touch checkpoints, DataStore saving and a ScreenGui HUD",
+        "teach": "two complete scripts for a playable checkpoint obby: the server Script owns leaderstats, debounced checkpoint touches and DataStore saving; the client LocalScript shows the Stage and Wins HUD",
+        "roblox": True,
+        "full_game": True,
+        "lessons": 5,
+        "max_chars": 7000,
+        "requires": (
+            (r"\.Touched\b", "full game needs a touch event"),
+            (r"\bleaderstats\b", "full game needs leaderstats"),
+        ),
+    },
+    {
+        "name": "full-game-tycoon",
+        "learn": "a complete tycoon: server-owned Cash and income per second, a dropper or conveyor loop, an upgrade bought through a RemoteEvent with a server-side cost check, DataStore saving in pcall, and a client HUD with an Upgrade button",
+        "question": "ask for a complete tycoon as two scripts (a server Script in ServerScriptService and a client LocalScript in StarterPlayerScripts) with leaderstats Cash, income, a RemoteEvent purchase with a server cost check, DataStore saving and a ScreenGui HUD button",
+        "teach": "two complete scripts for a playable tycoon: the server Script owns Cash, income, upgrade cost checks and DataStore saving; the client LocalScript shows Cash and sends upgrade clicks through a RemoteEvent",
+        "roblox": True,
+        "full_game": True,
+        "lessons": 5,
+        "max_chars": 7000,
+        "requires": (
+            (r"\bleaderstats\b", "full game needs leaderstats"),
+            (r"\bRemoteEvent\b", "full game needs a RemoteEvent"),
+            (r"\bOnServerEvent\b", "full game needs a server handler"),
+        ),
+        "client_requires": (
+            (r"\bFireServer\b", "full game needs a client request"),
+        ),
+    },
+    {
+        "name": "full-game-simulator",
+        "learn": "a complete simulator: collectibles or coin pickups with debounced Touched events, a sell or collect RemoteEvent with server-side value checks, a rebirth or upgrade that costs saved progress, DataStore saving in pcall, and a client HUD",
+        "question": "ask for a complete simulator as two scripts (a server Script in ServerScriptService and a client LocalScript in StarterPlayerScripts) with leaderstats, a touch pickup, a sell or rebirth RemoteEvent checked on the server, DataStore saving and a ScreenGui HUD",
+        "teach": "two complete scripts for a playable simulator: the server Script owns coins, touch pickups, a sell or rebirth request with server checks and DataStore saving; the client LocalScript shows values and sends requests through a RemoteEvent",
+        "roblox": True,
+        "full_game": True,
+        "lessons": 4,
+        "max_chars": 7000,
+        "requires": (
+            (r"\bleaderstats\b", "full game needs leaderstats"),
+            (r"\bRemoteEvent\b", "full game needs a RemoteEvent"),
+            (r"\bOnServerEvent\b", "full game needs a server handler"),
+            (r"\.Touched\b", "full game needs a pickup touch event"),
+        ),
+        "client_requires": (
+            (r"\bFireServer\b", "full game needs a client request"),
+        ),
+    },
+    {
+        "name": "full-game-arena",
+        "learn": "a complete round-based arena: Teams, a server round loop with waiting and playing states, a RemoteEvent that tells every client the round state with FireAllClients, a server-side win reward saved with DataStoreService in pcall, and a client HUD with a round state label and Join button",
+        "question": "ask for a complete round-based arena as two scripts (a server Script in ServerScriptService and a client LocalScript in StarterPlayerScripts) with Teams, a round loop, RemoteEvent FireAllClients, a saved win reward and a ScreenGui HUD",
+        "teach": "two complete scripts for a playable round-based arena: the server Script owns the round loop, Teams, win rewards and DataStore saving; the client LocalScript shows the round state with a ScreenGui HUD and receives FireAllClients updates",
+        "roblox": True,
+        "full_game": True,
+        "lessons": 4,
+        "max_chars": 7000,
+        "requires": (
+            (r"\bTeams\b", "full game needs teams"),
+            (r"\bRemoteEvent\b", "full game needs a RemoteEvent"),
+            (r"\bFireAllClients\b", "full game needs a server broadcast"),
+        ),
     },
 )
 
@@ -365,6 +482,11 @@ def next_stage(counts: dict[str, int]) -> dict:
     return STAGES[(total - PLANNED) % len(STAGES)]
 
 
+def stage_need(stage: dict, counts: dict[str, int]) -> int:
+    """Planned lessons this stage still needs; at least one during a review pass."""
+    return max(1, stage["lessons"] - counts.get(stage["name"], 0))
+
+
 def syntax_error(code: str) -> str:
     """Run the real Luau parser when Node and `luau-parser` are available.
 
@@ -408,12 +530,14 @@ def strip_luau_text(code: str) -> str:
 def valid_lesson(topic: str, answer: str, stage: dict | None = None) -> tuple[bool, str]:
     if len(answer.strip()) < 40:
         return False, "answer too short"
+    full_game = stage is not None and bool(stage.get("full_game"))
     if re.search(r"\b(as an ai|I can't help|I cannot help)\b", answer, re.I):
         return False, "refusal"
     for pattern in BAD_PATTERNS:
         if re.search(pattern, answer):
             return False, f"invalid API: {pattern}"
-    if "FireAllClients" in answer and "OnServerEvent" in answer:
+    # A full game needs a two-way RemoteEvent, so OnServerEvent and FireAllClients may share a lesson.
+    if not full_game and "FireAllClients" in answer and "OnServerEvent" in answer:
         return False, "server event mismatch"
     if answer.count("```") % 2:
         return False, "unclosed code block"
@@ -425,6 +549,8 @@ def valid_lesson(topic: str, answer: str, stage: dict | None = None) -> tuple[bo
     roblox = True if stage is None else bool(stage["roblox"])
     if len(blocks) > (2 if roblox else 1):
         return False, "too many code blocks"
+    if full_game and len(blocks) < 2:
+        return False, "full game needs two code blocks"
     if stage is not None and len(answer) > stage["max_chars"]:
         return False, f"answer too long for stage {stage['name']}"
     for block in blocks:
@@ -451,6 +577,33 @@ def valid_lesson(topic: str, answer: str, stage: dict | None = None) -> tuple[bo
             return False, f"unknown service {service}"
     if re.search(r"FireServer|FireAllClients|OnServerEvent|OnClientEvent|FireClient", code) and "RemoteEvent" not in code:
         return False, "no RemoteEvent in code"
+    if full_game:
+        if not re.search(r"ServerScriptService|\bServer Script\b", answer, re.I):
+            return False, "full game needs a server script location"
+        if not re.search(r"LocalScript|StarterPlayerScripts", answer, re.I):
+            return False, "full game needs a client script location"
+        # Check each script for its own role: the server Script owns saving and game state,
+        # and the client LocalScript owns the ScreenGui HUD and server requests.
+        client_index = next(
+            (i for i, block in enumerate(blocks) if re.search(r"\bLocalPlayer\b|\bPlayerGui\b", block)), -1
+        )
+        client_block = blocks[client_index] if client_index >= 0 else ""
+        server_blocks = [block for i, block in enumerate(blocks) if i != client_index]
+        if not client_block or "ScreenGui" not in client_block:
+            return False, "full game needs a client HUD"
+        if len(server_blocks) != 1:
+            return False, "full game needs one server Script and one client LocalScript"
+        server_code = server_blocks[0]
+        if re.search(r"\bDataStoreService\b", client_block):
+            return False, "saving must stay in the server Script"
+        if not re.search(r"\bDataStoreService\b", server_code):
+            return False, "full game needs saving on the server"
+        for pattern, reason in stage.get("requires", ()):
+            if not re.search(pattern, server_code):
+                return False, reason
+        for pattern, reason in stage.get("client_requires", ()):
+            if not re.search(pattern, client_block):
+                return False, reason
     if re.search(r"\bLocalPlayer\b", code) and "ServerScriptService" in answer and not re.search(
         r"LocalScript|StarterPlayerScripts|StarterGui", answer
     ):
@@ -498,7 +651,12 @@ def topic_prompt(stage: dict, recent: list[str], review: bool = False) -> str:
         "Write one new practice question for this stage.",
         f"The question must ask for code: {stage['question']}.",
     ]
-    if stage["roblox"]:
+    if stage.get("full_game"):
+        lines.append(
+            "It must be a Roblox Studio question that asks for one complete, playable game "
+            "with a server Script and a client LocalScript."
+        )
+    elif stage["roblox"]:
         lines.append("It must be a Roblox Studio question about a script or game feature.")
     else:
         lines.append("It must be about plain Luau code, with no Roblox objects or services.")
@@ -512,14 +670,25 @@ def topic_prompt(stage: dict, recent: list[str], review: bool = False) -> str:
 
 
 def lesson_prompt(topic: str, stage: dict | None = None) -> str:
-    stage = stage or STAGES[-1]
-    if stage["roblox"]:
+    stage = stage or STAGES[0]
+    if stage.get("full_game"):
+        layout = (
+            "Build a complete, playable game loop as exactly two ```lua blocks: first a server Script for "
+            "ServerScriptService that owns all state, checks every request on the server and saves progress "
+            "with DataStoreService in pcall; second a client LocalScript for StarterPlayerScripts that builds "
+            "a ScreenGui HUD and sends requests with RemoteEvents. Say where each script goes. Keep every helper "
+            "function used by a call in the same script. Use only real Roblox APIs. "
+            f"Keep the whole answer under {stage['max_chars']} characters."
+        )
+        intro = "Teach one complete Roblox game lesson."
+    elif stage["roblox"]:
         layout = (
             "Show the code in one or two ```lua blocks. Say where each script goes "
             "(ServerScriptService, StarterPlayerScripts, StarterGui, StarterPack, or a Script inside a Part). "
             "Show only what the question asks, with no extra features. "
             "Keep the code under 35 lines and the whole answer under 140 words."
         )
+        intro = "Teach one small Roblox Luau lesson."
     else:
         layout = (
             "This is a plain Luau lesson. Do not use Roblox services, parts, players or workspace. "
@@ -527,8 +696,9 @@ def lesson_prompt(topic: str, stage: dict | None = None) -> str:
             "After the block, write one short sentence that says what the code prints. "
             "Keep the whole answer under 80 words."
         )
+        intro = "Teach one small Luau lesson."
     return (
-        "Teach one small Luau lesson.\n"
+        f"{intro}\n"
         f"Topic: {topic}\n"
         f"Stage: {stage['name']}.\n"
         f"What this stage teaches: {stage['learn']}.\n"
@@ -627,13 +797,15 @@ def ask(
     effort: str = "medium",
     stage: dict | None = None,
 ) -> str:
+    roblox = bool(stage and stage.get("roblox"))
+    full_game = bool(stage and stage.get("full_game"))
     return chat(
         base_url,
         model,
-        SYSTEM,
+        ROBLOX_SYSTEM if roblox else SYSTEM,
         lesson_prompt(prompt, stage),
         temperature=0.2,
-        max_tokens=1100,
+        max_tokens=4096 if full_game else (1800 if roblox else 1100),
         timeout=timeout,
         api_key=api_key,
         effort=effort,
@@ -850,6 +1022,83 @@ def self_test() -> int:
         scope_stage,
     )
     assert block_ok, block_reason
+
+    names = [stage["name"] for stage in STAGES]
+    assert names[names.index("lua-programs") + 1] == "roblox-basics", names
+    assert names[-4:] == ["full-game-obby", "full-game-tycoon", "full-game-simulator", "full-game-arena"], names
+    assert stage_for_index(100)["name"] == "roblox-basics", stage_for_index(100)["name"]
+    obby_stage = next(stage for stage in STAGES if stage["name"] == "full-game-obby")
+    assert "exactly two ```lua blocks" in lesson_prompt("Write a complete checkpoint obby.", obby_stage)
+    # Minimal fragments check the validator rules; complete game lessons come from the teacher.
+    obby_answer = """Server Script in ServerScriptService
+```lua
+local Players = game:GetService("Players")
+local DataStoreService = game:GetService("DataStoreService")
+local store = DataStoreService:GetDataStore("Saves")
+Players.PlayerAdded:Connect(function(player)
+	local leaderstats = Instance.new("Folder")
+	leaderstats.Name = "leaderstats"
+	leaderstats.Parent = player
+end)
+workspace.Finish.Touched:Connect(function(hit)
+	print("checkpoint")
+end)
+```
+LocalScript in StarterPlayerScripts
+```lua
+local player = game:GetService("Players").LocalPlayer
+local gui = Instance.new("ScreenGui")
+gui.Parent = player:WaitForChild("PlayerGui")
+gui.Name = "Hud"
+```
+This obby saves progress and shows a HUD."""
+    assert len(obby_answer) < obby_stage["max_chars"]
+    game_ok, game_reason = valid_lesson("Write a complete checkpoint obby.", obby_answer, obby_stage)
+    assert game_ok, game_reason
+    one_block = obby_answer.split("LocalScript in StarterPlayerScripts")[0].rstrip() + "\nThis obby saves progress."
+    missing_block, missing_block_reason = valid_lesson("Write a complete checkpoint obby.", one_block, obby_stage)
+    assert not missing_block and missing_block_reason == "full game needs two code blocks", missing_block_reason
+    no_hud = obby_answer.replace("ScreenGui", "Folder")
+    hud_ok, hud_reason = valid_lesson("Write a complete checkpoint obby.", no_hud, obby_stage)
+    assert not hud_ok and hud_reason == "full game needs a client HUD", hud_reason
+    no_save = obby_answer.replace("DataStoreService", "ReplicatedStorage")
+    save_ok, save_reason = valid_lesson("Write a complete checkpoint obby.", no_save, obby_stage)
+    assert not save_ok and save_reason == "full game needs saving on the server", save_reason
+    arena_stage = next(stage for stage in STAGES if stage["name"] == "full-game-arena")
+    arena_answer = """Server Script in ServerScriptService
+```lua
+local Teams = game:GetService("Teams")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local DataStoreService = game:GetService("DataStoreService")
+local store = DataStoreService:GetDataStore("Wins")
+local roundEvent = Instance.new("RemoteEvent")
+roundEvent.Parent = ReplicatedStorage
+roundEvent.OnServerEvent:Connect(function(player)
+	roundEvent:FireAllClients("round")
+end)
+```
+LocalScript in StarterPlayerScripts
+```lua
+local gui = Instance.new("ScreenGui")
+gui.Parent = game:GetService("Players").LocalPlayer:WaitForChild("PlayerGui")
+local roundEvent = game:GetService("ReplicatedStorage"):WaitForChild("RemoteEvent")
+roundEvent.OnClientEvent:Connect(function(state)
+	print(state)
+end)
+```
+This arena saves wins and broadcasts each round state to the HUD."""
+    assert len(arena_answer) < arena_stage["max_chars"]
+    arena_ok, arena_reason = valid_lesson("Write a complete round-based arena.", arena_answer, arena_stage)
+    assert arena_ok, arena_reason
+    autonomous = arena_answer.replace(
+        "roundEvent.OnServerEvent:Connect(function(player)\n\troundEvent:FireAllClients(\"round\")\nend)",
+        "roundEvent:FireAllClients(\"round\")",
+    )
+    assert autonomous != arena_answer
+    autonomous_ok, autonomous_reason = valid_lesson("Write a complete round-based arena.", autonomous, arena_stage)
+    assert autonomous_ok, autonomous_reason
+    assert stage_need(STAGES[0], empty) == STAGES[0]["lessons"]
+    assert stage_need(STAGES[0], filled) == 1
     print(json.dumps({"ok": True, "tasks": 30, "stages": len(STAGES), "planned_lessons": PLANNED}))
     return 0
 

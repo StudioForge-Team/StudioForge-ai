@@ -100,6 +100,21 @@ function move(args: Record<string, unknown>, target: string, aliases: string[], 
 const isText = (value: unknown) => typeof value === "string" && value.trim().length > 0;
 const isObject = (value: unknown) => asRecord(value) !== null;
 
+/** A model may send a script as a list of lines instead of one string. Joining keeps the code. */
+function joinedLines(value: unknown): string | null {
+  if (typeof value === "string") return value;
+  if (Array.isArray(value) && value.length > 0 && value.every((line) => typeof line === "string")) {
+    return (value as string[]).join("\n");
+  }
+  return null;
+}
+// Editing an old_string can be empty (a new script), so edits accept any string.
+const isTextOrLines = (value: unknown) => joinedLines(value) !== null;
+const isNonEmptyTextOrLines = (value: unknown) => {
+  const text = joinedLines(value);
+  return text !== null && text.trim().length > 0;
+};
+
 /** A JSON string, single object or list becomes the array Studio expects for `edits`. */
 function normalizeEdits(value: unknown, notes: string[]): Record<string, unknown>[] | null {
   let parsed: unknown = value;
@@ -120,8 +135,15 @@ function normalizeEdits(value: unknown, notes: string[]): Record<string, unknown
     const edit = asRecord(entry);
     if (!edit) return null;
     const next = { ...edit };
-    move(next, "old_string", ["oldString", "old", "find", "search", "from"], notes, (v) => typeof v === "string");
-    move(next, "new_string", ["newString", "new", "replace", "replacement", "to", "content", "code", "source"], notes, (v) => typeof v === "string");
+    move(next, "old_string", ["oldString", "old", "find", "search", "from"], notes, isTextOrLines);
+    move(next, "new_string", ["newString", "new", "replace", "replacement", "to", "content", "code", "source"], notes, isTextOrLines);
+    for (const field of ["old_string", "new_string"]) {
+      if (!Array.isArray(next[field])) continue;
+      const joined = joinedLines(next[field]);
+      if (!joined) continue;
+      next[field] = joined;
+      notes.push(`${field} was joined from a list of lines`);
+    }
     if (typeof next.new_string === "string") next.new_string = stripCodeFence(next.new_string);
     return Object.keys(next).length > 0 ? next : null;
   }).filter((edit): edit is Record<string, unknown> => edit !== null);
@@ -168,7 +190,14 @@ export function repairToolArgs(name: string, rawArgs: Record<string, unknown>): 
   }
 
   if (name === "execute_luau") {
-    move(args, "code", ["luau", "lua", "script", "source", "command", "body"], notes, isText);
+    move(args, "code", ["luau", "lua", "script", "source", "command", "body"], notes, isNonEmptyTextOrLines);
+    if (Array.isArray(args.code)) {
+      const joined = joinedLines(args.code);
+      if (joined) {
+        args.code = joined;
+        notes.push("code was joined from a list of lines");
+      }
+    }
     if (typeof args.code === "string") args.code = stripCodeFence(args.code);
     move(args, "datamodel_type", ["datamodel", "mode", "context", "environment", "data_model"], notes, isText);
     return { args, notes };

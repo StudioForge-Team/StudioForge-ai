@@ -29,7 +29,6 @@ const GROUPS: Array<{ title: string; items: Array<{ keys: string[]; action: stri
     title: "Window",
     items: [
       { keys: ["Ctrl", "B"], action: "Show or hide the sidebar" },
-      { keys: ["Ctrl", "Shift", "S"], action: "Show or hide the Studio panel" },
       { keys: ["Ctrl", "Shift", "L"], action: "Switch light and dark theme" },
       { keys: ["?"], action: "Show this list" },
     ],

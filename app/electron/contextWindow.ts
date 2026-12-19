@@ -13,7 +13,7 @@
 
 /** The rejection a provider sends when the request is larger than the model's window. */
 export function isContextOverflow(detail: string): boolean {
-  return /context (?:length|window)|context_length_exceeded|too many tokens|maximum context|prompt is too long|payload_too_large|characters max|counting messages and tools|reduce the length|input length|request (?:was )?too large|maximum number of tokens|conversation is too long|message is too long|input is too long|exceeds? (?:the )?(?:model'?s )?(?:maximum|context)|too large for this model/i.test(
+  return /context (?:length|window|size)|context_length_exceeded|too many tokens|maximum context|prompt is too long|payload_too_large|characters max|counting messages and tools|reduce the length|input length|request (?:was )?too large|maximum number of tokens|conversation is too long|message is too long|input is too long|exceeds? (?:the )?(?:model'?s )?(?:available )?(?:maximum |max )?(?:context|window)|too large for this model/i.test(
     detail,
   );
 }
@@ -437,18 +437,36 @@ function trimBeforeUser(convo: ChatMessage[], keepUsers: number, digest: string[
   return true;
 }
 
-/** Last resort: shorten the newest messages until the request can be sent at all. */
+/**
+ * Last resort: shorten the newest messages to the room left after the system prompt and the other
+ * messages, then shorten the system prompt itself only when it alone eats the budget. A fixed
+ * half-budget limit used to leave a long pasted script with a system prompt over the window.
+ */
 function shortenTail(convo: ChatMessage[], budget: number): boolean {
   const start = convo[0]?.role === "system" ? 1 : 0;
-  const room = Math.max(1_000, Math.floor((budget * CHARS_PER_TOKEN) / 2));
+  const cost = (message: ChatMessage | undefined) => estimateTokens(message ? [message] : []);
   let changed = false;
   for (let i = convo.length - 1; i >= start && estimateTokens(convo) > budget; i -= 1) {
     const message = convo[i];
     if (!message) continue;
+    const remaining = budget - (estimateTokens(convo) - cost(message));
+    // Leave room for the 54-character shortening suffix and the per-message overhead.
+    const room = Math.max(200, fitCharsForTokens(Math.max(32, remaining)) - 120);
     const result = shortenContent(message.content, room);
-    if (result.changed) {
+    if (result.changed && result.value !== message.content) {
       convo[i] = { ...message, content: result.value };
       changed = true;
+    }
+  }
+  const system = convo[0];
+  if (system?.role === "system" && estimateTokens(convo) > budget) {
+    const remaining = budget - (estimateTokens(convo) - cost(system));
+    if (remaining > 0) {
+      const result = shortenContent(system.content, Math.max(200, fitCharsForTokens(remaining) - 120));
+      if (result.changed && result.value !== system.content) {
+        convo[0] = { ...system, content: result.value };
+        changed = true;
+      }
     }
   }
   return changed;
@@ -495,6 +513,28 @@ export function estimateJsonTokens(value: unknown): number {
   }
 }
 
+/** Character room equal to a token budget under the same estimate that fitConversation uses. */
+export function fitCharsForTokens(tokens: number): number {
+  return Number.isFinite(tokens) ? Math.max(0, Math.floor(tokens * CHARS_PER_TOKEN)) : 0;
+}
+
+/**
+ * The message budget that fitConversation allows for a window. Callers that decide whether old
+ * chat needs a memory block use this same budget, so they trigger before the real trim point.
+ */
+export function fitBudgetTokens(
+  contextWindow: number | undefined,
+  options: Pick<FitOptions, "reserveTokens" | "targetTokens" | "extraTokens"> = {},
+): number {
+  const window = Math.floor(Number(contextWindow));
+  if (!Number.isFinite(window) || window < 4_096) return Number.POSITIVE_INFINITY;
+  // Leave a tenth of the window for the reply (8K–64K), so a long reasoning answer cannot push
+  // the request over the limit after the messages already fit.
+  const reserve = options.reserveTokens ?? Math.min(65_536, Math.max(8_192, Math.round(window * 0.1)));
+  // The budget covers the messages only; the tool schemas are charged separately.
+  return Math.max(2_048, Math.floor((options.targetTokens ?? window - reserve) - (options.extraTokens ?? 0)));
+}
+
 /**
  * Fit one request inside a published context window. Returns false when the request already fits
  * or the window is unknown. The system prompt is preserved; the newest turns are protected until
@@ -508,11 +548,7 @@ export function fitConversation(
   if (!Array.isArray(convo) || convo.length < 2) return false;
   const window = Math.floor(Number(contextWindow));
   if (!Number.isFinite(window) || window < 4_096) return false;
-  // Leave a tenth of the window for the reply (8K–64K), so a long reasoning answer cannot push
-  // the request over the limit after the messages already fit.
-  const reserve = options.reserveTokens ?? Math.min(65_536, Math.max(8_192, Math.round(window * 0.1)));
-  // The budget covers the messages only; the tool schemas are charged separately.
-  const budget = Math.max(2_048, Math.floor((options.targetTokens ?? window - reserve) - (options.extraTokens ?? 0)));
+  const budget = fitBudgetTokens(window, options);
   if (estimateTokens(convo) <= budget) return false;
 
   const digest: string[] = [];
@@ -534,13 +570,18 @@ export function fitConversation(
     () => compactToolResults(convo, 1, 500, 500),
     () => shortenSystem(convo, 96_000),
     () => shortenSystem(convo, 48_000),
-    () => shortenTail(convo, budget),
   ];
   for (const step of steps) {
     if (estimateTokens(convo) <= budget) break;
     changed = step() || changed;
   }
   if (changed) addFitNote(convo, digest, recap);
+  // The note and the digest cost tokens too. Trim the newest messages, and the system prompt when
+  // it is the culprit, until the fitted request really is inside the budget.
+  for (let pass = 0; pass < 3 && estimateTokens(convo) > budget; pass += 1) {
+    if (!shortenTail(convo, budget)) break;
+    changed = true;
+  }
   return changed;
 }
 

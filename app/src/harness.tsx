@@ -15,6 +15,7 @@ import "./theme-signature.css";
 import "./theme-streak.css";
 import "./streak.css";
 import "./chat-mission.css";
+import "./polish.css";
 
 const params = new URLSearchParams(location.search);
 const state = params.get("state") ?? "story";
@@ -173,9 +174,7 @@ try {
   }
   localStorage.setItem("sf.shell.v1", JSON.stringify({
     sidebarW: 240,
-    studioW: 320,
     showSidebar: true,
-    showStudio: true,
     theme,
     themeId,
   }));
@@ -307,7 +306,7 @@ const api = {
       return { ok: true };
     },
     setDisplayName: async () => ({ ok: true, displayName: "Harness" }),
-    setGuard: async () => ({ ok: true, askBeforeEdits: false }),
+    setGuard: async (input: { askBeforeEdits?: boolean } = {}) => ({ ok: true, askBeforeEdits: input.askBeforeEdits === true }),
     setAiMeshTool: async (input: { allowAiMeshTool?: boolean } = {}) => {
       if (typeof input.allowAiMeshTool === "boolean") settings.allowAiMeshTool = input.allowAiMeshTool;
       return { ok: true, allowAiMeshTool: settings.allowAiMeshTool };
@@ -455,7 +454,7 @@ const api = {
     }),
     list: async () => ({
       models: [{
-        id: "installed", name: "Forge 3D", kind: "installed", file: "", builtIn: false, grid: 32,
+        id: "installed", name: "Forge 3D", kind: "installed", file: "", builtIn: false, grid: 32, colourGrid: 32,
         steps: 17714, imageIou: 0.664, textIou: null, modelRevision: 3, active: true,
       }],
       mode: "auto", activeId: "installed",
@@ -553,10 +552,13 @@ const api = {
     remove: async () => ({ ok: true, message: "Harness", status: await api.forge.status() }),
     reveal: async () => ({ ok: true, message: "Harness" }),
     onChange: () => () => undefined,
-    chatStatus: async () => ({ folder: "", examples: 0, chatLessons: 0, teacherOnly: true, coding: 0, planning: 0, speech: 0, building: 0, files: 0, selectedFiles: 0, contributedFiles: 0, trainedAt: "", lastSource: "", quality: 0, smartsHistory: [], previousQuality: 0, checks: 0, message: "" }),
-    setChatTeacherOnly: async () => ({ folder: "", examples: 0, chatLessons: 0, teacherOnly: true, coding: 0, planning: 0, speech: 0, building: 0, files: 0, selectedFiles: 0, contributedFiles: 0, trainedAt: "", lastSource: "", quality: 0, smartsHistory: [], previousQuality: 0, checks: 0, message: "" }),
+    chatStatus: async () => ({ folder: "", examples: 0, chatLessons: 0, teacherOnly: true, teacherModel: "Nemotron 3 Ultra 550B", teacherMode: "best" as const, teacherLocalReady: true, teacherCurated: 0, teacherPending: 0, teacherStatus: "", coding: 0, planning: 0, speech: 0, building: 0, storageBytes: 0, trainedAt: "", quality: 0, smartsHistory: [], previousQuality: 0, checks: 0, message: "" }),
+    setChatTeacherOnly: async () => ({ folder: "", examples: 0, chatLessons: 0, teacherOnly: true, teacherModel: "Nemotron 3 Ultra 550B", teacherMode: "best" as const, teacherLocalReady: true, teacherCurated: 0, teacherPending: 0, teacherStatus: "", coding: 0, planning: 0, speech: 0, building: 0, storageBytes: 0, trainedAt: "", quality: 0, smartsHistory: [], previousQuality: 0, checks: 0, message: "" }),
+    setChatTeacherMode: async (mode: "best" | "local") => ({ folder: "", examples: 0, chatLessons: 0, teacherOnly: true, teacherModel: mode === "local" ? "Local Qwen2.5 Coder 1.5B" : "Nemotron 3 Ultra 550B", teacherMode: mode, teacherLocalReady: true, teacherCurated: 0, teacherPending: 0, teacherStatus: "", coding: 0, planning: 0, speech: 0, building: 0, storageBytes: 0, trainedAt: "", quality: 0, smartsHistory: [], previousQuality: 0, checks: 0, message: "" }),
+    retryChatTeacher: async () => await api.forge.chatStatus(),
+    openLocalEngineFolder: async () => ({ ok: true, path: "C:\\Users\\you\\AppData\\Local\\StudioForge\\local-engine" }),
     retrainChat: empty,
-    learnChats: async () => ({ folder: "", examples: 0, chatLessons: 0, teacherOnly: true, coding: 0, planning: 0, speech: 0, building: 0, files: 0, selectedFiles: 0, contributedFiles: 0, trainedAt: "", lastSource: "", quality: 0, smartsHistory: [], previousQuality: 0, checks: 0, message: "" }),
+    learnChats: async () => ({ folder: "", examples: 0, chatLessons: 0, teacherOnly: true, teacherModel: "Nemotron 3 Ultra 550B", teacherMode: "best" as const, teacherLocalReady: true, teacherCurated: 0, teacherPending: 0, teacherStatus: "", coding: 0, planning: 0, speech: 0, building: 0, storageBytes: 0, trainedAt: "", quality: 0, smartsHistory: [], previousQuality: 0, checks: 0, message: "" }),
     onChatChange: () => () => undefined,
   },
   localReference: {

@@ -103,3 +103,23 @@ test("a fence is removed but surrounding text is kept", () => {
   assert.equal(stripCodeFence("```lua\nprint(1)\n```"), "print(1)");
   assert.equal(stripCodeFence("print(1)\nprint(2)"), "print(1)\nprint(2)");
 });
+
+test("code sent as a list of lines is joined into one script string", () => {
+  const exec = repairToolArgs("execute_luau", { code: ["local x = 1", "print(x)"] });
+  assert.equal(exec.args.code, "local x = 1\nprint(x)");
+  assert.ok(exec.notes.includes("code was joined from a list of lines"));
+
+  const edit = repairToolArgs("multi_edit", {
+    file_path: "ServerScriptService/Main",
+    edits: [{ old_string: "", new_string: ["local x = 1", "print(x)"] }],
+  });
+  assert.equal(edit.args.edits[0].new_string, "local x = 1\nprint(x)");
+  assert.ok(edit.notes.includes("new_string was joined from a list of lines"));
+
+  const topLevel = repairToolArgs("multi_edit", {
+    path: "A",
+    old_string: ["a"],
+    new_string: ["local a = 2", "print(a)"],
+  });
+  assert.equal(topLevel.args.edits[0].new_string, "local a = 2\nprint(a)");
+});

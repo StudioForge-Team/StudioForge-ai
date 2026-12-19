@@ -9,12 +9,11 @@ type Props = {
   studio: StudioInfo;
   onChooseModel: () => void;
   onConnectStudio: () => void;
-  onOpenStudio: () => void;
   onSkip: () => void;
 };
 
 /** First-run checklist shown until a provider and a model are ready. */
-export function Onboarding({ model, providerName, studio, onChooseModel, onConnectStudio, onOpenStudio, onSkip }: Props) {
+export function Onboarding({ model, providerName, studio, onChooseModel, onConnectStudio, onSkip }: Props) {
   const modelDone = !!model;
   const studioDone = studio.status === "connected";
   const connecting = studio.status === "connecting";
@@ -79,9 +78,6 @@ export function Onboarding({ model, providerName, studio, onChooseModel, onConne
               <div className="onboard-actions">
                 <button className="btn small-btn" onClick={onConnectStudio} disabled={connecting}>
                   <Icon name={connecting ? "loader" : failed ? "refresh" : "plug"} size={14} />{connecting ? "Connecting…" : failed ? "Retry connection" : "Connect Studio"}
-                </button>
-                <button className="btn ghost small-btn" onClick={onOpenStudio}>
-                  <Icon name="panel-right" size={14} />Open Studio panel
                 </button>
               </div>
             )}

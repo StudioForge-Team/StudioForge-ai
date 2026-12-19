@@ -25,10 +25,6 @@ function deviceModeLabel(mode: TrainingDeviceMode): string {
 
 type Message = { ok: boolean; text: string } | null;
 
-function secondsUntil(at: number, now: number): number {
-  return at > now ? Math.max(1, Math.ceil((at - now) / 1_000)) : 0;
-}
-
 function statusLabel(status: ContributionStatus): string {
   if (!status.enabled) return "Off";
   if (status.running) return "Training";
@@ -36,6 +32,7 @@ function statusLabel(status: ContributionStatus): string {
   if (status.state === "background") return "Finishing pass";
   if (status.state === "blocked") return "Waiting for lock";
   if (status.state === "paused") return "Paused";
+  if (status.lastPassAt > 0 && status.nextRunAt === 0) return "Up to date";
   return "Waiting";
 }
 
@@ -48,14 +45,13 @@ function targetText(status: ContributionStatus): string {
   return status.targets.forge ? targetName("forge") : targetName("chat");
 }
 
-function statusText(status: ContributionStatus, now: number): string {
+function statusText(status: ContributionStatus): string {
   if (!status.enabled) {
     if (status.targets.chat) {
       return "Automatic 3D passes are off. Forge chat still learns from finished chats while its target is on.";
     }
-    return "Training is off. Turn it on to start a pass; passes repeat while StudioForge stays open.";
+    return "Training is off. Turn it on to start a pass.";
   }
-  const next = secondsUntil(status.nextRunAt, now);
   if (status.running) {
     if (status.target > 0) {
       return `Pass in progress for ${targetText(status)}: ${status.steps.toLocaleString()} of ${status.target.toLocaleString()} steps.`;
@@ -66,21 +62,142 @@ function statusText(status: ContributionStatus, now: number): string {
     return status.message || "A pass started before StudioForge closed is still training in the background.";
   }
   if (status.state === "blocked") {
-    return next > 0
-      ? `Another StudioForge window is already training. This window checks again in ${next}s.`
-      : "Another StudioForge window is already training. This window is not starting a second trainer.";
+    return "Another StudioForge window is already training. This window is not starting a second trainer.";
   }
   if (status.state === "starting") return "Starting the first pass…";
-  if (status.state === "paused") {
-    return next > 0 ? `Pass paused. The next pass starts in ${next}s.` : "Pass paused. The next pass starts shortly.";
-  }
+  if (status.state === "paused") return "Pass paused.";
   if (status.lastPassAt > 0) {
+    if (status.nextRunAt === 0 && status.message) return status.message;
     const result = status.lastExitCode === 0 ? "finished" : `stopped (exit ${status.lastExitCode ?? "?"})`;
-    return next > 0
-      ? `Last pass ${result}. The next one starts in ${next}s.`
-      : `Last pass ${result}. Waiting for the next pass.`;
+    return `Last pass ${result}.`;
   }
-  return next > 0 ? `Training is on. The first pass starts in ${next}s.` : status.message || "Training is on. Waiting for the next pass.";
+  return status.message || "Training is on.";
+}
+
+function formatStorage(bytes: number): string {
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+type ChatTeacherCardProps = {
+  chat: ForgeChatTrainingStatus | null;
+  busy: boolean;
+  chatTargetOn: boolean;
+  windowsOnly?: boolean;
+  onSetMode: (mode: "best" | "local") => void;
+  onRetryTeacher: () => void;
+  onOpenLocalFolder: () => void;
+};
+
+/** The per-user teacher choice: free online Best keyless AI or on-PC Local AI. */
+function ChatTeacherCard({ chat, busy, chatTargetOn, windowsOnly = false, onSetMode, onRetryTeacher, onOpenLocalFolder }: ChatTeacherCardProps) {
+  const teacherMode = chat?.teacherMode ?? "best";
+  const teacherModeLabel = teacherMode === "local" ? "Local AI" : "Best keyless AI";
+  const teacherModelName = chat?.teacherModel || (teacherMode === "local" ? "Local Qwen2.5 Coder 1.5B" : "Nemotron 3 Ultra 550B");
+  const localMissing = teacherMode === "local" && !windowsOnly && chat?.teacherLocalReady === false;
+  const teacherRunning = chat?.teacherRunning === true;
+  const teacherPending = chat?.teacherPending ?? 0;
+  const localBlocked = teacherMode === "local" && (localMissing || windowsOnly);
+  const retryBlockedReason = !chatTargetOn
+    ? "Turn on Forge chat training to retry lessons."
+    : teacherMode === "local" && windowsOnly
+      ? "Local AI needs the Windows local engine."
+      : teacherMode === "local" && localMissing
+        ? "Add the local engine files first."
+        : undefined;
+  const showStatus = Boolean(chat?.teacherStatus) && !localMissing && !(windowsOnly && teacherMode === "local");
+  return (
+    <section className="tm-card tm-teacher" aria-labelledby="chat-teacher-title">
+      <div className="tm-card-head">
+        <div>
+          <h2 id="chat-teacher-title" className="tm-card-title">Chat teacher</h2>
+          <p className="tm-card-sub">Finished chats become lessons. Pick the model that refines them.</p>
+        </div>
+        <span className="tm-chip">{teacherModeLabel}</span>
+      </div>
+      <div className="tm-chart-tabs tm-teacher-tabs" role="radiogroup" aria-label="Chat teacher model">
+        <button
+          type="button"
+          role="radio"
+          aria-checked={teacherMode === "best"}
+          className={teacherMode === "best" ? "on" : ""}
+          disabled={busy}
+          onClick={() => onSetMode("best")}
+        >
+          Best keyless AI
+        </button>
+        <button
+          type="button"
+          role="radio"
+          aria-checked={teacherMode === "local"}
+          className={teacherMode === "local" ? "on" : ""}
+          disabled={busy || windowsOnly}
+          title={windowsOnly ? "Local AI needs the Windows local engine." : undefined}
+          onClick={() => onSetMode("local")}
+        >
+          Local AI
+        </button>
+      </div>
+      <p className="tm-card-sub">
+        {teacherMode === "best"
+          ? `${teacherModelName} refines each lesson through a free online route. Secrets are redacted before each turn is sent. No key is needed.`
+          : "Local AI (Qwen2.5 Coder 1.5B) refines lessons on this PC. No chat text leaves this PC. The training budget sets and caps its CPU thread count; a pinned CPU thread count can lower it. GPU memory maps to model layers when a GPU-enabled local engine is installed."}
+      </p>
+      {teacherMode === "local" && chat?.teacherLocalGpu === false && !windowsOnly && (
+        <p className="tm-card-sub">
+          The installed local engine reports CPU only. GPU offload needs a GPU-enabled local engine; CPU threads and the training budget still apply.
+        </p>
+      )}
+      {teacherMode === "local" && chat?.teacherEngine && !windowsOnly && (
+        <p className="tm-card-sub">Active local engine: {chat.teacherEngine}.</p>
+      )}
+      {showStatus && (
+        <p className={`tm-card-sub ${/unavailable/i.test(chat?.teacherStatus ?? "") ? "danger" : ""}`}>
+          {chat?.teacherStatus}
+        </p>
+      )}
+      {chat?.storageBytes != null && (
+        <p className="tm-card-sub">
+          Compact local chat storage: {formatStorage(chat.storageBytes)} for {(chat.chatLessons ?? 0).toLocaleString()} lesson{(chat.chatLessons ?? 0) === 1 ? "" : "s"}.
+        </p>
+      )}
+      {windowsOnly && teacherMode === "local" && (
+        <p className="tm-card-sub danger">Local AI needs the Windows local engine. Switch to Best keyless AI on this platform.</p>
+      )}
+      {localMissing && (
+        <div className="tm-teacher-setup">
+          <p className="tm-card-sub danger">
+            Local AI engine files are missing. Put <code>llama-server.exe</code> in the <code>llama</code> subfolder and{" "}
+            <code>qwen2.5-coder-1.5b-instruct-q4_k_m.gguf</code> in the <code>local-engine</code> folder.
+            Local AI checks again automatically after you add them.
+          </p>
+          <div className="tm-teacher-actions">
+            <button type="button" className="tm-teacher-action" disabled={busy} onClick={onOpenLocalFolder}>
+              Open local-engine folder
+            </button>
+            {chat?.teacherLocalFolder && <span className="tm-teacher-path">{chat.teacherLocalFolder}</span>}
+          </div>
+        </div>
+      )}
+      {teacherPending > 0 && (
+        <div className="tm-teacher-actions">
+          <span className="tm-teacher-count">
+            {teacherPending.toLocaleString()} raw lesson{teacherPending === 1 ? "" : "s"} waiting for the teacher.
+          </span>
+          <button
+            type="button"
+            className="tm-teacher-action"
+            disabled={busy || teacherRunning || !chatTargetOn || localBlocked}
+            title={retryBlockedReason}
+            onClick={onRetryTeacher}
+          >
+            {teacherRunning ? "Refining..." : "Retry now"}
+          </button>
+        </div>
+      )}
+    </section>
+  );
 }
 
 /** One live view of the automatic trainer: switch, budget, loss curve and chat status. */
@@ -91,7 +208,6 @@ export function TrainingMonitor() {
   const [busy, setBusy] = useState<"settings" | null>(null);
   const [message, setMessage] = useState<Message>(null);
   const [error, setError] = useState("");
-  const [now, setNow] = useState(() => Date.now());
 
   const refreshStatus = async () => {
     try {
@@ -123,13 +239,13 @@ export function TrainingMonitor() {
     void refreshChat();
     void refreshMonitor();
     const statuses = window.setInterval(() => void refreshStatus(), 2_000);
+    const chatStatuses = window.setInterval(() => void refreshChat(), 4_000);
     const savedHistory = window.setInterval(() => void refreshMonitor(), 10_000);
-    const clock = window.setInterval(() => setNow(Date.now()), 1_000);
     const offChat = sf.forge.onChatChange((next) => setChat(next));
     return () => {
       window.clearInterval(statuses);
+      window.clearInterval(chatStatuses);
       window.clearInterval(savedHistory);
-      window.clearInterval(clock);
       offChat();
     };
   }, []);
@@ -169,6 +285,48 @@ export function TrainingMonitor() {
     }
   };
 
+  const setTeacherMode = async (mode: "best" | "local") => {
+    if (chat && chat.teacherMode === mode) return;
+    setMessage(null);
+    try {
+      const next = await sf.forge.setChatTeacherMode(mode);
+      setChat(next);
+      setMessage({
+        ok: true,
+        text: mode === "local"
+          ? "Chat teacher is now Local AI. Pending lessons refine on this PC."
+          : "Chat teacher is now Best keyless AI through a free online route.",
+      });
+    } catch (problem) {
+      setMessage({ ok: false, text: problem instanceof Error ? problem.message : String(problem) });
+    }
+  };
+
+  const retryChatTeacher = async () => {
+    setMessage(null);
+    try {
+      const next = await sf.forge.retryChatTeacher();
+      setChat(next);
+      const text = next.message || "Teacher retry requested.";
+      setMessage({ ok: !/Chat training is off/i.test(text), text });
+    } catch (problem) {
+      setMessage({ ok: false, text: problem instanceof Error ? problem.message : String(problem) });
+    }
+  };
+
+  const openLocalEngineFolder = async () => {
+    setMessage(null);
+    try {
+      const result = await sf.forge.openLocalEngineFolder();
+      setMessage({
+        ok: result.ok,
+        text: result.ok ? `Opened the local-engine folder: ${result.path}` : result.message || "Could not open the local-engine folder.",
+      });
+    } catch (problem) {
+      setMessage({ ok: false, text: problem instanceof Error ? problem.message : String(problem) });
+    }
+  };
+
   if (!status) {
     return (
       <section className="training-monitor" aria-label="Trainer">
@@ -191,16 +349,27 @@ export function TrainingMonitor() {
           <div>
             <div className="tm-eyebrow">STUDIOFORGE LABS <span> / </span> TRAINING</div>
             <h1 className="tm-title">Trainer</h1>
-            <p className="tm-sub">Automatic training is available on Windows x64 only.</p>
+            <p className="tm-sub">Automatic 3D training and Local AI need Windows x64. Best keyless AI for Forge chat works here.</p>
           </div>
         </header>
         <section className="tm-card tm-live">
           <h2 className="tm-card-title">Windows only</h2>
           <p className="tm-live-copy">
-            The automatic trainer uses the bundled Windows Python runtime. The macOS build still supports
-            the local 3D modeler, Studio bridge, Luau editing, playtests, interface building and cloud saves.
+            The automatic 3D trainer uses the bundled Windows Python runtime, and Local AI uses the Windows
+            local engine. This build still supports Forge chat with the Best keyless AI teacher, the local
+            3D modeler, Studio bridge, Luau editing, playtests, interface building and cloud saves.
           </p>
         </section>
+        <ChatTeacherCard
+          chat={chat}
+          busy={busy !== null}
+          chatTargetOn={status.targets?.chat !== false}
+          windowsOnly
+          onSetMode={(mode) => void setTeacherMode(mode)}
+          onRetryTeacher={() => void retryChatTeacher()}
+          onOpenLocalFolder={() => void openLocalEngineFolder()}
+        />
+        {message && <p className={`tm-message ${message.ok ? "" : "danger"}`}>{message.text}</p>}
       </section>
     );
   }
@@ -226,6 +395,7 @@ export function TrainingMonitor() {
   // Saved history carries the run key; the live status only carries the current pass.
   const forgeHistory = savedForgeHistory.length >= 2 ? savedForgeHistory : status.history;
   const targets = status.targets ?? { forge: true, chat: true };
+  const teacherMode = chat?.teacherMode ?? "best";
   const coreCount = Math.max(1, navigator.hardwareConcurrency || 8);
   const cpuThreadChoices = Array.from({ length: Math.min(coreCount, 16) }, (_, index) => index + 1);
   if (coreCount > 16) cpuThreadChoices.push(coreCount);
@@ -244,7 +414,7 @@ export function TrainingMonitor() {
           </div>
           <p className="tm-sub">
             {FORGE_3D_NAME} trains the 3D modeler on local scenes. {FORGE_CHAT_TARGET_NAME} learns
-            from finished chats while its target is on.
+            from finished chats while its target is on. A teacher model refines each chat lesson.
           </p>
         </div>
         <div className="tm-actions">
@@ -260,7 +430,7 @@ export function TrainingMonitor() {
         <div className="tm-live-head">
           <div className="grow-min">
             <h2 id="training-live-title" className="tm-card-title">Automatic training</h2>
-            <p className="tm-live-copy">{statusText(status, now)}</p>
+            <p className="tm-live-copy">{statusText(status)}</p>
           </div>
           <label className={`ai-tool-toggle ${status.enabled ? "" : "disabled"} tm-toggle`}>
             <input
@@ -270,7 +440,7 @@ export function TrainingMonitor() {
               onChange={(event) => void save(
                 { enabled: event.target.checked },
                 event.target.checked
-                  ? "Training is on. The next pass starts shortly."
+                  ? "Training is on. The next pass starts now."
                   : "Training is off. The current pass and the queue are stopped.",
               )}
             />
@@ -374,7 +544,8 @@ export function TrainingMonitor() {
                 <h2 id="trainer-targets-title" className="tm-card-title">Training targets</h2>
                 <p className="tm-live-copy">
                   {FORGE_3D_NAME} trains the 3D modeler. {FORGE_CHAT_TARGET_NAME} trains the local
-                  chat memory. They train separately and stay on this PC.
+                  chat memory. They train separately. Forge 3D stays on this PC; the chat teacher
+                  can use the free online route or Local AI.
                 </p>
               </div>
               <span className="chip">{targets.forge && targets.chat ? "Both on" : targetName(targets.chat ? "chat" : "forge")}</span>
@@ -403,7 +574,7 @@ export function TrainingMonitor() {
                 <span className="ai-tool-switch" aria-hidden="true" />
                 <span className="ai-tool-toggle-copy">
                   <strong>{targetName("chat")}</strong>
-                  <small>Local chat memory. Learns from finished chats while this target is on, even with automatic passes off. Never reads game files.</small>
+                  <small>Local chat memory. Learns from finished chats while this target is on, even with automatic passes off. The Chat teacher refines each chat lesson.</small>
                 </span>
               </label>
             </div>
@@ -462,7 +633,9 @@ export function TrainingMonitor() {
             </label>
             <p className="tm-advanced-note tm-advanced-wide">
               Auto picks a compatible CUDA or DirectML Python when it is installed, then falls back to the packaged CPU runtime.
-              The training budget controls duty; CPU threads, GPU memory (capped at 80%) and batch size are limits for the next pass.
+              The training budget controls 3D duty and sets and caps Local AI's CPU threads. CPU threads can lower that count.
+              GPU memory (capped at 80%) sets Local AI GPU layers when a GPU-enabled local engine is installed, with CPU fallback;
+              batch size applies to the next 3D pass.
             </p>
             <p className="tm-advanced-note tm-advanced-wide">
               {status.device === "GPU"
@@ -482,13 +655,22 @@ export function TrainingMonitor() {
         {message && <p className={`tm-message ${message.ok ? "" : "danger"}`}>{message.text}</p>}
       </section>
 
+      <ChatTeacherCard
+        chat={chat}
+        busy={busy !== null}
+        chatTargetOn={targets.chat !== false}
+        onSetMode={(mode) => void setTeacherMode(mode)}
+        onRetryTeacher={() => void retryChatTeacher()}
+        onOpenLocalFolder={() => void openLocalEngineFolder()}
+      />
+
       <PromptTrainingCard status={status} onStatus={setStatus} onMessage={setMessage} />
 
       <section className="tm-card tm-chart-card" aria-labelledby="training-chart-title">
         <div className="tm-card-head">
           <div>
             <h2 id="training-chart-title" className="tm-card-title">Smarts</h2>
-            <p className="tm-card-sub">Forge 3D counts training steps. {FORGE_CHAT_NAME} learns from chats with any model.</p>
+            <p className="tm-card-sub">Forge 3D counts training steps. {FORGE_CHAT_NAME} learns from chats with any model, refined by a separate teacher model.</p>
           </div>
           <span className={`tm-chip ${running ? "on" : ""}`}>{running ? "Live" : "Saved"}</span>
         </div>
@@ -501,11 +683,17 @@ export function TrainingMonitor() {
           chatExamples={chat?.examples ?? 0}
           chatLessons={chat?.chatLessons ?? 0}
           chatTeacherOnly
+          chatTeacherModel={chat?.teacherModel ?? ""}
+          chatTeacherCurated={chat?.teacherCurated ?? 0}
+          chatTeacherPending={chat?.teacherPending ?? 0}
+          chatTeacherStatus={chat?.teacherStatus ?? ""}
         />
       </section>
 
       <p className="tm-foot muted small">
-        Training is on this PC only. Nothing is uploaded.
+        {teacherMode === "local"
+          ? "Forge 3D training and chat memory stay on this PC. Local AI refines chat lessons on this PC; no chat text is sent online."
+          : "Forge 3D training and chat memory stay on this PC. The chat teacher uses a free online route; secrets are redacted before each turn is sent."}
       </p>
     </section>
   );

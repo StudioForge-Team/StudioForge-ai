@@ -4,28 +4,20 @@ const Module = require("node:module");
 const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
-const { createDom } = require("rbx-dom");
+const zlib = require("node:zlib");
 
-function writePlace(file, source) {
-  const dom = createDom({
-    className: "DataModel",
-    children: [{
-      className: "ServerScriptService",
-      children: [{
-        className: "Script",
-        name: "ShopService",
-        properties: { Source: source },
-      }],
-    }],
-  });
-  fs.writeFileSync(file, dom.toBinary({ compression: "none" }));
+function readCorpusText(root) {
+  const folder = path.join(root, "StudioForge", "forge", "chat-training");
+  const compact = path.join(folder, "corpus.jsonl.gz");
+  if (fs.existsSync(compact)) return zlib.gunzipSync(fs.readFileSync(compact)).toString("utf8");
+  const legacy = path.join(folder, "corpus.jsonl");
+  return fs.existsSync(legacy) ? fs.readFileSync(legacy, "utf8") : "";
 }
 
 async function loadTrainer(root) {
   const mock = {
     app: { getPath: () => root },
     BrowserWindow: { getAllWindows: () => [] },
-    dialog: { showOpenDialog: async () => ({ canceled: true, filePaths: [] }) },
     ipcMain: { handle: () => undefined },
   };
   const load = Module._load;
@@ -42,24 +34,23 @@ async function loadTrainer(root) {
   }
 }
 
-test("an empty teacher-only index says that no game files are added", async () => {
+test("an empty local index reports no chat lessons", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "studioforge-chat-empty-"));
   const oldLocalAppData = process.env.LOCALAPPDATA;
   process.env.LOCALAPPDATA = root;
   try {
     const trainer = await loadTrainer(root);
     const result = trainer.retrainForgeChat();
-    assert.equal(result.status.files, 0);
-    assert.equal(result.status.selectedFiles, 0);
     assert.equal(result.status.previousQuality, 0);
     assert.equal(result.status.examples, 0);
+    assert.equal(result.status.chatLessons, 0);
     assert.equal(result.status.quality, 0);
     assert.equal(result.status.coding, 0);
     assert.equal(result.status.planning, 0);
     assert.ok(result.status.checks > 0);
-    assert.match(result.message, /no game files are added/i);
+    assert.match(result.message, /No chat lessons yet/i);
     const block = trainer.forgeChatKnowledgeBlock("DataStore save coins", 8_000);
-    assert.equal(block, "", "teacher lessons only: built-ins never enter the prompt");
+    assert.equal(block, "", "empty index: built-ins never enter the prompt");
   } finally {
     if (oldLocalAppData === undefined) delete process.env.LOCALAPPDATA;
     else process.env.LOCALAPPDATA = oldLocalAppData;
@@ -67,7 +58,7 @@ test("an empty teacher-only index says that no game files are added", async () =
   }
 });
 
-test("an old index and a stale card are rebuilt together on the first lookup", async () => {
+test("an old index file is removed and a stale card is rebuilt on the first lookup", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "studioforge-chat-migrate-"));
   const oldLocalAppData = process.env.LOCALAPPDATA;
   process.env.LOCALAPPDATA = root;
@@ -75,17 +66,16 @@ test("an old index and a stale card are rebuilt together on the first lookup", a
     const trainer = await loadTrainer(root);
     trainer.retrainForgeChat();
     const folder = path.join(root, "StudioForge", "forge", "chat-training");
-    const indexPath = path.join(folder, "index.json");
+    const legacyIndex = path.join(folder, "index.json");
     const statusPath = path.join(folder, "status.json");
-    const oldIndex = JSON.parse(fs.readFileSync(indexPath, "utf8"));
-    fs.writeFileSync(indexPath, JSON.stringify({ ...oldIndex, version: 2 }), "utf8");
+    fs.writeFileSync(legacyIndex, JSON.stringify({ version: 2, documents: [{ source: "Forge AI built-in", text: "kill brick" }] }), "utf8");
     const oldStatus = JSON.parse(fs.readFileSync(statusPath, "utf8"));
     fs.writeFileSync(statusPath, JSON.stringify({
       ...oldStatus,
       examples: 38,
       checks: 27,
       message: "Reference match: 100% over 27 held-out prompts.",
-    }, null, 2), "utf8");
+    }), "utf8");
 
     const block = trainer.forgeChatKnowledgeBlock("kill brick", 9_000);
     assert.equal(block, "", "built-ins stay out of the prompt");
@@ -94,8 +84,218 @@ test("an old index and a stale card are rebuilt together on the first lookup", a
     assert.equal(status.examples, 0);
     assert.equal(status.checks, 100);
     assert.equal(status.quality, 0);
-    assert.equal(JSON.parse(fs.readFileSync(indexPath, "utf8")).version, 3);
+    assert.equal(fs.existsSync(legacyIndex), false, "the duplicate index file is removed");
     assert.match(status.message, /Reference coverage/);
+  } finally {
+    if (oldLocalAppData === undefined) delete process.env.LOCALAPPDATA;
+    else process.env.LOCALAPPDATA = oldLocalAppData;
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a legacy plain chat journal becomes one compact gzip file and drops the old index", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "studioforge-chat-compact-"));
+  const oldLocalAppData = process.env.LOCALAPPDATA;
+  process.env.LOCALAPPDATA = root;
+  try {
+    const folder = path.join(root, "StudioForge", "forge", "chat-training");
+    fs.mkdirSync(folder, { recursive: true });
+    const question = "How do I make a coin pickup?";
+    const answer = "Use a server Script with a debounced Touched event. Give exactly one coin reward and test the touch once.";
+    const legacyRecords = Array.from({ length: 40 }, (_, index) => ({
+      id: `chat-legacy-${index}`,
+      kind: "planning",
+      title: `${question} ${index}`,
+      text: `Question: ${question} ${index}\n\nAnswer: ${answer} This is copy ${index}.`,
+      source: "Chat lesson",
+      tags: ["chat", "learned", "planning"],
+      question: `${question} ${index}`,
+      answer: `${answer} This is copy ${index}.`,
+    }));
+    const legacyFile = path.join(folder, "corpus.jsonl");
+    const legacyText = `${legacyRecords.map((record) => JSON.stringify(record)).join("\n")}\n`;
+    fs.writeFileSync(legacyFile, legacyText, "utf8");
+    const legacyIndex = path.join(folder, "index.json");
+    fs.writeFileSync(legacyIndex, JSON.stringify({ version: 3, documents: legacyRecords }), "utf8");
+    const before = Buffer.byteLength(legacyText, "utf8") + fs.statSync(legacyIndex).size;
+
+    const trainer = await loadTrainer(root);
+    const status = trainer.forgeChatTrainingStatus();
+    assert.equal(status.chatLessons, 40);
+    const compactFile = path.join(folder, "corpus.jsonl.gz");
+    assert.equal(fs.existsSync(compactFile), true);
+    assert.equal(fs.existsSync(legacyFile), false, "the old plain journal is removed after migration");
+    assert.equal(fs.existsSync(legacyIndex), false, "the old index is removed after migration");
+    const after = fs.statSync(compactFile).size;
+    assert.ok(after * 10 < before, `compact journal should be far smaller: ${after} vs ${before}`);
+    assert.match(trainer.forgeChatKnowledgeBlock("coin pickup debounced touch", 8_000), /debounced Touched event/);
+  } finally {
+    if (oldLocalAppData === undefined) delete process.env.LOCALAPPDATA;
+    else process.env.LOCALAPPDATA = oldLocalAppData;
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a damaged compact journal is kept as a .damaged copy instead of being deleted", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "studioforge-chat-damaged-gz-"));
+  const oldLocalAppData = process.env.LOCALAPPDATA;
+  process.env.LOCALAPPDATA = root;
+  try {
+    const folder = path.join(root, "StudioForge", "forge", "chat-training");
+    fs.mkdirSync(folder, { recursive: true });
+    const broken = "not a gzip journal";
+    fs.writeFileSync(path.join(folder, "corpus.jsonl.gz"), broken, "utf8");
+    const trainer = await loadTrainer(root);
+    const status = trainer.forgeChatTrainingStatus();
+    assert.equal(status.chatLessons, 0);
+    assert.equal(fs.existsSync(path.join(folder, "corpus.jsonl.gz")), false, "the unreadable live file is moved aside");
+    const damaged = fs.readdirSync(folder).filter((name) => name.startsWith("corpus.jsonl.gz.damaged-"));
+    assert.equal(damaged.length, 1, "one damaged copy is kept");
+    assert.equal(fs.readFileSync(path.join(folder, damaged[0]), "utf8"), broken, "the copy keeps the damaged bytes");
+  } finally {
+    if (oldLocalAppData === undefined) delete process.env.LOCALAPPDATA;
+    else process.env.LOCALAPPDATA = oldLocalAppData;
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a malformed legacy journal is kept as a .damaged copy instead of being deleted", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "studioforge-chat-damaged-legacy-"));
+  const oldLocalAppData = process.env.LOCALAPPDATA;
+  process.env.LOCALAPPDATA = root;
+  try {
+    const folder = path.join(root, "StudioForge", "forge", "chat-training");
+    fs.mkdirSync(folder, { recursive: true });
+    const broken = "not-json\n{bad json\n";
+    const legacyFile = path.join(folder, "corpus.jsonl");
+    fs.writeFileSync(legacyFile, broken, "utf8");
+    const trainer = await loadTrainer(root);
+    const status = trainer.forgeChatTrainingStatus();
+    assert.equal(status.chatLessons, 0);
+    assert.equal(fs.existsSync(legacyFile), false, "the bad legacy file is moved aside");
+    const damaged = fs.readdirSync(folder).filter((name) => name.startsWith("corpus.jsonl.damaged-"));
+    assert.equal(damaged.length, 1, "one damaged copy is kept");
+    assert.equal(fs.readFileSync(path.join(folder, damaged[0]), "utf8"), broken, "the copy keeps the malformed lines");
+  } finally {
+    if (oldLocalAppData === undefined) delete process.env.LOCALAPPDATA;
+    else process.env.LOCALAPPDATA = oldLocalAppData;
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("duplicate lessons merge to one row and keep the refined copy", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "studioforge-chat-dedupe-"));
+  const oldLocalAppData = process.env.LOCALAPPDATA;
+  process.env.LOCALAPPDATA = root;
+  try {
+    const folder = path.join(root, "StudioForge", "forge", "chat-training");
+    fs.mkdirSync(folder, { recursive: true });
+    const question = "How do I make a coin pickup?";
+    const answer = "Use a server Script with a debounced Touched event and one coin reward.";
+    const text = `Question: ${question}\n\nAnswer: ${answer}`;
+    const legacy = [
+      { id: "raw-copy", kind: "coding", title: question, text, source: "Chat lesson", tags: ["chat", "learned", "coding"], question, answer },
+      { id: "refined-copy", kind: "coding", title: "Coin pickup with one reward", text, source: "Chat lesson", tags: ["chat", "learned", "coding", "coin"], trainedBy: "Local Test Teacher", question, answer },
+    ];
+    fs.writeFileSync(path.join(folder, "corpus.jsonl"), `${legacy.map((row) => JSON.stringify(row)).join("\n")}\n`, "utf8");
+    const trainer = await loadTrainer(root);
+    const status = trainer.forgeChatTrainingStatus();
+    assert.equal(status.chatLessons, 1);
+    const rows = zlib.gunzipSync(fs.readFileSync(path.join(folder, "corpus.jsonl.gz"))).toString("utf8").trim().split(/\r?\n/).map((line) => JSON.parse(line));
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].i, "refined-copy");
+    assert.equal(rows[0].b, "Local Test Teacher");
+  } finally {
+    if (oldLocalAppData === undefined) delete process.env.LOCALAPPDATA;
+    else process.env.LOCALAPPDATA = oldLocalAppData;
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a refined lesson outranks an otherwise equal raw lesson", () => {
+  const { buildForgeChatIndex, searchForgeChatIndex } = require("../dist-electron/forgeChatCorpus.js");
+  const question = "How do I make a dash with a cooldown?";
+  const answer = "Use a LocalScript for input and a server Script for the dash cooldown.";
+  const base = {
+    kind: "coding",
+    title: "Dash with cooldown",
+    text: `Question: ${question}\n\nAnswer: ${answer}`,
+    source: "Chat lesson",
+    tags: ["chat", "learned", "coding", "dash", "cooldown"],
+    question,
+    answer,
+  };
+  const index = buildForgeChatIndex([
+    { ...base, id: "raw-dash" },
+    { ...base, id: "refined-dash", trainedBy: "Local Test Teacher" },
+  ]);
+  const hits = searchForgeChatIndex(index, "dash cooldown", 2);
+  assert.equal(hits[0].id, "refined-dash");
+  assert.ok(hits[0].score > hits[1].score, "the refined copy has a higher score");
+});
+
+test("a full-game request ranks a complete two-script lesson above a single feature", () => {
+  const { buildForgeChatIndex, searchForgeChatIndex } = require("../dist-electron/forgeChatCorpus.js");
+  const fullGame = {
+    id: "full-game-obby",
+    kind: "coding",
+    source: "Chat lesson",
+    title: "Build a complete checkpoint obby",
+    text: [
+      "Question: Build a complete checkpoint obby",
+      "",
+      "Answer: Put the server Script in ServerScriptService and the client LocalScript in StarterPlayerScripts. The server owns leaderstats and saves progress with DataStoreService. The client builds a ScreenGui HUD.",
+      "",
+      "```lua",
+      "local leaderstats = Instance.new(\"Folder\")",
+      "```",
+      "",
+      "```lua",
+      "local gui = Instance.new(\"ScreenGui\")",
+      "```",
+    ].join("\n"),
+    tags: ["chat", "learned", "coding", "obby", "checkpoint"],
+  };
+  const single = {
+    id: "single-checkpoint",
+    kind: "coding",
+    source: "Chat lesson",
+    title: "Save a checkpoint obby stage with leaderstats",
+    text: [
+      "Question: How do I save a checkpoint obby stage with leaderstats?",
+      "",
+      "Answer: Use one server Script in ServerScriptService with leaderstats and a DataStoreService save.",
+      "",
+      "```lua",
+      "local store = DataStoreService:GetDataStore(\"Saves\")",
+      "```",
+    ].join("\n"),
+    tags: ["chat", "learned", "coding", "obby", "checkpoint", "leaderstats", "datastore"],
+  };
+  const index = buildForgeChatIndex([single, fullGame]);
+  const fullHits = searchForgeChatIndex(index, "build a complete checkpoint obby", 2);
+  assert.equal(fullHits[0].id, "full-game-obby", "the two-script game lesson wins a full-game request");
+  const singleHits = searchForgeChatIndex(index, "save a checkpoint obby stage with leaderstats", 2);
+  assert.equal(singleHits[0].id, "single-checkpoint", "a feature request still finds the single feature lesson");
+});
+
+test("a full-game request adds the core-loop guide to the knowledge block", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "studioforge-chat-fullgame-guide-"));
+  const oldLocalAppData = process.env.LOCALAPPDATA;
+  process.env.LOCALAPPDATA = root;
+  try {
+    const trainer = await loadTrainer(root);
+    trainer.rememberForgeChatTurn(
+      "Build a complete checkpoint obby",
+      "Put a server Script in ServerScriptService and a client LocalScript in StarterPlayerScripts.\n```lua\nlocal Players = game:GetService(\"Players\")\nprint(\"server\")\n```\nThe server owns leaderstats and saves progress with DataStoreService.\n```lua\nlocal gui = Instance.new(\"ScreenGui\")\ngui.Parent = Players.LocalPlayer:WaitForChild(\"PlayerGui\")\n```\nThis obby saves the Stage and shows it in the HUD.",
+    );
+    trainer.flushForgeChatLearning();
+    const block = trainer.forgeChatKnowledgeBlock("build a complete checkpoint obby", 12_000);
+    assert.match(block, /For a full game: start from the reference's core loop/);
+    assert.match(block, /ServerScriptService/);
+    assert.match(block, /StarterPlayerScripts/);
+    const feature = trainer.forgeChatKnowledgeBlock("how do I make a coin pickup", 12_000);
+    assert.doesNotMatch(feature, /For a full game: start from the reference's core loop/);
   } finally {
     if (oldLocalAppData === undefined) delete process.env.LOCALAPPDATA;
     else process.env.LOCALAPPDATA = oldLocalAppData;
@@ -112,188 +312,6 @@ test("a built-in topic returns no prompt block while teacher lessons are forced"
     trainer.retrainForgeChat();
     const block = trainer.forgeChatKnowledgeBlock("sprint stamina bar", 9_600);
     assert.equal(block, "");
-  } finally {
-    if (oldLocalAppData === undefined) delete process.env.LOCALAPPDATA;
-    else process.env.LOCALAPPDATA = oldLocalAppData;
-    fs.rmSync(root, { recursive: true, force: true });
-  }
-});
-
-test("the trainer refuses game files and keeps the chat index teacher-only", async () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "studioforge-chat-trainer-"));
-  const oldLocalAppData = process.env.LOCALAPPDATA;
-  process.env.LOCALAPPDATA = root;
-  try {
-    const trainer = await loadTrainer(root);
-    const bad = path.join(root, "bad.rbxm");
-    fs.writeFileSync(bad, "this is not a Roblox file");
-    const rejected = await trainer.importForgeChatFiles([bad]);
-    assert.equal(rejected.ok, false);
-    assert.match(rejected.message, /learns from finished chats only/i);
-
-    const good = path.join(root, "shop.rbxl");
-    writePlace(good, [
-      "--!strict",
-      "local secretKey = \"actual-private-key\"",
-      "local DataStoreService = game:GetService(\"DataStoreService\")",
-      "local store = DataStoreService:GetDataStore(\"Shop\")",
-      "local function save(player)",
-      "  store:UpdateAsync(tostring(player.UserId), function(old)",
-      "    return old or { coins = 0 }",
-      "  end)",
-      "end",
-    ].join("\n"));
-    const empty = path.join(root, "empty.rbxm");
-    const emptyDom = createDom({ className: "DataModel", children: [] });
-    fs.writeFileSync(empty, emptyDom.toBinary({ compression: "none" }));
-    const learned = await trainer.importForgeChatFiles([good, empty]);
-    assert.equal(learned.ok, false);
-    assert.match(learned.message, /does not read game files/i);
-    assert.equal(learned.status.files, 0);
-    assert.equal(learned.status.selectedFiles, 0);
-    assert.equal(learned.status.contributedFiles, 0);
-    const block = trainer.forgeChatKnowledgeBlock("DataStore save coins", 8_000);
-    assert.equal(block, "", "no game files or built-ins enter the prompt");
-
-    // Train now rebuilds only the chat index; it does not touch Forge 3D or the file picker.
-    const retrained = trainer.retrainForgeChat();
-    assert.equal(retrained.ok, true);
-    assert.ok(retrained.status.trainedAt);
-    assert.equal(retrained.status.quality, 0);
-    assert.equal(retrained.status.examples, 0);
-    assert.match(retrained.message, /Reference coverage/);
-    assert.equal(retrained.status.files, 0);
-    assert.equal(retrained.status.selectedFiles, 0);
-    assert.ok(retrained.status.checks > 0);
-  } finally {
-    if (oldLocalAppData === undefined) delete process.env.LOCALAPPDATA;
-    else process.env.LOCALAPPDATA = oldLocalAppData;
-    fs.rmSync(root, { recursive: true, force: true });
-  }
-});
-
-test("automatic training does not add a game file to Forge V1.0", async () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "studioforge-chat-auto-"));
-  const oldLocalAppData = process.env.LOCALAPPDATA;
-  process.env.LOCALAPPDATA = root;
-  try {
-    const trainer = await loadTrainer(root);
-    const good = path.join(root, "auto-shop.rbxl");
-    writePlace(good, [
-      "local DataStoreService = game:GetService(\"DataStoreService\")",
-      "local store = DataStoreService:GetDataStore(\"AutoShop\")",
-      "local function save(player)",
-      "  store:SetAsync(tostring(player.UserId), { coins = 0 })",
-      "end",
-    ].join("\n"));
-    const pack = path.join(root, "extra.sfpack");
-    fs.writeFileSync(pack, "not a real pack");
-    assert.deepEqual(new Set(trainer.listForgeChatAutoFiles([good, pack])), new Set([good, pack]));
-
-    const first = await trainer.autoImportForgeChatTraining([good]);
-    assert.equal(first.ok, false);
-    assert.equal(first.status.files, 0);
-    assert.equal(first.status.selectedFiles, 0);
-    assert.match(first.message, /learns from finished chats only/i);
-
-    const second = await trainer.autoImportForgeChatTraining([good]);
-    assert.equal(second, null);
-
-    // The processed-file manifest survives a process restart, so the file is not learned twice.
-    const restarted = await loadTrainer(root);
-    const third = await restarted.autoImportForgeChatTraining([good]);
-    assert.equal(third, null);
-  } finally {
-    if (oldLocalAppData === undefined) delete process.env.LOCALAPPDATA;
-    else process.env.LOCALAPPDATA = oldLocalAppData;
-    fs.rmSync(root, { recursive: true, force: true });
-  }
-});
-
-test("private local files add every script and long-script chunks", () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "studioforge-chat-private-"));
-  try {
-    const names = Array.from({ length: 8 }, (_, index) => `PrivateSystem${index + 1}`);
-    const children = names.map((name, index) => ({
-      className: "Script",
-      name,
-      properties: { Source: `local System${index + 1} = true\n-- private-pattern-${index + 1}` },
-    }));
-    children.push({
-      className: "Script",
-      name: "LongPrivateSystem",
-      properties: {
-        Source: `${Array.from({ length: 240 }, (_, index) => `local longValue${index} = ${index}`).join("\n")}\n-- tail-marker-private`,
-      },
-    });
-    const file = path.join(root, "private-game.rbxl");
-    const dom = createDom({
-      className: "DataModel",
-      children: [{ className: "ServerScriptService", children }],
-    });
-    fs.writeFileSync(file, dom.toBinary({ compression: "none" }));
-
-    const { readForgeChatFile } = require("../dist-electron/forgeChatCorpus.js");
-    const learned = readForgeChatFile(file);
-    assert.equal(learned.scripts, 9);
-    const coding = learned.records.filter((record) => record.kind === "coding");
-    assert.ok(coding.length >= 10, "every script and a second long-script chunk is indexed");
-    for (const name of [...names, "LongPrivateSystem"]) {
-      assert.ok(coding.some((record) => record.title.includes(name)), `${name} is indexed`);
-    }
-    assert.ok(coding.some((record) => record.text.includes("tail-marker-private")));
-  } finally {
-    fs.rmSync(root, { recursive: true, force: true });
-  }
-});
-
-test("a large private file keeps planning and all three long-script chunks", () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "studioforge-chat-large-private-"));
-  try {
-    const children = Array.from({ length: 24 }, (_, index) => ({
-      className: "Script",
-      name: `LargePrivateSystem${index + 1}`,
-      properties: {
-        Source: `${Array.from({ length: 380 }, (_, line) => `local longValue${line} = ${line}`).join("\n")}\n-- large-tail-marker-${index + 1}`,
-      },
-    }));
-    const file = path.join(root, "large-private-game.rbxl");
-    const dom = createDom({
-      className: "DataModel",
-      children: [{ className: "ServerScriptService", children }],
-    });
-    fs.writeFileSync(file, dom.toBinary({ compression: "none" }));
-
-    const { readForgeChatFile } = require("../dist-electron/forgeChatCorpus.js");
-    const learned = readForgeChatFile(file);
-    const planning = learned.records.filter((record) => record.kind === "planning");
-    const coding = learned.records.filter((record) => record.kind === "coding");
-    assert.equal(planning.length, 1);
-    assert.equal(coding.length, 72);
-    assert.ok(learned.records.length <= 80);
-    assert.ok(coding.some((record) => record.text.includes("large-tail-marker-24")));
-  } finally {
-    fs.rmSync(root, { recursive: true, force: true });
-  }
-});
-
-test("a game file never enters the chat corpus", async () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "studioforge-chat-replace-"));
-  const oldLocalAppData = process.env.LOCALAPPDATA;
-  process.env.LOCALAPPDATA = root;
-  try {
-    const trainer = await loadTrainer(root);
-    const file = path.join(root, "replace-shop.rbxl");
-    const corpusFile = path.join(root, "StudioForge", "forge", "chat-training", "corpus.jsonl");
-    writePlace(file, "-- old-training-marker\nlocal OldSystem = true");
-    await trainer.importForgeChatFiles([file]);
-    const first = fs.existsSync(corpusFile) ? fs.readFileSync(corpusFile, "utf8") : "";
-    assert.doesNotMatch(first, /old-training-marker/);
-
-    writePlace(file, "-- new-training-marker\nlocal NewSystem = true");
-    await trainer.importForgeChatFiles([file]);
-    const corpus = fs.existsSync(corpusFile) ? fs.readFileSync(corpusFile, "utf8") : "";
-    assert.doesNotMatch(corpus, /old-training-marker|new-training-marker/);
   } finally {
     if (oldLocalAppData === undefined) delete process.env.LOCALAPPDATA;
     else process.env.LOCALAPPDATA = oldLocalAppData;
@@ -328,7 +346,7 @@ test("two learned chat turns can reach one prompt", async () => {
   }
 });
 
-test("teacher lessons are always the only chat reference and the old switch stays on", async () => {
+test("teacher lessons are the only chat lessons and the old switch stays on", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "studioforge-chat-teacher-only-"));
   const oldLocalAppData = process.env.LOCALAPPDATA;
   process.env.LOCALAPPDATA = root;
@@ -408,13 +426,19 @@ test("the teacher keeps every finished lesson with no 200-turn cap", async () =>
     const final = trainer.forgeChatTrainingStatus();
     assert.equal(final.chatLessons, 250);
     assert.equal(final.examples, 250);
-    const corpus = fs.readFileSync(
-      path.join(root, "StudioForge", "forge", "chat-training", "corpus.jsonl"),
-      "utf8",
-    );
+    const corpus = readCorpusText(root);
     assert.equal(corpus.trim().split("\n").length, 250);
     assert.match(corpus, /teacher lesson 249/);
     assert.doesNotMatch(corpus, /Forge AI built-in/);
+    const folder = path.join(root, "StudioForge", "forge", "chat-training");
+    assert.equal(fs.existsSync(path.join(folder, "index.json")), false, "no duplicate index file is kept");
+    assert.equal(fs.existsSync(path.join(folder, "corpus.jsonl")), false, "only the compact gzip journal is kept");
+    assert.equal(fs.existsSync(path.join(folder, "corpus.jsonl.gz")), true);
+    assert.ok((final.storageBytes ?? Infinity) < 30_000, `250 lessons should stay under 30 KB, got ${final.storageBytes}`);
+    const folderBytes = fs.readdirSync(folder, { withFileTypes: true }).filter((entry) => entry.isFile()).reduce((sum, entry) => sum + fs.statSync(path.join(folder, entry.name)).size, 0);
+    const savedStatus = JSON.parse(fs.readFileSync(path.join(folder, "status.json"), "utf8"));
+    assert.equal(savedStatus.storageBytes, folderBytes, "the saved status stores the real folder size");
+    assert.equal(final.storageBytes, folderBytes, "the live status stores the real folder size");
   } finally {
     if (oldLocalAppData === undefined) delete process.env.LOCALAPPDATA;
     else process.env.LOCALAPPDATA = oldLocalAppData;
@@ -422,24 +446,36 @@ test("the teacher keeps every finished lesson with no 200-turn cap", async () =>
   }
 });
 
-test("automatic training drains more files than one batch holds", async () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "studioforge-chat-auto-batch-"));
+test("retired uncopylocked-game journals and the import manifest are removed", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "studioforge-chat-retired-games-"));
   const oldLocalAppData = process.env.LOCALAPPDATA;
   process.env.LOCALAPPDATA = root;
   try {
+    const folder = path.join(root, "StudioForge", "forge", "chat-training");
+    fs.mkdirSync(folder, { recursive: true });
+    const gameRecord = {
+      id: "game-1",
+      kind: "coding",
+      title: "Game code",
+      text: "local retiredGameMarker = true",
+      source: "uncopylocked.rbxl",
+      tags: ["coding"],
+    };
+    fs.writeFileSync(path.join(folder, "games.jsonl.gz"), zlib.gzipSync(Buffer.from(`${JSON.stringify(gameRecord)}\n`)), { mode: 0o600 });
+    fs.writeFileSync(path.join(folder, "games.jsonl"), `${JSON.stringify(gameRecord)}\n`, "utf8");
+    fs.writeFileSync(path.join(folder, "games.jsonl.gz.damaged-1"), "damaged", "utf8");
+    fs.writeFileSync(path.join(folder, "auto-import.json"), JSON.stringify({ "uncopylocked.rbxl": "1:1" }), "utf8");
+    fs.writeFileSync(path.join(folder, "auto-import.json.tmp-1-2"), "tmp", "utf8");
+
     const trainer = await loadTrainer(root);
-    const files = Array.from({ length: 21 }, (_, index) => {
-      const file = path.join(root, `unreadable-${index}.rbxl`);
-      fs.writeFileSync(file, `not a Roblox file ${index}`);
-      return file;
-    });
-    const first = await trainer.autoImportForgeChatTraining(files);
-    assert.ok(first);
-    assert.equal(first.ok, false);
-    const second = await trainer.autoImportForgeChatTraining(files);
-    assert.ok(second);
-    const third = await trainer.autoImportForgeChatTraining(files);
-    assert.equal(third, null);
+    trainer.registerForgeChatIpc();
+    for (const name of ["games.jsonl.gz", "games.jsonl", "games.jsonl.gz.damaged-1", "auto-import.json", "auto-import.json.tmp-1-2"]) {
+      assert.equal(fs.existsSync(path.join(folder, name)), false, `${name} is removed at startup`);
+    }
+    const status = trainer.forgeChatTrainingStatus();
+    assert.equal(status.examples, 0);
+    assert.equal(status.chatLessons, 0);
+    assert.equal(trainer.forgeChatKnowledgeBlock("retiredGameMarker", 8_000), "");
   } finally {
     if (oldLocalAppData === undefined) delete process.env.LOCALAPPDATA;
     else process.env.LOCALAPPDATA = oldLocalAppData;

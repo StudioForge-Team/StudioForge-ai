@@ -59,9 +59,7 @@ export type CloudShell = {
   themeId?: string;
   theme?: "dark" | "light";
   showSidebar?: boolean;
-  showStudio?: boolean;
   sidebarW?: number;
-  studioW?: number;
 };
 
 export type CloudTombstone = {
@@ -187,12 +185,8 @@ function sanitizeShell(raw: unknown): CloudShell | undefined {
   if (raw.theme === "dark" || raw.theme === "light") shell.theme = raw.theme;
   const showSidebar = flag(raw.showSidebar);
   if (showSidebar !== undefined) shell.showSidebar = showSidebar;
-  const showStudio = flag(raw.showStudio);
-  if (showStudio !== undefined) shell.showStudio = showStudio;
   const sidebarW = time(raw.sidebarW);
   if (sidebarW !== undefined) shell.sidebarW = Math.min(400, Math.max(140, sidebarW));
-  const studioW = time(raw.studioW);
-  if (studioW !== undefined) shell.studioW = Math.min(560, Math.max(220, studioW));
   return Object.keys(shell).length > 0 ? shell : undefined;
 }
 

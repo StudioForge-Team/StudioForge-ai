@@ -16,6 +16,32 @@ export type TrainingPack = {
 
 const ALL_TRAINING_PACKS: TrainingPack[] = [
   {
+    name: "sf-game-build",
+    summary: "Playable full games: core loop, build order, genre blueprints and wiring checklist",
+    short: "full games, game loop",
+    triggers:
+      /\b((?:full|complete|whole|playable|entire)\s+(?:good\s+)?(?:roblox\s+)?(?:games?|experiences?)|game ?play|(?:make|build|create|code|develop|program|design)\b[^.\n]{0,60}\b(?:roblox\s+)?(?:games?|obby|tycoon|simulator|arena|rpg|clicker|battle royale|tower defense|minigame)|tycoon|simulator|obby|arena|tower defense|battle royale|clicker game|pet sim|farming game|horror game|survival game|speedrun|duel(?:s)?|quest hub|idle game|round[- ]based|minigame)\b/i,
+    body: `Full Roblox games that are playable, not just scenery
+
+Start here: when the user asks for a complete game, name the core loop in one sentence and build a playable slice first. A game is a loop, not a pile of props.
+
+- Core loop: join -> see objective -> take action -> earn reward -> spend or unlock -> repeat. Pick one loop before writing code:
+  - Obby: jump sections -> touch checkpoints -> finish -> reward and restart. Save the stage.
+  - Tycoon: droppers earn -> collect -> buy upgrades -> unlock new droppers. Save cash and owned items.
+  - Simulator: collect and sell -> upgrade -> open a new area. Save pets, cash and rebirths.
+  - Round PvP or arena: lobby -> countdown -> balanced teams -> fight -> win round -> reward -> reset.
+  - Tower defense: place towers -> survive waves -> earn -> upgrade -> defend the base.
+  - Survival or horror: explore -> gather or use an item -> face the threat -> escape or lose -> restart.
+- Build order: (1) one server Script or ModuleScript owns every score, cash, round, inventory, stage and cooldown; (2) create the Remotes folder and every RemoteEvent on the server; (3) spawn, objective, win or finish state; (4) saving with pcall, UpdateAsync or SetAsync, PlayerAdded, PlayerRemoving and BindToClose when progress must survive; (5) client HUD with TextLabels and buttons parented to Players.LocalPlayer.PlayerGui; (6) feedback (sound, tween, highlight) and touch plus gamepad input; (7) playtest and fix errors.
+- Place every script: server Scripts in ServerScriptService, client LocalScripts in StarterPlayer.StarterPlayerScripts, shared config in ReplicatedStorage. One job per script. A single server state table or ModuleScript is the source of truth.
+- A full game has three pieces: the world objects, a server Script and a client LocalScript. Create the map objects first with execute_luau in Edit mode, then create the scripts with multi_edit. A server Script that waits for workspace.Checkpoints, LobbySpawn or ArenaSpawn hangs or skips work when those objects were never created.
+- Make every wire connect. If a LocalScript waits for ReplicatedStorage.Remotes.Buy, the server Script must create Remotes and Buy before the round starts. If a button calls a remote, the server must handle OnServerEvent. Remove no script without replacing the behavior it owned.
+- Every helper function a script calls must be defined in that script, for example local function ensureStats(player). Copy the helper functions with the code that calls them; a bare call to a missing helper fails at runtime with attempt to call a nil value, and the review stops that script.
+- Never leave TODO comments, empty functions, sample names like Item1 or ShopItem, or comments that promise code later. Use real names, real prices, real rewards and complete scripts. Build one working loop before adding extra systems.
+- The first playable version needs: spawn, clear goal text, one core action, server reward, score display, win or finish state, reset or restart path, and saving if progress matters. A map without an interaction is not a finished game.
+- Test the loop, not only the syntax: fresh join, core action, reward, win or fail, restart or rejoin, a second player for PvP or shop, a phone width and one gamepad path. Check the Output window for errors. Report what ran and what did not.`,
+  },
+  {
     name: "sf-data",
     summary: "DataStore saves, session locks, retries, budgets, migrations and leaderboards",
     short: "DataStore, locks",
@@ -586,11 +612,75 @@ Ship check
 - Four vehicles active still leave the server responsive; report the measured behaviour.
 - Keyboard, gamepad and touch each complete the driving loop.`,
   },
+  {
+    name: "sf-debug",
+    summary: "Find the cause of an error or broken feature, fix it, and prove the fix",
+    short: "errors, console, repro",
+    triggers:
+      /\b(debug(?:ging)?|errors?|exceptions?|stack ?trace|traceback|crash(?:es|ing)?|broken|not working|doesn't work|does not work|fails?|failing|bugs?|buggy|console|output window|infinite yield|attempt to index|attempt to call|nil value)\b/i,
+    body: `Debugging that finds the cause instead of guessing
+
+Start here: read the first error and the first line of your own code in the stack trace. Reproduce the failure once before editing anything.
+
+- Capture the evidence: the full error text, the script and line, the user action that triggered it, and whether it happens on the server or the client. Check the Output window for the first error, not only the last one.
+- Make the smallest repro: one player, one action, one script path. Disable half of the suspect code or add a focused print with the values that matter (type, nil or not, instance path). Remove the print after the fix.
+- Read the nearest guard and contract: does the object exist on this side, is the player's character loaded, did the instance replicate yet, and can this code yield here? Use WaitForChild for replicated instances and FindFirstChild before indexing.
+- Common Roblox errors have known shapes:
+  - "attempt to index nil with X": the object is missing, the character is not loaded, or a service lookup returned nil. Guard it with a nil check and find out why it is nil; do not silence it.
+  - "attempt to call a nil value": the helper was never defined, the module returned nil, or the method name has the wrong case. Define the helper or fix the spelling.
+  - "Infinite yield possible on WaitForChild": the client waits for a server-created object too early, or the name is wrong. Create it on the server before the client needs it and check the exact name.
+  - "Unable to cast value to Object": a property got the wrong type. Check Instance.new arguments, CFrame versus Vector3, and nil defaults.
+  - DataStore errors: keep the pcall, log the real error, respect the cooldown and retry with backoff; do not retry in a tight loop.
+  - "Script timeout" or a frozen server: a loop has no yield or a remote yields while another waits. Yield with task.wait() and break up long work.
+- State one hypothesis and test it with one change. If the evidence contradicts it, discard the hypothesis instead of stacking another patch.
+- Check the other side: a client error may be caused by a server value that never replicated; a server error may come from a client sending bad remote arguments. Validate remote input on the server.
+- After the fix, rerun the same repro, then the core loop: join, the changed action, respawn or rejoin, and one second player when state is shared. Confirm the console has no new errors.
+
+Common failures
+- The patch hides the error with an empty pcall or a default value, and the real cause remains.
+- The fix changes three systems at once, so nobody knows which one worked.
+- A yield or missing WaitForChild is replaced by a longer wait instead of fixing the order.
+
+Ship check
+- The exact repro no longer fails, and the output window shows no new error.
+- The cause is named in one sentence, with the line or instance that proved it.
+- Unverified environment cases (live server, mobile, DataStore access in Studio) are reported plainly.`,
+  },
+  {
+    name: "sf-review",
+    summary: "Structured code review: correctness, security, saving, performance and UX risks",
+    short: "code review, audit",
+    triggers:
+      /\b(code review|review (?:my|this|the) code|review|audit|inspect my code|code quality|tech(?:nical)? debt|refactor|architecture|clean ?up my code|improve my code|find (?:bugs|issues|problems)|smells?)\b/i,
+    body: `Review that finds real risks, not style opinions
+
+Start here: restate what the code is supposed to do and find the one path that would cost a player data, currency or access. Review that path first.
+
+- Read the entry points, remotes and saved data before details. Check the server/client split: the server owns health, currency, inventory, saves and round state; the client owns input, camera and view-only UI.
+- Correctness: trace one normal path and four failure paths: nil, invalid input, repeated call and disconnect or respawn. Look for missing guards, wrong event names, connections that are made twice, unclosed blocks and helpers that are called but never defined.
+- Security: treat every remote as hostile. Check type, range, ownership and rate limits on the server, and make grants idempotent with a receipt or transaction id. Never trust a client price, hit, amount or cooldown.
+- Saving: check pcall around every DataStore call, UpdateAsync for shared keys, session locks, schema versions and save points on leave and shutdown. A failed save must be visible, not swallowed.
+- Performance: find per-frame loops, polling that could be an event, unbounded instance creation, connections that are never disconnected and large tables rebuilt on every change. Measure with the MicroProfiler instead of guessing.
+- UX: check loading, empty, error and disabled states, touch targets, text overflow, gamepad focus and what the player sees when an action fails. A button that can be pressed twice needs a disabled state and a server guard.
+- Rank findings: Critical (data loss, exploit, broken loop), High (feature fails on a normal path), Medium (edge case or cost), Low (readability). Give file or instance, line when known, what happens and the smallest fix. Do not pad the list with naming preferences.
+- Fix the highest-risk finding if the request asks for a fix, then re-run its check and the core loop. If the request asks for review only, do not edit.
+- Separate verified findings from questions: state what you read or ran, and ask only when the code does not show the answer.
+
+Common failures
+- A review that lists every style rule and misses the remote that grants free coins.
+- A refactor that changes public names while fixing a one-line bug.
+- A clean-looking diff that removes a guard without replacing the behavior it protected.
+
+Ship check
+- Every finding names the concrete failure and its fix.
+- Critical and High findings are fixed or clearly listed before cosmetic notes.
+- The review says what was inspected, what was run and what could not be checked.`,
+  },
 ];
 
 /**
  * These three packs overlap the UI playbook and each other. Keeping them on the automatic
- * path made every interface request read the same card, motion and responsive recipes, so the
+ * path made every interface request read the same card, motion and responsive guidance, so the
  * model often produced the same screen shape. The UI playbook still carries the structural
  * rules and the device pass still carries verification; the retired style packs do not appear
  * in the skill index, the Skills panel or load_skill.
@@ -632,10 +722,22 @@ export function autoTrainingPacks(latestUserText: string, disabled?: string[]): 
   // A device pass is a 20k-character procedure. Attach it when the user explicitly asks for one
   // or when it is the only match; otherwise a shorter responsive pack is the better answer.
   const wantsProcedure = device && (/\bdevice ?pass\b/i.test(latestUserText) || matches.length === 1);
-  const packs = wantsProcedure && device
-    ? [device]
-    : matches.filter((entry) => entry.name !== "sf-device-pass").slice(0, 2);
-  return packs;
+  const gameBuild = matches.find((entry) => entry.name === "sf-game-build");
+  // A full-game request needs the loop and build order before any single subject pack.
+  if (gameBuild && !wantsProcedure) {
+    const extra = matches.find((entry) => entry.name !== "sf-game-build" && entry.name !== "sf-device-pass");
+    return extra ? [gameBuild, extra] : [gameBuild];
+  }
+  if (wantsProcedure && device) return [device];
+  // Review and debugging are workflows: keep them ahead of subject packs so a code review or
+  // error report never loses its method to an earlier syntax or system pack.
+  const workflow = ["sf-review", "sf-debug"]
+    .map((name) => matches.find((entry) => entry.name === name))
+    .filter((entry): entry is TrainingPack => Boolean(entry));
+  const subjects = matches.filter((entry) => (
+    entry.name !== "sf-device-pass" && entry.name !== "sf-review" && entry.name !== "sf-debug"
+  ));
+  return [...workflow, ...subjects].slice(0, 2);
 }
 
 /**

@@ -76,7 +76,7 @@ export function prepareStudioRequest(
     const context = studioWriteContext(name, args);
     const check = preflightStudioWrite(name, args);
     args = check.args;
-    preflightFixes = check.fixes;
+    preflightFixes = [...preflightFixes, ...check.fixes];
     errors = check.errors;
     // A definite wrong-side API call is refused here. Riskier intent choices are returned as a
     // review note, so a weak model gets the same senior correction as a stronger one.
@@ -95,7 +95,7 @@ export function prepareStudioRequest(
     noteParts.push(`[StudioForge] Tool arguments were read from aliases: ${argRepair.notes.join("; ")}.`);
   }
   if (preflightFixes.length > 0) {
-    noteParts.push(`[StudioForge preflight] The app applied these fixes before Studio ran the code: ${preflightFixes.join("; ")}. Use the corrected form in later calls.`);
+    noteParts.push(`[StudioForge preflight] The app applied these fixes to the code before checking it: ${preflightFixes.join("; ")}. Use the corrected form in later calls.`);
   }
   if (reviewWarnings.length > 0) {
     noteParts.push(`[StudioForge review] Fix these before you claim the feature is finished:\n- ${reviewWarnings.join("\n- ")}`);

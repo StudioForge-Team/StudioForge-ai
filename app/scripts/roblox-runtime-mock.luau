@@ -70,13 +70,25 @@ end
 local CFrame = {}
 CFrame.__index = CFrame
 function CFrame.new(x, y, z)
-    if type(x) == "table" then
+    if type(x) == "table" and x.X ~= nil then
         return setmetatable({ Position = x, LookVector = Vector3.new(0, 0, -1) }, CFrame)
     end
     return setmetatable({
         Position = Vector3.new(x or 0, y or 0, z or 0),
         LookVector = Vector3.new(0, 0, -1),
     }, CFrame)
+end
+CFrame.__mul = function(a, b)
+    if type(a) == "table" and type(b) == "table" and a.Position and b.Position then
+        return CFrame.new(a.Position + b.Position)
+    end
+    return a
+end
+
+local BrickColor = {}
+BrickColor.__index = BrickColor
+function BrickColor.new(name)
+    return setmetatable({ Name = name or "" }, BrickColor)
 end
 
 local Vector2 = {}
@@ -151,6 +163,8 @@ local Enum = {
     UserInputType = { MouseButton1 = "MouseButton1", Touch = "Touch" },
     KeyCode = { ButtonR2 = "ButtonR2", F = "F" },
     Font = { GothamBold = "GothamBold", Gotham = "Gotham" },
+    Material = { SmoothPlastic = "SmoothPlastic", Slate = "Slate", Metal = "Metal" },
+    TextXAlignment = { Left = "Left", Center = "Center", Right = "Right" },
 }
 
 local services = {}
@@ -208,8 +222,6 @@ local function newInstance(className, parent)
     elseif className == "StringValue" then
         rawset(object, "Value", "")
     elseif className == "Part" or className == "MeshPart" then
-        rawset(object, "Position", Vector3.new(0, 0, 0))
-        rawset(object, "CFrame", CFrame.new(0, 0, 0))
         rawset(object, "Anchored", false)
         rawset(object, "Size", Vector3.new(1, 1, 1))
     elseif className == "Humanoid" then
@@ -304,9 +316,42 @@ function InstanceMethods:TakeDamage(amount)
     __test.damage = __test.damage + damage
 end
 
+function InstanceMethods:SetAttribute(name, value)
+    if type(self._attributes) ~= "table" then rawset(self, "_attributes", {}) end
+    self._attributes[name] = value
+end
+
+function InstanceMethods:GetAttribute(name)
+    if type(self._attributes) ~= "table" then return nil end
+    return self._attributes[name]
+end
+
+function InstanceMethods:PivotTo(cframe)
+    rawset(self, "_pivot", cframe)
+    local root = self:FindFirstChild("HumanoidRootPart")
+    if root and cframe then
+        root.Position = cframe.Position or Vector3.new(0, 0, 0)
+        root.CFrame = cframe
+    end
+end
+
+function InstanceMethods:GetPlayers()
+    local out = {}
+    for _, player in ipairs(Players:GetPlayers()) do
+        if player.Team == self then table.insert(out, player) end
+    end
+    return out
+end
+
 InstanceMT.__index = function(self, key)
     if key == "Parent" then return self._parent end
     if key == "Children" then return self._children end
+    if key == "Position" then return rawget(self, "_position") or Vector3.new(0, 0, 0) end
+    if key == "CFrame" then
+        local cframe = rawget(self, "_cframe")
+        if cframe ~= nil then return cframe end
+        return CFrame.new(rawget(self, "_position") or Vector3.new(0, 0, 0))
+    end
     local event = self._events[key]
     if event then return event end
     if KNOWN_EVENTS[key] then
@@ -320,6 +365,12 @@ end
 InstanceMT.__newindex = function(self, key, value)
     if key == "Parent" then
         setParent(self, value)
+    elseif key == "Position" then
+        rawset(self, "_position", value)
+        rawset(self, "_cframe", CFrame.new(value))
+    elseif key == "CFrame" then
+        rawset(self, "_cframe", value)
+        if type(value) == "table" and value.Position then rawset(self, "_position", value.Position) end
     else
         rawset(self, key, value)
     end
@@ -377,6 +428,12 @@ local function newPlayer(name, userId)
     local playerGui = newInstance("PlayerGui", player)
     playerGui.Name = "PlayerGui"
     player.PlayerGui = playerGui
+    function player:LoadCharacter()
+        local character = newCharacter(self)
+        local event = self._events and self._events.CharacterAdded
+        if event then event:Fire(character) end
+        return character
+    end
     table.insert(__test.players, player)
     return player
 end
@@ -610,6 +667,11 @@ function __test.fireAction(name, state)
     if not fn then error("no bound ContextActionService action named " .. tostring(name)) end
     fn(name, state, nil)
 end
+function __test.runTasks()
+    local pending = __test.tasks
+    __test.tasks = {}
+    for _, fn in ipairs(pending) do fn() end
+end
 
 local Instance = {}
 function Instance.new(className, parent)
@@ -637,6 +699,7 @@ publish("CFrame", CFrame)
 publish("UDim", UDim)
 publish("UDim2", UDim2)
 publish("Color3", Color3)
+publish("BrickColor", BrickColor)
 publish("TweenInfo", TweenInfo)
 publish("RaycastParams", RaycastParams)
 publish("Enum", Enum)

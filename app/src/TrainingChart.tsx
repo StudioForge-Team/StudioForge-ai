@@ -13,6 +13,10 @@ type Props = {
   chatExamples?: number;
   chatLessons?: number;
   chatTeacherOnly?: boolean;
+  chatTeacherModel?: string;
+  chatTeacherCurated?: number;
+  chatTeacherPending?: number;
+  chatTeacherStatus?: string;
   forgeTotal?: number | null;
 };
 
@@ -71,18 +75,26 @@ export function TrainingChart({
   chatExamples = 0,
   chatLessons = 0,
   chatTeacherOnly = false,
+  chatTeacherModel = "",
+  chatTeacherCurated = 0,
+  chatTeacherPending = 0,
+  chatTeacherStatus = "",
 }: Props) {
   const [tab, setTab] = useState<Tab>("forge");
 
   if (tab === "chat") {
     const copy = [
-      `${FORGE_CHAT_NAME} learns from every finished chat, whichever model wrote it. Teacher lessons have no fixed limit.`,
+      `${FORGE_CHAT_NAME} learns from every finished chat, whichever model wrote it. ${chatTeacherModel ? `${chatTeacherModel} refines each chat lesson.` : "A separate teacher model refines each chat lesson."}`,
       `${chatExamples.toLocaleString()} example${chatExamples === 1 ? "" : "s"}`,
       chatLessons > 0 ? `· ${chatLessons.toLocaleString()} teacher lesson${chatLessons === 1 ? "" : "s"}` : "",
-      chatTeacherOnly ? "Built-in patterns are off." : "",
+      chatTeacherModel
+        ? `· ${chatTeacherCurated.toLocaleString()} refined${chatTeacherPending > 0 ? `, ${chatTeacherPending.toLocaleString()} waiting` : ""}`
+        : "",
+      chatTeacherStatus ? `· ${chatTeacherStatus}` : "",
+      chatTeacherOnly ? "· Built-in patterns are off." : "",
     ].filter(Boolean).join(" ");
     const smarts = (point: ForgeChatSmartsPoint) =>
-      Math.round(point.smarts * point.chatLessons / (point.chatLessons + 9));
+      Math.round(point.smarts * point.examples / (point.examples + 9));
     const history = chatHistory.map(smarts);
     const value = history.length ? history[history.length - 1] : 0;
     return (

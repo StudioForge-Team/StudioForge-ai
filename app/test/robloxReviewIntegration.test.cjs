@@ -2,7 +2,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 
 const { prepareStudioRequest } = require("../dist-electron/studioRequest.js");
-const { ROBLOX_RECIPES } = require("../dist-electron/robloxRecipes.js");
+const { SAMPLE_GAMES } = require("./fixtures/robloxSampleGames.cjs");
 const { reviewRobloxWrite } = require("../dist-electron/robloxReview.js");
 
 const offered = new Set(["execute_luau", "multi_edit", "script_read", "load_skill"]);
@@ -54,16 +54,16 @@ test("a non-security review warning reaches the model as a note", () => {
   assert.match(prepared.modelNote, /\[StudioForge review\]/);
 });
 
-test("every shipped recipe passes the intent review in its real context", () => {
-  for (const recipe of ROBLOX_RECIPES) {
-    for (const script of recipe.scripts) {
+test("every sample game passes the intent review in its real context", () => {
+  for (const game of SAMPLE_GAMES) {
+    for (const script of game.scripts) {
       const review = reviewRobloxWrite("multi_edit", {
         file_path: script.context === "Client" ? "game.StarterPlayer.StarterPlayerScripts.Main" : "game.ServerScriptService.Main",
         className: script.context === "Client" ? "LocalScript" : "Script",
         edits: [{ old_string: "", new_string: script.code }],
       }, script.context);
-      assert.deepEqual(review.errors, [], `${recipe.id} (${script.label})`);
-      assert.deepEqual(review.warnings, [], `${recipe.id} (${script.label})`);
+      assert.deepEqual(review.errors, [], `${game.id} (${script.label})`);
+      assert.deepEqual(review.warnings, [], `${game.id} (${script.label})`);
     }
   }
 });

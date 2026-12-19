@@ -1,5 +1,5 @@
 /**
- * One payload for the Forge Add-ons card, preload bridge and renderer.
+ * One payload for the Forge 3D model card, preload bridge and renderer.
  *
  * installed: a Forge 3D checkpoint file exists in the app's installed-model slot.
  * enabled: the owner wants Forge to be the active local model.
@@ -35,23 +35,39 @@ export type ForgeChatSmartsPoint = {
 
 export type ForgeChatTrainingStatus = {
   folder: string;
+  /** Lessons learned from finished chats on this PC. */
   examples: number;
-  /** Examples learned from finished chats on this PC. */
+  /** Lessons learned from finished chats on this PC. */
   chatLessons: number;
-  /** When true, chat references come only from finished chats, not built-in patterns. */
+  /** When true, chat lessons come only from finished chats, not built-in patterns. */
   teacherOnly?: boolean;
+  /** Separate model that refines finished chats into chat lessons. */
+  teacherModel?: string;
+  /** Best keyless AI uses a free online route; Local AI uses the on-PC engine. */
+  teacherMode?: "best" | "local";
+  /** True when the on-PC local engine server and model files are present. */
+  teacherLocalReady?: boolean;
+  /** False when the installed local engine reports no GPU offload device. */
+  teacherLocalGpu?: boolean;
+  /** Folder that holds llama-server and the Qwen model for Local AI. */
+  teacherLocalFolder?: string;
+  /** True while the teacher is refining a lesson. */
+  teacherRunning?: boolean;
+  /** Active Local AI engine limits, for example CPU threads or GPU layers. */
+  teacherEngine?: string;
+  /** Chat lessons refined by the teacher model. */
+  teacherCurated?: number;
+  /** Chat lessons waiting for their first teacher pass. */
+  teacherPending?: number;
+  /** Disk size of the compact chat-training folder in bytes. */
+  storageBytes?: number;
+  /** Short state of the teacher pass, for example waiting or route unavailable. */
+  teacherStatus?: string;
   coding: number;
   planning: number;
   speech: number;
   building: number;
-  /** Distinct local sources that contributed at least one example. */
-  files: number;
-  /** Files offered by the last import, before empty files were skipped. */
-  selectedFiles: number;
-  /** Files from the last import that had at least one usable example. */
-  contributedFiles: number;
   trainedAt: string;
-  lastSource: string;
   /** 0–100 local lookup score. */
   quality: number;
   /** SMARTS after each rebuild, oldest first. */

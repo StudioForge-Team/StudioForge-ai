@@ -227,22 +227,93 @@ export function advanceRound(s: LoopState, progressBefore: number): GuardOutcome
   return null;
 }
 
-const STUDIO_BUILD_VERB = /\b(make|build|add|create|implement|rig|animate|spawn|design|set\s?up|replace|remove|delete|rename|move|change|update|fix|give|write|generate|convert|turn)\b/i;
-const PURE_QUESTION = /^\s*(what|why|how|where|who|which|when|is|are|does|do|did|should|could|would|explain|tell me)\b/i;
+const STUDIO_BUILD_VERB = /\b(?:make|making|build|building|add|adding|create|creating|implement|implementing|rig|rigging|animate|animating|spawn|spawning|design|designing|set\s?up|setting\s+up|replace|replacing|remove|removing|delete|deleting|rename|renaming|move|moving|change|changing|update|updating|fix|fixing|give|giving|write|writing|generate|generating|convert|converting|turn|turning|put|putting|place|placing|code|coding|program|programming|attach|attaching|connect|connecting|finish|finishing|complete|completing|continue|continuing|rebuild|rebuilding|improve|improving|upgrade|upgrading|start|starting|begin|beginning|do|doing)\b/i;
+const LEAD_FILLER = /^(?:\s*(?:yo|bro|bruh|hey|hi|hello|ok|okay|so|um|uh|dude|man|mate|alright|right|well|now|and|please|pls|plz)[\s,!\-.]+)+/i;
+const CONTINUE_REQUEST = /\b(?:keep\s+going|go\s+ahead|carry\s+on|resume)\b/i;
+const PERSIST_REQUEST = /\b(?:don'?t|do\s+not|never)\s+stop\s+until\b|\bkeep\s+going\b|\bgo\s+ahead\b|\bcarry\s+on\b|\bresume\b/i;
+const GAME_NOUN = /\b(?:game|minigame|mini-game|obby|obstacle course|tycoon|simulator|arena|roleplay|rpg|battle royale|tower defense|clicker)\b/i;
+const GAME_LED = /^(?:a\s+|an\s+|some\s+|another\s+|new\s+)?(?:game|obby|tycoon|simulator|arena|minigame|mini-game)\b/i;
 
-/** True when the user asked for a change to the place rather than an explanation. */
+// The user told us not to change Studio, or asked for steps, a plan or an explanation instead.
+const NO_BUILD_OPT_OUT = /\b(?:don'?t|do\s+not|never|no\s+need\s+to|without|skip)\b[^.?!\n]{0,40}\b(?:build|building|make|making|create|creating|change|changing|edit|editing|modify|modifying|touch|touching|write|writing|code|coding|add|adding|put|placing)\b|\b(?:without|no)\s+(?:using\s+)?studio\b|\b(?:don'?t|do\s+not|never)\b[^.?!\n]{0,20}\b(?:use|using|touch|open|change)\s+studio\b/i;
+const ASK_FOR_INSTRUCTIONS = /\b(?:give|show|tell|list|send|want|need|prefer|just|only|write)\b[^.?!\n]{0,30}\b(?:steps?|instructions?|plans?|explanation|tutorial|guide|walkthrough|advice)\b|\b(?:steps?|instructions?|plans?)\s+only\b|^\s*(?:a\s+)?(?:plan|steps?|guide|tutorial|instructions?)\b/i;
+const EXPLANATION_LEAD = /^\s*(?:what|why|how|where|who|which|when|is|are|should|explain|describe|define|tell\s+me|show\s+me|teach\s+me|walk\s+me\s+through|step[- ]by[- ]step|tutorial|guide)\b/i;
+const EXPLANATION_HINT = /\b(?:what\s+to\s+do|help\s+me\s+(?:understand|learn)|(?:want|need|would\s+like)\s+to\s+learn|learn\s+how|teach\s+me|explain|explanation|show\s+me\s+how|tell\s+me\s+how|walk\s+me\s+through|step[- ]by[- ]step|tutorial|walkthrough|in\s+theory|hypothetically)\b/i;
+const POLITE_BUILD = /^(?:can|could|would|will)\s+(?:you|u|we)\s+(?:(?:please|pls|plz|possibly|kindly)\s+)*(?:help\s+me\s+)?(?:make|build|create|add|implement|fix|update|change|give|write|generate|design|set\s?up|start|finish|complete|do|put|place|code|program|remove|delete|rename|move|attach|connect|rig|animate|spawn)\b/i;
+const WANT_BUILD = /^(?:i\s+)?(?:wanna|want\s+to|would\s+like\s+to|gonna|going\s+to|need\s+to|let'?s|lets)\s+(?:make|build|create|add|implement|fix|update|change|start|finish|complete|do|put|place|code|design|set\s?up|generate|write)\b/i;
+const IMPERATIVE_BUILD = /^(?:(?:please|pls|plz|kindly)\s+)*(?:make|build|create|add|implement|fix|update|change|give|write|generate|design|set\s?up|start|finish|complete|do|put|place|code|program|remove|delete|rename|move|attach|connect|rig|animate|spawn|replace|convert|turn|improve|upgrade|rebuild)\b/i;
+const REQUEST_SHAPE = /^(?:a|an|some|another|new|one|my\s+own|let'?s|lets|gimme|i(?:'d|\s+would)\s+like|i\s+(?:want|need|wanna)\b(?!\s+help\b))\b|\b(?:please|pls|plz)\b|\bfor\s+me\b/i;
+
+function stripNegatedAsks(text: string): string {
+  return text
+    .replace(/\b(?:no|not|without|never)\s+(?:any\s+)?(?:steps?|plans?|instructions?|explanation|tutorials?|guides?)\b/gi, "")
+    .replace(/\b(?:don'?t|do\s+not|never|no)\s+(?:give|show|tell|send|write|want|need)\b[^.?!\n]{0,30}\b(?:steps?|plans?|instructions?|explanation|tutorial|guide)\b/gi, "")
+    .replace(/\b(?:don'?t|do\s+not|never|no)\s+(?:explain|describe|teach|show|tell)\b[^.,;!?\n]*/gi, "");
+}
+
+/**
+ * True when the text tells the AI not to build in Studio, or to give steps/a plan instead. Used for
+ * a chat opt-out and for an answer to the model's own question in the middle of a turn.
+ */
+export function optsOutOfStudioBuild(text: string): boolean {
+  const clean = (text || "").trim();
+  if (!clean) return false;
+  if (/^(?:no|nope|nah|not\s+now|not\s+yet|later|stop|skip\s+it|cancel)\b/i.test(clean)) return true;
+  const lead = clean.replace(LEAD_FILLER, "");
+  const noStop = lead.replace(/\b(?:don'?t|do\s+not|never)\s+stop\b/gi, "");
+  if (noStop.split(/[.,;!?\n]+/).some((clause) => NO_BUILD_OPT_OUT.test(clause))) return true;
+  const asked = stripNegatedAsks(noStop);
+  return ASK_FOR_INSTRUCTIONS.test(asked) || EXPLANATION_LEAD.test(asked) || EXPLANATION_HINT.test(asked);
+}
+
+/**
+ * True when the user asked for a change in Studio rather than for an explanation. "Can you make a
+ * tycoon game?" is a build order; "How do I make a tycoon game?" is not. An explicit opt-out wins:
+ * "don't build it, just give me steps" returns false.
+ */
 export function looksLikeStudioBuildRequest(text: string): boolean {
   const clean = (text || "").trim();
   if (!clean) return false;
-  if (clean.endsWith("?") && PURE_QUESTION.test(clean)) return false;
-  return STUDIO_BUILD_VERB.test(clean);
+  const lead = clean.replace(LEAD_FILLER, "");
+  const noStop = lead.replace(/\b(?:don'?t|do\s+not|never)\s+stop\b/gi, "");
+  if (noStop.split(/[.,;!?\n]+/).some((clause) => NO_BUILD_OPT_OUT.test(clause))) return false;
+  const asked = stripNegatedAsks(noStop);
+  if (ASK_FOR_INSTRUCTIONS.test(asked) || EXPLANATION_LEAD.test(asked) || EXPLANATION_HINT.test(asked)) return false;
+  if (PERSIST_REQUEST.test(clean)) return true;
+  if (POLITE_BUILD.test(asked) || WANT_BUILD.test(asked) || IMPERATIVE_BUILD.test(asked)) return true;
+  if (clean.endsWith("?")) return false;
+  if (STUDIO_BUILD_VERB.test(clean) || CONTINUE_REQUEST.test(clean)) return true;
+  if (GAME_LED.test(clean)) return true;
+  return GAME_NOUN.test(clean) && REQUEST_SHAPE.test(clean);
+}
+
+/** True when the request asks to make a game, not only one feature or fix. */
+export function looksLikeGameRequest(text: string): boolean {
+  const clean = (text || "").trim();
+  return looksLikeStudioBuildRequest(clean) && GAME_NOUN.test(clean);
+}
+
+/** True when a reply is a list of steps, a plan or code instead of Studio work. */
+export function looksLikeStepsReply(text: string): boolean {
+  const clean = (text || "").trim();
+  if (!clean) return false;
+  if (clean.includes("```")) return true;
+  if (/\bstep\s*\d\b/i.test(clean)) return true;
+  if (/\b(?:steps?|plan|guide|tutorial|instructions?)\s*:/i.test(clean)) return true;
+  if (/\b(?:first,|then,|next,|finally,|here(?:'s| is) how|here(?:'s| is| are) (?:the|a) (?:steps|plan|guide)|how to (?:make|build|create)|i\s+(?:can'?t|cannot|couldn'?t|won'?t)\s+(?:build|make|create|change|edit|do it))\b/i.test(clean)) return true;
+  const listLines = clean.split(/\r?\n/).filter((line) => /^\s*(?:\d+[.)]|[-*•])\s+\S/.test(line));
+  if (listLines.length >= 3) return true;
+  return /(?:^|\s)1[.)]\s+\S.*?(?:\s|^)2[.)]\s+\S/i.test(clean);
 }
 
 /**
  * Sent when a build request is about to end with text and no Studio write. Without this the model
  * happily describes the feature it never created; the last ragdoll-game turn did exactly that.
  */
-export function missingWorkPrompt(): string {
+export function missingWorkPrompt(game = false): string {
+  if (game) {
+    return "You are about to end the turn without changing Studio, but the user asked you to make a game or gameplay in Studio. A game request is an order to build in Studio now, not a request for steps, a plan, a tutorial or code blocks. Do not repeat or rewrite steps. Call the Studio tools in this same turn: get_studio_state or search_game_tree to inspect the place, execute_luau in Edit mode for the map objects, multi_edit for the server Script and client LocalScript, and build_ui for the HUD; wire the loop together and verify it. Build a runnable core loop first: spawn, objective, action, reward, HUD and restart. Never say something exists, was added, is now in the place, or is ready to try unless a tool call in this turn actually did it. Only answer with steps if the user asks for steps or a plan, says not to build, or Studio is not connected.";
+  }
   return "You are about to end the turn without changing Studio, but the user asked for a change. Do the work now with the right write tool, then verify it. Never say something exists, was added, is now in the place, or is ready to try unless a tool call in this turn actually did it. If one fact you cannot read from Studio blocks you, ask for exactly that instead.";
 }
 

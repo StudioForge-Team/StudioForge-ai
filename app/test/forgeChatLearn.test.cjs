@@ -4,6 +4,15 @@ const Module = require("node:module");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
+const zlib = require("node:zlib");
+
+function readCorpusText(root) {
+  const folder = path.join(root, "StudioForge", "forge", "chat-training");
+  const compact = path.join(folder, "corpus.jsonl.gz");
+  if (fs.existsSync(compact)) return zlib.gunzipSync(fs.readFileSync(compact)).toString("utf8");
+  const legacy = path.join(folder, "corpus.jsonl");
+  return fs.existsSync(legacy) ? fs.readFileSync(legacy, "utf8") : "";
+}
 
 test("a finished chat becomes one redacted local lesson", async () => {
   const root = path.join(os.tmpdir(), `sf-chat-learn-${process.pid}-${Date.now()}`);
@@ -12,7 +21,6 @@ test("a finished chat becomes one redacted local lesson", async () => {
   const mock = {
     app: { getPath: (name) => name === "temp" ? os.tmpdir() : root, getAppPath: () => process.cwd() },
     BrowserWindow: { getAllWindows: () => [] },
-    dialog: { showOpenDialog: async () => ({ canceled: true, filePaths: [] }) },
     ipcMain: { handle: () => undefined },
   };
   const load = Module._load;
@@ -28,13 +36,12 @@ test("a finished chat becomes one redacted local lesson", async () => {
     );
     assert.equal(status.chatLessons, 1);
     await new Promise((resolve) => setTimeout(resolve, 2_500));
-    const corpus = fs.readFileSync(
-      path.join(root, "StudioForge", "forge", "chat-training", "corpus.jsonl"),
-      "utf8",
-    );
-    assert.match(corpus, /Chat lesson/);
+    const corpus = readCorpusText(root);
+    assert.match(corpus, /"k":"coding"/);
     assert.doesNotMatch(corpus, /abc123|sk-secret-value/);
     const final = trainer.forgeChatTrainingStatus();
+    assert.ok((final.storageBytes ?? 0) > 0, "the compact storage size is reported");
+    assert.equal(fs.existsSync(path.join(root, "StudioForge", "forge", "chat-training", "index.json")), false, "no duplicate index file is kept");
     assert.ok(final.quality > 0, `quality missing: ${final.quality}`);
     assert.ok(final.smartsHistory.length >= 1, "no smarts history point");
     assert.equal(final.smartsHistory.at(-1).smarts, final.quality);
@@ -53,7 +60,6 @@ test("a batch of finished replies from other models becomes local lessons", asyn
   const mock = {
     app: { getPath: (name) => name === "temp" ? os.tmpdir() : root, getAppPath: () => process.cwd() },
     BrowserWindow: { getAllWindows: () => [] },
-    dialog: { showOpenDialog: async () => ({ canceled: true, filePaths: [] }) },
     ipcMain: { handle: () => undefined },
   };
   const load = Module._load;
@@ -75,10 +81,7 @@ test("a batch of finished replies from other models becomes local lessons", asyn
     ]);
     assert.equal(status.chatLessons, 2);
     trainer.flushForgeChatLearning();
-    const corpus = fs.readFileSync(
-      path.join(root, "StudioForge", "forge", "chat-training", "corpus.jsonl"),
-      "utf8",
-    );
+    const corpus = readCorpusText(root);
     assert.match(corpus, /dash ability/);
     assert.match(corpus, /coin that gives ten coins/);
     assert.equal(trainer.forgeChatTrainingStatus().chatLessons, 2);
@@ -97,7 +100,6 @@ test("the Forge chat target gates automatic lesson learning", () => {
   const mock = {
     app: { getPath: (name) => name === "temp" ? os.tmpdir() : root, getAppPath: () => process.cwd() },
     BrowserWindow: { getAllWindows: () => [] },
-    dialog: { showOpenDialog: async () => ({ canceled: true, filePaths: [] }) },
     ipcMain: { handle: () => undefined },
   };
   const load = Module._load;

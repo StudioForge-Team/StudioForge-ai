@@ -28,11 +28,47 @@ function lineAt(code: string, index: number): number {
   return line;
 }
 
+/** Blank comments only, keeping strings and every character position for line numbers. */
+function sourceWithoutComments(code: string): string {
+  return code.replace(/--\[(=*)\[[\s\S]*?\]\1\]|--[^\n]*/g, (match) => match.replace(/[^\n]/g, " "));
+}
+
 function addFinding(list: Finding[], seen: Set<string>, code: string, index: number, text: string): void {
   const key = `${index}:${text}`;
   if (seen.has(key)) return;
   seen.add(key);
   list.push({ index, text: `Line ${lineAt(code, index)}: ${text}` });
+}
+
+/** Return a Connect callback body by matching Luau block openers and closers. */
+function luauConnectBody(masked: string, from: number): string {
+  const tokens = /\b(function|if|for|while|do|repeat|until|end)\b/g;
+  tokens.lastIndex = from;
+  let started = false;
+  let depth = 0;
+  let previous = "";
+  for (let match = tokens.exec(masked); match; match = tokens.exec(masked)) {
+    const word = match[1];
+    if (!started) {
+      if (word !== "function") continue;
+      started = true;
+      depth = 1;
+      previous = word;
+      continue;
+    }
+    if (word === "do" && (previous === "for" || previous === "while")) {
+      previous = word;
+      continue;
+    }
+    if (word === "function" || word === "if" || word === "for" || word === "while" || word === "do" || word === "repeat") {
+      depth += 1;
+    } else if (word === "end" || word === "until") {
+      depth -= 1;
+    }
+    if (depth <= 0) return masked.slice(from, match.index + word.length);
+    previous = word;
+  }
+  return masked.slice(from, from + 900);
 }
 
 function collect(pattern: RegExp, code: string, masked: string, list: Finding[], seen: Set<string>, message: string): void {
@@ -64,8 +100,149 @@ function isClientSide(context: LuauContext): boolean {
   return context === "Client" || context === "LocalScript";
 }
 
-function reviewScript(name: string, code: string, context: LuauContext, errors: Finding[], warnings: Finding[], errorKeys: Set<string>, warningKeys: Set<string>): void {
+/** Globals Roblox and Luau provide. A bare call to anything else must be defined in this script. */
+const LUAU_GLOBALS = new Set<string>([
+  "_G", "_VERSION", "assert", "collectgarbage", "error", "gcinfo", "getfenv", "getmetatable",
+  "ipairs", "loadstring", "newproxy", "next", "pairs", "pcall", "print", "rawequal", "rawget",
+  "rawlen", "rawset", "require", "select", "setfenv", "setmetatable", "tonumber", "tostring",
+  "type", "typeof", "unpack", "xpcall", "warn", "wait", "delay", "spawn", "tick", "time",
+  "elapsedTime", "stats", "version", "printidentity", "ypcall", "LoadLibrary", "task", "math",
+  "string", "table", "os", "coroutine", "bit32", "utf8", "debug", "buffer", "vector", "shared",
+  "Instance", "Vector2", "Vector3", "Vector2int16", "Vector3int16", "CFrame", "UDim", "UDim2",
+  "Color3", "BrickColor", "ColorSequence", "ColorSequenceKeypoint", "NumberRange", "NumberSequence",
+  "NumberSequenceKeypoint", "Ray", "Rect", "Region3", "Region3int16", "TweenInfo",
+  "PhysicalProperties", "Random", "Faces", "Axes", "RaycastParams", "OverlapParams", "Enum",
+  "Font", "DateTime", "PathWaypoint", "CatalogSearchParams", "RotationCurveKey", "SharedTable",
+  "DockWidgetPluginGuiInfo", "plugin", "settings", "UserSettings", "Game", "workspace", "game",
+  "script",
+]);
+const LUAU_KEYWORDS = new Set<string>([
+  "and", "break", "continue", "do", "else", "elseif", "end", "export", "false", "for", "function",
+  "if", "in", "local", "nil", "not", "or", "repeat", "return", "then", "true", "type", "until",
+  "while",
+]);
+
+function terminatorAt(text: string, index: number, terminator: string): boolean {
+  if (!text.startsWith(terminator, index)) return false;
+  if (/^[A-Za-z_]/.test(terminator)) {
+    return !/[A-Za-z0-9_]/.test(text[index - 1] ?? "") && !/[A-Za-z0-9_]/.test(text[index + terminator.length] ?? "");
+  }
+  return true;
+}
+
+/**
+ * Reads a comma-separated name list with optional `: Type` annotations and adds each name to
+ * `defined`. It stops at a top-level comma (after adding the next name), newline or terminator.
+ * Types can hold brackets and arrows, so only top-level commas end a name.
+ */
+function readNameList(masked: string, from: number, terminators: string[], defined: Set<string>): void {
+  let i = from;
+  for (;;) {
+    while (i < masked.length && /\s/.test(masked[i])) i += 1;
+    const name = /^[A-Za-z_][A-Za-z0-9_]*/.exec(masked.slice(i));
+    if (!name) return;
+    defined.add(name[0]);
+    i += name[0].length;
+    let depth = 0;
+    while (i < masked.length) {
+      const c = masked[i];
+      if (c === "(" || c === "[" || c === "{" || c === "<") {
+        depth += 1;
+        i += 1;
+        continue;
+      }
+      if ((c === ")" || c === "]" || c === "}" || c === ">") && depth > 0) {
+        depth -= 1;
+        i += 1;
+        continue;
+      }
+      if (depth === 0) {
+        if (c === ",") {
+          i += 1;
+          break;
+        }
+        if (c === "\n") return;
+        if (terminators.some((terminator) => terminatorAt(masked, i, terminator))) return;
+      }
+      i += 1;
+    }
+    if (i >= masked.length) return;
+  }
+}
+
+/** Every name the script defines: locals, parameters, loop variables and global functions. */
+function collectDefinedNames(masked: string): Set<string> {
+  const defined = new Set<string>();
+  // A generic function can put <T, U> between its name and its parameter list: function map<T>(x: T).
+  const generic = "(?:<[^()\\n]*>)?";
+  const localFunction = new RegExp(`\\blocal\\s+function\\s+([A-Za-z_][A-Za-z0-9_]*)\\s*${generic}\\s*\\(`, "g");
+  for (const match of masked.matchAll(localFunction)) {
+    defined.add(match[1]);
+  }
+  for (const match of masked.matchAll(/\blocal\b(?!\s+function\b)/g)) {
+    readNameList(masked, (match.index ?? 0) + match[0].length, ["="], defined);
+  }
+  const globalFunction = new RegExp(`\\bfunction\\s+([A-Za-z_][A-Za-z0-9_]*)\\s*${generic}\\s*\\(`, "g");
+  for (const match of masked.matchAll(globalFunction)) {
+    defined.add(match[1]);
+  }
+  for (const match of masked.matchAll(/(?:^|[;\n])\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*function\b/g)) {
+    defined.add(match[1]);
+  }
+  // Parameters of every function, including anonymous callbacks and generic functions.
+  const functions = new RegExp(`\\bfunction\\b\\s*(?:[A-Za-z_][A-Za-z0-9_]*\\s*${generic}\\s*(?:[.:]\\s*[A-Za-z_][A-Za-z0-9_]*\\s*${generic}\\s*)*)?\\(`, "g");
+  for (const match of masked.matchAll(functions)) {
+    const open = (match.index ?? 0) + match[0].length - 1;
+    readNameList(masked, open + 1, [")"], defined);
+  }
+  for (const match of masked.matchAll(/\bfor\b/g)) {
+    readNameList(masked, (match.index ?? 0) + 3, ["=", "in"], defined);
+  }
+  return defined;
+}
+
+/**
+ * A bare call to a name the script never defines fails at runtime with "attempt to call a nil
+ * value". Weak models often drop a helper they copied from a longer pattern, so this stops the
+ * write and names the missing helper instead of letting a broken game reach Studio.
+ */
+function undefinedCallFindings(masked: string): Finding[] {
+  // Dynamic globals can define helpers at runtime; do not guess when those APIs are present.
+  if (/\b(?:loadstring|getfenv|setfenv)\b/.test(masked) || /\b_G\b/.test(masked)) return [];
+  const defined = collectDefinedNames(masked);
+  const findings: Finding[] = [];
+  const seen = new Set<string>();
+  const call = /(^|[^\w.:])([A-Za-z_][A-Za-z0-9_]*)\s*\(/g;
+  for (const match of masked.matchAll(call)) {
+    const name = match[2];
+    const index = (match.index ?? 0) + match[1].length;
+    if (LUAU_KEYWORDS.has(name) || LUAU_GLOBALS.has(name) || defined.has(name) || seen.has(name)) continue;
+    const prefix = masked.slice(0, index);
+    if (/\bfunction\s+$/.test(prefix)) continue;
+    // A member call with spaces before the dot: `obj . method()` or `obj : method()`.
+    if (/[.:]\s*$/.test(prefix)) continue;
+    seen.add(name);
+    findings.push({
+      index,
+      text: `${name} is called here but is never defined in this script. Define local function ${name}(...) before it is used, or remove the call.`,
+    });
+  }
+  return findings;
+}
+
+/** Missing helper calls in a complete script, for the review and the recipe helper restore. */
+function missingHelperCalls(code: string): Array<{ name: string; index: number; text: string }> {
   const masked = luauSourceWithoutComments(code);
+  return undefinedCallFindings(masked).map((finding) => ({
+    name: /^([A-Za-z_][A-Za-z0-9_]*)/.exec(finding.text)?.[1] ?? "",
+    index: finding.index,
+    text: finding.text,
+  }));
+}
+
+function reviewScript(name: string, code: string, context: LuauContext, wholeScript: boolean, errors: Finding[], warnings: Finding[], errorKeys: Set<string>, warningKeys: Set<string>): void {
+  const masked = luauSourceWithoutComments(code);
+  const plain = sourceWithoutComments(code);
   const sideCheck = name === "multi_edit" || name === "execute_luau";
 
   if (sideCheck && isClientSide(context)) {
@@ -114,6 +291,66 @@ function reviewScript(name: string, code: string, context: LuauContext, errors: 
     );
   }
 
+  if (isClientSide(context)) {
+    const clientDamageAt = masked.search(/:\s*TakeDamage\s*\(|\.Health\s*=(?!=)/);
+    if (clientDamageAt >= 0) {
+      addFinding(
+        warnings,
+        warningKeys,
+        code,
+        clientDamageAt,
+        "Damage and health are owned by the server. A LocalScript cannot change the real health; send an attack intent with FireServer and apply damage in a server Script.",
+      );
+    }
+  }
+
+  if (wholeScript) {
+    for (const finding of undefinedCallFindings(masked)) {
+      addFinding(errors, errorKeys, code, finding.index, finding.text);
+    }
+  }
+
+  // A stub left in a finished script is a broken feature, not a style issue. Warn so the model
+  // finishes the missing behavior before it reports the game as done.
+  const placeholderWords = "(?:\\bTODO\\b|\\bFIXME\\b|\\bplaceholder\\b|your code here|\\bimplement (?:this|it)\\b)";
+  const placeholder = new RegExp(`--\\[(=*)\\[[\\s\\S]*?${placeholderWords}[\\s\\S]*?\\]\\1\\]|--[^\\n]*${placeholderWords}`, "i").exec(code);
+  if (placeholder) {
+    addFinding(
+      warnings,
+      warningKeys,
+      code,
+      placeholder.index,
+      "This script still contains a TODO or placeholder. Finish the missing behavior before the feature can work.",
+    );
+  }
+
+  // A tween that is created but never played does nothing. Catch the common weak-model shape.
+  // A helper that returns a tween, and a tween played inline, are both fine.
+  const tweenCreate = /\bTweenService\s*:\s*Create\s*\(/.exec(masked);
+  if (tweenCreate && !/\breturn\s+TweenService\s*:\s*Create\s*\(/.test(masked)) {
+    const assignedList = [...masked.matchAll(/(?:local\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*TweenService\s*:\s*Create\s*\(/g)];
+    const unplayed = assignedList.find((match) => {
+      const name = match[1];
+      const played = new RegExp(`\\b${name}\\s*:\\s*Play\\s*\\(`).test(masked);
+      const returned = new RegExp(`\\breturn\\s+${name}\\b`).test(masked);
+      return !played && !returned;
+    });
+    const playedAny = /:\s*Play\s*\(/.test(masked);
+    const firstUnplayed = unplayed ?? (assignedList.length === 0 && !playedAny ? tweenCreate : null);
+    if (firstUnplayed) {
+      const name = unplayed?.[1];
+      addFinding(
+        warnings,
+        warningKeys,
+        code,
+        firstUnplayed.index ?? tweenCreate.index,
+        name
+          ? `The tween ${name} is created but :Play() is never called. Call ${name}:Play() or the animation will not run.`
+          : "The tween is created but :Play() is never called. Call :Play() or the animation will not run.",
+      );
+    }
+  }
+
   if (name !== "multi_edit") return;
 
   const dataStoreCall = /:\s*(?:GetAsync|SetAsync|UpdateAsync|RemoveAsync)\s*\(/.test(masked);
@@ -137,8 +374,11 @@ function reviewScript(name: string, code: string, context: LuauContext, errors: 
     );
   }
 
-  const leaderstatsAt = code.search(/["']leaderstats["']/);
-  if (isClientSide(context) && leaderstatsAt >= 0 && /Instance\.new\s*\(/.test(masked)) {
+  const leaderstatsAt = plain.search(/["']leaderstats["']/);
+  // A client HUD may read leaderstats and create its own GUI. Warn only when the client creates
+  // or renames the leaderstats folder itself, which stays local to that player.
+  const createsLeaderstats = /\.Name\s*=\s*["']leaderstats["']|Instance\.new\s*\(\s*["']Folder["']\s*\)[\s\S]{0,120}?\.Name\s*=\s*["']leaderstats["']/.test(plain);
+  if (isClientSide(context) && leaderstatsAt >= 0 && createsLeaderstats) {
     addFinding(
       warnings,
       warningKeys,
@@ -158,14 +398,13 @@ function reviewScript(name: string, code: string, context: LuauContext, errors: 
       "A runtime GUI must be parented to Players.LocalPlayer.PlayerGui, not StarterPlayer, StarterGui or StarterPack. The Starter folders do not render at runtime.",
     );
   }
-  if (isClientSide(context)
-    && /Instance\.new\s*\(\s*["']ScreenGui["']\s*\)/.test(masked)
-    && !/\bPlayerGui\b/.test(masked)) {
+  const screenGuiAt = plain.search(/Instance\.new\s*\(\s*["']ScreenGui["']\s*\)/);
+  if (isClientSide(context) && screenGuiAt >= 0 && !/\bPlayerGui\b/i.test(plain)) {
     addFinding(
       warnings,
       warningKeys,
       code,
-      masked.search(/Instance\.new\s*\(\s*["']ScreenGui["']\s*\)/),
+      screenGuiAt,
       "This ScreenGui is created without a PlayerGui parent. Parent it to Players.LocalPlayer.PlayerGui or it will not show.",
     );
   }
@@ -181,14 +420,16 @@ function reviewScript(name: string, code: string, context: LuauContext, errors: 
     );
   }
 
-  const touchedGrant = /\.Touched\s*:\s*Connect\s*\(/.test(masked)
-    && /\.Value\s*=\s*[^\n]*\.Value\s*\+/.test(masked);
+  const touchedAt = masked.search(/\.Touched\s*:\s*Connect\s*\(/);
+  const touchedBody = touchedAt >= 0 ? luauConnectBody(masked, touchedAt) : "";
+  const touchedGrant = touchedAt >= 0
+    && /(?:\.Value\s*=\s*[^\n]*\.Value\s*\+|\.Value\s*\+=\s*)/.test(touchedBody);
   if (touchedGrant && !/\b(?:os\.clock|tick)\s*\(|\bcooldown\b|\bdebounce\b/i.test(masked)) {
     addFinding(
       warnings,
       warningKeys,
       code,
-      masked.search(/\.Touched\s*:\s*Connect\s*\(/),
+      touchedAt,
       "This Touched handler grants value without a cooldown. A character can touch a part many times in one second; add a per-player debounce.",
     );
   }
@@ -224,14 +465,19 @@ function reviewScript(name: string, code: string, context: LuauContext, errors: 
       .filter(Boolean)
       .slice(1);
     for (const parameter of names) {
-      if (!/^(?:amount|value|price|coins?|cash|damage|health|reward)$/i.test(parameter)) continue;
+      if (!/^(?:amount|value|price|coins?|cash|damage|dmg|hp|health|reward|xp|points|score|speed|walkspeed|jump|jumppower|jumpheight|lives|time|seconds)$/i.test(parameter)) continue;
       const escaped = parameter.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
       const used = [
         new RegExp(`\\.Value\\s*[+-]=\\s*${escaped}\\b`),
-        new RegExp(`\\.Value\\s*=\\s*${escaped}\\b`),
-        new RegExp(`\\.Value\\s*=\\s*[^\\n]*\\.Value\\s*[+-]\\s*${escaped}\\b`),
+        new RegExp(`\\.Value\\s*=(?!=)\\s*${escaped}\\b`),
+        new RegExp(`\\.Value\\s*=(?!=)\\s*[^\\n]*\\.Value\\s*[+-]\\s*${escaped}\\b`),
+        new RegExp(`\\.WalkSpeed\\s*=(?!=)\\s*[^\\n]*[+-]\\s*${escaped}\\b`),
+        new RegExp(`\\.WalkSpeed\\s*=(?!=)\\s*${escaped}\\b`),
+        new RegExp(`\\.JumpPower\\s*=(?!=)\\s*[^\\n]*[+-]\\s*${escaped}\\b`),
+        new RegExp(`\\.JumpPower\\s*=(?!=)\\s*${escaped}\\b`),
+        new RegExp(`\\.JumpHeight\\s*=(?!=)\\s*[^\\n]*[+-]\\s*${escaped}\\b`),
         new RegExp(`TakeDamage\\s*\\(\\s*${escaped}\\b`),
-        new RegExp(`\\.Health\\s*=\\s*[^\\n]*[+-]\\s*${escaped}\\b`),
+        new RegExp(`\\.Health\\s*=(?!=)\\s*[^\\n]*[+-]\\s*${escaped}\\b`),
       ].some((pattern) => pattern.test(masked));
       if (!used) continue;
       addFinding(
@@ -255,9 +501,29 @@ export function reviewRobloxWrite(name: string, args: Record<string, unknown>, c
   const errorKeys = new Set<string>();
   const warningKeys = new Set<string>();
   const parts = scriptParts(name, args);
+  const edit = name === "multi_edit" && Array.isArray(args.edits) && args.edits.length === 1
+    && typeof (args.edits[0] as Record<string, unknown> | undefined)?.old_string === "string"
+    && (args.edits[0] as Record<string, unknown>).old_string === "";
+  // Only a complete script can be judged for missing helpers. An edit fragment may call a
+  // helper that lives in the rest of the file.
+  const wholeScript = name === "execute_luau" || edit;
   for (const code of parts) {
-    if (code.trim()) reviewScript(name, code, context, errors, warnings, errorKeys, warningKeys);
+    if (code.trim()) reviewScript(name, code, context, wholeScript, errors, warnings, errorKeys, warningKeys);
   }
+  const byLine = (left: Finding, right: Finding) => left.index - right.index || left.text.localeCompare(right.text);
+  return {
+    errors: errors.sort(byLine).map((entry) => entry.text),
+    warnings: warnings.sort(byLine).map((entry) => entry.text),
+  };
+}
+
+/** Review one complete code block or script without wrapping it in a Studio tool write. */
+export function reviewRobloxCode(code: string, context: LuauContext, wholeScript = true): RobloxReview {
+  const errors: Finding[] = [];
+  const warnings: Finding[] = [];
+  const errorKeys = new Set<string>();
+  const warningKeys = new Set<string>();
+  if (code.trim()) reviewScript("multi_edit", code, context, wholeScript, errors, warnings, errorKeys, warningKeys);
   const byLine = (left: Finding, right: Finding) => left.index - right.index || left.text.localeCompare(right.text);
   return {
     errors: errors.sort(byLine).map((entry) => entry.text),

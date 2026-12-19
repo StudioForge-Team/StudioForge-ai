@@ -1,5 +1,6 @@
 import type { ReasoningCapability } from "./modelList";
 import { ProviderBusyError } from "./providerRetry";
+import { fitCharsForTokens } from "./contextWindow";
 
 /**
  * Forge V1.0's app-level model identity. The app owns the model id, prompt and thinking policy.
@@ -11,6 +12,34 @@ export const FORGE_CHAT_NAME = "Forge V1.0";
 export const FORGE_CHAT_BASE_URL = "http://127.0.0.1:11435/v1";
 export const FORGE_CHAT_CONTEXT = 5_000_000;
 export const FORGE_CHAT_REQUEST_CONTEXT = 16_384;
+/** Tokens held back for one local reply; the rest of the 16K window holds instructions and chat. */
+export const FORGE_CHAT_REPLY_RESERVE_TOKENS = 4_608;
+/** Sampling for the local Qwen2.5-Coder engine: steady code output with fewer repeat loops. */
+export const FORGE_CHAT_SAMPLING = {
+  temperature: 0.7,
+  top_p: 0.8,
+  top_k: 20,
+  repeat_penalty: 1.05,
+  max_tokens: 3_584,
+} as const;
+
+/** Character room for the local-lessons block so the core instructions are never trimmed. */
+export function forgeKnowledgeBudgetChars(
+  messageBudgetTokens: number,
+  baseSystemChars: number,
+  maxChars = 12_000,
+): number {
+  return Math.max(2_500, Math.min(maxChars, fitCharsForTokens(Math.floor(messageBudgetTokens * 0.66)) - baseSystemChars));
+}
+
+/** Character room for the older-chat memory block, leaving room for recent turns. */
+export function forgeMemoryBudgetChars(
+  messageBudgetTokens: number,
+  systemChars: number,
+  maxChars = 6_000,
+): number {
+  return Math.max(2_000, Math.min(maxChars, fitCharsForTokens(Math.floor(messageBudgetTokens * 0.88)) - systemChars));
+}
 
 export const FORGE_CHAT_REASONING: ReasoningCapability = {
   supported: true,
@@ -46,13 +75,21 @@ export const FORGE_CHAT_VOICE = `Forge AI voice:
 
 Forge answer rules:
 - For a build request, state the server/client split before the code.
+- For a full game, build a runnable core loop first: spawn, objective, action, server reward, HUD, win or fail state and restart. Keep every script complete and wired to the others; do not stop at scenery or TODO placeholders.
 - For a full code answer, name the script type and its parent service. Give a complete Luau example, not a fake placeholder.
+- For a how-to coding question without Studio: answer with a complete fenced Luau example and the exact script type and parent. Do not answer with only steps or prose.
+- When the user points back with a short follow-up such as "fix it" or "make it mobile", use the earlier chat to name the exact script, feature and script side first.
+- End every code answer with a short test: what to click, run or join, and what should happen.
 - The server owns health, currency, inventory, saves and round state. The client owns input, camera and view-only UI.
 - Validate every remote argument and rate-limit repeatable actions. Never trust a client price, hit or reward.
 - Use current APIs: task.wait, task.spawn, task.delay, workspace:GetServerTimeNow and server-side DataStore calls. Do not use deprecated wait, spawn or delay.
 - Reference examples are separate answers. Use the one that matches the request; do not splice a client block from another example.
 - Wrap a DataStore or web call in pcall. Include one test that proves the behavior.
-- For a plan, give the goal, the core loop, the server state, the first milestone and what to verify.
+- Before you send code: name the script type and location, close every block, remove TODO or placeholder lines, and check that the server owns state and every remote validates its input.
+- For a bug report: name the error line and its cause first, then give the smallest fix and how to test it.
+- For a code review: put the highest-risk problem first, name the concrete failure and give the smallest fix.
+- Only when the user asks for a plan or for steps: give the goal, the core loop, the server state, the first milestone and what to verify.
+- When Studio is connected, a game or feature request is built in Studio with tools now. Do not answer with steps, a plan or code alone unless the user asks for steps or a plan, says not to build, or Studio is not connected.
 - If a fact is unknown, say it. Never claim a Studio change, test or training result that did not happen.`;
 
 export function isForgeProvider(providerId: unknown): boolean {

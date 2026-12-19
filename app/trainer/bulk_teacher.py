@@ -31,6 +31,7 @@ from forge_teacher import (  # noqa: E402
     next_stage,
     plan_complete,
     stage_counts_for,
+    stage_need,
     topic_key,
     topic_prompt,
     valid_lesson,
@@ -240,11 +241,16 @@ def main() -> int:
             rounds += 1
             stage = next_stage(counts)
             review = plan_complete(counts)
+            need = stage_need(stage, counts)
             if args.plan:
-                need = max(1, stage["lessons"] - counts.get(stage["name"], 0))
                 remaining = args.workers * 2 if review else need
             elif target is not None:
                 remaining = max(1, target - added)
+                if not review:
+                    # Fill the current stage before the next one. Without this cap, the first
+                    # target run uses all lessons on early stages and never reaches Roblox or
+                    # full-game lessons.
+                    remaining = min(remaining, need)
             else:
                 remaining = args.workers * 2
             want = max(1, min(args.workers * 2, remaining))

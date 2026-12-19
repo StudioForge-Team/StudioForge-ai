@@ -1,7 +1,5 @@
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { createPortal } from "react-dom";
-import { ForgeCard } from "./ForgeCard";
-import { LocalReferenceCard } from "./LocalReferenceCard";
 import { ModelImportCard } from "./ModelImportCard";
 import { ThemesCard } from "./ThemesCard";
 import { UninstallCard } from "./UninstallCard";
@@ -11,11 +9,10 @@ import { FORGE_3D_NAME } from "../electron/modelBrand";
 import type { ThemeId } from "./themes";
 
 type AiToolState = { allowed: boolean; available: boolean; saving: boolean };
-type SettingsTab = "settings" | "themes" | "addons" | "uninstall";
-const TABS: ReadonlyArray<{ id: SettingsTab; label: string; icon: "settings" | "sliders" | "layers" | "trash" }> = [
+type SettingsTab = "settings" | "themes" | "uninstall";
+const TABS: ReadonlyArray<{ id: SettingsTab; label: string; icon: "settings" | "sliders" | "trash" }> = [
   { id: "settings", label: "Settings", icon: "settings" },
   { id: "themes", label: "Themes", icon: "sliders" },
-  { id: "addons", label: "Add-ons", icon: "layers" },
   { id: "uninstall", label: "Uninstall", icon: "trash" },
 ];
 const TAB_ORDER: SettingsTab[] = TABS.map((item) => item.id);
@@ -24,10 +21,10 @@ const sf = window.sf;
 
 function errorText(err: unknown): string {
   const text = err instanceof Error ? err.message : String(err ?? "");
-  return text.replace(/^Error invoking remote method '[^']+': (Error: )?/, "").trim() || "The add-on could not finish that step.";
+  return text.replace(/^Error invoking remote method '[^']+': (Error: )?/, "").trim() || "The tool could not finish that step.";
 }
 
-/** Settings, themes, add-ons and uninstall controls in one dialog. */
+/** Settings, themes and uninstall controls in one dialog. */
 export function SettingsPanel({ onClose, onChanged, accountSignedIn, theme, themeId, ownedThemes, onThemeChange, onThemeRedeem, onAppearanceChange }: {
   onClose: () => void;
   onChanged: () => void;
@@ -41,13 +38,14 @@ export function SettingsPanel({ onClose, onChanged, accountSignedIn, theme, them
 }) {
   const [tab, setTab] = useState<SettingsTab>("settings");
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
-  const tabsRef = useRef<Record<SettingsTab, HTMLButtonElement | null>>({ settings: null, themes: null, addons: null, uninstall: null });
+  const tabsRef = useRef<Record<SettingsTab, HTMLButtonElement | null>>({ settings: null, themes: null, uninstall: null });
   const bodyRef = useRef<HTMLDivElement>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
   const [aiTool, setAiTool] = useState<AiToolState | null>(null);
   const [tips, setTips] = useState<boolean | null>(null);
+  const [askBeforeEdits, setAskBeforeEdits] = useState<boolean | null>(null);
   // Nested dialogs capture Escape themselves; Settings must not close underneath them.
   const [releaseLogOpen, setReleaseLogOpen] = useState(false);
   const releaseLogOpenRef = useRef(releaseLogOpen);
@@ -69,6 +67,23 @@ export function SettingsPanel({ onClose, onChanged, accountSignedIn, theme, them
     }
   };
 
+  const refreshGuard = async () => {
+    const prefs = await sf.settings.get() as { askBeforeEdits?: boolean };
+    setAskBeforeEdits(prefs.askBeforeEdits === true);
+  };
+
+  const setAskBeforeEditsEnabled = async (enabled: boolean) => {
+    const before = askBeforeEdits;
+    setAskBeforeEdits(enabled);
+    try {
+      const result = await sf.settings.setGuard({ askBeforeEdits: enabled });
+      setAskBeforeEdits(result.askBeforeEdits === true);
+    } catch (err) {
+      setAskBeforeEdits(before);
+      setMsg({ ok: false, text: errorText(err) });
+    }
+  };
+
   const refreshAiTool = async () => {
     const prefs = await sf.settings.get() as { allowAiMeshTool?: boolean; aiMeshToolAvailable?: boolean };
     setAiTool({
@@ -81,6 +96,7 @@ export function SettingsPanel({ onClose, onChanged, accountSignedIn, theme, them
   useEffect(() => {
     void refreshAiTool().catch(() => setAiTool({ allowed: false, available: false, saving: false }));
     void refreshTips().catch(() => setTips(null));
+    void refreshGuard().catch(() => setAskBeforeEdits(null));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -149,14 +165,12 @@ export function SettingsPanel({ onClose, onChanged, accountSignedIn, theme, them
     };
   }, []);
 
-  const title = tab === "settings" ? "Settings" : tab === "themes" ? "Themes" : tab === "addons" ? "Add-ons" : "Uninstall";
+  const title = tab === "settings" ? "Settings" : tab === "themes" ? "Themes" : "Uninstall";
   const subtitle = tab === "settings"
-    ? "Forge V1.0 is the default chat model. Forge 3D and the optional tools are below."
+    ? `Forge V1.0 is the default chat model. ${FORGE_3D_NAME}, updates and tools are below.`
     : tab === "themes"
       ? "Choose a preset. Dark and light are appearances of the selected theme."
-      : tab === "addons"
-        ? `Optional extras. ${FORGE_3D_NAME} is the app's own local model.`
-        : "Remove StudioForge AI and choose which local data goes with it.";
+      : "Remove StudioForge AI and choose which local data goes with it.";
 
   const setAiToolEnabled = async (enabled: boolean) => {
     setAiTool((current) => current ? { ...current, allowed: enabled, saving: true } : current);
@@ -215,14 +229,6 @@ export function SettingsPanel({ onClose, onChanged, accountSignedIn, theme, them
             />
           )}
 
-          {tab === "addons" && (
-            <div className="settings-stack">
-              <div className="section-head"><Icon name="layers" size={14} />Add-ons</div>
-              <ForgeCard onChanged={onChanged} />
-              <LocalReferenceCard />
-            </div>
-          )}
-
           {tab === "settings" && (
             <div className="settings-stack">
               <div className="section-head"><Icon name="cube" size={14} />{FORGE_3D_NAME}</div>
@@ -230,6 +236,35 @@ export function SettingsPanel({ onClose, onChanged, accountSignedIn, theme, them
 
               <div className="section-head"><Icon name="download" size={14} />App updates</div>
               <UpdateCard onDialogChange={setReleaseLogOpen} />
+
+              <div className="section-head"><Icon name="plug" size={14} />Roblox Studio</div>
+              <section className="localai-card" aria-labelledby="studio-guard-title">
+                <div className="localai-head">
+                  <div className="localai-mark" aria-hidden="true">ST</div>
+                  <div className="grow-min">
+                    <div className="localai-title-row">
+                      <h3 id="studio-guard-title" className="localai-title">Ask before Studio edits</h3>
+                      <span className={`chip ${askBeforeEdits ? "free" : ""}`}>{askBeforeEdits ? "On" : "Off"}</span>
+                    </div>
+                    <p className="localai-sub">
+                      When on, every script change, code run, build or asset insert waits for your approval before it changes your place.
+                    </p>
+                  </div>
+                </div>
+                <label className={`ai-tool-toggle ${askBeforeEdits === null ? "disabled" : ""}`} style={{ marginTop: 10 }}>
+                  <input
+                    type="checkbox"
+                    checked={askBeforeEdits === true}
+                    disabled={askBeforeEdits === null}
+                    onChange={(event) => void setAskBeforeEditsEnabled(event.target.checked)}
+                  />
+                  <span className="ai-tool-switch" aria-hidden="true" />
+                  <span className="ai-tool-toggle-copy">
+                    <strong>{askBeforeEdits ? "Approval required" : "Edit without asking"}</strong>
+                    <small>{askBeforeEdits ? "Studio writes and runs stop at an approval card first." : "Chat can change your place directly, as before."}</small>
+                  </span>
+                </label>
+              </section>
 
               <div className="section-head"><Icon name="message" size={14} />Popups</div>
               <section className="localai-card" aria-labelledby="tips-title">

@@ -1,7 +1,7 @@
 {
   "name": "studioforge-ai",
   "productName": "StudioForge AI",
-  "version": "0.1.29",
+  "version": "0.1.30",
   "description": "AI coding assistant for Roblox Studio",
   "author": "StudioForge",
   "main": "dist-electron/main.js",
@@ -367,7 +367,7 @@
     "bump": "npm version patch --no-git-tag-version",
     "dev": "node scripts/dev.mjs",
     "build:renderer": "npm run relay:ensure && vite build",
-    "build:electron": "npm run relay:ensure && tsc -p tsconfig.electron.json && node scripts/pack-own-weights.mjs && node scripts/copy-xatlas-wasm.cjs && node scripts/copy-material-trainer.cjs",
+    "build:electron": "npm run relay:ensure && tsc -p tsconfig.electron.json && node scripts/clean-stale-dist.cjs && node scripts/pack-own-weights.mjs && node scripts/copy-xatlas-wasm.cjs && node scripts/copy-material-trainer.cjs",
     "train:material": "npm run build:material",
     "build:material": "npm run build:electron && node scripts/train-material-model.cjs && npm run build:electron",
     "typecheck": "npm run relay:ensure && tsc -p tsconfig.electron.json --noEmit && tsc -p tsconfig.renderer.json --noEmit",

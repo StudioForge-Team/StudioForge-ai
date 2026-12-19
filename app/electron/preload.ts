@@ -518,6 +518,12 @@ const api = {
     chatStatus: () => ipcRenderer.invoke("forge:chatStatus") as Promise<ForgeChatTrainingStatus>,
     setChatTeacherOnly: (enabled: boolean) =>
       ipcRenderer.invoke("forge:setChatTeacherOnly", enabled) as Promise<ForgeChatTrainingStatus>,
+    setChatTeacherMode: (mode: "best" | "local") =>
+      ipcRenderer.invoke("forge:setChatTeacherMode", mode) as Promise<ForgeChatTrainingStatus>,
+    retryChatTeacher: () =>
+      ipcRenderer.invoke("forge:retryChatTeacher") as Promise<ForgeChatTrainingStatus>,
+    openLocalEngineFolder: () =>
+      ipcRenderer.invoke("forge:openLocalEngineFolder") as Promise<{ ok: boolean; path: string; message?: string }>,
     retrainChat: () =>
       ipcRenderer.invoke("forge:retrainChat") as Promise<{
         ok: boolean;

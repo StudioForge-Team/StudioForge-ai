@@ -37,6 +37,11 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+TRAINER_DIR = os.path.dirname(os.path.abspath(__file__))
+if TRAINER_DIR not in sys.path:
+    sys.path.insert(0, TRAINER_DIR)
+from forge_teacher import STAGES  # noqa: E402
+
 
 # ---------------------------------------------------------------- tokens
 
@@ -370,6 +375,14 @@ class Student(nn.Module):
 # ---------------------------------------------------------------- data
 
 
+ROBLOX_STAGES = frozenset(stage["name"] for stage in STAGES if stage["roblox"])
+
+
+def is_roblox_stage(stage: object) -> bool:
+    """True for a lesson row from a Roblox stage of the teacher course."""
+    return isinstance(stage, str) and stage in ROBLOX_STAGES
+
+
 def read_rows(paths: list[str], code_only: bool = False) -> list[tuple[str, str]]:
     rows: list[tuple[str, str]] = []
     for path in paths:
@@ -384,7 +397,9 @@ def read_rows(paths: list[str], code_only: bool = False) -> list[tuple[str, str]
                 user = next((m["content"] for m in messages if m.get("role") == "user"), "")
                 assistant = next((m["content"] for m in messages if m.get("role") == "assistant"), "")
                 if user and assistant:
-                    if code_only:
+                    # Roblox rows keep the script placement text, so the student learns where each
+                    # script goes; plain Luau rows stay code-only to keep training compact.
+                    if code_only and not is_roblox_stage(row.get("stage")):
                         assistant = code_answer(str(assistant))
                     rows.append((str(user), str(assistant)))
     return rows
@@ -786,6 +801,8 @@ def self_test() -> int:
     word_cfg = Config(context=64, dim=32, layers=1, heads=4, hidden=64, dropout=0.0, vocab=VOCAB + len(tok.extra), vocab_tokens=tok.extra, code_only=True, prompt_keywords=True)
     word_model = Student(word_cfg)
     assert code_answer("Hi.\n" + sample + "\nDone.") == sample
+    assert is_roblox_stage("roblox-saving") and is_roblox_stage("full-game-obby")
+    assert not is_roblox_stage("values") and not is_roblox_stage(None)
     assert normalize_prompt("How do I print the numbers from 1 to 5 in Lua?") == "print numbers from 1 to 5"
     word_ids, word_labels, _ = lesson_tokens("add two numbers", sample, tok)
     word_ids = word_ids[:64]

@@ -1,7 +1,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 
-const { estimateTokens, fitConversation, isContextOverflow, shrinkConversation } = require("../dist-electron/contextWindow.js");
+const { estimateTokens, fitBudgetTokens, fitConversation, isContextOverflow, shrinkConversation } = require("../dist-electron/contextWindow.js");
 const { explainError } = require("../dist-electron/errorCause.js");
 
 const system = { role: "system", content: "You are StudioForge." };
@@ -213,6 +213,18 @@ test("the reply reserve grows to a tenth of the window", () => {
   assert.ok(before > 118_000 && before < 120_500, `the fixture is just under the old reserve (${before})`);
   assert.equal(fitConversation(convo, 131_072), true);
   assert.ok(estimateTokens(convo) <= 117_965, "the request leaves a tenth of the window for the reply");
+});
+
+test("a local engine overflow message is recognized, and a Forge-sized fit really fits", () => {
+  assert.equal(isContextOverflow("the request exceeds the available context size, try increasing it"), true);
+  const convo = [
+    { role: "system", content: "Rules: " + "r".repeat(30_000) },
+    { role: "user", content: "Here is my long script:\n" + "x".repeat(60_000) },
+  ];
+  const budget = fitBudgetTokens(16_384, { reserveTokens: 4_608, extraTokens: 1_300 });
+  assert.equal(budget, 10_476);
+  assert.equal(fitConversation(convo, 16_384, { reserveTokens: 4_608, extraTokens: 1_300 }), true);
+  assert.ok(estimateTokens(convo) <= budget, `fitted request stays in the message budget (${estimateTokens(convo)} <= ${budget})`);
 });
 
 test("the old Pollinations 413 is described as a small provider cap, not a long chat", () => {

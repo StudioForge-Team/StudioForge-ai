@@ -1,5 +1,4 @@
 import { startTransition, useEffect, useRef, useState, type DragEvent as ReactDragEvent } from "react";
-import { StudioPanel } from "./StudioPanel";
 import { ModelMenu } from "./ModelMenu";
 import { TrainingCard } from "./TrainingCard";
 import { ModelDirectory, modelIpcMessage, type ModelSelectionSettings } from "./ModelDirectory";
@@ -31,7 +30,7 @@ import { LEADERBOARD_CHANGED, awardForCategory, loadLeaderboardAwards, pendingAw
 import { DonationsPanel } from "./DonationsPanel";
 import { LeaderboardsPanel } from "./LeaderboardsPanel";
 import { AccountPanel } from "./AccountPanel";
-import { ForgeStreakBar, ForgeStreakDialog } from "./ForgeStreak";
+import { ForgeStreakBar, ForgeStreakDialog, StreakUnlockNotice } from "./ForgeStreak";
 import { loadStreak, recordStreakVisit, type StreakState } from "./streak";
 import { MeshBriefCard, type MeshBriefData } from "./MeshBriefCard";
 import { SAVE_REQUEST, SAVE_SYNC, reportSave, type SaveStatus } from "./saveEvents";
@@ -539,16 +538,14 @@ function timeAgo(ts: number): string {
 }
 type ShellPrefs = {
   sidebarW: number;
-  studioW: number;
   showSidebar: boolean;
-  showStudio: boolean;
   theme: "dark" | "light";
   themeId: ThemeId;
 };
 const SHELL_KEY = "sf.shell.v1";
 
 function loadShell(): ShellPrefs {
-  const base: ShellPrefs = { sidebarW: 240, studioW: 320, showSidebar: true, showStudio: true, theme: "dark", themeId: DEFAULT_THEME_ID };
+  const base: ShellPrefs = { sidebarW: 240, showSidebar: true, theme: "dark", themeId: DEFAULT_THEME_ID };
   try {
     const stored = JSON.parse(readStorage(SHELL_KEY) ?? "{}") as Partial<ShellPrefs>;
     const prefersLight = window.matchMedia?.("(prefers-color-scheme: light)").matches ?? false;
@@ -776,12 +773,13 @@ export function App() {
   const [ownedThemes, setOwnedThemes] = useState<ThemeId[]>(loadOwnedThemes);
   const [streak, setStreak] = useState<StreakState>(loadStreak);
   const [showStreak, setShowStreak] = useState(false);
+  const [streakUnlocks, setStreakUnlocks] = useState<ThemeId[]>([]);
   const ownedThemesRef = useRef(ownedThemes);
   // Owner access is an overlay, never written into the normal ownership record or cloud save,
   // so signing out immediately restores the account's real unlocks.
   const effectiveOwnedThemes = accountStatus?.owner === true ? ALL_THEME_IDS : ownedThemes;
   const [showShortcuts, setShowShortcuts] = useState(false);
-  const { sidebarW, studioW, showSidebar, showStudio, theme, themeId } = shell;
+  const { sidebarW, showSidebar, theme, themeId } = shell;
   const patchShell = (patch: Partial<ShellPrefs>) => setShell((s) => ({ ...s, ...patch }));
   const toggleTheme = () => patchShell({ theme: theme === "dark" ? "light" : "dark" });
   const setTheme = (nextThemeId: ThemeId) => {
@@ -906,10 +904,10 @@ export function App() {
       ));
       const earned = streakThemeIdsForDays(update.state.current);
       if (earned.length === 0) return;
-      setOwnedThemes((current) => {
-        const missing = earned.filter((id) => !current.includes(id));
-        return missing.length > 0 ? [...current, ...missing] : current;
-      });
+      const missing = earned.filter((id) => !ownedThemesRef.current.includes(id));
+      if (missing.length === 0) return;
+      setOwnedThemes((current) => [...new Set([...current, ...missing])]);
+      setStreakUnlocks((shown) => [...new Set([...shown, ...missing])]);
     };
     sync();
     const onFocus = () => sync();
@@ -990,8 +988,8 @@ export function App() {
     };
   }, [view]);
 
-  // Window width drives which side panels can fit. The saved preference is kept, so
-  // widening the window brings them back instead of silently forgetting the layout.
+  // Window width decides whether the chat sidebar fits. The saved preference is kept, so
+  // widening the window brings the sidebar back instead of forgetting the layout.
   const [winW, setWinW] = useState(() => window.innerWidth);
   useEffect(() => {
     const onResize = () => setWinW(window.innerWidth);
@@ -1221,9 +1219,7 @@ export function App() {
           ...(saved.themeId && isThemeId(saved.themeId) ? { themeId: saved.themeId } : {}),
           ...(saved.theme === "dark" || saved.theme === "light" ? { theme: saved.theme } : {}),
           ...(typeof saved.showSidebar === "boolean" ? { showSidebar: saved.showSidebar } : {}),
-          ...(typeof saved.showStudio === "boolean" ? { showStudio: saved.showStudio } : {}),
           ...(typeof saved.sidebarW === "number" ? { sidebarW: saved.sidebarW } : {}),
-          ...(typeof saved.studioW === "number" ? { studioW: saved.studioW } : {}),
         });
       }
       if (payload.themes) setOwnedThemes(payload.themes.filter(isThemeId));
@@ -2349,24 +2345,6 @@ export function App() {
     }
   };
 
-  /** Puts a ready-made device pass request in the composer; the user sends it, nothing is spent silently. */
-  const startDevicePass = (labels: string[]) => {
-    const list = labels.length > 0 ? labels : ["phone", "tablet", "laptop", "4K desktop", "console"];
-    // If an edit is armed, the pre-edit backup is the real draft, not the loaded prompt.
-    const hasDraft = Boolean(input.trim() || pendingImage);
-    const keptDraft = editAt !== null && editBackup
-      ? editBackup
-      : hasDraft ? { text: input, image: pendingImage } : null;
-    if (keptDraft) pushRestore(keptDraft);
-    clearEdit();
-    setPendingImage(null);
-    setView("chat");
-    setInput(
-      `Run a full device pass on the interface we have been working on.\n\nCover these profiles through Studio's device simulator: ${list.join(", ")}.\nFor each one: set the device, run the layout audit in the client, take a capture and actually look at it, fix what is wrong, then re-audit that size before moving on. Then run the interaction checks and repeat on the smallest phone and the laptop size.\nFinish with a per-profile table: what you measured, what the capture showed, what you changed and what is still unverified. Put Studio's device simulator back when you are done.`,
-    );
-    requestAnimationFrame(() => taRef.current?.focus());
-  };
-
   const closeModelPicker = () => {
     setShowPicker(false);
     requestAnimationFrame(() => modelButtonRef.current?.focus());
@@ -2409,7 +2387,6 @@ export function App() {
   };
 
   const connectStudio = () => {
-    patchShell({ showStudio: true });
     void sf.studio.connect();
   };
 
@@ -2527,11 +2504,6 @@ export function App() {
         patchShell({ showSidebar: !showSidebar });
         return;
       }
-      if (mod && e.shiftKey && key === "s") {
-        e.preventDefault();
-        patchShell({ showStudio: !showStudio });
-        return;
-      }
       if (mod && e.shiftKey && key === "l") {
         e.preventDefault();
         toggleTheme();
@@ -2550,7 +2522,7 @@ export function App() {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [settings, showSidebar, showStudio, showShortcuts, showPicker, view, messages.length]);
+  }, [settings, showSidebar, showShortcuts, showPicker, view, messages.length]);
 
   const modelLabel = settings?.model
     ? settings.modelName || prettyModel(settings.model)
@@ -2608,12 +2580,10 @@ export function App() {
     ? `${meshResult.size.x.toFixed(1)} × ${meshResult.size.y.toFixed(1)} × ${meshResult.size.z.toFixed(1)}`
     : "";
 
-  // Leave the chat at least 380px before giving it more neighbours, hiding the Studio
-  // panel first and then the sidebar. Preferences are untouched, so both return on resize.
+  // Leave the chat at least 380px before showing the sidebar too. The preference is
+  // untouched, so the sidebar returns when the window is wide enough again.
   const CHAT_MIN = 380;
-  const studioHasRoom = winW - 52 - (showSidebar ? sidebarW : 0) - studioW >= CHAT_MIN;
-  const sidebarHasRoom = winW - 52 - sidebarW - (studioHasRoom ? studioW : 0) >= CHAT_MIN;
-  const showStudioNow = showStudio && studioHasRoom;
+  const sidebarHasRoom = winW - 52 - sidebarW >= CHAT_MIN;
   const showSidebarNow = showSidebar && sidebarHasRoom;
   const pinnedIds = new Set(pinnedChats);
   const chatHits = searchChats(chats, chatQuery, pinnedChats);
@@ -2676,9 +2646,8 @@ export function App() {
       className="shell"
       style={
         {
-          gridTemplateColumns: `52px ${showSidebarNow ? sidebarW : 0}px 1fr ${showStudioNow ? studioW : 0}px`,
+          gridTemplateColumns: `52px ${showSidebarNow ? sidebarW : 0}px 1fr`,
           "--sidebar-w": `${sidebarW}px`,
-          "--studio-w": `${studioW}px`,
         } as React.CSSProperties
       }
     >
@@ -2694,13 +2663,6 @@ export function App() {
           disabled={!sidebarHasRoom}
           title={sidebarHasRoom ? `Show or hide the sidebar (${shortcutText("Ctrl", "B")})` : "Widen the window to show the sidebar"}
         ><Icon name="panel-left" /></button>
-        <button
-          className={`rail-btn ${showStudioNow ? "active" : ""}`}
-          onClick={() => patchShell({ showStudio: !showStudio })}
-          aria-label="Toggle Studio panel"
-          disabled={!studioHasRoom}
-          title={studioHasRoom ? `Show or hide the Studio panel (${shortcutText("Ctrl", "Shift", "S")})` : "Widen the window to show the Studio panel"}
-        ><Icon name="panel-right" /></button>
         <button className={`rail-btn ${view === "settings" ? "active" : ""}`} onClick={() => setView("settings")} aria-label="Settings" title="Settings"><Icon name="settings" /></button>
         <button className="rail-btn" onClick={() => setShowShortcuts(true)} aria-label="Keyboard shortcuts" title="Keyboard shortcuts (?)"><Icon name="keyboard" /></button>
       </nav>
@@ -2859,7 +2821,7 @@ export function App() {
         <button className="side-item" onClick={() => { setGeneratorError(""); setView("generator"); }}><Icon name="cube" size={15} />3D Model Generator</button>
         <button className="side-item" onClick={() => setView("training")}><Icon name="activity" size={15} />Trainer</button>
         <button className="side-item" onClick={() => setView("skills")}><Icon name="sparkles" size={15} />Skills</button>
-        <button className="side-item" onClick={() => setView("settings")}><Icon name="settings" size={15} />Settings & add-ons</button>
+        <button className="side-item" onClick={() => setView("settings")}><Icon name="settings" size={15} />Settings</button>
         <div className="side-label"><Icon name="trophy" size={11} />Community</div>
         <button className="side-item" onClick={() => setView("account")}>
           <Icon name="user" size={15} />Account
@@ -2871,12 +2833,29 @@ export function App() {
           {loadSponsorTotal() > 0 && <span className="side-value">${loadSponsorTotal().toLocaleString()}</span>}
         </button>
         <div className="side-label"><Icon name="plug" size={11} />Roblox Studio</div>
-        <div className="side-item static" title={studioOk ? studioInfo.name ?? "Connected" : studioInfo.message ?? "Not connected"}>
-          <span className={`dot ${studioOk ? "ok" : studioInfo.status === "connecting" ? "warn" : ""}`} />
+        <button
+          type="button"
+          className="side-item"
+          onClick={() => { if (!studioOk && studioInfo.status !== "connecting") connectStudio(); }}
+          disabled={studioInfo.status === "connecting"}
+          title={studioOk ? studioInfo.name ?? "Connected" : studioInfo.message ?? "Connect to Roblox Studio"}
+        >
+          <span className={`dot ${studioOk ? "ok" : studioInfo.status === "connecting" ? "warn" : studioInfo.status === "error" ? "err" : ""}`} />
           <span className="truncate">
-            {studioOk ? studioInfo.name ?? "Connected" : studioInfo.status === "connecting" ? "Connecting…" : "Not connected"}
+            {studioOk
+              ? studioInfo.name ?? "Connected"
+              : studioInfo.status === "connecting"
+                ? "Connecting…"
+                : studioInfo.status === "error"
+                  ? "Retry Studio connection"
+                  : "Connect Studio"}
           </span>
-        </div>
+        </button>
+        {!studioOk && studioInfo.status === "error" && studioInfo.message && (
+          <div className="side-studio-error muted small" role="alert" title={studioInfo.hint ?? studioInfo.message}>
+            {studioInfo.message}
+          </div>
+        )}
         <ForgeStreakBar streak={streak} onOpen={() => setShowStreak(true)} />
       </aside>}
 
@@ -3553,7 +3532,6 @@ export function App() {
                   studio={studioInfo}
                   onChooseModel={openModels}
                   onConnectStudio={connectStudio}
-                  onOpenStudio={() => patchShell({ showStudio: true })}
                   onSkip={() => {
                     setSkipOnboarding(true);
                     writeSession("sf.skipOnboarding", "1");
@@ -3956,13 +3934,8 @@ export function App() {
         )}
       </main>
 
-      {showStudioNow && <StudioPanel onDevicePass={startDevicePass} />}
-
       {showSidebarNow && (
-        <Resizer side="sidebar" width={sidebarW} setWidth={(w) => patchShell({ sidebarW: w })} min={160} max={380} />
-      )}
-      {showStudioNow && (
-        <Resizer side="studio" width={studioW} setWidth={(w) => patchShell({ studioW: w })} min={240} max={520} />
+        <Resizer width={sidebarW} setWidth={(w) => patchShell({ sidebarW: w })} min={160} max={380} />
       )}
 
       <UpdateBanner previewSignal={updateSignal} />
@@ -3973,6 +3946,12 @@ export function App() {
         activeThemeId={themeId}
         onUseTheme={setTheme}
         onClose={() => setShowStreak(false)}
+      />
+      <StreakUnlockNotice
+        themeIds={streakUnlocks}
+        onUseTheme={(id) => { setTheme(id); setStreakUnlocks([]); }}
+        onOpen={() => { setStreakUnlocks([]); setShowStreak(true); }}
+        onDismiss={() => setStreakUnlocks([])}
       />
       <SponsorPrompt
         active={view === "chat"}

@@ -18,7 +18,7 @@ const { extractTextToolCalls, parseToolArguments } = require("../dist-electron/t
 const { prepareStudioRequest } = require("../dist-electron/studioRequest.js");
 const { STUDIO_TOOLSET } = require("../dist-electron/studioTools.js");
 const { preflightLuau, studioWriteContext } = require("../dist-electron/luauPreflight.js");
-const { ROBLOX_RECIPES, robloxTurnGuidance, selectRobloxRecipes } = require("../dist-electron/robloxRecipes.js");
+const { SAMPLE_GAMES } = require("../test/fixtures/robloxSampleGames.cjs");
 const { buildGuidance } = require("../dist-electron/chatMode.js");
 const { repairToolName, textToolAliases } = require("../dist-electron/toolCallRepair.js");
 
@@ -52,28 +52,28 @@ function studioCalls() {
     .filter((entry) => entry.kind === "call");
 }
 
-function recipeScriptCode(id, index = 0) {
-  const recipe = ROBLOX_RECIPES.find((entry) => entry.id === id);
-  assert(recipe, `missing recipe ${id}`);
-  const part = recipe.scripts[index];
+function sampleScriptCode(id, index = 0) {
+  const sample = SAMPLE_GAMES.find((entry) => entry.id === id);
+  assert(sample, `missing sample game ${id}`);
+  const part = sample.scripts[index];
   assert(part, `missing script ${index} in ${id}`);
   return part.code;
 }
 
-function fillRecipe(value) {
+function fillSample(value) {
   if (typeof value === "string") {
     return value
-      .replace("__DATASTORE_RECIPE__", recipeScriptCode("datastore-currency"))
-      .replace("__SERVER_RECIPE__", recipeScriptCode("server-authority"))
-      .replace("__GUI_CLIENT__", recipeScriptCode("gui-button", 0))
-      .replace("__GUI_SERVER__", recipeScriptCode("gui-button", 1))
-      .replace("__MOTION_RECIPE__", recipeScriptCode("part-motion", 0))
-      .replace("__COMBAT_SERVER__", recipeScriptCode("combat-hit", 0))
-      .replace("__COMBAT_CLIENT__", recipeScriptCode("combat-hit", 1));
+      .replace("__DATASTORE_SAMPLE__", sampleScriptCode("datastore-currency"))
+      .replace("__SERVER_SAMPLE__", sampleScriptCode("server-authority"))
+      .replace("__GUI_CLIENT__", sampleScriptCode("gui-button", 0))
+      .replace("__GUI_SERVER__", sampleScriptCode("gui-button", 1))
+      .replace("__MOTION_SAMPLE__", sampleScriptCode("part-motion", 0))
+      .replace("__COMBAT_SERVER__", sampleScriptCode("combat-hit", 0))
+      .replace("__COMBAT_CLIENT__", sampleScriptCode("combat-hit", 1));
   }
-  if (Array.isArray(value)) return value.map(fillRecipe);
+  if (Array.isArray(value)) return value.map(fillSample);
   if (value && typeof value === "object") {
-    return Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, fillRecipe(entry)]));
+    return Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, fillSample(entry)]));
   }
   return value;
 }
@@ -123,7 +123,7 @@ async function main() {
   for (const scenario of model.scenarios) {
     const parsed = parseToolArguments(scenario.rawArguments, false);
     assert(parsed.ok, `${scenario.label}: the fake model sent arguments the app cannot parse`);
-    const args = fillRecipe(parsed.args);
+    const args = fillSample(parsed.args);
     const before = studioCalls().length;
     const prepared = prepareStudioRequest(scenario.rawName, args, offered);
     const expectedName = scenario.rawName === "run_luau" ? "execute_luau"
@@ -161,9 +161,17 @@ async function main() {
       assert(call.args.code.includes("workspace.Coin"), "game.Workspace did not become workspace");
       assert(call.args.code.includes(":Connect("), ":connect() did not become :Connect()");
     }
-    if (scenario.recipe) {
-      assert.equal(call.args.edits[0].new_string, recipeScriptCode(scenario.recipe, scenario.recipeIndex ?? 0), `${scenario.label}: the recipe changed on the way to Studio`);
-      assert.equal(prepared.preflightFixes.length, 0, `${scenario.label}: a correct recipe needed repairs`);
+    if (scenario.label.startsWith("extra end at EOF")) {
+      assert.equal(call.args.code.trim(), "print(1)", "the stray end at end of file was not removed");
+      assert(prepared.preflightFixes.some((fix) => /stray "end"/.test(fix)), "the stray end repair was not reported");
+    }
+    if (scenario.label.startsWith("statement if/else plus a missing function end")) {
+      assert.match(call.args.code, /\nend$/, "the missing function end was not added");
+      assert(prepared.preflightFixes.some((fix) => /missing final "end"/.test(fix)), "the missing final end repair was not reported");
+    }
+    if (scenario.sample) {
+      assert.equal(call.args.edits[0].new_string, sampleScriptCode(scenario.sample, scenario.sampleIndex ?? 0), `${scenario.label}: the sample game changed on the way to Studio`);
+      assert.equal(prepared.preflightFixes.length, 0, `${scenario.label}: a correct sample game needed repairs`);
     }
     accepted += 1;
     console.log(`ACCEPTED ${scenario.label} -> ${prepared.name} (${prepared.preflightFixes.length} Luau repairs, ${prepared.argNotes.length} argument repairs)`);
@@ -186,28 +194,18 @@ async function main() {
   accepted += 1;
   console.log("ACCEPTED printed run_luau{...} -> execute_luau");
 
-  // Prompt assembly: the fixed request must receive the copyable recipes and the Build contract
-  // must point at them. main.ts must interpolate the same function, not a lookalike.
-  const guidance = robloxTurnGuidance(model.request);
-  assert(guidance.includes("Copyable Roblox recipes"), "the recipe block header is missing");
-  assert(guidance.includes("Saved currency"), "the DataStore recipe is missing from the fixed request");
-  assert(guidance.includes("part that moves"), "the motion recipe is missing from the fixed request");
-  assert(guidance.includes("```lua"), "the recipe code fence is missing");
-  assert(guidance.includes(recipeScriptCode("datastore-currency")), "the DataStore recipe body is not copyable in the prompt");
-  assert(guidance.includes(recipeScriptCode("touch-currency")), "the touch-currency recipe body is not copyable in the prompt");
-  assert(guidance.includes(recipeScriptCode("part-motion", 0)), "the loop recipe body is not copyable in the prompt");
-  assert(guidance.includes(recipeScriptCode("part-motion", 1)), "the touch recipe body is not copyable in the prompt");
-  const guiGuidance = robloxTurnGuidance("Add a GUI button that claims a reward");
-  assert(guiGuidance.includes(recipeScriptCode("gui-button", 0)), "the GUI request does not receive the GUI LocalScript");
-  assert(guiGuidance.includes(recipeScriptCode("gui-button", 1)), "the GUI request does not receive the GUI server Script");
-  assert(robloxTurnGuidance("Make a secure shop purchase with a remote").includes(recipeScriptCode("server-authority")), "the server-authority request does not receive its recipe");
-  assert.deepEqual(selectRobloxRecipes(model.request).map((recipe) => recipe.id), ["datastore-currency", "touch-currency", "part-motion"]);
-  assert(/copyable Roblox recipe/i.test(buildGuidance("Build")), "the Build contract does not reference the recipes");
-
+  // Prompt assembly: the app must supply no copyable game recipes. The Build contract and
+  // main.ts must not reference recipes or pass recipe sources to the request prep.
+  const guidance = buildGuidance("Build");
+  assert(!/recipe/i.test(guidance), "the Build contract still references recipes");
   const mainSource = fs.readFileSync(path.join(__dirname, "..", "electron", "main.ts"), "utf8");
-  assert(mainSource.includes("robloxTurnGuidanceForMode(requestedMode, recentUser"), "main.ts does not build the recipe guidance from the request");
-  assert(mainSource.includes("${robloxGuidance ?"), "main.ts does not put the recipe guidance into the system prompt");
-  console.log("PROMPT   fixed request receives the DataStore, touch-currency and motion recipes; the Build contract points at them");
+  assert(!/robloxRecipes|robloxTurnGuidance|selectRobloxRecipes|recipeSources/.test(mainSource), "main.ts still supplies recipes");
+  assert(!/recipe/i.test(mainSource), "main.ts still mentions recipes");
+  const requestSource = fs.readFileSync(path.join(__dirname, "..", "electron", "studioRequest.ts"), "utf8");
+  assert(!/recipe/i.test(requestSource), "studioRequest.ts still restores recipe helpers");
+  assert.equal(fs.existsSync(path.join(__dirname, "..", "dist-electron", "robloxRecipes.js")), false, "the recipe module still ships in dist-electron");
+  assert.equal(fs.existsSync(path.join(__dirname, "..", "dist-electron", "recipeHelpers.js")), false, "the recipe helper module still ships in dist-electron");
+  console.log("PROMPT   no copyable recipes are supplied; the app uses rules, Build contract and training only");
 
   await bridge.disconnect();
   fs.rmSync(logPath, { force: true });

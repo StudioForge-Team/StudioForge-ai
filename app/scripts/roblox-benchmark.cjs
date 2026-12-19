@@ -5,11 +5,11 @@
  * This is deliberately not a fake-model test. It calls three paths through the same keyless
  * Kilo gateway the app uses:
  *   - the shipped default path: Nemotron 3 Ultra (550B) with the app's Roblox rules, Build
- *     contract and matching copyable recipes, then the real prepareStudioRequest preflight/review
+ *     contract and auto-attached training, then the real prepareStudioRequest preflight/review
  *     plus a bounded repair loop and the fake Studio. This is what a fresh install uses.
- *   - the stress path: the small Nemotron Lightning model with the same app rules, recipes and
+ *   - the stress path: the small Nemotron Lightning model with the same app rules, training and
  *     repair. It proves the path can carry a weak model.
- *   - the stronger-model-alone baseline: one raw generation with no app recipes and no app repair.
+ *   - the stronger-model-alone baseline: one raw generation with no app rules, training or repair.
  *     Its raw output is judged by the same preflight, review, Luau parser and fake Studio, so a
  *     repair is never hidden.
  *
@@ -21,8 +21,8 @@
  *   10% Luau syntax clean (same parser the app uses; not an independent compiler)
  *
  * The app path is allowed to use its own review repair, because that is part of the product.
- * The stronger model is not given the app's recipes or repair loop, because this compares the
- * app's full Roblox path with the stronger model alone. The report states this difference.
+ * The stronger model is not given the app's rules, training or repair loop, because this compares
+ * the app's full Roblox path with the stronger model alone. The report states this difference.
  *
  * Run: npm run benchmark:roblox
  * Environment:
@@ -37,19 +37,21 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const crypto = require("node:crypto");
+const http = require("node:http");
+const https = require("node:https");
 
 const { RobloxBridge, studioLaunchFromEnv } = require("../dist-electron/roblox.js");
 const { prepareStudioRequest, REVIEW_REPAIR_ATTEMPTS } = require("../dist-electron/studioRequest.js");
 const { preflightLuau, studioWriteContext, luauSourceWithoutComments } = require("../dist-electron/luauPreflight.js");
 const { reviewRobloxWrite } = require("../dist-electron/robloxReview.js");
 const { ROBLOX_RULES } = require("../dist-electron/studioTools.js");
+const { autoTrainingBlock } = require("../dist-electron/training.js");
 const { buildGuidance } = require("../dist-electron/chatMode.js");
-const { robloxTurnGuidance } = require("../dist-electron/robloxRecipes.js");
 const { FREE_DEFAULT } = require("../dist-electron/freeDefault.js");
 const { QUIET_MODELS } = require("../dist-electron/busyFallback.js");
 
 const ROOT = path.resolve(__dirname, "..");
-const PROMPTS_PATH = path.join(ROOT, "benchmark", "roblox-prompts.json");
+const PROMPTS_PATH = path.resolve(process.env.STUDIOFORGE_BENCH_PROMPTS || path.join(ROOT, "benchmark", "roblox-prompts.json"));
 const REPORT_DIR = path.resolve(process.env.STUDIOFORGE_BENCH_REPORT_DIR || path.join(ROOT, "benchmark-results"));
 const ALL_PROMPTS = JSON.parse(fs.readFileSync(PROMPTS_PATH, "utf8"));
 const ONLY = (process.env.STUDIOFORGE_BENCH_ONLY || "")
@@ -137,8 +139,12 @@ function normalizeScripts(value) {
   return list.map((entry) => {
     if (!entry || typeof entry !== "object") return null;
     const filePath = asText(entry.path ?? entry.file_path ?? entry.filePath ?? entry.target_file);
-    const code = asText(entry.code ?? entry.source ?? entry.new_string ?? entry.luau);
+    const rawCode = entry.code ?? entry.source ?? entry.new_string ?? entry.luau;
+    const code = asText(Array.isArray(rawCode)
+      ? rawCode.filter((line) => typeof line === "string").join("\n")
+      : rawCode);
     if (!filePath || !code) return null;
+    if (/^(?:complete luau|complete script|the complete script|your code here)[.!]?$/i.test(code)) return null;
     return {
       path: filePath,
       className: canonicalClass(entry.className ?? entry.class_name ?? entry.type, filePath),
@@ -162,7 +168,10 @@ function parseBundle(text) {
     return { scripts: [], raw, error: `invalid JSON: ${error instanceof Error ? error.message : String(error)}` };
   }
   const scripts = normalizeScripts(parsed);
-  if (scripts.length === 0) return { scripts: [], raw, error: "the JSON contained no script with a path and code" };
+  if (scripts.length === 0) {
+    const placeholder = /"code"\s*:\s*"\s*(?:complete luau|complete script|the complete script|your code here)[.!]?\s*"/i.test(raw);
+    return { scripts: [], raw, error: placeholder ? "the JSON repeated the schema placeholder instead of real scripts" : "the JSON contained no script with a path and code" };
+  }
   return { scripts, raw, error: null };
 }
 
@@ -265,7 +274,62 @@ function repairPrompt(parseError, evaluation) {
     ...(evaluation?.errors || []),
     ...(evaluation?.warnings || []),
   ];
-  return `Your last answer did not pass StudioForge's deterministic preflight and review. Nothing was sent to Studio. Fix every issue below and return the same complete JSON object with all original scripts:\n- ${issues.join("\n- ")}\nKeep every working feature. Do not remove the server/client split. Return JSON only, with no markdown.`;
+  const localPlayer = issues.some((issue) => /Players\.LocalPlayer/.test(issue));
+  const serverFix = localPlayer
+    ? "\nServer fix: delete every line that reads Players.LocalPlayer or PlayerGui from the server Script. Do not copy client lines into it. The OnServerEvent callback already receives player; define every helper you call in that script."
+    : "";
+  const placeholder = issues.some((issue) => /placeholder/i.test(issue));
+  const placeholderFix = placeholder
+    ? "\nDo not repeat the output-schema wording. Replace the placeholder with the two complete scripts for the user's request: the server Script with real game logic and the client LocalScript with real HUD code."
+    : "";
+  const missingHelper = issues.some((issue) => /never defined in this script/.test(issue));
+  const helperFix = missingHelper
+    ? "\nHelper fix: add each missing function as a real `local function name(...) ... end` above the code that calls it, and keep every other line that already works. Do not shorten the script by dropping helpers."
+    : "";
+  return `Your last answer did not pass StudioForge's deterministic preflight and review. Nothing was sent to Studio. Fix every issue below and return the same complete JSON object with all original scripts:\n- ${issues.join("\n- ")}${serverFix}${placeholderFix}${helperFix}\nEach script has one \"path\", one \"className\", and one \"code\" string with the whole script. Do not send \"code\" as a list of lines and do not repeat the \"code\" field. Keep every working feature. Do not remove the server/client split. Return JSON only, with no markdown.`;
+}
+
+/**
+ * POST JSON with node's own http module. The global fetch in Node has a 300 second header
+ * timeout that no passed AbortSignal can extend, so a slow local model that needs more than five
+ * minutes for a full-game answer would fail with "fetch failed" even below its own timeout.
+ */
+function postJson(url, payload, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    let target;
+    try {
+      target = new URL(url);
+    } catch (error) {
+      reject(error);
+      return;
+    }
+    const transport = target.protocol === "https:" ? https : http;
+    const body = JSON.stringify(payload);
+    const request = transport.request({
+      protocol: target.protocol,
+      hostname: target.hostname,
+      port: target.port || (target.protocol === "https:" ? 443 : 80),
+      path: `${target.pathname}${target.search}`,
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "Content-Length": Buffer.byteLength(body),
+        ...(API_KEY ? { Authorization: `Bearer ${API_KEY}` } : {}),
+      },
+      timeout: timeoutMs,
+    }, (response) => {
+      const chunks = [];
+      response.on("data", (chunk) => chunks.push(chunk));
+      response.on("end", () => {
+        resolve({ status: response.statusCode || 0, text: Buffer.concat(chunks).toString("utf8") });
+      });
+      response.on("error", (error) => reject(error));
+      response.on("aborted", () => reject(new Error("the response ended before the model finished")));
+    });
+    request.on("timeout", () => request.destroy(new Error(`request timed out after ${Math.round(timeoutMs / 1000)}s`)));
+    request.on("error", (error) => reject(error));
+    request.end(body);
+  });
 }
 
 async function callModel(model, system, messages, options = {}) {
@@ -284,15 +348,14 @@ async function callModel(model, system, messages, options = {}) {
   for (let attempt = 0; attempt < 6; attempt += 1) {
     let response;
     try {
-      response = await fetch(`${BASE_URL}/chat/completions`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          ...(API_KEY ? { Authorization: `Bearer ${API_KEY}` } : {}),
-        },
-        body: JSON.stringify(body),
-        signal: AbortSignal.timeout(TIMEOUT_MS),
-      });
+      const answer = await postJson(`${BASE_URL}/chat/completions`, body, TIMEOUT_MS);
+      response = {
+        status: answer.status,
+        ok: answer.status >= 200 && answer.status < 300,
+        text: async () => answer.text,
+        json: async () => JSON.parse(answer.text),
+        clone: () => ({ text: async () => answer.text }),
+      };
     } catch (error) {
       throw new Error(`Could not reach ${BASE_URL} for ${model}: ${error instanceof Error ? error.message : String(error)}`);
     }
@@ -369,19 +432,18 @@ function appSystem(prompt) {
     "You are StudioForge AI, a senior Roblox engineer. Produce complete, runnable Luau for the request.",
     ROBLOX_RULES,
     buildGuidance("Build"),
-    robloxTurnGuidance(prompt.request),
-    "Benchmark output contract: return one JSON object only, with this exact shape:",
-    '{"scripts":[{"path":"game.ServerScriptService.Name","className":"Script","code":"complete Luau"}]}',
-    "Every code value must be a complete script, not a fragment or markdown. Use LocalScript only in StarterPlayer.StarterPlayerScripts. Put server Scripts in ServerScriptService. Return every script the request names; a LocalScript and its server Script are two entries. Keep the total answer under 6000 tokens. Do not repeat the recipes, add long comments, or return more than the requested scripts. Do not use tools in this benchmark. Do not add prose outside the JSON.",
+    autoTrainingBlock(prompt.request),
+    "Benchmark output contract: return one JSON object only. It has a single top-level key \"scripts\" whose value is a list of script objects for the finished game scripts.",
+    "Each script object has exactly three keys: \"path\" (the full game.Service.ScriptName location), \"className\" (\"Script\" for a server Script in ServerScriptService, or \"LocalScript\" for StarterPlayer.StarterPlayerScripts), and \"code\" (the complete script text as one string with real Luau code).",
+    "Every code value is one complete script string, never a list of lines and never a second code field, not a fragment or markdown. Use LocalScript only in StarterPlayer.StarterPlayerScripts. Put server Scripts in ServerScriptService. A server Script never has Players.LocalPlayer or PlayerGui lines; use the player parameter from OnServerEvent. Define every helper function you call in the same script, or the review stops the script. Return every script the request names; a LocalScript and its server Script are two entries. An Edit-mode map setup block is not a Script: do not include it in the JSON. Keep the total answer under 6000 tokens. Do not add long comments or return more than the requested scripts. Do not use tools in this benchmark. Do not add prose outside the JSON.",
   ].filter(Boolean).join("\n\n");
 }
 
 function strongSystem() {
   return [
     "You are a senior Roblox engineer. Write complete, runnable Luau for the request. You know Roblox security, replication, DataStore limits, mobile input and UI behaviour.",
-    "Return one JSON object only, with this exact shape:",
-    '{"scripts":[{"path":"game.ServerScriptService.Name","className":"Script","code":"complete Luau"}]}',
-    "Every code value must be a complete script, not a fragment or markdown. Use LocalScript only in StarterPlayer.StarterPlayerScripts. Put server Scripts in ServerScriptService. Do not add prose outside the JSON.",
+    "Return one JSON object only. It has a single top-level key \"scripts\" whose value is a list of script objects. Each script object has exactly three keys: \"path\" (the full game.Service.ScriptName location), \"className\" (\"Script\" for a server Script in ServerScriptService, or \"LocalScript\" for StarterPlayer.StarterPlayerScripts), and \"code\" (the complete script text as one string with real Luau code).",
+    "Every code value is one complete script string, never a list of lines and never a second code field, not a fragment or markdown. Use LocalScript only in StarterPlayer.StarterPlayerScripts. Put server Scripts in ServerScriptService. Keep the total answer under 6000 tokens. Do not add prose outside the JSON.",
   ].join("\n\n");
 }
 
@@ -493,7 +555,7 @@ async function runApp(prompt, bridge, appModel = WEAK_MODEL) {
     : (process.env.STUDIOFORGE_BENCH_REASONING || FREE_DEFAULT.thinking || "medium");
   let raw = await callModel(appModel, system, [{ role: "user", content: prompt.request }], {
     reasoningEffort: appReasoning,
-    retryNote: "Your previous answer was cut off. Return only the JSON object, with every requested script, under 6000 tokens. Do not repeat the recipe text, long comments or extra scripts.",
+    retryNote: "Your previous answer was cut off. Return only the JSON object, with every requested script, under 6000 tokens. Do not add long comments or extra scripts.",
   });
   let attempts = 0;
   const repairHistory = [];
@@ -515,7 +577,7 @@ async function runApp(prompt, bridge, appModel = WEAK_MODEL) {
       { role: "user", content: repairPrompt(parsed.error, evaluation) },
     ], {
       reasoningEffort: appReasoning,
-      retryNote: "Your previous answer was cut off. Return only the corrected JSON object, with every requested script, under 6000 tokens. Do not repeat the recipe text, long comments or extra scripts.",
+      retryNote: "Your previous answer was cut off. Return only the corrected JSON object, with every requested script, under 6000 tokens. Do not add long comments or extra scripts.",
     });
     raw = repaired;
     parsed = parseBundle(raw.content);
@@ -656,9 +718,9 @@ function markdownReport(report) {
   lines.push("");
   lines.push("## What is compared");
   lines.push("");
-  lines.push(`- **Shipped app path:** \`${report.models.app}\` (the app's default) with the app's Roblox rules, Build contract and matching recipes, then the real preflight/review, a bounded review repair loop (up to ${REVIEW_REPAIR_ATTEMPTS}), and the fake Studio write. This is what a fresh install uses.`);
-  lines.push(`- **Stress app path:** \`${report.models.weak}\` with the same app rules, recipes and repair. This proves the path can carry a small model; it is not the shipped default.`);
-  lines.push(`- **Stronger model alone:** \`${report.models.strong}\`, one raw generation, no app recipes and no app repair.`);
+  lines.push(`- **Shipped app path:** \`${report.models.app}\` (the app's default) with the app's Roblox rules, Build contract and auto-attached training, then the real preflight/review, a bounded review repair loop (up to ${REVIEW_REPAIR_ATTEMPTS}), and the fake Studio write. This is what a fresh install uses.`);
+  lines.push(`- **Stress app path:** \`${report.models.weak}\` with the same app rules, training and repair. This proves the path can carry a small model; it is not the shipped default.`);
+  lines.push(`- **Stronger model alone:** \`${report.models.strong}\`, one raw generation, no app rules, training or app repair.`);
   lines.push(`- **Provider:** ${report.provider.name} at \`${report.provider.baseUrl}\`.`);
   lines.push(`- **Same scorers for every side:** Luau preflight, Roblox review, the bundled Luau parser, required capability checks, and the fake Studio write path.`);
   lines.push("");
@@ -699,9 +761,9 @@ function markdownReport(report) {
   lines.push("");
   lines.push("## Honest limits");
   lines.push("");
-  lines.push("- The shipped app path includes its deterministic repair and recipes. The stronger baseline does not. This compares the product's Roblox path with the stronger model alone, not two identical prompts. The stress path uses the same product path with a smaller model.");
+  lines.push("- The shipped app path includes its deterministic repair and training. The stronger baseline does not. This compares the product's Roblox path with the stronger model alone, not two identical prompts. The stress path uses the same product path with a smaller model.");
   lines.push("- The shipped default and the stronger baseline can be the same model. In that case the shipped column measures the app pipeline itself; the stress column is the small-model test. Set `STUDIOFORGE_BENCH_STRONG_MODEL` and a key to compare a paid frontier model.");
-  lines.push("- The models are real HTTP calls through the app's keyless Kilo gateway. No fake model and no hand-written recipe output is used.");
+  lines.push("- The models are real HTTP calls through the app's keyless Kilo gateway. No fake model and no hand-written sample output is used.");
   lines.push("- The fake Studio checks parsing, preflight, context and write acceptance. It does not run a Roblox place or simulate gameplay.");
   lines.push("- The strong model can be slower or rate-limited. A failed call stops the run; it is never replaced by a fake result.");
   lines.push("");
@@ -808,9 +870,9 @@ async function main() {
     })),
     aggregate,
     methodology: {
-      appPath: "Shipped default model + app rules, Build contract, matching recipes + real preflight/review + bounded repair + fake Studio",
-      stressPath: "Small model + the same app rules, recipes and repair; not the shipped default",
-      strongPath: "Strong model raw, one generation, no app recipes or repair",
+      appPath: "Shipped default model + app rules, Build contract, auto-attached training + real preflight/review + bounded repair + fake Studio",
+      stressPath: "Small model + the same app rules, training and repair; not the shipped default",
+      strongPath: "Strong model raw, one generation, no app rules, training or repair",
       scores: "35 studio + 30 behaviour + 15 review errors + 10 review warnings + 10 Luau syntax",
       reviewRepairAttempts: REVIEW_REPAIR_ATTEMPTS,
     },

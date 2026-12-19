@@ -1,0 +1,172 @@
+[
+  {
+    "id": "full-obby",
+    "title": "Complete checkpoint obby with saved stage and finish reward",
+    "request": "Build a complete obby game loop for a new place. Return two complete scripts. A server Script in ServerScriptService must create leaderstats with Stage and Wins, load each player's saved stage with DataStore (GetAsync inside pcall, default 0), save on PlayerRemoving and in game:BindToClose, handle parts under workspace.Checkpoints by their Stage attribute or the number in the part name, update Stage on touch with a per-player cooldown, place the character at the saved checkpoint on CharacterAdded, and mark a checkpoint with a Finish attribute to add 1 Win, save and respawn the player. A LocalScript in StarterPlayer.StarterPlayerScripts must create a ScreenGui parented to Players.LocalPlayer.PlayerGui with TextLabels for Stage and Wins, update both labels when the leaderstats values change, and show a short goal hint. Do not use DataStore in the LocalScript.",
+    "required": [
+      {
+        "role": "server",
+        "pathHint": "ServerScriptService",
+        "className": "Script",
+        "label": "server Script in ServerScriptService",
+        "behaviors": [
+          { "label": "gets DataStoreService", "pattern": "GetService\\s*\\(\\s*[\"']DataStoreService[\"']\\s*\\)" },
+          { "label": "reads with GetAsync inside pcall", "pattern": "\\bpcall\\s*\\([\\s\\S]{0,400}?\\bGetAsync\\s*\\(" },
+          { "label": "writes with SetAsync or UpdateAsync inside pcall", "pattern": "\\bpcall\\s*\\([\\s\\S]{0,400}?\\b(?:SetAsync|UpdateAsync)\\s*\\(" },
+          { "label": "handles PlayerAdded", "pattern": "\\bPlayerAdded\\s*:\\s*Connect\\s*\\(" },
+          { "label": "handles PlayerRemoving", "pattern": "\\bPlayerRemoving\\s*:\\s*Connect\\s*\\(" },
+          { "label": "saves on BindToClose", "pattern": "\\bBindToClose\\s*\\(" },
+          { "label": "creates leaderstats", "pattern": "[\"']leaderstats[\"']" },
+          { "label": "tracks Stage and Wins", "pattern": "[\"']Stage[\"'][\\s\\S]{0,800}?[\"']Wins[\"']|[\"']Wins[\"'][\\s\\S]{0,800}?[\"']Stage[\"']" },
+          { "label": "connects Touched on checkpoints", "pattern": "\\.Touched\\s*:\\s*Connect\\s*\\(" },
+          { "label": "places the character at a checkpoint", "pattern": "\\bCharacterAdded\\b[\\s\\S]{0,800}?(?:PivotTo|MoveTo|CFrame)" },
+          { "label": "handles the Finish attribute", "pattern": "GetAttribute\\s*\\(\\s*[\"']Finish[\"']\\s*\\)" },
+          { "label": "does not read LocalPlayer on the server", "absent": "\\bPlayers\\s*\\.\\s*LocalPlayer\\b" }
+        ]
+      },
+      {
+        "role": "client",
+        "pathHint": "StarterPlayer",
+        "className": "LocalScript",
+        "label": "LocalScript in StarterPlayerScripts",
+        "behaviors": [
+          { "label": "creates a ScreenGui", "pattern": "Instance\\.new\\s*\\(\\s*[\"']ScreenGui[\"']" },
+          { "label": "parents the GUI to PlayerGui", "pattern": "\\bPlayerGui\\b" },
+          { "label": "creates TextLabels", "pattern": "Instance\\.new\\s*\\(\\s*[\"']TextLabel[\"']" },
+          { "label": "reads leaderstats Stage and Wins", "pattern": "\\bleaderstats\\b[\\s\\S]{0,500}?\\bStage\\b[\\s\\S]{0,500}?\\bWins\\b|\\bleaderstats\\b[\\s\\S]{0,500}?\\bWins\\b[\\s\\S]{0,500}?\\bStage\\b" },
+          { "label": "updates labels when values change", "pattern": "\\.Changed\\s*:\\s*Connect\\s*\\(|GetPropertyChangedSignal\\s*\\(" },
+          { "label": "does not use DataStore on the client", "absent": "\\bDataStoreService\\b|\\bMemoryStoreService\\b" }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "full-arena",
+    "title": "Complete round-based team arena minigame",
+    "request": "Build a complete round-based team arena minigame. Return two complete scripts. A server Script in ServerScriptService must create Red and Blue Teams if they are missing, create ReplicatedStorage.Remotes.RoundState as a RemoteEvent, give each player leaderstats.Wins, run a server round loop with Waiting, Intermission, Playing and Results states, wait for 2 players, balance the teams, teleport players to workspace.ArenaSpawn during Playing and back to workspace.LobbySpawn after Results, broadcast the state and time with FireAllClients, wait with task.wait, add 1 Win to the winning team when a round ends, and reset the lobby. A LocalScript in StarterPlayer.StarterPlayerScripts must create a ScreenGui parented to Players.LocalPlayer.PlayerGui with a TextLabel banner that listens to RoundState.OnClientEvent and shows the current state and countdown, and a second TextLabel that shows the local player's Wins from leaderstats. Do not grant Wins on the client.",
+    "required": [
+      {
+        "role": "server",
+        "pathHint": "ServerScriptService",
+        "className": "Script",
+        "label": "server Script in ServerScriptService",
+        "behaviors": [
+          { "label": "uses Teams and Team", "pattern": "GetService\\s*\\(\\s*[\"']Teams[\"']\\s*\\)[\\s\\S]{0,1200}?Instance\\.new\\s*\\(\\s*[\"']Team[\"']|Instance\\.new\\s*\\(\\s*[\"']Team[\"']" },
+          { "label": "creates a RemoteEvent", "pattern": "Instance\\.new\\s*\\(\\s*[\"']RemoteEvent[\"']" },
+          { "label": "creates leaderstats Win tracking", "pattern": "[\"']leaderstats[\"'][\\s\\S]{0,600}?[\"']Wins[\"']|[\"']Wins[\"'][\\s\\S]{0,600}?[\"']leaderstats[\"']" },
+          { "label": "has Waiting, Playing and Results states", "pattern": "[\"']Waiting[\"'][\\s\\S]{0,2500}?[\"']Playing[\"'][\\s\\S]{0,2500}?[\"']Results[\"']" },
+          { "label": "broadcasts with FireAllClients", "pattern": "\\bFireAllClients\\s*\\(" },
+          { "label": "yields with task.wait", "pattern": "\\btask\\.wait\\s*\\(" },
+          { "label": "uses ArenaSpawn", "pattern": "\\bArenaSpawn\\b" },
+          { "label": "uses LobbySpawn", "pattern": "\\bLobbySpawn\\b" },
+          { "label": "awards 1 Win on the server", "pattern": "Value\\s*(?:=(?!=)\\s*[^\\n]*\\+\\s*1|\\+=\\s*1)\\b" },
+          { "label": "does not read LocalPlayer on the server", "absent": "\\bPlayers\\s*\\.\\s*LocalPlayer\\b" }
+        ]
+      },
+      {
+        "role": "client",
+        "pathHint": "StarterPlayer",
+        "className": "LocalScript",
+        "label": "LocalScript in StarterPlayerScripts",
+        "behaviors": [
+          { "label": "creates a ScreenGui", "pattern": "Instance\\.new\\s*\\(\\s*[\"']ScreenGui[\"']" },
+          { "label": "parents the GUI to PlayerGui", "pattern": "\\bPlayerGui\\b" },
+          { "label": "creates TextLabels", "pattern": "Instance\\.new\\s*\\(\\s*[\"']TextLabel[\"']" },
+          { "label": "listens to RoundState OnClientEvent", "pattern": "\\bOnClientEvent\\s*:\\s*Connect\\s*\\(" },
+          { "label": "shows state and time in the banner", "pattern": "\\bText\\s*=\\s*[^\\n]*(?:state|time|timeLeft|countdown|Round|Waiting|Results)" },
+          { "label": "reads Wins from leaderstats", "pattern": "\\bleaderstats\\b[\\s\\S]{0,500}?\\bWins\\b|\\bWins\\b[\\s\\S]{0,500}?\\bleaderstats\\b" },
+          { "label": "does not grant Wins on the client", "absent": "[Ww]ins?\\s*\\.\\s*Value\\s*(?:=(?!=)|\\+=|-=)" },
+          { "label": "does not use DataStore on the client", "absent": "\\bDataStoreService\\b|\\bMemoryStoreService\\b" }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "full-simulator",
+    "title": "Complete simulator with collectibles, selling, rebirth and saved progress",
+    "request": "Build a complete simulator game loop for a new place. Return two complete scripts. A server Script in ServerScriptService must create leaderstats with Cash, Ore and Rebirths, load each player's saved data with DataStore (GetAsync inside pcall, default 0), save on PlayerRemoving and in game:BindToClose, create ReplicatedStorage.Remotes.Sell and ReplicatedStorage.Remotes.Rebirth as RemoteEvents, handle parts under workspace.Collectibles by their Value attribute on touch with a per-player cooldown to add Ore, handle workspace.SellPad touch and the Sell remote to convert all Ore to Cash, handle the Rebirth remote on the server with a cost check that resets Cash and Ore and adds 1 Rebirth, and never read Players.LocalPlayer in the server Script. A LocalScript in StarterPlayer.StarterPlayerScripts must create a ScreenGui parented to Players.LocalPlayer.PlayerGui with TextLabels for Cash, Ore and Rebirths, Sell and Rebirth TextButtons that call the remotes, update the labels when the leaderstats values change, and show a short status message. Do not grant Cash on the client and do not use DataStore in the LocalScript.",
+    "required": [
+      {
+        "role": "server",
+        "pathHint": "ServerScriptService",
+        "className": "Script",
+        "label": "server Script in ServerScriptService",
+        "behaviors": [
+          { "label": "gets DataStoreService", "pattern": "GetService\\s*\\(\\s*[\"']DataStoreService[\"']\\s*\\)" },
+          { "label": "reads with GetAsync inside pcall", "pattern": "\\bpcall\\s*\\([\\s\\S]{0,400}?\\bGetAsync\\s*\\(" },
+          { "label": "writes with SetAsync or UpdateAsync inside pcall", "pattern": "\\bpcall\\s*\\([\\s\\S]{0,400}?\\b(?:SetAsync|UpdateAsync)\\s*\\(" },
+          { "label": "handles PlayerAdded", "pattern": "\\bPlayerAdded\\s*:\\s*Connect\\s*\\(" },
+          { "label": "handles PlayerRemoving", "pattern": "\\bPlayerRemoving\\s*:\\s*Connect\\s*\\(" },
+          { "label": "saves on BindToClose", "pattern": "\\bBindToClose\\s*\\(" },
+          { "label": "creates leaderstats", "pattern": "[\"']leaderstats[\"']" },
+          { "label": "tracks Cash, Ore and Rebirths", "pattern": "[\"']Cash[\"'][\\s\\S]{0,1200}?[\"']Ore[\"'][\\s\\S]{0,1200}?[\"']Rebirths[\"']" },
+          { "label": "connects Touched on collectibles", "pattern": "\\.Touched\\s*:\\s*Connect\\s*\\(" },
+          { "label": "creates Sell and Rebirth RemoteEvents", "pattern": "Instance\\.new\\s*\\(\\s*[\"']RemoteEvent[\"'][\\s\\S]{0,1200}?[\"']Sell[\"'][\\s\\S]{0,1200}?[\"']Rebirth[\"']|[\"']Sell[\"'][\\s\\S]{0,1200}?[\"']Rebirth[\"']" },
+          { "label": "checks the Rebirth cost on the server", "pattern": "[\"']Rebirths[\"'][\\s\\S]{0,1600}?(?:<|>=|<=)[\\s\\S]{0,200}?(?:Cash|REBIRTH_COST|cost|Cost)" },
+          { "label": "does not read LocalPlayer on the server", "absent": "\\bPlayers\\s*\\.\\s*LocalPlayer\\b" }
+        ]
+      },
+      {
+        "role": "client",
+        "pathHint": "StarterPlayer",
+        "className": "LocalScript",
+        "label": "LocalScript in StarterPlayerScripts",
+        "behaviors": [
+          { "label": "creates a ScreenGui", "pattern": "Instance\\.new\\s*\\(\\s*[\"']ScreenGui[\"']" },
+          { "label": "parents the GUI to PlayerGui", "pattern": "\\bPlayerGui\\b" },
+          { "label": "creates TextLabels", "pattern": "Instance\\.new\\s*\\(\\s*[\"']TextLabel[\"']" },
+          { "label": "creates TextButtons", "pattern": "Instance\\.new\\s*\\(\\s*[\"']TextButton[\"']" },
+          { "label": "fires the Sell and Rebirth remotes", "pattern": "\\bSell\\b[\\s\\S]{0,800}?FireServer\\s*\\(|FireServer\\s*\\([\\s\\S]{0,800}?\\bSell\\b" },
+          { "label": "reads leaderstats Cash, Ore and Rebirths", "pattern": "\\bleaderstats\\b[\\s\\S]{0,1200}?\\bCash\\b[\\s\\S]{0,1200}?\\bOre\\b[\\s\\S]{0,1200}?\\bRebirths\\b" },
+          { "label": "updates labels when values change", "pattern": "\\.Changed\\s*:\\s*Connect\\s*\\(|GetPropertyChangedSignal\\s*\\(" },
+          { "label": "does not grant Cash on the client", "absent": "[Cc]ash\\s*\\.\\s*Value\\s*(?:=(?!=)|\\+=|-=)" },
+          { "label": "does not use DataStore on the client", "absent": "\\bDataStoreService\\b|\\bMemoryStoreService\\b" }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "full-tycoon",
+    "title": "Complete tycoon with income, upgrade button and saved cash",
+    "request": "Build a complete tycoon game loop for a new place. Return two complete scripts. A server Script in ServerScriptService must create leaderstats with Cash and Rate, load each player's saved data with DataStore (GetAsync inside pcall, default 0), save on PlayerRemoving and in game:BindToClose, create ReplicatedStorage.Remotes.Upgrade as a RemoteEvent, add Rate to Cash on a server loop that yields with task.wait, handle the Upgrade remote on the server with a cost check that raises Rate, and never read Players.LocalPlayer in the server Script. A LocalScript in StarterPlayer.StarterPlayerScripts must create a ScreenGui parented to Players.LocalPlayer.PlayerGui with TextLabels for Cash and Rate and an Upgrade TextButton that fires the Upgrade remote, update the labels when the leaderstats values change, and show the upgrade result. Do not grant Cash on the client and do not use DataStore in the LocalScript.",
+    "required": [
+      {
+        "role": "server",
+        "pathHint": "ServerScriptService",
+        "className": "Script",
+        "label": "server Script in ServerScriptService",
+        "behaviors": [
+          { "label": "gets DataStoreService", "pattern": "GetService\\s*\\(\\s*[\"']DataStoreService[\"']\\s*\\)" },
+          { "label": "reads with GetAsync inside pcall", "pattern": "\\bpcall\\s*\\([\\s\\S]{0,400}?\\bGetAsync\\s*\\(" },
+          { "label": "writes with SetAsync or UpdateAsync inside pcall", "pattern": "\\bpcall\\s*\\([\\s\\S]{0,400}?\\b(?:SetAsync|UpdateAsync)\\s*\\(" },
+          { "label": "handles PlayerAdded", "pattern": "\\bPlayerAdded\\s*:\\s*Connect\\s*\\(" },
+          { "label": "handles PlayerRemoving", "pattern": "\\bPlayerRemoving\\s*:\\s*Connect\\s*\\(" },
+          { "label": "saves on BindToClose", "pattern": "\\bBindToClose\\s*\\(" },
+          { "label": "creates leaderstats", "pattern": "[\"']leaderstats[\"']" },
+          { "label": "tracks Cash and Rate", "pattern": "[\"']Cash[\"'][\\s\\S]{0,800}?[\"']Rate[\"']|[\"']Rate[\"'][\\s\\S]{0,800}?[\"']Cash[\"']" },
+          { "label": "creates the Upgrade RemoteEvent", "pattern": "Instance\\.new\\s*\\(\\s*[\"']RemoteEvent[\"'][\\s\\S]{0,600}?[\"']Upgrade[\"']|[\"']Upgrade[\"'][\\s\\S]{0,600}?Instance\\.new\\s*\\(\\s*[\"']RemoteEvent[\"']" },
+          { "label": "adds Rate to Cash in a yielding loop", "pattern": "\\btask\\.wait\\s*\\([\\s\\S]{0,800}?(?:Cash|Rate)[\\s\\S]{0,400}?\\+\\s*(?:rate|Rate)\\.Value|\\b(?:Cash|Rate)\\.Value\\s*=\\s*[^\\n]*\\+\\s*(?:rate|Rate)\\.Value" },
+          { "label": "checks the Upgrade cost on the server", "pattern": "(?:[Cc]ash\\s*\\.\\s*Value\\s*(?:<|>=|<=)\\s*[\\w.]*(?:COST|[Cc]ost|[Pp]rice)|[\\w.]*(?:COST|[Cc]ost|[Pp]rice)\\w*\\s*(?:>|>=|<=)\\s*[Cc]ash\\s*\\.\\s*Value)" },
+          { "label": "does not read LocalPlayer on the server", "absent": "\\bPlayers\\s*\\.\\s*LocalPlayer\\b" }
+        ]
+      },
+      {
+        "role": "client",
+        "pathHint": "StarterPlayer",
+        "className": "LocalScript",
+        "label": "LocalScript in StarterPlayerScripts",
+        "behaviors": [
+          { "label": "creates a ScreenGui", "pattern": "Instance\\.new\\s*\\(\\s*[\"']ScreenGui[\"']" },
+          { "label": "parents the GUI to PlayerGui", "pattern": "\\bPlayerGui\\b" },
+          { "label": "creates TextLabels", "pattern": "Instance\\.new\\s*\\(\\s*[\"']TextLabel[\"']" },
+          { "label": "creates a TextButton", "pattern": "Instance\\.new\\s*\\(\\s*[\"']TextButton[\"']" },
+          { "label": "fires the Upgrade remote", "pattern": "\\bUpgrade\\b[\\s\\S]{0,800}?FireServer\\s*\\(|FireServer\\s*\\([\\s\\S]{0,800}?\\bUpgrade\\b" },
+          { "label": "reads leaderstats Cash and Rate", "pattern": "\\bleaderstats\\b[\\s\\S]{0,800}?\\bCash\\b[\\s\\S]{0,800}?\\bRate\\b|\\bleaderstats\\b[\\s\\S]{0,800}?\\bRate\\b[\\s\\S]{0,800}?\\bCash\\b" },
+          { "label": "updates labels when values change", "pattern": "\\.Changed\\s*:\\s*Connect\\s*\\(|GetPropertyChangedSignal\\s*\\(" },
+          { "label": "does not grant Cash on the client", "absent": "[Cc]ash\\s*\\.\\s*Value\\s*(?:=(?!=)|\\+=|-=)" },
+          { "label": "does not use DataStore on the client", "absent": "\\bDataStoreService\\b|\\bMemoryStoreService\\b" }
+        ]
+      }
+    ]
+  }
+]

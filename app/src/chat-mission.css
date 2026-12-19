@@ -1,7 +1,7 @@
 /* ---- Chat mission control: persistent context, first missions, editable prompts ---- */
 
 /* The chat itself is the responsive container. Window-based media queries cannot tell whether
-   the sidebar and Studio panel have squeezed the conversation to phone width. */
+   the sidebar has squeezed the conversation to phone width. */
 .chat {
   container-type: inline-size;
   background-image: radial-gradient(900px 240px at 50% -90px, color-mix(in srgb, var(--accent) 7%, transparent), transparent 72%);
@@ -862,3 +862,4 @@
   .agent-state.working .agent-state-dot { animation: none; }
   .mission-card:hover { transform: none; }
 }
+

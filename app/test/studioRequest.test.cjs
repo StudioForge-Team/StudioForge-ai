@@ -89,13 +89,33 @@ test("a server script with Players.LocalPlayer is refused before Studio", () => 
   assert.ok(prepared.preflightFixes.length === 0);
 });
 
-test("a missing end is refused, and a correct recipe passes clean", () => {
+test("a full script that calls a missing helper is refused and the app adds no helper", () => {
+  const code = "Players.PlayerAdded:Connect(function(player)\n    setupPlayer(player)\nend)";
+  const prepared = prepareStudioRequest("multi_edit", {
+    file_path: "game.ServerScriptService.Obby",
+    className: "Script",
+    edits: [{ old_string: "", new_string: code }],
+  }, offered);
+  assert.equal(prepared.errors.length, 1);
+  assert.match(prepared.errors[0], /setupPlayer.*never defined/);
+  assert.equal(prepared.args.edits[0].new_string, code, "the app must not add a helper to the model's script");
+  assert.deepEqual(prepared.preflightFixes, []);
+
+  const partial = prepareStudioRequest("multi_edit", {
+    file_path: "game.ServerScriptService.Obby",
+    className: "Script",
+    edits: [{ old_string: "old()", new_string: "setupPlayer(player)" }],
+  }, offered);
+  assert.equal(partial.errors.length, 0, "a partial edit may call a helper that lives elsewhere in the file");
+});
+
+test("a missing end is refused, and correct code passes clean", () => {
   const broken = prepareStudioRequest("execute_luau", {
     code: "local function f()\n    if true then\n        print(1)\nend",
     datamodel_type: "Edit",
   }, offered);
   assert.equal(broken.errors.length, 1);
-  assert.match(broken.errors[0], /missing \"end\"/);
+  assert.match(broken.errors[0], /missing "end"/);
 
   const clean = prepareStudioRequest("execute_luau", {
     code: "local part = workspace:WaitForChild(\"Coin\")\npart.Anchored = true\nprint(part.Name)",

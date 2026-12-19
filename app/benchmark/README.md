@@ -40,12 +40,13 @@ call with a fake result.
 
 ## What each side gets
 
-- **Shipped app path:** the default model, the app's Roblox rules, Build contract and matching
-  copyable recipes, then the real `prepareStudioRequest` preflight/review, up to two review
-  repairs, and the fake Studio write. This is the product path.
-- **Stress app path:** the small model with the same rules, recipes, preflight, repair and fake
+- **Shipped app path:** the default model, the app's Roblox rules, Build contract and
+  auto-attached training packs, then the real `prepareStudioRequest` preflight/review, up to two
+  review repairs, and the fake Studio write. The app supplies no copyable game recipes and does
+  not add missing helper functions. This is the product path.
+- **Stress app path:** the small model with the same rules, training, preflight, repair and fake
   Studio. This shows the path can carry a weak model.
-- **Stronger model alone:** one raw generation, no app recipes and no repair.
+- **Stronger model alone:** one raw generation, no app rules, training or repair.
 
 Every side is judged by the same Luau preflight, Roblox review, the bundled Luau parser,
 capability checks and fake Studio. This parser is the same implementation the app uses; it is not
@@ -72,7 +73,31 @@ RemoteFunction/InvokeServer, and `+=`/`-=` as well as an explicit `+ 10`/`- pric
 
 The fake Studio checks parsing, preflight, context and write acceptance. It does not run a real
 Roblox place. The capability checks are code-shape checks, not a proof of runtime behavior. A
-separate `npm run harness:roblox-runtime` check executes the copyable recipes in a real Luau
-WebAssembly VM against a small Roblox API double; it is a recipe test, not the model score. Run
-that check before the benchmark to prove the recipe environment. The manual Studio check in this
-work ran the GUI, touch coin and leaderstats; it is separate too.
+separate `npm run harness:roblox-runtime` check executes the test-only sample games in a real Luau
+WebAssembly VM against a small Roblox API double; it tests the runtime harness, not the model
+score. The manual Studio check in this work ran the GUI, touch coin and leaderstats; it is
+separate too.
+
+## Full-game benchmark
+
+The fixed five prompts each ask for one system. A second prompt set asks for four complete
+game loops: a checkpoint obby with saved stages and a finish reward, a round-based team arena
+with a HUD, a simulator with collectible ore, a sell pad and rebirth, and a tycoon with saved
+income and an upgrade button. Each prompt requires a server Script and a client LocalScript and
+checks the capabilities that make the loop playable.
+
+The app supplies no recipe code for these requests. Each model must design the world objects,
+the server Script and the client LocalScript from the app's training and Roblox rules. The
+full-game benchmark asks the model to return only the requested Script and LocalScript entries;
+a map setup block is not a Script and does not belong in the JSON. The test-only sample games in
+`test/fixtures/robloxSampleGames.cjs` are not sent to the model or packaged in the app. They
+prove that the prompt checks, review and runtime harness accept complete games, and the runtime
+harness runs all four full-game samples plus the single-system samples in real Luau.
+
+```bash
+STUDIOFORGE_BENCH_PROMPTS=benchmark/roblox-fullgame-prompts.json npm run benchmark:roblox
+```
+
+The default endpoint is the app's default model, Forge V1.0, on the local engine. Start the
+app or the local engine first, or set `STUDIOFORGE_BENCH_BASE_URL` to another route. The report
+keeps every failed call and every repair, like the fixed benchmark.

@@ -7,7 +7,7 @@
 [![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4?logo=windows&logoColor=white)](#windows)
 [![macOS](https://img.shields.io/badge/macOS-Apple%20Silicon%20%7C%20Intel-000000?logo=apple&logoColor=white)](#macos)
 [![Electron](https://img.shields.io/badge/Electron-45-47848F?logo=electron&logoColor=white)](#built-with)
-[![Version](https://img.shields.io/badge/version-0.1.29-6b8cff)](#release-details)
+[![Version](https://img.shields.io/badge/version-0.1.30-6b8cff)](#release-details)
 [![License](https://img.shields.io/badge/license-proprietary-555)](LICENSE)
 
 **The AI game maker for Roblox Studio.**<br />
@@ -33,16 +33,16 @@ Describe the game, system, interface, world, or asset you want. StudioForge plan
 
 StudioForge is a desktop game-making agent that works alongside Roblox Studio through Studio's official MCP bridge. It can read your place and scripts, edit code, run Luau, build interfaces, arrange scenes, start playtests, inspect the viewport, and keep going until the work matches the brief.
 
-The 3D modeler and image, sound, and texture tools are part of the kit. **Forge 3D** is StudioForge's own local 3D model, trained and run on your PC. In chat, the assistant model is **Forge V1.0**: an app-level model with its own id, voice, memory, and thinking levels, carried by one declared local engine. Forge V1.0 learns from your finished chats through local retrieval memory, whichever model wrote the reply.
+The 3D modeler and image, sound, and texture tools are part of the kit. **Forge 3D** is StudioForge's own local 3D model, trained and run on your PC. In chat, the assistant model is **Forge V1.0**: an app-level model with its own id, voice, memory, and thinking levels, carried by one declared local engine. Forge V1.0 learns from your finished chats through local retrieval memory, whichever model wrote the reply. It does not train on game files. A separate free teacher model refines each redacted chat turn into a lesson. Forge chat recall uses recent turns to understand follow-ups, searches related words and phrases from long chats, and checks its fenced Luau code for syntax and higher-level Roblox mistakes (missing helpers, `pcall`, server/client ownership and unsafe patterns), with one automatic correction pass before the answer is shown. That pass also catches a prose-only answer to a coding request, Luau outside a code fence, an unfinished answer and missing script placement. The local engine uses a GPU when one is available, with CPU fallback, and Forge chat requests use steady code sampling settings. Built-in debugging and code-review playbooks add structured help for broken scripts and audits.
 
 ## Highlights
 
 - **Roblox Studio integration.** Read the game tree, scripts, and console; write Luau; run code in Edit, Client, or Server mode; manage instances; start playtests; capture screenshots; simulate input; use the debugger; and audit the scene.
-- **Game building.** Plan and build gameplay systems, level layouts, HUDs, menus, shops, inventories, dialogue, leaderboards, and settings screens with responsive sizing and interaction states.
+- **Game building.** Plan and build gameplay systems, level layouts, HUDs, menus, shops, inventories, dialogue, leaderboards, and settings screens with responsive sizing and interaction states. The always-sent rules include a compact block of verified Roblox game data built from the app's own benchmark and Luau runtime checks: the full-game layout, API names, remotes, leaderstats, HUD labels and saved values for checkpoint obby, tycoon, simulator and round arena. A request to make a game is an order to build: in Build mode with Studio connected, the model builds it in Studio with tools, and the app pushes it back if it stops at steps or a plan. It gives steps only when you ask for steps or a plan, pick Plan mode, say not to build, or Studio is not connected.
 - **Forge 3D.** Local text-to-mesh and image-to-mesh generation on Windows x64. Import 32³ or 64³ model checkpoints, pin a model or follow automatic updates, and switch models without a restart.
-- **Local trainer.** Two independent targets in the **Trainer** view: **Forge 3D** trains the 3D model on Roblox place files, toolbox models, and `.sfpack` packs; **Forge chat** builds local chat memory from finished chats. Training is opt-in, runs at a small resource share, and can be turned off at any time.
+- **Local trainer.** Two independent targets in the **Trainer** view: **Forge 3D** trains the 3D model on Roblox place files, toolbox models, and `.sfpack` packs; **Forge chat** builds local chat memory from finished chats only, with a separate teacher model refining each chat lesson. Training is opt-in, runs at a small resource share, and can be turned off at any time.
 - **Shared model updates.** Packaged builds check the public trained-data release for a better model, verify its SHA-256 hashes, and install it without a restart.
-- **Customization.** Custom skills, workspace themes, donation presets, monthly leaderboard rewards, light and dark appearances, and an accessible Settings panel with an Add-ons tab.
+- **Customization.** Custom skills, workspace themes, donation presets, monthly leaderboard rewards, light and dark appearances, and an accessible Settings panel.
 - **Local-first privacy.** No telemetry. Account session tokens are encrypted with the OS keychain (DPAPI on Windows, Keychain on macOS). Chats use keyless providers or local models; the app has no API key field.
 
 <div align="center">
@@ -100,13 +100,13 @@ The Windows installer includes Forge 3D, the SDXS reference painter, the portabl
 - Roblox Studio with the MCP bridge enabled
 - Node.js 22 or newer only for development builds
 
-StudioForge asks for no model API key. Chats use keyless providers such as Pollinations, LLM7, Kilo, OVHcloud, BlockRun, and AI Horde, or local models. Forge V1.0 chat needs local engine files in `%LOCALAPPDATA%\StudioForge\local-engine`; they are not bundled in these downloads.
+StudioForge asks for no model API key. Chats use keyless providers such as Pollinations, LLM7, Kilo, OVHcloud, BlockRun, and AI Horde, or local models. Forge V1.0 chat needs local engine files in `%LOCALAPPDATA%\StudioForge\local-engine`: put `llama-server.exe` in the `llama` subfolder and `qwen2.5-coder-1.5b-instruct-q4_k_m.gguf` in the main folder. They are not bundled in these downloads.
 
 ### Models and privacy
 
 - **Keyless by default.** Public builds contain no owner keys and no shared relay address. A maintainer can deploy the relay in `relay-worker/` and build with relay configuration; provider keys stay in Cloudflare secrets and never enter the app. See [KEY_SYSTEMS.md](KEY_SYSTEMS.md) for the provider notes.
-- **Trained-data releases.** The publisher strips prompts, paths, and timestamps from model updates. Training data, prompts, and checkpoints stay on your PC.
-- **Training targets.** Forge 3D and Forge chat train separate local models. Forge chat uses only lessons learned from your finished chats and never reads game files.
+- **Trained-data releases.** The publisher strips prompts, paths, and timestamps from model updates. Training data, prompts, and checkpoints stay on your PC, except redacted chat turns sent to the chat teacher when Best keyless AI is selected.
+- **Training targets.** Forge 3D and Forge chat train separate local models. Forge chat learns only from your finished chats; built-in patterns never enter its index or prompt. It does not train on Roblox game files. Separately, the always-sent Roblox rules include built-in verified game data (facts from the app's own benchmark checks and Luau-verified sample games). It is plain reference data, not a training pack or lesson, and contains no third-party text, code or assets. Forge 3D reads Roblox place files on this PC only; they are never sent to the teacher. Every user can set the chat teacher to **Best keyless AI** (Nemotron 3 Ultra 550B through a free online route; secrets are redacted first) or **Local AI** (Qwen2.5 Coder 1.5B on this PC; no chat text leaves the PC). Local AI uses the Trainer's training budget, CPU threads and GPU memory settings, plus the local engine files named above. Raw lessons stay local if the teacher is unavailable. The Trainer shows the teacher state and waiting lesson count, and has **Retry now** to skip the retry wait. When Local AI files are missing, **Open local-engine folder** opens the folder and names the files to add. Chat lessons are stored in one compact gzip journal (`corpus.jsonl.gz`); the search index is built in memory, so no duplicate index file is kept on disk. Old uncopylocked-game journals (`games.jsonl` and `games.jsonl.gz`) and their import manifest are removed from the chat-training folder. Local AI keeps complete code blocks when the small teacher drops them or shrinks them to a stub.
 
 ## Game packs
 
@@ -121,7 +121,7 @@ npm run forge:pack -- unpack forge-games.sfpack /path/to/new-folder
 npm run forge:pack -- --self-test
 ```
 
-The archive stores `.rbxl`, `.rbxlx`, `.rbxm`, and `.rbxmx` files with gzip compression, SHA-256 checksums, and safe relative paths. It is a container, not a bundled data set. Use uncopylocked places or toolbox models you have the right to train on.
+The archive stores `.rbxl`, `.rbxlx`, `.rbxm`, and `.rbxmx` files with gzip compression, SHA-256 checksums, and safe relative paths. It is a container, not a bundled data set. Use uncopylocked places or toolbox models you have the right to train on. Forge 3D reads these files; Forge chat trains from finished chats only and does not read game files.
 
 ## Development
 
@@ -157,7 +157,7 @@ CI runs typecheck and tests on Linux, and builds on macOS and Windows. Tag pushe
 
 ## Release details
 
-- **Version:** 0.1.29
+- **Version:** 0.1.30
 - **Windows installer:** `StudioForge.Installer.exe` (354,939,318 bytes) — keyless build with no owner keys and no relay address
 - **SHA-256 (Windows installer):** `f50cb1c3219ece61b896de3daa2cb2e7289e027c6395266a24126c46e7de2f9e`
 - **Windows portable:** `StudioForge-0.1.29-win-x64-portable.zip` (435,323,870 bytes) — keyless build with no owner keys and no relay address; unzip and run `win-unpacked\StudioForge AI.exe`; no installation

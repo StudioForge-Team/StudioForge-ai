@@ -3,14 +3,12 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
-const { createDom, types } = require("rbx-dom");
 
 const {
   buildForgeChatIndex,
   forgeChatKindCounts,
   forgeChatMemoryBlock,
   forgeChatSeedRecords,
-  readForgeChatFile,
   redactForgeChatText,
   searchForgeChatIndex,
 } = require("../dist-electron/forgeChatCorpus.js");
@@ -24,111 +22,6 @@ const {
 const { FORGE_CHAT_CONTEXT, FORGE_CHAT_REQUEST_CONTEXT } = require("../dist-electron/forgeChat.js");
 const { FREE_DEFAULT } = require("../dist-electron/freeDefault.js");
 const { contextLabel } = require("../dist-chat/modelChoices.js");
-
-function tagged(type, value) {
-  return types.taggedVariant(type, value);
-}
-
-function part(name, position, size) {
-  return {
-    className: "Part",
-    name,
-    properties: {
-      Size: tagged("Vector3", types.vector3(...size)),
-      CFrame: tagged("CFrame", types.cframeFromPosition(types.vector3(...position))),
-      Color: tagged("Color3", types.color3(0.3, 0.5, 0.2)),
-    },
-  };
-}
-
-function writePlace(file, source) {
-  const dom = createDom({
-    className: "DataModel",
-    children: [
-      {
-        className: "Workspace",
-        children: [
-          {
-            className: "Model",
-            name: "Oak Tree",
-            children: [
-              part("Trunk", [0, 4, 0], [2, 8, 2]),
-              part("Crown", [0, 10, 0], [8, 5, 8]),
-              part("Rock", [3, 1, 0], [3, 2, 3]),
-              { className: "Script", name: "SaveData", properties: { Source: source } },
-            ],
-          },
-        ],
-      },
-      {
-        className: "ServerScriptService",
-        children: [{ className: "ModuleScript", name: "Shop", properties: { Source: source } }],
-      },
-    ],
-  });
-  fs.writeFileSync(file, dom.toBinary({ compression: "none" }));
-}
-
-test("the file reader extracts coding and planning patterns from a local place", () => {
-  const folder = fs.mkdtempSync(path.join(os.tmpdir(), "studioforge-chat-test-"));
-  const file = path.join(folder, "forest.rbxl");
-  try {
-    writePlace(file, [
-      "local DataStoreService = game:GetService(\"DataStoreService\")",
-      "local token = \"super-secret-value\"",
-      "local store = DataStoreService:GetDataStore(\"Saves\")",
-      "local function save(player)",
-      "  store:UpdateAsync(tostring(player.UserId), function(old)",
-      "    return { coins = (old and old.coins or 0) + 1 }",
-      "  end)",
-      "end",
-      "game.Players.PlayerRemoving:Connect(save)",
-    ].join("\n"));
-    const learned = readForgeChatFile(file);
-    assert.equal(learned.source, "forest.rbxl");
-    const learnedSearch = searchForgeChatIndex(
-      buildForgeChatIndex([...forgeChatSeedRecords(), ...learned.records]),
-      "SaveData DataStore coins",
-      10,
-    );
-    assert.ok(learnedSearch.some((record) => record.source === "forest.rbxl" && record.kind === "coding"));
-    assert.equal(learned.scripts, 2);
-    assert.ok(learned.parts >= 3);
-    assert.ok(learned.records.some((record) => record.kind === "coding"));
-    assert.ok(learned.records.some((record) => record.kind === "planning"));
-    assert.equal(learned.records.some((record) => record.text.includes("super-secret-value")), false);
-    assert.match(learned.records.find((record) => record.kind === "coding").text, /UpdateAsync/);
-  } finally {
-    fs.rmSync(folder, { recursive: true, force: true });
-  }
-});
-
-test("a Toolbox model becomes a building example", () => {
-  const folder = fs.mkdtempSync(path.join(os.tmpdir(), "studioforge-chat-test-"));
-  const file = path.join(folder, "oak.rbxm");
-  try {
-    const dom = createDom({
-      className: "DataModel",
-      children: [{
-        className: "Model",
-        name: "Oak Tree",
-        children: [
-          part("Trunk", [0, 4, 0], [2, 8, 2]),
-          part("Crown", [0, 10, 0], [8, 5, 8]),
-          part("Rock", [3, 1, 0], [3, 2, 3]),
-        ],
-      }],
-    });
-    fs.writeFileSync(file, dom.toBinary({ compression: "none" }));
-    const learned = readForgeChatFile(file);
-    const building = learned.records.find((record) => record.kind === "building");
-    assert.ok(building);
-    assert.match(building.text, /3 visible parts/);
-    assert.match(building.text, /Oak Tree/);
-  } finally {
-    fs.rmSync(folder, { recursive: true, force: true });
-  }
-});
 
 test("the local trainer indexes coding, planning and voice examples", () => {
   const seeds = forgeChatSeedRecords();

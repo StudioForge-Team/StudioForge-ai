@@ -123,6 +123,22 @@ test("a client-supplied amount used to change coins is refused", () => {
   assert.ok(!clamped.warnings.some((warning) => /client-supplied/.test(warning)));
 });
 
+test("health and value comparisons are reads, not writes", () => {
+  const client = script([
+    "local humanoid = character:FindFirstChildOfClass(\"Humanoid\")",
+    "if humanoid.Health == 0 then print(\"down\") end",
+  ].join("\n"), "LocalScript");
+  assert.ok(!client.warnings.some((warning) => /cannot change the real health/.test(warning)));
+
+  const server = script([
+    "buy.OnServerEvent:Connect(function(player, amount)",
+    "    if coins.Value == amount then return end",
+    "    coins.Value = coins.Value + 10",
+    "end)",
+  ].join("\n"));
+  assert.ok(!server.errors.some((error) => /client-supplied amount/.test(error)));
+});
+
 test("a runtime GUI must be parented to PlayerGui, not StarterPlayer", () => {
   const review = script(
     "local button = Instance.new(\"TextButton\")\nbutton.Parent = game.StarterPlayer.StarterPlayerScripts",
@@ -196,6 +212,76 @@ test("a clean server and client pair produce no review comments", () => {
   assert.deepEqual(client.warnings, []);
 });
 
+test("a bare call to a helper that is never defined stops the script", () => {
+  const missing = script([
+    "local function refresh()",
+    "    updateLabel()",
+    "end",
+    "refresh()",
+  ].join("\n"));
+  assert.equal(missing.errors.length, 1);
+  assert.match(missing.errors[0], /updateLabel is called here but is never defined/);
+
+  const command = reviewStudioWrite("execute_luau", { code: "savePlayer(player)", datamodel_type: "Edit" });
+  assert.equal(command.errors.length, 1);
+  assert.match(command.errors[0], /savePlayer.*never defined/);
+
+  const fragment = reviewRobloxWrite("multi_edit", {
+    file_path: "game.ServerScriptService.Main",
+    className: "Script",
+    edits: [{ old_string: "old line", new_string: "updateLabel()" }],
+  }, "Server");
+  assert.equal(fragment.errors.length, 0, "a partial edit may call a helper defined elsewhere in the file");
+});
+
+test("helper definitions, parameters, loop variables and Roblox globals are not flagged", () => {
+  const code = [
+    "local Players = game:GetService(\"Players\")",
+    "local function ensureStats(player)",
+    "    return player:FindFirstChild(\"leaderstats\")",
+    "end",
+    "local function grant(player, amount: number)",
+    "    local stats = ensureStats(player)",
+    "    if stats then",
+    "        print(tostring(amount), typeof(stats), math.max(0, amount))",
+    "        task.wait(0.1)",
+    "    end",
+    "end",
+    "function globalHelper(value: (number) -> string)",
+    "    return value(1)",
+    "end",
+    "laterHelper = function() end",
+    "for index, callback in ipairs({ grant, globalHelper }) do",
+    "    callback(Players, index)",
+    "end",
+    "local object = { run = function(self) return self end }",
+    "object.run(object)",
+    "laterHelper()",
+    "function declaredLater() end",
+    "declaredLater()",
+  ].join("\n");
+  assert.deepEqual(script(code).errors, []);
+
+  const dynamic = script("local loader = loadstring(\"return function() end\")\nlocal helper = getfenv().helper\nhelper()");
+  assert.deepEqual(dynamic.errors, [], "dynamic environments can define helpers at runtime");
+});
+
+test("generic function declarations and their typed callbacks are not flagged", () => {
+  const code = [
+    "local function map<T>(value: T, fn: (T) -> T): T",
+    "    return fn(value)",
+    "end",
+    "function globalMap<T, U>(item: T, convert: (T) -> U): U",
+    "    return convert(item)",
+    "end",
+    "map(1, function(x: number) return x end)",
+    "globalMap(2, function(x: number) return x end)",
+    "local spaced = { run = function(self) return self end }",
+    "spaced . run(spaced)",
+  ].join("\n");
+  assert.deepEqual(script(code).errors, []);
+});
+
 test("a raw write gets its context from the class name, not from the model", () => {
   const client = reviewStudioWrite("multi_edit", {
     file_path: "game.StarterPlayer.StarterPlayerScripts.Main",
@@ -203,4 +289,43 @@ test("a raw write gets its context from the class name, not from the model", () 
     edits: [{ old_string: "", new_string: "buy.OnServerEvent:Connect(function(player) end)" }],
   });
   assert.equal(client.errors.length, 1);
+});
+
+test("a TODO placeholder, client-side damage and a += touch grant are review warnings", () => {
+  const placeholder = script("local function grant()\n    -- TODO finish this reward\nend");
+  assert.ok(placeholder.warnings.some((warning) => /TODO or placeholder/.test(warning)));
+  const longPlaceholder = script("--[[\n  placeholder: connect the shop later\n]]\nlocal ready = true");
+  assert.ok(longPlaceholder.warnings.some((warning) => /TODO or placeholder/.test(warning)));
+  const equalsPlaceholder = script("--[=[\n  TODO: finish the shop\n]=]\nlocal ready = true");
+  assert.ok(equalsPlaceholder.warnings.some((warning) => /TODO or placeholder/.test(warning)), "--[=[ ]=] long comments must be checked");
+
+  const misleadingComment = script("local gui = Instance.new(\"ScreenGui\")\n-- Parent this to PlayerGui later\ngui.Parent = player", "LocalScript");
+  assert.ok(misleadingComment.warnings.some((warning) => /PlayerGui parent/.test(warning)), "a comment that mentions PlayerGui must not hide a missing parent");
+
+  const clientDamage = script("local humanoid = player.Character:FindFirstChildOfClass(\"Humanoid\")\nhumanoid:TakeDamage(10)", "LocalScript");
+  assert.ok(clientDamage.warnings.some((warning) => /Damage and health are owned by the server/.test(warning)));
+  const clientHealth = script("humanoid.Health = 0", "LocalScript");
+  assert.ok(clientHealth.warnings.some((warning) => /Damage and health are owned by the server/.test(warning)));
+
+  const plusGrant = script([
+    "local coin = workspace:WaitForChild(\"Coin\")",
+    "coin.Touched:Connect(function(hit)",
+    "    local player = game.Players:GetPlayerFromCharacter(hit.Parent)",
+    "    player.leaderstats.Coins.Value += 10",
+    "end)",
+  ].join("\n"));
+  assert.ok(plusGrant.warnings.some((warning) => /per-player debounce/.test(warning)), "a += grant without a cooldown must warn");
+
+  const unrelatedLoop = script([
+    "local coin = workspace:Coin",
+    "coin.Touched:Connect(function(hit)",
+    "    print(\"touched\")",
+    "end)",
+    "while true do",
+    "    task.wait(1)",
+    "    local score = workspace:FindFirstChild(\"Score\")",
+    "    score.Value = score.Value + 1",
+    "end",
+  ].join("\n"));
+  assert.ok(!unrelatedLoop.warnings.some((warning) => /per-player debounce/.test(warning)), "a value grant outside Touched must not warn");
 });

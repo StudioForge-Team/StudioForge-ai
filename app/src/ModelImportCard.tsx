@@ -42,7 +42,8 @@ function kindLabel(kind: ModelEntry["kind"]): string {
 }
 
 function detail(model: ModelEntry, activeRevision: number): string {
-  const parts = [`${model.grid}³`, `${model.colourGrid}³ colour`];
+  const parts = [`${model.grid}³`];
+  if (model.colourGrid) parts.push(`${model.colourGrid}³ colour`);
   if (model.steps) parts.push(`${model.steps.toLocaleString()} steps`);
   if (model.scenes) parts.push(`${model.scenes.toLocaleString()} scenes`);
   // IoU from different model revisions used different scoring protocols; showing 4.3% next to
