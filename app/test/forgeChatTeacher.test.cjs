@@ -376,6 +376,13 @@ test("Local AI launches with GPU layers and falls back to CPU when a GPU start f
   const { EventEmitter } = require("node:events");
   const originalFetch = global.fetch;
   const oldLocalAppData = process.env.LOCALAPPDATA;
+  const originalCpus = os.cpus;
+  // Pin the core count so the 50% thread budget is the same on a small CI runner.
+  os.cpus = () => Array.from({ length: 8 }, () => ({
+    model: "mock",
+    speed: 1000,
+    times: { user: 0, nice: 0, sys: 0, idle: 0, irq: 0 },
+  }));
   const roots = [];
   try {
     const makeMocks = (failGpu) => {
@@ -450,6 +457,7 @@ test("Local AI launches with GPU layers and falls back to CPU when a GPU start f
     assert.match(fallbackEngine.localTeacherEnginePlan().label, /CPU only/);
     fallbackEngine.stopLocalTeacherEngine();
   } finally {
+    os.cpus = originalCpus;
     global.fetch = originalFetch;
     if (oldLocalAppData === undefined) delete process.env.LOCALAPPDATA;
     else process.env.LOCALAPPDATA = oldLocalAppData;
