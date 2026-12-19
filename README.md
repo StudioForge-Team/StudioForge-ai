@@ -158,14 +158,14 @@ CI runs typecheck and tests on Linux, and builds on macOS and Windows. Tag pushe
 ## Release details
 
 - **Version:** 0.1.30
-- **Windows installer:** `StudioForge.Installer.exe` (354,939,318 bytes) — keyless build with no owner keys and no relay address
-- **SHA-256 (Windows installer):** `f50cb1c3219ece61b896de3daa2cb2e7289e027c6395266a24126c46e7de2f9e`
-- **Windows portable:** `StudioForge-0.1.29-win-x64-portable.zip` (435,323,870 bytes) — keyless build with no owner keys and no relay address; unzip and run `win-unpacked\StudioForge AI.exe`; no installation
-- **SHA-256 (Windows portable):** `44981ff2a401d00b9ac72a343628e1505115612fe7459834e7c4fcf131c74933`
-- **Windows app bundle:** `StudioForge-0.1.29-windows-app.zip` (63,212,711 bytes) — built app bundle for inspection, not an installer; it does not include the bundled models or trainer runtime
-- **SHA-256 (Windows app bundle):** `0098934c97cd1b941a32009f4b6e2e6d1728bce598cb9800303d6429fbfcf20f`
-- **macOS:** `StudioForge-0.1.29-arm64.dmg` (200,472,552 bytes) and `StudioForge-0.1.29-x64.dmg` (204,514,951 bytes), plus matching update zips `StudioForge-0.1.29-arm64.zip` (195,854,489 bytes) and `StudioForge-0.1.29-x64.zip` (199,905,182 bytes) — unsigned keyless builds
-- **SHA-256 (macOS):** arm64 DMG `6ff08deec1e9142677c0c740ebfe98d4b9e1f37ec74766d4585b61431376b79d`; arm64 ZIP `e792070a5baeb840755c225e8540d683ab9495940dcff0ded685ce4ac9d7c517`; x64 DMG `ff1627d454183a5f753b61494e3c99df3ade0ff460351633d230c7ae84615a95`; x64 ZIP `bc4e5b0dc0b320f1f58570240fc97c49f91f5a1c04f2368edab7dd43e32f26ff`
+- **Windows installer:** `StudioForge.Installer.exe` (354,976,956 bytes) — keyless build with no owner keys and no relay address
+- **SHA-256 (Windows installer):** `8fccfe816741980b501d6a8cb9a730954503c87161d0ab1de35893a802841267`
+- **Windows portable:** `StudioForge-0.1.30-win-x64-portable.zip` (435,364,749 bytes) — keyless build with no owner keys and no relay address; unzip and run `win-unpacked\StudioForge AI.exe`; no installation
+- **SHA-256 (Windows portable):** `762ffb2c6597642978816ccba5ec557e8c778d96ee07f156d5bed620d62dc7b2`
+- **Windows app bundle:** `StudioForge-0.1.30-windows-app.zip` (63,252,377 bytes) — built app bundle for inspection, not an installer; it does not include the bundled models or trainer runtime
+- **SHA-256 (Windows app bundle):** `1bc6b5a6eaf39e17e82203596a7b3875e194e89a8e5dc2ebfe2aa299bd3aaab3`
+- **macOS:** `StudioForge-0.1.30-arm64.dmg` (200,514,416 bytes) and `StudioForge-0.1.30-x64.dmg` (204,561,510 bytes), plus matching update zips `StudioForge-0.1.30-arm64.zip` (195,896,770 bytes) and `StudioForge-0.1.30-x64.zip` (199,947,463 bytes) — unsigned keyless builds
+- **SHA-256 (macOS):** arm64 DMG `21c22fdb69ee9501fd4e721892d7cb662ce06a13b7a5417e7391b3b88b5afb67`; arm64 ZIP `77474d8181d8f4a767a180177c8c1548de80971bb17f193846bbea2ee6b59476`; x64 DMG `9c6b5b125ed2ccdd31b045c2e0d50566c4034245c5b9fa31a2b0e23ab160c68e`; x64 ZIP `2cf8df6cc8560bdd5754ee1c5fa0be3290d91fa64544c51aece12490164718d1`
 - **Checksums:** [SHA256SUMS.txt](SHA256SUMS.txt) covers the Windows installer, portable zip, app bundle zip, macOS DMGs and update zips, `latest.yml`, and `latest-mac.yml`; the two `latest` manifests also carry SHA-512 hashes for every file they list.
 - **Updates:** Windows builds check the release feed and install an update only when you choose **Restart**. On macOS, download the new `.dmg` until the build is signed and notarized.
 - **Changelog:** [CHANGELOG.md](CHANGELOG.md)
