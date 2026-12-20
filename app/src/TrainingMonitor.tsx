@@ -48,9 +48,9 @@ function targetText(status: ContributionStatus): string {
 function statusText(status: ContributionStatus): string {
   if (!status.enabled) {
     if (status.targets.chat) {
-      return "Automatic 3D passes are off. Forge chat still learns from finished chats while its target is on.";
+      return "Automatic 3D passes are off. Forge chat still learns from finished chats; its target keeps the Chat teacher on.";
     }
-    return "Training is off. Turn it on to start a pass.";
+    return "Automatic 3D passes are off. Forge chat still learns from finished chats; turn on its target to refine lessons with the Chat teacher.";
   }
   if (status.running) {
     if (status.target > 0) {
@@ -90,17 +90,17 @@ type ChatTeacherCardProps = {
   onOpenLocalFolder: () => void;
 };
 
-/** The per-user teacher choice: free online Best keyless AI or on-PC Local AI. */
+/** The per-user teacher choice: on-PC Local AI (default) or free online Best keyless AI. */
 function ChatTeacherCard({ chat, busy, chatTargetOn, windowsOnly = false, onSetMode, onRetryTeacher, onOpenLocalFolder }: ChatTeacherCardProps) {
-  const teacherMode = chat?.teacherMode ?? "best";
+  const teacherMode = chat?.teacherMode ?? "local";
   const teacherModeLabel = teacherMode === "local" ? "Local AI" : "Best keyless AI";
-  const teacherModelName = chat?.teacherModel || (teacherMode === "local" ? "Local Qwen2.5 Coder 1.5B" : "Nemotron 3 Ultra 550B");
+  const teacherModelName = chat?.teacherModel || (teacherMode === "local" ? "Local Qwen2.5 Coder 1.5B" : "Nemotron 3.5 Super VL");
   const localMissing = teacherMode === "local" && !windowsOnly && chat?.teacherLocalReady === false;
   const teacherRunning = chat?.teacherRunning === true;
   const teacherPending = chat?.teacherPending ?? 0;
   const localBlocked = teacherMode === "local" && (localMissing || windowsOnly);
   const retryBlockedReason = !chatTargetOn
-    ? "Turn on Forge chat training to retry lessons."
+    ? "Turn on the Forge chat target to retry the Chat teacher."
     : teacherMode === "local" && windowsOnly
       ? "Local AI needs the Windows local engine."
       : teacherMode === "local" && localMissing
@@ -142,7 +142,7 @@ function ChatTeacherCard({ chat, busy, chatTargetOn, windowsOnly = false, onSetM
       <p className="tm-card-sub">
         {teacherMode === "best"
           ? `${teacherModelName} refines each lesson through a free online route. Secrets are redacted before each turn is sent. No key is needed.`
-          : "Local AI (Qwen2.5 Coder 1.5B) refines lessons on this PC. No chat text leaves this PC. The training budget sets and caps its CPU thread count; a pinned CPU thread count can lower it. GPU memory maps to model layers when a GPU-enabled local engine is installed."}
+          : "Local AI (Qwen2.5 Coder 1.5B) refines lessons on this PC. No chat text leaves this PC for the teacher. The training budget sets and caps its CPU thread count; a pinned CPU thread count can lower it. GPU memory maps to model layers when a GPU-enabled local engine is installed."}
       </p>
       {teacherMode === "local" && chat?.teacherLocalGpu === false && !windowsOnly && (
         <p className="tm-card-sub">
@@ -308,7 +308,7 @@ export function TrainingMonitor() {
       const next = await sf.forge.retryChatTeacher();
       setChat(next);
       const text = next.message || "Teacher retry requested.";
-      setMessage({ ok: !/Chat training is off/i.test(text), text });
+      setMessage({ ok: !/target is off/i.test(text), text });
     } catch (problem) {
       setMessage({ ok: false, text: problem instanceof Error ? problem.message : String(problem) });
     }
@@ -349,14 +349,14 @@ export function TrainingMonitor() {
           <div>
             <div className="tm-eyebrow">STUDIOFORGE LABS <span> / </span> TRAINING</div>
             <h1 className="tm-title">Trainer</h1>
-            <p className="tm-sub">Automatic 3D training and Local AI need Windows x64. Best keyless AI for Forge chat works here.</p>
+            <p className="tm-sub">Automatic 3D training, Forge V1.0 chat and Local AI need Windows x64. Free remote models work here.</p>
           </div>
         </header>
         <section className="tm-card tm-live">
           <h2 className="tm-card-title">Windows only</h2>
           <p className="tm-live-copy">
-            The automatic 3D trainer uses the bundled Windows Python runtime, and Local AI uses the Windows
-            local engine. This build still supports Forge chat with the Best keyless AI teacher, the local
+            The automatic 3D trainer uses the bundled Windows Python runtime, and Forge V1.0 chat and Local AI
+            use the Windows local engine. This build still supports free remote models, the local
             3D modeler, Studio bridge, Luau editing, playtests, interface building and cloud saves.
           </p>
         </section>
@@ -413,8 +413,9 @@ export function TrainingMonitor() {
             </span>
           </div>
           <p className="tm-sub">
-            {FORGE_3D_NAME} trains the 3D modeler on local scenes. {FORGE_CHAT_TARGET_NAME} learns
-            from finished chats while its target is on. A teacher model refines each chat lesson.
+            {FORGE_3D_NAME} trains the 3D modeler on local scenes. {FORGE_CHAT_TARGET_NAME} always
+            learns from finished chats. Its target keeps the Chat teacher on and includes Forge chat
+            in automatic passes.
           </p>
         </div>
         <div className="tm-actions">
@@ -544,8 +545,9 @@ export function TrainingMonitor() {
                 <h2 id="trainer-targets-title" className="tm-card-title">Training targets</h2>
                 <p className="tm-live-copy">
                   {FORGE_3D_NAME} trains the 3D modeler. {FORGE_CHAT_TARGET_NAME} trains the local
-                  chat memory. They train separately. Forge 3D stays on this PC; the chat teacher
-                  can use the free online route or Local AI.
+                  chat memory that Forge V1.0 recalls in chat. They train separately. Forge 3D and
+                  Forge V1.0 chat stay on this PC; the chat teacher uses Local AI by default, or
+                  Best keyless AI when you pick it.
                 </p>
               </div>
               <span className="chip">{targets.forge && targets.chat ? "Both on" : targetName(targets.chat ? "chat" : "forge")}</span>
@@ -574,7 +576,7 @@ export function TrainingMonitor() {
                 <span className="ai-tool-switch" aria-hidden="true" />
                 <span className="ai-tool-toggle-copy">
                   <strong>{targetName("chat")}</strong>
-                  <small>Local chat memory. Learns from finished chats while this target is on, even with automatic passes off. The Chat teacher refines each chat lesson.</small>
+                  <small>Local chat memory. Always learns from finished chats, even when this target is off. Turn it on to refine lessons with the Chat teacher and include Forge chat in training passes.</small>
                 </span>
               </label>
             </div>
@@ -692,8 +694,8 @@ export function TrainingMonitor() {
 
       <p className="tm-foot muted small">
         {teacherMode === "local"
-          ? "Forge 3D training and chat memory stay on this PC. Local AI refines chat lessons on this PC; no chat text is sent online."
-          : "Forge 3D training and chat memory stay on this PC. The chat teacher uses a free online route; secrets are redacted before each turn is sent."}
+          ? "Forge 3D training, chat lessons and Forge V1.0 chat stay on this PC. Local AI refines lessons on this PC, so lesson excerpts stay on this PC too."
+          : "Forge 3D training, chat lessons and Forge V1.0 chat stay on this PC. You chose Best keyless AI, so the chat teacher uses a free online route and receives redacted turns; secrets are removed before each turn is sent to the teacher."}
       </p>
     </section>
   );

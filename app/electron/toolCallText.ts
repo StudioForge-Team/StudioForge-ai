@@ -16,9 +16,8 @@ export function normalizeToolName(rawName: string, allowed: Set<string>): string
   return allowed.has(name) ? name : null;
 }
 
-/** Put tool schemas in the prompt so the app, not the provider, owns the call protocol. */
-export function localToolInstructions(tools: Array<Record<string, unknown>>): string {
-  const definitions = tools.flatMap((tool) => {
+function toolDefinitions(tools: Array<Record<string, unknown>>) {
+  return tools.flatMap((tool) => {
     const fn = tool.function as Record<string, unknown> | undefined;
     if (typeof fn?.name !== "string") return [];
     return [{
@@ -27,7 +26,60 @@ export function localToolInstructions(tools: Array<Record<string, unknown>>): st
       parameters: fn.parameters ?? { type: "object", properties: {} },
     }];
   });
-  return `\n\nTool protocol: prefer the native function-calling interface provided with this request, and call an exact function name with arguments matching its schema. If native function calls are not available, reply with only this JSON object and no markdown fence or channel/header markers:\n{"studioforge_tool_calls":[{"name":"exact_tool_name","arguments":{"argument":"value"}}]}\nUse only the listed tool names. Arguments must be a complete JSON object matching that tool's schema. You may include multiple independent read calls in the array; never combine a write with another call. Do not invent tool results. After receiving a local tool result, continue the user's original task: make any further required local calls, then provide a clear final answer. Never stop immediately after a tool call. For a normal answer, reply with ordinary text and no envelope. Do not print a native tool call as text.\nThe key studioforge_tool_calls is an envelope, not a tool name; never call a tool with that name.\nStudio tools are direct tools; never wrap them in load_skill. For example, begin a Studio task with {"studioforge_tool_calls":[{"name":"get_studio_state","arguments":{}}]}. load_skill is only for the rbx-* Studio skills and sf-* training packs listed in the system prompt.\nAvailable tools and schemas:\n${JSON.stringify(definitions)}`;
+}
+
+/** Tool schemas in prompt text, used only when a provider cannot accept native tool definitions. */
+export function toolSchemaSection(tools: Array<Record<string, unknown>>): string {
+  const definitions = toolDefinitions(tools);
+  return definitions.length ? `Available tools and schemas:\n${JSON.stringify(definitions)}` : "";
+}
+
+/** Short names and argument keys keep a provider that ignores native tools usable without JSON bloat. */
+function compactToolList(tools: Array<Record<string, unknown>>): string {
+  const definitions = toolDefinitions(tools);
+  if (!definitions.length) return "";
+  const lines = definitions.map((item) => {
+    const params = item.parameters && typeof item.parameters === "object"
+      ? item.parameters as Record<string, unknown>
+      : {};
+    const properties = params.properties && typeof params.properties === "object"
+      ? params.properties as Record<string, Record<string, unknown>>
+      : {};
+    const required = new Set(Array.isArray(params.required)
+      ? params.required.filter((value): value is string => typeof value === "string")
+      : []);
+    const keys = Object.entries(properties).map(([key, value]) => {
+      const type = value && typeof value.type === "string" ? value.type : "any";
+      return `${key}${required.has(key) ? "*" : ""}:${type}`;
+    });
+    return `- ${item.name}(${keys.join(", ")})`;
+  });
+  return `Available tools (* means required; full schemas are in this request's tools field):\n${lines.join("\n")}`;
+}
+
+/**
+ * Put tool protocol guidance in the prompt. Native tool calls carry the schemas in the request's
+ * tools field, so only a compact tool list stays in the prompt; full JSON schemas return when a
+ * provider cannot accept native tool definitions.
+ */
+export function localToolInstructions(tools: Array<Record<string, unknown>>, includeSchemas = true): string {
+  const section = includeSchemas ? toolSchemaSection(tools) : compactToolList(tools);
+  const tail = section ? `\n${section}` : "\nCall only the tools sent in this request.";
+  return `\n\nTool protocol: prefer the native function-calling interface provided with this request, and call an exact function name with arguments matching its schema. If native function calls are not available, reply with only this JSON object and no markdown fence or channel/header markers:\n{"studioforge_tool_calls":[{"name":"exact_tool_name","arguments":{"argument":"value"}}]}\nUse only the listed tool names. Arguments must be a complete JSON object matching that tool's schema. You may include multiple independent read calls in the array; never combine a write with another call. Do not invent tool results. After receiving a local tool result, continue the user's original task: make any further required local calls, then provide a clear final answer. Never stop immediately after a tool call. For a normal answer, reply with ordinary text and no envelope. Do not print a native tool call as text.\nThe key studioforge_tool_calls is an envelope, not a tool name; never call a tool with that name.\nStudio tools are direct tools; never wrap them in load_skill. For example, begin a Studio task with {"studioforge_tool_calls":[{"name":"get_studio_state","arguments":{}}]}. load_skill is only for the rbx-* Studio skills and sf-* training packs listed in the system prompt.${tail}`;
+}
+
+/** Put schemas back into a copy of the system message for the text-tool fallback path. */
+export function appendToolSchemas(
+  messages: Array<Record<string, unknown>>,
+  tools: Array<Record<string, unknown>>,
+): Array<Record<string, unknown>> {
+  const section = toolSchemaSection(tools);
+  if (!section) return messages;
+  const block = `\n\n${section}`;
+  if (messages[0]?.role === "system") {
+    return [{ ...messages[0], content: `${String(messages[0].content ?? "")}${block}` }, ...messages.slice(1)];
+  }
+  return [{ role: "system", content: section }, ...messages];
 }
 
 /**

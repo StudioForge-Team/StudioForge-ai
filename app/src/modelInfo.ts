@@ -143,7 +143,7 @@ export const MODEL_INFO: Record<string, Record<string, ModelFacts>> = {
       strengths: "NVIDIA's largest free Nemotron with a 1M context, below the newer 3.5 Super",
     },
     "nvidia/nemotron-3.5-super-vl:free": {
-      strengths: "NVIDIA's top 3.5 model: 120B, 1M context and image input",
+      strengths: "NVIDIA's top 3.5 reasoning model: 120B, 1M context and image input; free through Kilo, prompts may be used for training",
     },
     "meta/muse-ember-1.1:free": {
       strengths: "Muse Ember 1.1 with a 1M context and image, audio and video input",
@@ -162,7 +162,7 @@ export const RECOMMENDED: Record<string, string> = {
   pollinations: "openai-fast",
   aihorde: "Qwen/Qwen4-35B-A3B",
   llm7: "gpt-oss:20b",
-  kilo: "nvidia/nemotron-3-ultra-550b-a55b:free",
+  kilo: "nvidia/nemotron-3.5-super-vl:free",
   blockrun: "stepfun/step-5-preview",
   ovh: "DeepSeek-V4.1-Flash-1017",
   relay: "glm-4.7-flash",

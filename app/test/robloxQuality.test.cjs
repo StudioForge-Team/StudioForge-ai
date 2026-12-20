@@ -93,6 +93,7 @@ test("a full-game request gets the game loop pack first", () => {
   const packs = autoTrainingPacks(arena);
   assert.equal(packs[0].name, "sf-game-build", "the full-game pack must lead the attached training");
   assert.ok(packs.length <= 2, "a full-game turn stays within two packs");
+  assert.ok(packs.some((pack) => pack.name === "sf-logic"), "round-based full games attach the logic playbook");
   assert.match(packs[0].body, /Build order/);
   assert.match(packs[0].body, /Never leave TODO comments/);
   assert.doesNotMatch(packs[0].body, /\brecipe\b/i);

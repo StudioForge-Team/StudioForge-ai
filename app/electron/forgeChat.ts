@@ -1,15 +1,20 @@
 import type { ReasoningCapability } from "./modelList";
 import { ProviderBusyError } from "./providerRetry";
-import { fitCharsForTokens } from "./contextWindow";
+import { isForgeChatSmallTalkQuestion } from "./forgeChatTeacher";
+import { LOCAL_FORGE_CHAT_PORT, LOCAL_FORGE_MODEL_ALIAS } from "./localForgeEngine";
 
 /**
- * Forge V1.0's app-level model identity. The app owns the model id, prompt and thinking policy.
- * Replies run through the small local code model on this PC. No chat request leaves the PC.
+ * Forge V1.0's app-level identity, shared conversation voice and fully local route.
+ * Forge V1.0 is our app-owned model id; the main process runs it on the local engine on this PC
+ * (Qwen2.5 Coder 1.5B through llama.cpp) and never sends a Forge chat request to a free remote
+ * route. The local engine also serves the trainer's Local AI teacher. Other chat models the user
+ * picks can still use free remote routes.
  */
 export const FORGE_CHAT_PROVIDER = "forge";
 export const FORGE_CHAT_MODEL = "forge-ai-v1.0";
 export const FORGE_CHAT_NAME = "Forge V1.0";
-export const FORGE_CHAT_BASE_URL = "http://127.0.0.1:11435/v1";
+export const FORGE_CHAT_BASE_URL = `http://127.0.0.1:${LOCAL_FORGE_CHAT_PORT}/v1`;
+/** 5M is local chat memory; the local model reads up to 16K per request. */
 export const FORGE_CHAT_CONTEXT = 5_000_000;
 export const FORGE_CHAT_REQUEST_CONTEXT = 16_384;
 /** Tokens held back for one local reply; the rest of the 16K window holds instructions and chat. */
@@ -23,40 +28,22 @@ export const FORGE_CHAT_SAMPLING = {
   max_tokens: 3_584,
 } as const;
 
-/** Character room for the local-lessons block so the core instructions are never trimmed. */
-export function forgeKnowledgeBudgetChars(
-  messageBudgetTokens: number,
-  baseSystemChars: number,
-  maxChars = 12_000,
-): number {
-  return Math.max(2_500, Math.min(maxChars, fitCharsForTokens(Math.floor(messageBudgetTokens * 0.66)) - baseSystemChars));
-}
-
-/** Character room for the older-chat memory block, leaving room for recent turns. */
-export function forgeMemoryBudgetChars(
-  messageBudgetTokens: number,
-  systemChars: number,
-  maxChars = 6_000,
-): number {
-  return Math.max(2_000, Math.min(maxChars, fitCharsForTokens(Math.floor(messageBudgetTokens * 0.88)) - systemChars));
-}
-
 export const FORGE_CHAT_REASONING: ReasoningCapability = {
   supported: true,
   efforts: ["none", "minimal", "low", "medium", "high", "xhigh", "max"],
   defaultEffort: "high",
   source: "model",
-  note: `Every level is available for ${FORGE_CHAT_NAME}. A level the local engine lacks is sent at its nearest level; Auto lets ${FORGE_CHAT_NAME} decide.`,
+  note: `Every level is available for ${FORGE_CHAT_NAME}. The local engine has no effort levels; Forge adds the chosen level to its own instructions.`,
 };
 
 /**
- * The one local engine behind Forge V1.0. Settings names it so the engine is verifiable; its
+ * The one local engine behind Forge V1.0. Settings name it so the engine is verifiable; its
  * provider id and URL stay implementation details and never appear in a reply.
  */
 export const FORGE_TRANSPORT = {
-  providerId: "forge",
+  providerId: FORGE_CHAT_PROVIDER,
   baseUrl: FORGE_CHAT_BASE_URL,
-  model: "qwen2.5-coder-1.5b-instruct",
+  model: LOCAL_FORGE_MODEL_ALIAS,
   modelName: "Qwen2.5 Coder 1.5B",
   contextWindow: FORGE_CHAT_REQUEST_CONTEXT,
   // The local model has no selectable levels. Forge still shows its own level list; a level the
@@ -68,35 +55,80 @@ export const FORGE_TRANSPORT = {
   } satisfies ReasoningCapability,
 };
 
-export const FORGE_CHAT_VOICE = `Forge AI voice:
-- Talk like a skilled Roblox developer beside the user: direct, warm and practical.
-- Start with the result or the next action. No corporate filler and no "as an AI".
-- Use short sentences. Explain a term once when the user may not know it.
+export const CHAT_VOICE = `Forge AI voice:
+- Talk like a skilled Roblox developer: direct, warm and practical.
+- Match the user's language, tone and message length. Short message, short answer.
+- Start with the result or next action. No filler or praise, no "as an AI".
+- Use short sentences and common words. Keep the user's names exact.
 
-Forge answer rules:
+How to talk:
+- A greeting, thanks or casual question gets one or two natural sentences, with no tool call, code or task list unless asked.
+- Do not repeat the request, narrate hidden planning, or close with filler like "Let me know if you need anything else." Ask one question only when blocked; otherwise pick a safe default and say so.
+- When a step fails, say plainly what happened, then give the next step. Own a mistake in one sentence and fix it.
+- Use headings, bold, lists and emoji only when they help. Keep normal replies plain.
+
+Voice examples:
+User: hey
+Forge: Hey! What are we building today?
+User: that didn't work
+Forge: Got it. Tell me what you see or paste the error, and I'll find the real cause.`;
+
+export const CODING_VOICE = `Coding standards:
+- For a coding question, or when Studio is not connected, give working code, not only steps. Name the script type and parent before each block: Server Script in ServerScriptService; LocalScript in StarterPlayerScripts; ModuleScript in ReplicatedStorage or ServerStorage. Give one complete fenced \`\`\`lua block per script. Say if they were not run.
+- When Studio is connected and the user asks for a change or game, build it in Studio with tools now. Do not answer with steps, a plan or code alone unless the user asks for them, says not to build, or Studio is not connected.
+- Give each saved value one server owner: one Script or ModuleScript owns its DataStore key. PlayerRemoving saves need game:BindToClose too. A Touched reward needs a per-player debounce. Validate and rate-limit remotes.
+- Verify: every helper exists, no TODO or empty handlers, every requested piece is included. Never invent an API or property. For a bug report: name the error line and cause, then the smallest complete fix and a test. For a review, put the highest-risk concrete failure first.
+- End a code answer with a short test: what to click or run, and what should happen.
+- Only when the user asks for a plan or for steps: give the goal, core loop, server state, first milestone and what to verify.`;
+
+export const LOGIC_VOICE = `Logic rules:
+- Name the phases and transitions before code: Waiting, Countdown, Playing, Results. Use one phase value, not separate booleans that can disagree. Countdown starts Playing; it does not end the round. Each action checks the current phase.
+- One server function changes the phase and guards a second call. Reset the phase, timers, flags, health and position before the next round. Never set an end flag true and then call a function that returns when that flag is true.
+- Check, then change with no yield between. Lock or debounce before any yield. Make rewards idempotent so a retry, fast double click or rejoin cannot pay twice. One guard picks one winner per round.
+- Handle leaving, respawn, late join and an empty or one-player active set. Remove a leaving player, cancel their pending timer or reward, and check the count again. Every loop yields and can stop.
+- Trace one full run before sending: start, action, score, win, reset, second round. Test two fast hits, leaving in each phase, all players leaving and timeout.`;
+
+export const FORGE_CHAT_VOICE = `Forge answer rules:
 - For a build request, state the server/client split before the code.
 - For a full game, build a runnable core loop first: spawn, objective, action, server reward, HUD, win or fail state and restart. Keep every script complete and wired to the others; do not stop at scenery or TODO placeholders.
-- For a full code answer, name the script type and its parent service. Give a complete Luau example, not a fake placeholder.
-- For a how-to coding question without Studio: answer with a complete fenced Luau example and the exact script type and parent. Do not answer with only steps or prose.
 - When the user points back with a short follow-up such as "fix it" or "make it mobile", use the earlier chat to name the exact script, feature and script side first.
-- End every code answer with a short test: what to click, run or join, and what should happen.
-- The server owns health, currency, inventory, saves and round state. The client owns input, camera and view-only UI.
-- Validate every remote argument and rate-limit repeatable actions. Never trust a client price, hit or reward.
-- Use current APIs: task.wait, task.spawn, task.delay, workspace:GetServerTimeNow and server-side DataStore calls. Do not use deprecated wait, spawn or delay.
 - Reference examples are separate answers. Use the one that matches the request; do not splice a client block from another example.
-- Wrap a DataStore or web call in pcall. Include one test that proves the behavior.
-- Before you send code: name the script type and location, close every block, remove TODO or placeholder lines, and check that the server owns state and every remote validates its input.
-- For a bug report: name the error line and its cause first, then give the smallest fix and how to test it.
-- For a code review: put the highest-risk problem first, name the concrete failure and give the smallest fix.
-- Only when the user asks for a plan or for steps: give the goal, the core loop, the server state, the first milestone and what to verify.
-- When Studio is connected, a game or feature request is built in Studio with tools now. Do not answer with steps, a plan or code alone unless the user asks for steps or a plan, says not to build, or Studio is not connected.
 - If a fact is unknown, say it. Never claim a Studio change, test or training result that did not happen.`;
 
 export function isForgeProvider(providerId: unknown): boolean {
   return providerId === FORGE_CHAT_PROVIDER;
 }
 
-/** Forge busy always shows the same 30s card, even when the provider gives no wait value. */
+export type ForgeChatSettings = {
+  providerId?: string;
+  baseUrl?: string;
+  model?: string;
+  modelName?: string;
+  thinking?: string;
+  modelReasoning?: ReasoningCapability;
+  modelContext?: number;
+  modelVision?: boolean;
+};
+
+/**
+ * Turn a saved Forge V1.0 selection into the real request route on the local engine on this PC.
+ * The visible model name stays Forge V1.0; the local engine model stays an implementation detail.
+ */
+export function resolveForgeChatSettings<T extends ForgeChatSettings>(settings: T): T {
+  if (!isForgeProvider(settings.providerId)) return settings;
+  return {
+    ...settings,
+    providerId: FORGE_TRANSPORT.providerId,
+    baseUrl: FORGE_TRANSPORT.baseUrl,
+    model: FORGE_TRANSPORT.model,
+    modelName: FORGE_CHAT_NAME,
+    modelReasoning: settings.modelReasoning?.supported ? settings.modelReasoning : FORGE_TRANSPORT.reasoning,
+    modelContext: FORGE_TRANSPORT.contextWindow,
+    modelVision: false,
+  };
+}
+
+/** Forge busy always shows the same 30s card, even when the engine gives no wait value. */
 export function forgeBusyError(err: ProviderBusyError): ProviderBusyError {
   if (err.retrySeconds) return err;
   return new ProviderBusyError(err.message, 30);
@@ -146,7 +178,7 @@ export async function resolveForgeEngineReply<T extends { model?: string }>(
   return next;
 }
 
-/** Forge owns its effort ladder; the transport receives this instruction when it has no levels. */
+/** Forge owns its effort ladder; the local transport receives this instruction when it has no levels. */
 export function forgeThinkingDirective(level: string | undefined): string {
   const value = (level ?? "").toLowerCase();
   if (!value || value === "auto") return "";
@@ -177,4 +209,25 @@ export function withForgeThinking(
     ];
   }
   return [{ role: "system", content: directive }, ...messages];
+}
+
+export type TurnThinkingSettings = {
+  providerId?: string;
+  thinking?: string;
+  modelReasoning?: ReasoningCapability;
+};
+
+/**
+ * Greetings and short thanks do not need hidden reasoning when the model publishes an instant
+ * level. Coding, fixes, logic and plans keep the full chosen level, so answer quality stays the same.
+ * Forge V1.0 exposes every level; the level is sent as an instruction in its own prompt.
+ */
+export function replyThinkingForTurn(settings: TurnThinkingSettings, request: string): string | undefined {
+  const thinking = settings.thinking;
+  const cap = settings.modelReasoning;
+  if (!cap?.supported) return thinking;
+  const levels = cap.efforts ?? [];
+  const hasInstant = levels.some((level) => level.toLowerCase() === "none");
+  if (!hasInstant || (thinking ?? "").trim().toLowerCase() === "none") return thinking;
+  return isForgeChatSmallTalkQuestion(request) ? "none" : thinking;
 }

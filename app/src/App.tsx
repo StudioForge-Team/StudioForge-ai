@@ -2527,7 +2527,7 @@ export function App() {
   const modelLabel = settings?.model
     ? settings.modelName || prettyModel(settings.model)
     : "Choose a free model";
-  const think = thinkingView(settings?.modelReasoning, settings?.thinking, settings?.providerId === "forge");
+  const think = thinkingView(settings?.modelReasoning, settings?.thinking);
   const thinkingLabel = thinkingSummary(think);
   // The picker hides its thinking control for a local model, so the composer must not claim a level.
   const localModel = settings ? isLocalProvider(settings.providerId) : false;

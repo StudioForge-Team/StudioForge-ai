@@ -1,10 +1,9 @@
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { execFile, spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
+import { McpStdioClient } from "./mcpStdioClient";
 
 const execFileAsync = promisify(execFile);
 
@@ -287,7 +286,7 @@ export function parseStudioList(text: string): StudioInstance[] {
 }
 
 export class RobloxBridge {
-  private client: Client | null = null;
+  private client: McpStdioClient | null = null;
   private connection = 0;
   /** Advances on every actual selection change, even when the user switches back. */
   private selection = 0;
@@ -295,7 +294,6 @@ export class RobloxBridge {
   constructor(launch?: LaunchConfig) {
     this.launch = launch;
   }
-  private transport: StdioClientTransport | null = null;
   private state: PairingState = { status: "idle" };
   private listeners = new Set<(s: PairingState) => void>();
   private retryTimer: NodeJS.Timeout | null = null;
@@ -369,11 +367,10 @@ export class RobloxBridge {
     this.set({ status: "connecting", step: "Starting the Studio MCP bridge", stage: "bridge" });
     const launch = this.launch ?? studioLaunch(process.platform, launcher);
     try {
-      this.transport = new StdioClientTransport({ ...launch, stderr: "pipe" });
-      this.client = new Client({ name: "studioforge-ai", version: "0.1.0" });
+      this.client = new McpStdioClient(launch);
       this.connection++;
-      this.transport.onclose = () => void this.onDisconnected();
-      await this.client.connect(this.transport);
+      this.client.onclose = () => void this.onDisconnected();
+      await this.client.connect();
     } catch (err) {
       await this.disconnectTransport();
       const hint = running
@@ -414,7 +411,7 @@ export class RobloxBridge {
     if (!this.client) throw new Error("Not connected to the Studio bridge.");
     if (this.tools) return this.tools;
     const { tools } = await this.client.listTools();
-    this.tools = tools as StudioTool[];
+    this.tools = tools;
     return this.tools;
   }
 
@@ -532,13 +529,11 @@ export class RobloxBridge {
       /* already closed */
     }
     this.client = null;
-    this.transport = null;
     this.tools = null;
   }
 
   private async onDisconnected(): Promise<void> {
     this.client = null;
-    this.transport = null;
     if (!this.wantConnected) return;
     if (this.retries >= 5) {
       const running = await studioRunning();
@@ -569,7 +564,7 @@ export class RobloxBridge {
     if (target) this.assertTarget(target);
     if (!this.client || this.state.status !== "connected") throw new Error("Studio is not connected.");
     if (!this.state.activeId) throw new Error("No Studio instance selected.");
-    const res = await this.client.callTool({ name, arguments: { ...args, studio_id: target?.id ?? this.state.activeId } }, undefined, { signal });
+    const res = await this.client.callTool({ name, arguments: { ...args, studio_id: target?.id ?? this.state.activeId } }, { signal });
     if (target) this.assertTarget(target);
     const text = toolText(res);
     const failure = toolFailure(res, name, text);

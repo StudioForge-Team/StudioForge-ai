@@ -27,7 +27,7 @@ const fakeStudio = path.join(__dirname, "fake-studio-mcp.cjs");
 const logPath = path.join(os.tmpdir(), `sf-roblox-harness-${process.pid}.jsonl`);
 fs.writeFileSync(logPath, "");
 process.env.SF_MCP_COMMAND = process.execPath;
-// The log path travels as an argument: the MCP SDK does not pass custom env vars to the child.
+// The log path travels as an argument: the bridge does not pass custom env vars to the child.
 process.env.SF_MCP_ARGS = `${fakeStudio} ${logPath}`;
 process.env.FAKE_STUDIO_LOG = logPath;
 

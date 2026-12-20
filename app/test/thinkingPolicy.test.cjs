@@ -29,17 +29,20 @@ test("an unknown level is replaced by the strongest published level", () => {
   assert.equal(resolved.changed, true);
 });
 
-test("every Forge AI level is kept, including one the provider does not publish", () => {
-  for (const thinking of ["auto", "none", "minimal", "low", "medium", "high", "xhigh", "max"]) {
+test("a level the model does not publish moves to the strongest published level, while published levels and mapped Max stay", () => {
+  const reasoning = { supported: true, efforts: ["none", "high"] };
+  assert.deepEqual(resolveThinkingLevel({ thinking: "none", modelReasoning: reasoning }), { thinking: "none", changed: false });
+  assert.deepEqual(resolveThinkingLevel({ thinking: "high", modelReasoning: reasoning }), { thinking: "high", changed: false });
+  assert.deepEqual(resolveThinkingLevel({ thinking: "max", modelReasoning: reasoning }), { thinking: "max", changed: false });
+  for (const thinking of ["auto", "minimal", "low", "medium", "xhigh"]) {
     assert.deepEqual(
-      resolveThinkingLevel({
-        thinking,
-        modelReasoning: { supported: true, efforts: ["none", "medium", "high"] },
-      }),
-      { thinking, changed: false },
-      `${thinking} stays selected`,
+      resolveThinkingLevel({ thinking, modelReasoning: reasoning }),
+      { thinking: "high", changed: true },
+      `${thinking} moves to High so the control and request agree`,
     );
   }
+  const normalized = { supported: true, efforts: ["none", "high", "max"], maxIsMapped: true };
+  assert.deepEqual(resolveThinkingLevel({ thinking: "max", modelReasoning: normalized }), { thinking: "max", changed: false });
 });
 
 test("a no-level model keeps an explicit level, uses automatic when empty, and an unsupported model keeps its value", () => {

@@ -167,7 +167,7 @@ export function SettingsPanel({ onClose, onChanged, accountSignedIn, theme, them
 
   const title = tab === "settings" ? "Settings" : tab === "themes" ? "Themes" : "Uninstall";
   const subtitle = tab === "settings"
-    ? `Forge V1.0 is the default chat model. ${FORGE_3D_NAME}, updates and tools are below.`
+    ? `Forge V1.0 runs on the local engine on this PC (Qwen2.5 Coder 1.5B); Forge chat text stays on this PC unless you pick another model or set the chat teacher to Best keyless AI. Other models use free remote routes. ${FORGE_3D_NAME}, updates and tools are below.`
     : tab === "themes"
       ? "Choose a preset. Dark and light are appearances of the selected theme."
       : "Remove StudioForge AI and choose which local data goes with it.";

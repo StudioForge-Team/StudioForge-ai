@@ -4,12 +4,14 @@
  * This is a local retrieval model, not a second set of neural weights. The live corpus holds
  * only lessons learned from finished chats on this PC. A small built-in seed pack exists for
  * evaluation checks; neither built-in patterns nor Roblox game files enter the live index or
- * the chat prompt. Nothing in this module uploads data.
+ * the chat prompt. Nothing in this module uploads data; the main process may include relevant
+ * lesson excerpts in a Forge V1.0 request on this PC's local engine.
  *
  * Common secrets are redacted before a record is stored.
  */
 import crypto from "node:crypto";
 import { FORGE_CHAT_SEED_PACK } from "./forgeChatSeedPack";
+import { FORGE_OLDER_CHAT_MEMORY_CHARS } from "./forgeChatLimits";
 
 export type ForgeChatKind = "coding" | "planning" | "speech" | "building";
 
@@ -480,6 +482,19 @@ const QUERY_SYNONYMS: Record<string, string[]> = {
   tower: ["tower defense", "wave", "enemy"],
   duels: ["duel", "pvp", "arena"],
   pvp: ["duel", "arena", "combat"],
+  hello: ["greeting", "hi", "hey", "talk", "speak"],
+  hi: ["greeting", "hello", "hey", "talk"],
+  hey: ["greeting", "hello", "hi", "talk"],
+  greeting: ["hello", "hi", "hey", "introduce"],
+  greetings: ["hello", "hi", "hey", "introduce"],
+  thanks: ["thank", "speech", "reply"],
+  thank: ["thanks", "speech", "reply"],
+  bye: ["goodbye", "speech"],
+  goodbye: ["bye", "speech"],
+  talk: ["speak", "voice", "reply", "conversation"],
+  speak: ["talk", "voice", "reply", "conversation"],
+  voice: ["tone", "style", "talk", "reply", "speech"],
+  tone: ["voice", "style", "talk", "reply"],
 };
 
 export function tokenizeForgeChat(text: string): string[] {
@@ -563,14 +578,14 @@ function memoryText(content: unknown): string {
 }
 
 /**
- * Relevant excerpts from older turns in this same chat. It is used only when the local history is
- * larger than the local engine's request window, so the model keeps continuity beyond that window.
- * This is retrieval, not attention: the full history stays on the PC.
+ * Relevant excerpts from older turns in this same chat, so the model keeps continuity when one
+ * request cannot carry the full history. This is retrieval, not attention: the full history stays
+ * in the saved chat on this PC.
  */
 export function forgeChatMemoryBlock(
   messages: Array<Record<string, unknown>>,
   latestUserText: string,
-  maxChars = 6_000,
+  maxChars = FORGE_OLDER_CHAT_MEMORY_CHARS,
 ): string {
   const baseTerms = [...new Set(tokenizeForgeChat(latestUserText))].slice(0, 16);
   if (!baseTerms.length || !Array.isArray(messages) || messages.length < 8) return "";
@@ -643,7 +658,7 @@ export function forgeChatMemoryBlock(
     : [userRequests[0], ...userRequests.slice(-4)];
   const requests = chosenRequests.map((text) => (text.length > 180 ? `${text.slice(0, 177).trimEnd()}…` : text));
   if (!picked.length && !requests.length) return "";
-  const header = "## Earlier chat memory\nThese excerpts come from earlier turns in this chat. The local engine may not receive the full 5M local history; use them for continuity and keep earlier goals and names straight.";
+  const header = "## Earlier chat memory\nThese excerpts come from earlier turns in this chat. The model may not receive the full chat history; use them for continuity and keep earlier goals and names straight.";
   const parts: string[] = [header];
   let used = header.length;
   if (requests.length) {
@@ -751,7 +766,7 @@ export function forgeChatConversationContext(
 function intentBoost(kind: ForgeChatKind, query: string): number {
   const wantsSpeech = /\b(say|explain|voice|tone|reply|answer|ask|speech|report|admit|uncertain|word|wording)\b/i.test(query);
   const wantsBuilding = /\b(model|toolbox|prop|tree|chair|map|world|asset|terrain|lighting|scene|lobby|title|sign|signs|effects|particles|layout|lay out)\b/i.test(query);
-  const wantsCode = /\b(code|script|luau|fix|bug|error|function|remote|datastore|save|saving|ui|gui|button|tool|health|damage|kill|coin|coins|shop|price|timer|countdown|inventory|hotbar|badge|teleport|camera|sound|music|audio|npc|quest|team|spawn|raycast|gun|melee|hitbox|ragdoll|tween|runservice|renderstepped|proximityprompt|firstperson|first person|stamina|sprint|dash|platform|conveyor|trampoline|connection|leak|wait|task|pcall|module|modulescript|typed|strict|humanoid|died|respawn|avatar|humanoiddescription|collectionservice|tag|attribute|uiscale|click|clicker|database|exploit|hack|cheat|touch|touches|bar)\b/i.test(query);
+  const wantsCode = /\b(code|script|luau|fix|bug|error|function|remote|datastore|save|saving|ui|gui|button|tool|health|damage|kill|coin|coins|shop|price|timer|countdown|inventory|hotbar|badge|teleport|camera|sound|music|audio|npc|quest|team|spawn|raycast|gun|melee|hitbox|ragdoll|tween|runservice|renderstepped|proximityprompt|firstperson|first person|stamina|sprint|dash|platform|conveyor|trampoline|connection|leak|wait|task|pcall|module|modulescript|typed|strict|humanoid|died|respawn|avatar|humanoiddescription|collectionservice|tag|attribute|uiscale|click|clicker|database|exploit|hack|cheat|touch|touches|bar|logic|state ?machine|winner|win condition|score|scores|scoring|phase|phases|idempoten\w*|deadlock|softlock|race condition|duplicate|duplicates|double (?:reward|grant)|round (?:loop|logic|system|state|phase|timer|restart|reset)|next round|rounds? (?:never|not|don't|doesn't|won't))\b/i.test(query);
   const wantsPlan = /\b(plan|design|architecture|create|match|reset|game ?loop|tycoon|obby|arena|rpg|simulator|tower defense|horror|racing|battle royale|farming|pet simulator|roleplay|survival|speedrun|duel|quest hub|idle|uneven|imbalanced)\b/i.test(query);
   if (wantsSpeech) return kind === "speech" ? 2.2 : 0;
   let boost = 0;
@@ -767,6 +782,16 @@ function intentBoost(kind: ForgeChatKind, query: string): number {
 /** True when the request asks for a complete game loop, not one isolated feature. */
 export function isForgeChatFullGameQuery(query: string): boolean {
   return /\b(?:full|complete|whole|entire|playable)[ -](?:[a-z0-9-]+[ -]){0,3}(?:game|obby|tycoon|simulator|arena|minigame)\b(?!\s*(?:pass|passes|page|icon|menu)\b)|\b(?:game|core) loop\b/i.test(query);
+}
+
+/** Prefer a coding lesson that holds real phase, transition or winner guidance for a logic question. */
+function logicBonus(kind: ForgeChatKind, query: string, text: string): number {
+  if (kind !== "coding") return 0;
+  if (!/\b(game logic|logic|state ?machine|round|rounds|countdown|timer|winner|win condition|phase|phases|score|scores|scoring|idempoten\w*|duplicate|duplicates|deadlock|softlock|race condition)\b/i.test(query)) return 0;
+  let bonus = 0;
+  if (/\b(?:Waiting|Countdown|Playing|Results)\b/.test(text)) bonus += 0.45;
+  if (/\b(?:phase|state machine|transition|winner|idempoten\w*)\b/i.test(text)) bonus += 0.3;
+  return bonus;
 }
 
 /** Prefer a lesson that shows the whole loop (both scripts, saving and a HUD) for a full-game request. */
@@ -910,7 +935,8 @@ export function searchForgeChatIndex(
     scored.push({
       ...document,
       score: score + intentBoost(document.kind, pureFollowUp ? `${query} ${context}` : query) + teacherBoost + refinedBoost
-        + recencyBoost + fullGameBonus(document.kind, query, document.text),
+        + recencyBoost + fullGameBonus(document.kind, query, document.text)
+        + logicBonus(document.kind, query, document.text),
     });
   }
   return scored.sort((a, b) => b.score - a.score).slice(0, Math.max(1, Math.min(12, limit)));

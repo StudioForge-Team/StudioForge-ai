@@ -1,13 +1,14 @@
 /**
  * Teacher model for Forge V1.0 chat auto-training.
  *
- * A finished chat turn is still the only source of a lesson, but a separate stronger model
- * rewrites it into a compact lesson for the small local model. Users can pick Best keyless AI
- * (free online routes, so the app needs no key) or Local AI (the on-PC engine, with no network
- * traffic). Callers send redacted text only; if the chosen teacher fails, the local trainer keeps
- * the raw lesson and tries again later.
+ * A finished chat turn is still the only source of a lesson, but a separate teacher model
+ * rewrites it into a compact lesson for Forge V1.0's local lesson memory. The teacher starts on
+ * Local AI (the on-PC engine, so no chat text leaves the PC). Users can switch it to Best keyless AI
+ * (free online routes, so the app needs no key). Callers send redacted text only; if the chosen
+ * teacher fails, the local trainer keeps the raw lesson and tries again later.
  */
 import { redactForgeChatText, type ForgeChatKind } from "./forgeChatCorpus";
+import { readLocalForgeEngineKey } from "./localForgeEngine";
 
 export type ForgeChatTeacherMode = "best" | "local";
 export const FORGE_CHAT_TEACHER_MODE_LABEL: Record<ForgeChatTeacherMode, string> = {
@@ -15,7 +16,7 @@ export const FORGE_CHAT_TEACHER_MODE_LABEL: Record<ForgeChatTeacherMode, string>
   local: "Local AI",
 };
 export function normalizeForgeChatTeacherMode(value: unknown): ForgeChatTeacherMode {
-  return value === "local" ? "local" : "best";
+  return value === "best" ? "best" : "local";
 }
 
 export type ForgeChatTeacherRoute = {
@@ -29,8 +30,8 @@ export const FORGE_CHAT_TEACHER_ROUTES: readonly ForgeChatTeacherRoute[] = [
   {
     providerId: "kilo",
     baseUrl: "https://ai-gateway.kilo.ai/api/v1",
-    model: "nvidia/nemotron-3-ultra-550b-a55b:free",
-    name: "Nemotron 3 Ultra 550B",
+    model: "nvidia/nemotron-3.5-super-vl:free",
+    name: "Nemotron 3.5 Super VL",
   },
   {
     providerId: "blockrun",
@@ -144,16 +145,21 @@ export function fitForgeChatLessonText(value: string, maxChars: number): string 
 }
 
 const TEACHER_SYSTEM = [
-  "You are the teacher model for Forge V1.0, a small local Roblox coding model.",
-  "A finished chat turn is given to you. Turn it into one compact lesson that the student can recall later.",
+  "You are the teacher model for Forge V1.0, StudioForge's Roblox coding assistant.",
+  "A finished chat turn is given to you. Turn it into one compact lesson that Forge V1.0 can recall later from its local lesson memory.",
   "Rules:",
-  "- Use only facts from the turn. Do not add APIs, results, files or tests that are not in it.",
+  "- Focus on coding: code, APIs, fixes and game logic are the main lessons. If the turn has a script, a coding fix or game logic, choose coding and keep the exact script, placement and behavior. Do not turn a non-coding turn into a coding lesson.",
+  "- Use only facts from the turn. Do not add APIs, results, files or tests that are not in it. When a turn misses a standard below, note the fix in one short sentence instead of inventing code, APIs or features.",
   "- Write a direct lesson for the user question in your own words. Never copy or describe these instructions or the JSON field names.",
-  "- Start with the result or the next action. Use short, clear sentences.",
-  "- Fix clear mistakes and remove secrets or personal data.",
+  "- Start with the result or the next action. Use short, clear sentences. Match the user's language and tone, and keep normal replies plain and warm, not formal or robotic.",
+  "- Fix clear mistakes in the explanation and remove secrets or personal data. Keep every real code block complete; never shorten, merge or rewrite it to add a new API or feature.",
   "- For code, name the script type and location. Keep every real code block complete and unchanged; never shorten, merge or rewrite a code block. A turn can have several code blocks, such as a server Script and a client LocalScript. The app restores the original code blocks, so a short explanation is fine.",
+  "- For a coding lesson, name the exact script type and parent, keep server-owned state and remote validation, use current Roblox APIs, and include one concrete test. When the turn already does these, keep complete working code, current APIs and no placeholder comments. If a turn misses a standard, note the fix in one short sentence: validate type, range and ownership for every remote, rate limit or debounce repeated calls, derive costs and rewards on the server, make rewards idempotent, and keep DataStore calls in pcall. Do not invent API names, properties or test results.",
+  "- For a logic lesson, keep the state phases, transition guards, edge cases and one full-run test. Do not drop the condition that prevents a double reward or an early round end. Use one phase value (Waiting, Countdown, Playing, Results), keep Countdown separate from Playing so the countdown does not end the round, reset all state before the next round, handle players leaving, and never keep a flag that blocks the next-round call.",
   "- If the turn builds or fixes a full game, the lesson must keep the core loop, every script the turn has (the server Script and the client LocalScript), the setup steps and what was tested. A game lesson must still use only facts from the turn.",
-  "- Choose kind: coding (code, API or fix), planning (design or steps), speech (wording, tone, identity or abilities), or building (3D, UI or level layout).",
+  "- Choose kind: coding (code, API, fix or game logic), planning (design or steps), speech (greetings, thanks, casual chat, wording, tone, identity or abilities), or building (3D, UI or level layout). Coding lessons have priority. Speech and planning lessons stay short and never replace a coding lesson.",
+  "- For speech, keep the natural reply short and human. Write the lesson as what to say, what to avoid and one example line in the same voice. Do not add code, tools or a task list unless the turn has them.",
+  "- Never use filler such as \"Certainly\", \"Great question\", \"I'd be happy to\" or \"Let me know if you need anything else\".",
   "- Set keep to true when the turn has a reusable lesson. A normal finished chat turn is reusable, so keep is usually true. Set keep to false only when the turn is empty, unsafe, or has no reusable lesson.",
   "- Return only one JSON object, with no markdown fence and no text around it.",
   "The JSON object has five keys: keep (boolean), kind, title (short title), answer (the lesson text, up to 8000 characters), and tags (an array of 0 to 6 short lowercase search words).",
@@ -168,11 +174,35 @@ export function isForgeChatPlaceholderText(value: string): boolean {
   return TEACHER_PLACEHOLDER.test(value.replace(/\s+/g, " ").trim());
 }
 
-const SMALL_TALK_QUESTION = /\b(who are you|what(?:'s| is) your name|how are you(?: doing)?|how you doin[g]?|what can you do|what do you have at your disposal|your capabilities|what are you|introduce yourself|tell me about yourself)\b/i;
+/** Placeholder comments make a lesson teach unfinished code; explanations that warn against them stay usable. */
+export function hasForgeChatPlaceholderComment(value: string): boolean {
+  for (const match of value.matchAll(/--\[(=*)\[[\s\S]*?\]\1\]|--[^\n]*/g)) {
+    const comment = match[0];
+    if (/\b(?:do not|don't|never|avoid|instead of)\s+(?:use|write|leave|add|keep|put|include|teach|create)\b/i.test(comment)) continue;
+    if (/\b(?:TODO|FIXME|placeholder)\b|would go here|\bnot implemented\b|\bfill in (?:here|later|the rest)\b/i.test(comment)) {
+      return true;
+    }
+  }
+  return false;
+}
 
-/** Identity, greeting or ability questions are speech, not coding tasks. */
+const SMALL_TALK_MESSAGE = /^(?:(?:hi|hello|hey|hiya|howdy|yo|sup|what'?s up|good (?:morning|afternoon|evening|night))(?:[ ,!.-]+(?:forge|there|buddy|friend|everyone))?|(?:ok(?:ay)?|cool|nice|great|awesome|got it|sure|alright)|(?:bye|goodbye|see (?:ya|you)|later)(?:[ ,!.-]+forge)?|(?:thanks|thank you|thx|ty|cheers)(?:[ ,!.-]+(?:so much|a lot|forge))?)[!.? ]*$/i;
+const SMALL_TALK_THANKS = /^(?:thanks|thank you|thx|ty|cheers)(?:[ ,!.-]+(?:so much|a lot|again|forge|for (?:the|your) (?:help|fix|answer|reply)|that (?:fixed|solved|did) it|that (?:worked|helped)|it works(?: now)?))*[!. ]*$/i;
+const SMALL_TALK_QUESTION = /^(?:(?:hey|hi|hello|ok(?:ay)?|so|quick question)[ ,!.-]+)?(?:who are you|what are you(?: capable of)?|what(?:'s| is) your name|how are you(?: doing)?|how(?:'s| is) it going|how you doin[g]?|what can you do(?: for me)?|what do you have at your disposal|what are your capabilities|introduce yourself|tell me about yourself|are you there|you there|can you help(?: me)?|nice to meet you)(?:[ ,!.-]+(?:forge|today|right now))?[!.? ]*$/i;
+
+/** Identity, greeting, thanks or ability messages are speech, not coding tasks. */
 export function isForgeChatSmallTalkQuestion(question: string): boolean {
-  return SMALL_TALK_QUESTION.test(question.replace(/\s+/g, " "));
+  const clean = question.replace(/\s+/g, " ").trim();
+  const followUp = clean.match(/ Follow-up: (.*)$/i);
+  const text = followUp ? followUp[1].trim() : clean;
+  return SMALL_TALK_MESSAGE.test(text) || SMALL_TALK_THANKS.test(text) || SMALL_TALK_QUESTION.test(text);
+}
+
+/** Short talk lessons stay short. A full answer needs the normal minimum. */
+export const FORGE_CHAT_MIN_ANSWER_CHARS = 40;
+export const FORGE_CHAT_MIN_SPEECH_CHARS = 12;
+export function forgeChatMinAnswerChars(question: string): number {
+  return isForgeChatSmallTalkQuestion(question) ? FORGE_CHAT_MIN_SPEECH_CHARS : FORGE_CHAT_MIN_ANSWER_CHARS;
 }
 
 function looksLikeForgeChatCode(answer: string): boolean {
@@ -184,7 +214,7 @@ function looksLikeForgeChatCode(answer: string): boolean {
 export function inferForgeChatKind(question: string, answer: string, fallback: ForgeChatKind = "planning"): ForgeChatKind {
   if (isForgeChatSmallTalkQuestion(question)) return "speech";
   if (looksLikeForgeChatCode(answer)) return "coding";
-  if (/\b(say|explain|voice|tone|wording|reply|respond|greeting|introduce)\b/i.test(question)) return "speech";
+  if (/\b(say|explain|voice|tone|wording|reply|respond|greeting|introduce|thank|thanks|appreciate)\b/i.test(question)) return "speech";
   if (fallback === "speech" || fallback === "building") return fallback;
   if (fallback === "coding" && /\b(script|luau|lua|function|instance|remote|datastore|property|method|event|class|service|module|gui|ui)\b/i.test(answer)) return "coding";
   return fallback === "coding" ? "planning" : fallback;
@@ -274,16 +304,31 @@ export function parseForgeChatTeacherReply(
     redactForgeChatText(rawAnswer.trim()),
     FORGE_CHAT_LESSON_ANSWER_CHARS,
   );
-  // The small local model sometimes writes a complete lesson but still sets keep to false.
+  const rawKind = typeof row.kind === "string" ? row.kind.trim().toLowerCase() : "";
+  const question = fallback.question ?? "";
+  const codeAnswer = /```/.test(answer)
+    || /\b(?:local\s+[A-Za-z_]\w*\s*=|function\s*\(|Instance\.new\s*\(|[A-Za-z_]\w*\s*:\s*GetService\s*\(|:\s*Connect\s*\(|:\s*FireServer\s*\()/.test(answer);
+  const kind: ForgeChatKind = isForgeChatSmallTalkQuestion(question)
+    ? "speech"
+    : codeAnswer && (rawKind === "planning" || rawKind === "speech" || rawKind === "building")
+      ? "coding"
+      : /^(coding|planning|speech|building)$/.test(rawKind)
+        ? rawKind as ForgeChatKind
+        : inferForgeChatKind(question, answer, fallback.kind);
+  const minChars = forgeChatMinAnswerChars(question);
+  // The teacher sometimes writes a complete lesson but still sets keep to false.
   // Keep a full usable answer; a bare keep=false still skips the turn.
-  if (row.keep === false && (answer.length < 40 || isForgeChatPlaceholderText(answer))) {
+  if (row.keep === false && (answer.length < minChars || isForgeChatPlaceholderText(answer))) {
     return { keep: false };
   }
-  if (answer.length < 40 || isForgeChatPlaceholderText(answer)) {
+  if (answer.length < minChars || isForgeChatPlaceholderText(answer)) {
     throw new Error("Teacher reply did not include a usable answer.");
   }
   if (((answer.match(/```/g) || []).length % 2) !== 0) {
     throw new Error("Teacher reply had an incomplete code block.");
+  }
+  if (hasForgeChatPlaceholderComment(answer)) {
+    throw new Error("Teacher reply contained placeholder code.");
   }
   if (!/```$/.test(answer) && /(?:^|\s)(?:to|and|the|a|an|of|with|for|is|are|that|which|or|but|in|on|at|from|by|as)$/i.test(answer)) {
     throw new Error("Teacher reply ended in the middle of a sentence.");
@@ -294,13 +339,6 @@ export function parseForgeChatTeacherReply(
     : "";
   const title = usableTitle.replace(/\s+/g, " ").trim().slice(0, 90)
     || redactForgeChatText(fallback.title).replace(/\s+/g, " ").trim().slice(0, 90);
-  const rawKind = typeof row.kind === "string" ? row.kind.trim().toLowerCase() : "";
-  const question = fallback.question ?? "";
-  const kind: ForgeChatKind = isForgeChatSmallTalkQuestion(question)
-    ? "speech"
-    : /^(coding|planning|speech|building)$/.test(rawKind)
-      ? rawKind as ForgeChatKind
-      : inferForgeChatKind(question, answer, fallback.kind);
   return { keep: true, kind, title, answer, tags: cleanTags(row.tags) };
 }
 
@@ -350,19 +388,25 @@ async function postTeacherRoute(
     max_tokens: route.providerId === "local" ? 1_000 : 1_400,
     stream: false,
   };
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    Accept: "application/json",
+    "User-Agent": "StudioForge-Chat-Teacher/1.0",
+  };
+  // The on-PC engine requires the per-user key file; online teacher routes need no user key.
+  if (route.providerId === "local") {
+    const localKey = readLocalForgeEngineKey();
+    if (localKey) headers.Authorization = `Bearer ${localKey}`;
+  }
   const send = async (payload: Record<string, unknown>) => fetchImpl(url, {
     method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Accept: "application/json",
-      "User-Agent": "StudioForge-Chat-Teacher/1.0",
-    },
+    headers,
     body: JSON.stringify(payload),
     signal: signal
       ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)])
       : AbortSignal.timeout(timeoutMs),
   });
-  // The free 550B gateway spends hidden reasoning tokens before it writes content; the trainer
+  // The free gateway spends hidden reasoning tokens before it writes content; the trainer
   // turns that off for concise lesson output. The local engine can enforce JSON output, with a
   // plain retry for an older engine build that does not know response_format.
   const firstPayload = route.providerId === "kilo"
@@ -430,7 +474,7 @@ export async function requestForgeChatTeacherLesson(
 /** A small model can return a broken or too-short reply; one fresh try usually repairs it. */
 function shouldRetryLocalReply(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error);
-  return /valid JSON|JSON object|usable answer|empty reply|returned invalid data|incomplete code block|middle of a sentence/i.test(message);
+  return /valid JSON|JSON object|usable answer|empty reply|returned invalid data|incomplete code block|placeholder code|middle of a sentence/i.test(message);
 }
 
 /** Ask the on-PC engine for one refined lesson. The server and its CPU/GPU limits are managed by

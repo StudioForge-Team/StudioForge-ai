@@ -14,6 +14,12 @@ enabled = true
 #   npx wrangler secret put CEREBRAS_API_KEY     (optional)
 #   npx wrangler secret put OPENROUTER_API_KEY   (optional)
 #
-# Optional per-IP rate limit binding. The worker checks RATE_LIMITER when present and returns 429.
-# If your Wrangler version supports the binding, add it here; otherwise create a Cloudflare
-# Rate Limiting rule for this Worker. See README.md.
+# Per-IP rate limit: 60 requests a minute at each Cloudflare location. The Worker returns 429
+# when the limit trips, and 503 if the limiter itself errors.
+[[ratelimits]]
+name = "RATE_LIMITER"
+namespace_id = "1001"
+
+  [ratelimits.simple]
+  limit = 60
+  period = 60

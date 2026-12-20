@@ -20,8 +20,11 @@ const TRUNCATED_FINISH_REASONS = ["length", "max_tokens"];
 export const CHAT_STREAM_IDLE_MS = 60_000;
 /** How long a provider may hold a stream open without producing any reply progress. */
 export const CHAT_STREAM_PROGRESS_MS = 120_000;
-/** After a finish reason, wait briefly for a trailing usage event and DONE, then close. */
-export const CHAT_STREAM_COMPLETION_DRAIN_MS = 3_000;
+/**
+ * After a finish reason, wait briefly for a trailing usage event and DONE, then close. Text and
+ * tool calls are complete at the finish reason, so a short wait cuts tail latency with no answer loss.
+ */
+export const CHAT_STREAM_COMPLETION_DRAIN_MS = 1_000;
 
 /** A provider kept the connection alive but stopped making progress on the reply. */
 export class StreamStallError extends Error {

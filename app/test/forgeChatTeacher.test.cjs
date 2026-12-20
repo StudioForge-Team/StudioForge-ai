@@ -66,6 +66,19 @@ test("the chat teacher prompt redacts secrets and asks for one JSON lesson", () 
   assert.match(messages[0].content, /Use only facts from the turn/);
   assert.match(messages[0].content, /full game/);
   assert.match(messages[0].content, /core loop/);
+  assert.match(messages[0].content, /greetings, thanks, casual chat/i);
+  assert.match(messages[0].content, /Focus on coding: code, APIs, fixes and game logic are the main lessons/);
+  assert.match(messages[0].content, /Coding lessons have priority/);
+  assert.match(messages[0].content, /For a coding lesson, name the exact script type and parent/);
+  assert.match(messages[0].content, /keep server-owned state and remote validation/);
+  assert.match(messages[0].content, /validate type, range and ownership/);
+  assert.match(messages[0].content, /keep DataStore calls in pcall/);
+  assert.match(messages[0].content, /For a logic lesson, keep the state phases, transition guards/);
+  assert.match(messages[0].content, /Use one phase value \(Waiting, Countdown, Playing, Results\)/);
+  assert.match(messages[0].content, /prevents a double reward or an early round end/);
+  assert.match(messages[0].content, /never keep a flag that blocks the next-round call/);
+  assert.match(messages[0].content, /For speech, keep the natural reply short and human/);
+  assert.match(messages[0].content, /Never use filler/);
   assert.match(messages[1].content, /User question:/);
   assert.match(messages[1].content, /Assistant answer:/);
   assert.doesNotMatch(messages[1].content, /sk-secret-value-1234|sk-other-secret-5678/);
@@ -136,7 +149,84 @@ test("the teacher parser rejects prompt echo and repairs title, tags and kind", 
     "speech",
   );
   assert.equal(teacher.inferForgeChatKind("make a print script", "Use a server Script with print(\"Hello\")."), "coding");
+  const mislabeledCoding = teacher.parseForgeChatTeacherReply(JSON.stringify({
+    keep: true,
+    kind: "planning",
+    title: "Round reset fix",
+    answer: "Use one server Script with a phase value.\n```lua\nlocal phase = \"Waiting\"\nprint(phase)\n```\nRun one round and check the Output window.",
+    tags: ["round", "logic"],
+  }), { title: "fix my round", kind: "planning", question: "fix my round" });
+  assert.equal(mislabeledCoding.kind, "coding", "a code-bearing answer always trains as coding");
+  const planningMention = teacher.parseForgeChatTeacherReply(JSON.stringify({
+    keep: true,
+    kind: "planning",
+    title: "Round arena plan",
+    answer: "Start with one server Script in ServerScriptService, then add the HUD and test the loop with two players.",
+    tags: ["plan", "arena"],
+  }), { title: "plan my arena", kind: "planning", question: "plan my arena" });
+  assert.equal(planningMention.kind, "planning", "a planning answer that only mentions Script stays planning");
+  assert.equal(teacher.hasForgeChatPlaceholderComment("-- never forget TODO finish"), true, "a warning word does not excuse a real TODO");
+  assert.equal(teacher.hasForgeChatPlaceholderComment("-- Do not leave TODO comments in code"), false, "a comment that warns against placeholders is allowed");
+  assert.equal(teacher.isForgeChatSmallTalkQuestion("hello"), true);
+  assert.equal(teacher.isForgeChatSmallTalkQuestion("hey, Forge"), true);
+  assert.equal(teacher.isForgeChatSmallTalkQuestion("good morning"), true);
+  assert.equal(teacher.isForgeChatSmallTalkQuestion("thanks, that fixed it"), true);
+  assert.equal(teacher.isForgeChatSmallTalkQuestion("thanks so much for the help!"), true);
+  assert.equal(teacher.isForgeChatSmallTalkQuestion("thanks, add a shop"), false, "a polite coding request is not small talk");
+  assert.equal(teacher.isForgeChatSmallTalkQuestion("thank you, fix the health bar"), false, "a polite fix request is not small talk");
+  assert.equal(teacher.isForgeChatSmallTalkQuestion("what can you do"), true);
+  assert.equal(
+    teacher.inferForgeChatKind("thanks, add a shop", "Use a server Script with a shop button and a price check."),
+    "coding",
+    "a polite coding request keeps its coding kind",
+  );
+  assert.equal(teacher.forgeChatMinAnswerChars("thanks, add a shop"), 40);
+  assert.equal(teacher.isForgeChatSmallTalkQuestion("how do I save coins?"), false);
+  assert.equal(teacher.isForgeChatSmallTalkQuestion("thanks, how do I save coins?"), false, "a real question after thanks is not small talk");
+  assert.equal(teacher.isForgeChatSmallTalkQuestion("How do I save coins? Follow-up: thanks, that fixed it"), true, "a thanks follow-up is detected after its earlier subject");
+  assert.equal(teacher.forgeChatMinAnswerChars("hey"), 12);
+  assert.equal(teacher.forgeChatMinAnswerChars("How do I save coins? Follow-up: thanks, that fixed it"), 12);
+  assert.equal(teacher.forgeChatMinAnswerChars("How do I save coins?"), 40);
+  const greeting = teacher.parseForgeChatTeacherReply(JSON.stringify({
+    keep: true,
+    kind: "coding",
+    title: "Greeting",
+    answer: "Hey! What are we building today?",
+    tags: ["greeting"],
+  }), { title: "hey", kind: "planning", question: "hey" });
+  assert.equal(greeting.keep, true);
+  assert.equal(greeting.kind, "speech", "a greeting is always a speech lesson");
+  assert.equal(greeting.answer, "Hey! What are we building today?");
+  const politeCode = teacher.parseForgeChatTeacherReply(JSON.stringify({
+    keep: true,
+    kind: "coding",
+    title: "Shop button",
+    answer: "Use a server Script with a shop button and a server price check.",
+    tags: ["shop"],
+  }), { title: "thanks, add a shop", kind: "coding", question: "thanks, add a shop" });
+  assert.equal(politeCode.kind, "coding", "a polite coding request keeps its coding kind");
+  assert.throws(
+    () => teacher.parseForgeChatTeacherReply(JSON.stringify({
+      keep: true,
+      kind: "speech",
+      title: "Greeting",
+      answer: "hi",
+    }), { title: "hey", kind: "speech", question: "hey" }),
+    /usable answer/,
+    "a tiny reply is still not a lesson",
+  );
 
+  assert.throws(
+    () => teacher.parseForgeChatTeacherReply(JSON.stringify({
+      keep: true,
+      kind: "coding",
+      title: "Round fix",
+      answer: "Use this Script in ServerScriptService:\n```lua\nlocal phase = \"Waiting\"\n-- TODO finish the round loop\nprint(phase)\n```\nRun one round in Studio to check it.",
+      tags: ["round"],
+    }), { title: "fix my round", kind: "coding", question: "fix my round" }),
+    /placeholder code/,
+    "a teacher reply with a placeholder comment is rejected so the teacher can retry",
+  );
   assert.throws(
     () => teacher.parseForgeChatTeacherReply(JSON.stringify({
       keep: true,
@@ -202,11 +292,11 @@ test("the chat teacher route falls back when the first free gateway is busy and 
     kindHint: "planning",
   }, { fetchImpl, timeoutMs: 1_000 });
   assert.equal(result.keep, true);
-  assert.equal(result.model, "Nemotron 3 Ultra 550B");
+  assert.equal(result.model, "Nemotron 3 Ultra 550B", "the busy first gateway falls back to the BlockRun route");
   assert.equal(result.kind, "planning");
   assert.equal(calls.length, 2);
   assert.equal(calls[0].url, "https://ai-gateway.kilo.ai/api/v1/chat/completions");
-  assert.equal(calls[0].body.model, "nvidia/nemotron-3-ultra-550b-a55b:free");
+  assert.equal(calls[0].body.model, "nvidia/nemotron-3.5-super-vl:free");
   assert.equal(calls[0].body.reasoning_effort, "none");
   assert.equal(calls[0].init.headers.Authorization, undefined);
   assert.equal(calls[1].url, "https://blockrun.ai/api/v1/chat/completions");
@@ -260,7 +350,10 @@ test("cancelling a teacher request stops the old route without cooling it down",
   assert.equal(calls, 1, "a cancelled request does not try the next free route");
 });
 
-test("Local AI teacher calls the on-PC engine with JSON output and no key", async () => {
+test("Local AI teacher calls the on-PC engine with JSON output and no user key when no engine key exists", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "studioforge-local-teacher-nokey-"));
+  const oldLocalAppData = process.env.LOCALAPPDATA;
+  process.env.LOCALAPPDATA = root;
   const calls = [];
   const fetchImpl = async (url, init) => {
     calls.push({ url, init, body: JSON.parse(init.body) });
@@ -279,21 +372,161 @@ test("Local AI teacher calls the on-PC engine with JSON output and no key", asyn
       }],
     }), { status: 200, headers: { "Content-Type": "application/json" } });
   };
-  const result = await teacher.requestForgeChatLocalTeacherLesson({
-    user: "How do I reset a round when one player is left?",
-    assistant: "Use a server Script to count players and start a new round when one remains. This is the raw answer.",
-    kindHint: "planning",
-  }, { fetchImpl, timeoutMs: 1_000 });
-  assert.equal(result.keep, true);
-  assert.equal(result.model, "Local Qwen2.5 Coder 1.5B");
-  assert.equal(result.kind, "planning");
-  assert.equal(calls.length, 2);
-  assert.equal(calls[0].url, "http://127.0.0.1:11436/v1/chat/completions");
-  assert.equal(calls[0].body.model, "qwen2.5-coder-1.5b-instruct");
-  assert.equal(calls[0].body.response_format.type, "json_object");
-  assert.equal(calls[0].body.max_tokens, 1_000);
-  assert.equal(calls[0].init.headers.Authorization, undefined);
-  assert.equal(calls[1].body.response_format, undefined, "an older local engine retries without JSON mode");
+  try {
+    const result = await teacher.requestForgeChatLocalTeacherLesson({
+      user: "How do I reset a round when one player is left?",
+      assistant: "Use a server Script to count players and start a new round when one remains. This is the raw answer.",
+      kindHint: "planning",
+    }, { fetchImpl, timeoutMs: 1_000 });
+    assert.equal(result.keep, true);
+    assert.equal(result.model, "Local Qwen2.5 Coder 1.5B");
+    assert.equal(result.kind, "planning");
+    assert.equal(calls.length, 2);
+    assert.equal(calls[0].url, "http://127.0.0.1:11436/v1/chat/completions");
+    assert.equal(calls[0].body.model, "qwen2.5-coder-1.5b-instruct");
+    assert.equal(calls[0].body.response_format.type, "json_object");
+    assert.equal(calls[0].body.max_tokens, 1_000);
+    assert.equal(calls[0].init.headers.Authorization, undefined, "no engine key file means no Authorization header");
+    assert.equal(calls[1].body.response_format, undefined, "an older local engine retries without JSON mode");
+  } finally {
+    if (oldLocalAppData === undefined) delete process.env.LOCALAPPDATA;
+    else process.env.LOCALAPPDATA = oldLocalAppData;
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("the local engine key is one random per-user key and the teacher request sends it", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "studioforge-local-teacher-keyfile-"));
+  const oldLocalAppData = process.env.LOCALAPPDATA;
+  process.env.LOCALAPPDATA = root;
+  try {
+    const key = localEngine.localForgeEngineKey();
+    assert.match(key, /^[a-f0-9]{64}$/, "the key is 32 random bytes in hex");
+    assert.equal(localEngine.localForgeEngineKey(), key, "the same key is reused on later calls");
+    assert.equal(localEngine.readLocalForgeEngineKey(), key);
+    const keyFile = localEngine.localForgeEngineKeyPath();
+    assert.equal(keyFile, path.join(root, "StudioForge", "local-engine.key"));
+    assert.equal(fs.readFileSync(keyFile, "utf8").trim(), key);
+    const calls = [];
+    const fetchImpl = async (_url, init) => {
+      calls.push({ headers: init.headers });
+      return new Response(JSON.stringify({
+        choices: [{ message: { content: JSON.stringify({ keep: false }) } }],
+      }), { status: 200, headers: { "Content-Type": "application/json" } });
+    };
+    const result = await teacher.requestForgeChatLocalTeacherLesson(
+      { user: "How do I make a coin?", assistant: "Use a server Script with a debounced Touched event that gives one coin." },
+      { fetchImpl, timeoutMs: 500 },
+    );
+    assert.equal(result.keep, false);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].headers.Authorization, `Bearer ${key}`, "the local teacher request carries the engine key");
+
+    // A deleted key file is never served from a stale cache, and the next launch makes a new key.
+    fs.rmSync(keyFile);
+    assert.equal(localEngine.readLocalForgeEngineKey(), "");
+    const nextKey = localEngine.localForgeEngineKey();
+    assert.match(nextKey, /^[a-f0-9]{64}$/);
+    assert.notEqual(nextKey, key, "a deleted key file is replaced with a new key");
+    assert.equal(fs.readFileSync(keyFile, "utf8").trim(), nextKey);
+    assert.equal(localEngine.readLocalForgeEngineKey(), nextKey);
+  } finally {
+    if (oldLocalAppData === undefined) delete process.env.LOCALAPPDATA;
+    else process.env.LOCALAPPDATA = oldLocalAppData;
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("local engine probe accepts only a keyed engine and refuses a keyless one", async () => {
+  const originalFetch = global.fetch;
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "studioforge-local-probe-"));
+  const oldLocalAppData = process.env.LOCALAPPDATA;
+  process.env.LOCALAPPDATA = root;
+  const key = "a".repeat(64);
+  const respond = (status, body) => new Response(body === undefined ? "" : JSON.stringify(body), {
+    status,
+    headers: { "Content-Type": "application/json" },
+  });
+  try {
+    global.fetch = async () => { throw new Error("connect ECONNREFUSED"); };
+    assert.equal(await localEngine.probeLocalEngine(11435, key), "down", "nothing listening means down");
+
+    const seen = [];
+    global.fetch = async (url, init) => {
+      seen.push({ url: String(url), auth: init?.headers?.Authorization });
+      return respond(200, { data: [{ id: "qwen2.5-coder-1.5b-instruct" }] });
+    };
+    assert.equal(await localEngine.probeLocalEngine(11435, key), "foreign", "a keyless engine (old build) is refused");
+    assert.equal(seen.length, 1, "a keyless answer stops the probe; the key is never sent to it");
+    assert.equal(seen[0].url, "http://127.0.0.1:11435/v1/models");
+    assert.equal(seen[0].auth, undefined);
+
+    global.fetch = async () => respond(401);
+    assert.equal(await localEngine.probeLocalEngine(11436, key), "foreign", "a server that refuses this app's key is refused");
+
+    seen.length = 0;
+    global.fetch = async (_url, init) => {
+      seen.push({ auth: init?.headers?.Authorization });
+      if (!init?.headers?.Authorization) return respond(401);
+      return respond(200, { data: [{ id: "qwen2.5-coder-1.5b-instruct" }] });
+    };
+    assert.equal(await localEngine.probeLocalEngine(11435, key), "ours");
+    assert.equal(seen[0].auth, undefined, "the first probe carries no key");
+    assert.equal(seen[1].auth, `Bearer ${key}`, "the second probe carries this user's key");
+
+    global.fetch = async (_url, init) => init?.headers?.Authorization
+      ? respond(200, { data: [{ id: "some-other-model" }] })
+      : respond(401);
+    assert.equal(await localEngine.probeLocalEngine(11435, key), "foreign", "a keyed engine with another model is not ours");
+
+    global.fetch = async () => respond(503);
+    assert.equal(await localEngine.probeLocalEngine(11435, key), "down", "a loading server is not treated as foreign");
+  } finally {
+    global.fetch = originalFetch;
+    if (oldLocalAppData === undefined) delete process.env.LOCALAPPDATA;
+    else process.env.LOCALAPPDATA = oldLocalAppData;
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("both local engines refuse a keyless listener on their port instead of reusing it", async () => {
+  const { EventEmitter } = require("node:events");
+  const originalFetch = global.fetch;
+  const oldLocalAppData = process.env.LOCALAPPDATA;
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "studioforge-local-foreign-"));
+  try {
+    fakeEngineFiles(root);
+    const calls = [];
+    const childProcess = {
+      execFile: (_file, args, _options, callback) => {
+        if (args.includes("--list-devices")) callback(null, "Available devices:\r\n", "");
+        else callback(new Error("unexpected execFile"), "", "");
+      },
+      spawn: (_command, args) => {
+        calls.push(args);
+        const child = new EventEmitter();
+        child.pid = 0;
+        child.unref = () => undefined;
+        child.kill = () => { child.emit("exit", 0, null); };
+        return child;
+      },
+    };
+    global.fetch = async () => new Response(JSON.stringify({ data: [{ id: "qwen2.5-coder-1.5b-instruct" }] }), { status: 200 });
+    const engine = loadLocalEngineWithMocks(root, childProcess);
+    await assert.rejects(() => engine.ensureLocalForgeEngine(), /using port 11435 without this app's key/i);
+    await assert.rejects(
+      () => engine.ensureLocalTeacherEngine({ deviceMode: "cpu", share: 10 }),
+      /using port 11436 without this app's key/i,
+    );
+    assert.equal(calls.length, 0, "no engine is started against a foreign listener");
+  } finally {
+    global.fetch = originalFetch;
+    if (oldLocalAppData === undefined) delete process.env.LOCALAPPDATA;
+    else process.env.LOCALAPPDATA = oldLocalAppData;
+    delete require.cache[require.resolve("../dist-electron/localForgeEngine.js")];
+    require("../dist-electron/localForgeEngine.js");
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test("Local AI engine launch plan applies CPU threads and GPU memory layers", () => {
@@ -339,14 +572,34 @@ test("Local AI engine launch plan applies CPU threads and GPU memory layers", ()
   );
   assert.equal(off.threads, 4);
   assert.equal(off.gpuLayers, 0, "CPU only mode never offloads layers");
+  assert.equal(off.args[off.args.indexOf("--port") + 1], "11436", "the teacher plan serves the teacher port");
+});
 
-  const chat = localEngine.planLocalEngine(
-    { deviceMode: "cpu", share: 10, cpuThreadsOverride: 0 },
+test("Forge V1.0 chat has its own local engine port, a 16K window and up to 10 threads", () => {
+  const cores = { cores: 20, gpuAvailable: true, purpose: "chat" };
+  const gpu = localEngine.planLocalEngine({ deviceMode: "auto", share: 10, gpuMemoryShare: 80 }, cores);
+  assert.equal(gpu.args[gpu.args.indexOf("--port") + 1], "11435", "chat uses its own port, not the teacher port");
+  assert.equal(gpu.args[gpu.args.indexOf("-c") + 1], "16384");
+  assert.equal(gpu.args[gpu.args.indexOf("--alias") + 1], "qwen2.5-coder-1.5b-instruct");
+  assert.equal(gpu.threads, 10, "chat takes up to 10 threads and ignores the training budget share");
+  assert.equal(gpu.gpuLayers, 22);
+  assert.equal(gpu.device, "GPU");
+
+  const cpu = localEngine.planLocalEngine(
+    { deviceMode: "cpu", share: 80, cpuThreadsOverride: 4, gpuMemoryShare: 80 },
     { cores: 8, gpuAvailable: true, purpose: "chat" },
   );
-  assert.equal(chat.threads, 8);
-  assert.equal(chat.gpuLayers, 0);
-  assert.equal(chat.args[chat.args.indexOf("--port") + 1], "11435");
+  assert.equal(cpu.threads, 4, "a pinned thread count is used, capped by the core count");
+  assert.equal(cpu.gpuLayers, 0);
+  assert.equal(cpu.args[cpu.args.indexOf("--port") + 1], "11435");
+  assert.equal(cpu.args[cpu.args.indexOf("-c") + 1], "16384");
+
+  const bigPin = localEngine.planLocalEngine(
+    { deviceMode: "auto", cpuThreadsOverride: 64 },
+    { cores: 6, gpuAvailable: false, purpose: "chat" },
+  );
+  assert.equal(bigPin.threads, 6, "a pinned count never exceeds the core count for chat");
+  assert.equal(localEngine.planLocalEngine({}, { cores: 4, gpuAvailable: false }).args.at(-1), "qwen2.5-coder-1.5b-instruct");
 });
 
 function loadLocalEngineWithMocks(root, childProcessMock) {
@@ -387,6 +640,7 @@ test("Local AI launches with GPU layers and falls back to CPU when a GPU start f
   try {
     const makeMocks = (failGpu) => {
       const calls = [];
+      const envs = [];
       let cpuStarted = false;
       let gpuSucceeded = false;
       const childProcess = {
@@ -394,8 +648,9 @@ test("Local AI launches with GPU layers and falls back to CPU when a GPU start f
           if (args.includes("--list-devices")) callback(null, "Available devices:\r\n  CUDA0: Mock GPU\r\n", "");
           else callback(new Error("unexpected execFile"), "", "");
         },
-        spawn: (_command, args) => {
+        spawn: (_command, args, options) => {
           calls.push(args);
+          envs.push(options?.env ?? {});
           const child = new EventEmitter();
           child.pid = 0;
           child.unref = () => undefined;
@@ -412,8 +667,18 @@ test("Local AI launches with GPU layers and falls back to CPU when a GPU start f
           return child;
         },
       };
-      global.fetch = async () => ({ ok: cpuStarted || gpuSucceeded });
-      return { childProcess, calls };
+      global.fetch = async (url, init) => {
+        const up = cpuStarted || gpuSucceeded;
+        if (!up) throw new Error("connect ECONNREFUSED");
+        if (!String(url).endsWith("/v1/models")) return new Response("", { status: 404 });
+        const auth = init?.headers?.Authorization ?? "";
+        if (!auth.startsWith("Bearer ")) return new Response("", { status: 401 });
+        return new Response(JSON.stringify({ data: [{ id: "qwen2.5-coder-1.5b-instruct" }] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      };
+      return { childProcess, calls, envs };
     };
 
     const gpuRoot = fs.mkdtempSync(path.join(os.tmpdir(), "studioforge-local-gpu-ok-"));
@@ -421,6 +686,7 @@ test("Local AI launches with GPU layers and falls back to CPU when a GPU start f
     fakeEngineFiles(gpuRoot);
     const gpuMocks = makeMocks(false);
     const gpuEngine = loadLocalEngineWithMocks(gpuRoot, gpuMocks.childProcess);
+    const gpuKeyFile = path.join(gpuRoot, "StudioForge", "local-engine.key");
     const gpuPlan = await gpuEngine.ensureLocalTeacherEngine({
       deviceMode: "gpu",
       share: 50,
@@ -434,6 +700,10 @@ test("Local AI launches with GPU layers and falls back to CPU when a GPU start f
     assert.equal(gpuMocks.calls.length, 1);
     assert.equal(gpuMocks.calls[0][gpuMocks.calls[0].indexOf("-ngl") + 1], "14");
     assert.equal(gpuMocks.calls[0][gpuMocks.calls[0].indexOf("-t") + 1], "2");
+    const gpuKey = fs.readFileSync(gpuKeyFile, "utf8").trim();
+    assert.match(gpuKey, /^[a-f0-9]{64}$/);
+    assert.equal(gpuMocks.envs[0].LLAMA_API_KEY, gpuKey, "the teacher engine gets the per-user key by environment");
+    assert.equal(gpuMocks.calls[0].includes(gpuKey), false, "the key never enters the command line");
     assert.match(gpuEngine.localTeacherEnginePlan().label, /14 of 28 layers on GPU/);
     gpuEngine.stopLocalTeacherEngine();
 
@@ -467,14 +737,21 @@ test("Local AI launches with GPU layers and falls back to CPU when a GPU start f
   }
 });
 
-test("Forge chat engine uses the GPU when present and falls back to CPU when a GPU start fails", async () => {
+test("Forge V1.0 chat starts its local engine on port 11435 and falls back to CPU when a GPU start fails", async () => {
   const { EventEmitter } = require("node:events");
   const originalFetch = global.fetch;
   const oldLocalAppData = process.env.LOCALAPPDATA;
+  const originalCpus = os.cpus;
+  os.cpus = () => Array.from({ length: 16 }, () => ({
+    model: "mock",
+    speed: 1000,
+    times: { user: 0, nice: 0, sys: 0, idle: 0, irq: 0 },
+  }));
   const roots = [];
   try {
     const makeMocks = (failGpu) => {
       const calls = [];
+      const envs = [];
       let cpuStarted = false;
       let gpuSucceeded = false;
       const childProcess = {
@@ -482,8 +759,9 @@ test("Forge chat engine uses the GPU when present and falls back to CPU when a G
           if (args.includes("--list-devices")) callback(null, "Available devices:\r\n  CUDA0: Mock GPU\r\n", "");
           else callback(new Error("unexpected execFile"), "", "");
         },
-        spawn: (_command, args) => {
+        spawn: (_command, args, options) => {
           calls.push(args);
+          envs.push(options?.env ?? {});
           const child = new EventEmitter();
           child.pid = 0;
           child.unref = () => undefined;
@@ -500,31 +778,99 @@ test("Forge chat engine uses the GPU when present and falls back to CPU when a G
           return child;
         },
       };
-      global.fetch = async (url) => ({ ok: String(url).endsWith("/health") && (cpuStarted || gpuSucceeded) });
-      return { childProcess, calls };
+      global.fetch = async (url, init) => {
+        const up = cpuStarted || gpuSucceeded;
+        if (!up) throw new Error("connect ECONNREFUSED");
+        if (!String(url).endsWith("/v1/models")) return new Response("", { status: 404 });
+        const auth = init?.headers?.Authorization ?? "";
+        if (!auth.startsWith("Bearer ")) return new Response("", { status: 401 });
+        return new Response(JSON.stringify({ data: [{ id: "qwen2.5-coder-1.5b-instruct" }] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      };
+      return { childProcess, calls, envs };
     };
 
-    const gpuRoot = fs.mkdtempSync(path.join(os.tmpdir(), "studioforge-chat-gpu-ok-"));
+    const gpuRoot = fs.mkdtempSync(path.join(os.tmpdir(), "studioforge-forge-chat-gpu-ok-"));
     roots.push(gpuRoot);
     fakeEngineFiles(gpuRoot);
     const gpuMocks = makeMocks(false);
     const gpuEngine = loadLocalEngineWithMocks(gpuRoot, gpuMocks.childProcess);
     await gpuEngine.ensureLocalForgeEngine();
     assert.equal(gpuMocks.calls.length, 1);
-    assert.equal(gpuMocks.calls[0][gpuMocks.calls[0].indexOf("-ngl") + 1], "22", "the chat engine offloads GPU layers");
     assert.equal(gpuMocks.calls[0][gpuMocks.calls[0].indexOf("--port") + 1], "11435");
+    assert.equal(gpuMocks.calls[0][gpuMocks.calls[0].indexOf("-c") + 1], "16384");
+    assert.equal(gpuMocks.calls[0][gpuMocks.calls[0].indexOf("-t") + 1], "10");
+    assert.equal(gpuMocks.calls[0][gpuMocks.calls[0].indexOf("-ngl") + 1], "22", "chat uses the GPU when present");
+    const chatKeyFile = path.join(gpuRoot, "StudioForge", "local-engine.key");
+    const chatKey = fs.readFileSync(chatKeyFile, "utf8").trim();
+    assert.match(chatKey, /^[a-f0-9]{64}$/);
+    assert.equal(gpuMocks.envs[0].LLAMA_API_KEY, chatKey, "the chat engine starts with the per-user key by environment");
+    assert.equal(gpuMocks.calls[0].includes(chatKey), false, "the key itself never enters the command line");
+    assert.equal(gpuMocks.calls[0].some((arg) => /^[a-f0-9]{64}$/.test(arg)), false);
     gpuEngine.stopLocalForgeEngine();
 
-    const fallbackRoot = fs.mkdtempSync(path.join(os.tmpdir(), "studioforge-chat-gpu-fail-"));
+    const fallbackRoot = fs.mkdtempSync(path.join(os.tmpdir(), "studioforge-forge-chat-gpu-fail-"));
     roots.push(fallbackRoot);
     fakeEngineFiles(fallbackRoot);
     const fallbackMocks = makeMocks(true);
     const fallbackEngine = loadLocalEngineWithMocks(fallbackRoot, fallbackMocks.childProcess);
     await fallbackEngine.ensureLocalForgeEngine();
-    assert.equal(fallbackMocks.calls.length, 2, "a failed chat GPU start retries once on CPU");
+    assert.equal(fallbackMocks.calls.length, 2, "a failed GPU start retries once on CPU");
     assert.equal(fallbackMocks.calls[0][fallbackMocks.calls[0].indexOf("-ngl") + 1], "22");
     assert.equal(fallbackMocks.calls[1][fallbackMocks.calls[1].indexOf("-ngl") + 1], "0");
+    assert.equal(fallbackMocks.calls[1][fallbackMocks.calls[1].indexOf("--port") + 1], "11435");
+    assert.equal(fallbackMocks.calls[1][fallbackMocks.calls[1].indexOf("-c") + 1], "16384");
+    const fallbackKey = fs.readFileSync(path.join(fallbackRoot, "StudioForge", "local-engine.key"), "utf8").trim();
+    assert.match(fallbackKey, /^[a-f0-9]{64}$/);
+    assert.equal(fallbackMocks.envs[1].LLAMA_API_KEY, fallbackKey, "the CPU fallback also gets the key");
+    assert.equal(fallbackMocks.calls[1].includes(fallbackKey), false, "the fallback key never enters the command line");
     fallbackEngine.stopLocalForgeEngine();
+  } finally {
+    os.cpus = originalCpus;
+    global.fetch = originalFetch;
+    if (oldLocalAppData === undefined) delete process.env.LOCALAPPDATA;
+    else process.env.LOCALAPPDATA = oldLocalAppData;
+    delete require.cache[require.resolve("../dist-electron/localForgeEngine.js")];
+    require("../dist-electron/localForgeEngine.js");
+    for (const root of roots) fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("stopping the Forge chat engine during a pending start cancels it without a CPU fallback", async () => {
+  const { EventEmitter } = require("node:events");
+  const originalFetch = global.fetch;
+  const oldLocalAppData = process.env.LOCALAPPDATA;
+  const roots = [];
+  try {
+    const calls = [];
+    const childProcess = {
+      execFile: (_file, args, _options, callback) => {
+        if (args.includes("--list-devices")) callback(null, "Available devices:\r\n  CUDA0: Mock GPU\r\n", "");
+        else callback(new Error("unexpected execFile"), "", "");
+      },
+      spawn: (_command, args) => {
+        calls.push(args);
+        const child = new EventEmitter();
+        child.pid = 0;
+        child.unref = () => undefined;
+        child.kill = () => { child.emit("exit", 0, null); };
+        return child;
+      },
+    };
+    global.fetch = async () => { throw new Error("connect ECONNREFUSED"); };
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "studioforge-forge-chat-stop-"));
+    roots.push(root);
+    fakeEngineFiles(root);
+    const engine = loadLocalEngineWithMocks(root, childProcess);
+    const pending = engine.ensureLocalForgeEngine();
+    for (let i = 0; i < 100 && calls.length === 0; i += 1) await new Promise((resolve) => setTimeout(resolve, 5));
+    assert.equal(calls.length, 1, "the engine started its GPU plan");
+    engine.stopLocalForgeEngine();
+    await assert.rejects(() => pending, /local engine was stopped/i);
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    assert.equal(calls.length, 1, "no CPU fallback starts after the stop");
   } finally {
     global.fetch = originalFetch;
     if (oldLocalAppData === undefined) delete process.env.LOCALAPPDATA;
@@ -629,6 +975,30 @@ test("Local AI reports missing engine files with a clear message", async () => {
   }
 });
 
+test("Forge V1.0 chat reports missing local engine files with the folder and file names", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "studioforge-forge-chat-noengine-"));
+  const oldLocalAppData = process.env.LOCALAPPDATA;
+  process.env.LOCALAPPDATA = root;
+  try {
+    assert.equal(localEngine.localForgeEngineAvailable(), false);
+    await assert.rejects(
+      () => localEngine.ensureLocalForgeEngine(),
+      (error) => {
+        assert.match(error.message, /Forge V1\.0's local engine files are missing/i);
+        assert.match(error.message, /llama-server\.exe/);
+        assert.match(error.message, /qwen2\.5-coder-1\.5b-instruct-q4_k_m\.gguf/);
+        assert.ok(error.message.includes(path.join(root, "StudioForge", "local-engine")), "the message names the local engine folder");
+        return true;
+      },
+    );
+  } finally {
+    localEngine.stopLocalForgeEngine();
+    if (oldLocalAppData === undefined) delete process.env.LOCALAPPDATA;
+    else process.env.LOCALAPPDATA = oldLocalAppData;
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("auto-training saves the raw chat, then lets the teacher refine it into a local lesson", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "studioforge-chat-teacher-"));
   const oldLocalAppData = process.env.LOCALAPPDATA;
@@ -677,6 +1047,8 @@ test("auto-training saves the raw chat, then lets the teacher refine it into a l
     assert.deepEqual(lesson.tags.slice(0, 3), ["chat", "learned", "coding"]);
     const block = trainer.forgeChatKnowledgeBlock("server coin reward", 8_000);
     assert.match(block, /debounced Touched event/);
+    assert.match(block, /Coding is the main focus/);
+    assert.match(block, /For logic: keep one phase value/);
   } finally {
     try { require("../dist-electron/forgeChatTraining.js").setForgeChatTeacherRunner(null); } catch { /* not loaded */ }
     if (oldLocalAppData === undefined) delete process.env.LOCALAPPDATA;
@@ -960,6 +1332,7 @@ test("an online teacher can still fix a small mistake in a short code block", as
   const oldLocalAppData = process.env.LOCALAPPDATA;
   try {
     const trainer = await loadTrainer(root);
+    trainer.setForgeChatTeacherMode("best");
     trainer.setForgeChatTeacherRunner(async () => ({
       keep: true,
       model: "Test Teacher",
@@ -1126,7 +1499,28 @@ test("a finished chat with an invalid Roblox API or broken code fence is not sav
       "Use this code in a Script:\n```lua\nprint(\"Hello\")\nRun the script in Studio and check the Output window.",
     );
     assert.equal(brokenFence, null, "an unclosed code fence is not learned");
+    const invalidRemoved = trainer.rememberForgeChatTurn(
+      "fix my leaving player handler",
+      "Use this code in a Script in ServerScriptService:\n```lua\nplayer.Removed:Connect(function() end)\nprint(\"ready\")\n```\nRun the game and test a player leaving.",
+    );
+    assert.equal(invalidRemoved, null, "a Player.Removed handler is not learned");
+    const placeholderComment = trainer.rememberForgeChatTurn(
+      "make a round script",
+      "Use this code in a Script in ServerScriptService:\n```lua\nlocal roundEnded = false\n-- validation would go here\nprint(roundEnded)\n```\nRun one round in Studio.",
+    );
+    assert.equal(placeholderComment, null, "a placeholder comment is not learned");
+    const deadGuard = trainer.rememberForgeChatTurn(
+      "fix my round restart",
+      "Use this code in a Script in ServerScriptService:\n```lua\nlocal roundEnded = false\nlocal function startNext()\n    if roundEnded then return end\n    print(\"next\")\nend\nfunction endRound()\n    roundEnded = true\n    startNext()\nend\nendRound()\n```\nRun the round twice in Studio.",
+    );
+    assert.equal(deadGuard, null, "a dead end-flag guard is not learned");
     assert.equal(readStoredLessons(root).length, 0);
+    const explainedRemoved = trainer.rememberForgeChatTurn(
+      "How do I clean up a leaving player?",
+      "Use a server Script in ServerScriptService:\n```lua\nlocal Players = game:GetService(\"Players\")\nPlayers.PlayerRemoving:Connect(function(player)\n    print(player.Name .. \" left\")\nend)\n```\nDo not use player.Removed:Connect; use Players.PlayerRemoving instead. Test one player leaving.",
+    );
+    assert.ok(explainedRemoved, "an explanation that warns against .Removed is still learned");
+    assert.equal(readStoredLessons(root).length, 1);
   } finally {
     try { require("../dist-electron/forgeChatTraining.js").setForgeChatTeacherRunner(null); } catch { /* not loaded */ }
     if (oldLocalAppData === undefined) delete process.env.LOCALAPPDATA;
@@ -1135,14 +1529,16 @@ test("a finished chat with an invalid Roblox API or broken code fence is not sav
   }
 });
 
-test("users can switch the chat teacher from Best keyless AI to Local AI and back", async () => {
+test("the chat teacher starts on Local AI and users can switch to Best keyless AI and back", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "studioforge-chat-teacher-mode-"));
   const oldLocalAppData = process.env.LOCALAPPDATA;
   try {
     const trainer = await loadTrainer(root);
-    assert.equal(trainer.getForgeChatTeacherMode(), "best");
-    assert.equal(trainer.forgeChatTrainingStatus().teacherMode, "best");
-    assert.equal(trainer.forgeChatTrainingStatus().teacherModel, "Nemotron 3 Ultra 550B");
+    assert.equal(trainer.getForgeChatTeacherMode(), "local", "a fresh install keeps teacher refinement on this PC");
+    assert.equal(trainer.forgeChatTrainingStatus().teacherMode, "local");
+    assert.equal(trainer.forgeChatTrainingStatus().teacherModel, "Local Qwen2.5 Coder 1.5B");
+    const settingsFile = path.join(root, "StudioForge", "forge", "chat-training", "teacher.json");
+    assert.equal(fs.existsSync(settingsFile), false, "the default Local AI choice writes no settings file yet");
 
     let seenContext = null;
     trainer.setForgeChatTeacherRunner(async (_input, context) => {
@@ -1156,13 +1552,10 @@ test("users can switch the chat teacher from Best keyless AI to Local AI and bac
         tags: ["coins"],
       };
     });
-    let status = trainer.setForgeChatTeacherMode("local");
-    assert.equal(status.teacherMode, "local");
-    assert.equal(status.teacherModel, "Local Qwen2.5 Coder 1.5B");
-    assert.equal(status.teacherLocalReady, false);
-    assert.match(status.teacherStatus, /Local AI engine files are missing/i);
-    const settingsFile = path.join(root, "StudioForge", "forge", "chat-training", "teacher.json");
-    assert.equal(JSON.parse(fs.readFileSync(settingsFile, "utf8")).mode, "local");
+    let status = trainer.setForgeChatTeacherMode("best");
+    assert.equal(status.teacherMode, "best");
+    assert.equal(status.teacherModel, "Nemotron 3.5 Super VL");
+    assert.equal(JSON.parse(fs.readFileSync(settingsFile, "utf8")).mode, "best");
 
     trainer.rememberForgeChatTurn(
       "How do I make a coin?",
@@ -1170,19 +1563,21 @@ test("users can switch the chat teacher from Best keyless AI to Local AI and bac
     );
     trainer.flushForgeChatLearning();
     assert.equal(await trainer.runForgeChatTeacher(), 1);
-    assert.equal(seenContext.mode, "local");
-    assert.equal(seenContext.modelName, "Local Qwen2.5 Coder 1.5B");
+    assert.equal(seenContext.mode, "best");
+    assert.equal(seenContext.modelName, "Nemotron 3.5 Super VL");
     const lesson = readStoredLessons(root)[0];
-    assert.equal(lesson.trainedBy, "Local Qwen2.5 Coder 1.5B");
+    assert.equal(lesson.trainedBy, "Nemotron 3.5 Super VL");
 
     // A fresh module load keeps the user's choice.
     const reloaded = await loadTrainer(root);
-    assert.equal(reloaded.getForgeChatTeacherMode(), "local");
-    assert.equal(reloaded.forgeChatTrainingStatus().teacherModel, "Local Qwen2.5 Coder 1.5B");
-    status = reloaded.setForgeChatTeacherMode("best");
-    assert.equal(status.teacherMode, "best");
-    assert.equal(status.teacherModel, "Nemotron 3 Ultra 550B");
-    assert.equal(JSON.parse(fs.readFileSync(settingsFile, "utf8")).mode, "best");
+    assert.equal(reloaded.getForgeChatTeacherMode(), "best");
+    assert.equal(reloaded.forgeChatTrainingStatus().teacherModel, "Nemotron 3.5 Super VL");
+    status = reloaded.setForgeChatTeacherMode("local");
+    assert.equal(status.teacherMode, "local");
+    assert.equal(status.teacherModel, "Local Qwen2.5 Coder 1.5B");
+    assert.equal(status.teacherLocalReady, false);
+    assert.match(status.teacherStatus, /Local AI engine files are missing/i);
+    assert.equal(JSON.parse(fs.readFileSync(settingsFile, "utf8")).mode, "local");
   } finally {
     try { require("../dist-electron/forgeChatTraining.js").setForgeChatTeacherRunner(null); } catch { /* not loaded */ }
     if (oldLocalAppData === undefined) delete process.env.LOCALAPPDATA;
@@ -1256,7 +1651,7 @@ test("switching the teacher during a failed request does not lock out the new mo
     const status = trainer.forgeChatTrainingStatus();
     assert.equal(status.teacherPending, 0, "the next pass runs immediately with the new teacher");
     assert.equal(status.teacherCurated, 1);
-    assert.equal(status.teacherModel, "Nemotron 3 Ultra 550B");
+    assert.equal(status.teacherModel, "Nemotron 3.5 Super VL");
     assert.equal(status.teacherStatus, "");
     assert.ok(calls >= 2);
   } finally {
@@ -1272,6 +1667,7 @@ test("Retry now runs a waiting lesson without the retry timer, and the local fol
   const oldLocalAppData = process.env.LOCALAPPDATA;
   try {
     const trainer = await loadTrainer(root);
+    trainer.setForgeChatTeacherMode("best");
     let fail = true;
     trainer.setForgeChatTeacherRunner(async (_input, context) => {
       if (fail) throw new Error("offline test");
@@ -1320,9 +1716,9 @@ test("Retry now runs a waiting lesson without the retry timer, and the local fol
     trainer.setForgeChatTrainingEnabled(false);
     const off = trainer.forgeChatTrainingStatus();
     assert.equal(off.teacherPending, 1);
-    assert.match(off.teacherStatus, /Forge chat training is off/i);
+    assert.match(off.teacherStatus, /Chat teacher is paused while the Forge chat target is off/i);
     const refused = trainer.retryForgeChatTeacherNow();
-    assert.match(refused.message, /Chat training is off/i, "Retry now does not claim a start while chat training is off");
+    assert.match(refused.message, /Forge chat target is off/i, "Retry now does not claim a start while the Forge chat target is off");
     assert.equal(await trainer.runForgeChatTeacher(), 0);
   } finally {
     try { require("../dist-electron/forgeChatTraining.js").setForgeChatTeacherRunner(null); } catch { /* not loaded */ }

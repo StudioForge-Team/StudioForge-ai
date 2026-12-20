@@ -3,13 +3,16 @@
 The teacher teaches Luau code in small steps: values, decisions, loops, functions,
 tables, text and math, errors, multiple returns, scopes, closures, iterators,
 metatables, string patterns and small complete programs. It then teaches Roblox
-Studio scripts: services and parts, events and GUI, DataStore saving, and complete
-two-script games (obby, tycoon, simulator and round-based arena) with a server Script
-and a client LocalScript. Each lesson adds one new piece, so the student builds up to
-writing Roblox games it was never shown.
+Studio scripts: services and parts, events, DataStore saving, GUI, safe remote
+validation and round logic, then complete two-script games (obby, tycoon, simulator
+and round-based arena) with a server Script and a client LocalScript. Every lesson is
+a coding task and uses the shared coding and logic standards: complete working code,
+current APIs, server-owned state, validated remotes, idempotent rewards, pcall saving,
+one round phase value, safe transitions and a full-run test. Each lesson adds one new
+piece, so the student builds up to writing Roblox games it was never shown.
 
-The default best preset uses the app's free, keyless Kilo gateway and Nemotron 3 Ultra
-(550B). The local preset uses the small local engine at 127.0.0.1:11435 and keeps all
+The default best preset uses the app's free, keyless Kilo gateway and Nemotron 3.5 Super VL.
+The local preset uses the small local engine at 127.0.0.1:11436 and keeps all
 traffic on this PC. Lesson prompts are generic coding topics; no game files or chat
 history are sent.
 
@@ -42,14 +45,14 @@ import urllib.error
 import urllib.request
 
 LOCAL_PRESET = {
-    "base_url": "http://127.0.0.1:11435/v1",
+    "base_url": "http://127.0.0.1:11436/v1",
     "model": "qwen2.5-coder-1.5b-instruct",
     "name": "Local Qwen 1.5B",
 }
 BEST_PRESET = {
     "base_url": "https://ai-gateway.kilo.ai/api/v1",
-    "model": "nvidia/nemotron-3-ultra-550b-a55b:free",
-    "name": "Nemotron 3 Ultra 550B",
+    "model": "nvidia/nemotron-3.5-super-vl:free",
+    "name": "Nemotron 3.5 Super VL",
 }
 # Other free keyless teacher routes used only when the first route reports that its
 # free limit or free capacity is reached. All of them are coding models the app uses.
@@ -70,31 +73,46 @@ _ROUTE_INDEX = 0
 _ROUTE_LOCK = threading.Lock()
 
 SYSTEM = (
-    "You are a Luau programming teacher. A small student model learns one code piece at a time. "
+    "You are a Luau coding teacher. A small student model learns one code piece at a time. "
+    "Every lesson is a coding task: show complete working code, not just steps or talk. "
     "Give a short, correct, complete answer for exactly the question. "
     "Use only standard Luau code that runs as plain Lua: no Roblox services, parts, players, "
     "scripts, or GUI. Never invent functions, libraries, properties or modules. Never use "
-    "require(), io, or a json library. When code is requested, return one small ```lua block "
-    "and one short sentence that says what the code prints. Keep the answer under 100 words."
+    "require(), io, or a json library. Never leave TODO or placeholder comments. "
+    "When code is requested, return one small ```lua block and one short sentence that says "
+    "what the code prints. Keep the answer under 100 words."
 )
 
 ROBLOX_SYSTEM = (
-    "You are a Roblox Luau programming teacher. A small student model learns one Roblox feature or "
-    "one complete game at a time. Give a short, correct, complete answer for exactly the question. "
-    "Use only real Roblox APIs: game:GetService with a real service, Instance.new with a real class, "
-    "RemoteEvent, DataStoreService, leaderstats, Teams, ScreenGui and UDim2. Use Players.LocalPlayer "
-    "only in a LocalScript, and keep game-changing state, cost checks and saving on the server in a "
-    "Script in ServerScriptService. Never invent functions, properties, services or classes. "
-    "Never use require(), io, or a json library, and never set Script.Source. When code is requested, "
-    "use one or two ```lua blocks, say where each script goes, and include one quick test or expected result."
+    "You are a Roblox Luau coding teacher. A small student model learns one Roblox feature or "
+    "one complete game at a time. Every lesson is a coding task: show complete working code, not a plan. "
+    "Give a short, correct, complete answer for exactly the question. "
+    "Use only real, current Roblox APIs: game:GetService with a real service, Instance.new with a real "
+    "class, RemoteEvent, DataStoreService, leaderstats, Teams, ScreenGui and UDim2. Use "
+    "Players.LocalPlayer only in a LocalScript, and keep game-changing state, cost checks, remotes, "
+    "rewards and saving on the server in a Script or ModuleScript in ServerScriptService. "
+    "Follow the coding standards: name the script type and location; one server owner for each saved "
+    "value; validate every remote value on the server (type, range and ownership); rate limit or "
+    "debounce repeated calls; derive costs, damage and rewards on the server; make rewards idempotent "
+    "so a retry cannot pay twice; wrap DataStore calls in pcall with a safe default; use current APIs; "
+    "never leave TODO, placeholder comments or missing helpers. "
+    "For round or match logic, use one phase value (Waiting, Countdown, Playing, Results), one function "
+    "that changes phase, keep Countdown separate from Playing so the countdown does not end the round, "
+    "reset all state before the next round, check the active players when someone leaves, allow exactly "
+    "one winner, and never set an end flag true before calling a function that returns when that flag is true. "
+    "Never invent functions, properties, services or classes. Never use require(), io, or a json library, "
+    "and never set Script.Source. When code is requested, use one or two ```lua blocks, say where each "
+    "script goes, and include one quick test or expected result."
 )
 
 TOPIC_SYSTEM = (
     "You plan a Luau and Roblox coding course for a beginner who starts with zero coding knowledge. "
     "The course moves from plain Luau syntax to functions, tables, multiple returns, scopes, "
     "closures, iterators, metatables, string patterns and small complete Luau programs, then to "
-    "Roblox Studio scripts with services, events, GUI and saving, and finally to complete two-script "
-    "Roblox games, one small piece at a time. "
+    "Roblox Studio scripts with services, events, saving, GUI, validated remotes and round logic, and "
+    "finally to complete two-script Roblox games, one small piece at a time. "
+    "Coding is the only subject: every question must ask for working Luau code that can run, never general "
+    "chat, opinions, lore, voice or tone lessons. "
     "Write one new practice question for the given stage. The question must ask the student "
     "to write code. Do not write the answer or code. Do not repeat a recent question. "
     "Return only one question, with no label, number, or explanation."
@@ -268,6 +286,45 @@ STAGES = (
         "max_chars": 3200,
     },
     {
+        "name": "roblox-remotes",
+        "learn": "server-owned RemoteEvent handlers: validate the player and payload type, check ownership and cost on the server, rate limit or debounce repeated calls, and make a reward idempotent so a retry cannot grant twice",
+        "question": "ask for a server Script (15 to 35 lines) in ServerScriptService with a RemoteEvent purchase or reward handler that validates input and ownership on the server, uses a cooldown or debounce, checks the cost on the server, grants the reward once, and updates leaderstats",
+        "teach": "one server Script (15 to 35 lines) for ServerScriptService with a RemoteEvent, a server-checked purchase or reward handler, typeof or type validation, a cooldown or debounce, a receipt or claimed check so the reward is granted once, DataStore saving in pcall, and leaderstats",
+        "roblox": True,
+        "lessons": 4,
+        "max_chars": 3600,
+        "extended": True,
+        "rules": "Show one server Script in ServerScriptService. The server owns the price, reward and cooldown. Validate every remote payload with typeof or type checks, reject unknown or out-of-range values, and check ownership on the server. Use a per-player cooldown or debounce. Key any one-time reward by a transaction or receipt id, or a claimed table, so a retry cannot grant it twice. Check the result with one short test.",
+        "requires": (
+            (r"\bRemoteEvent\b", "remote lesson needs a RemoteEvent"),
+            (r"\bOnServerEvent\b", "remote lesson needs a server handler"),
+            (r"\b(?:typeof|type)\s*\(", "remote lesson needs a payload type check"),
+            (r"(?i)(?:\bcooldown\w*|\bdebounce\w*|\blastClaim\w*|\blastUse\w*|\blastPurchase\w*|\bnextUse\w*|\bcanClaim\b|\b(?:os\.clock|os\.time|tick|GetServerTimeNow)\s*\(|\brate.?limit\w*)", "remote lesson needs a cooldown or rate limit"),
+            (r"(?i)(?:claim\w*|receipt\w*|purchaseId\w*|transaction\w*|idempoten\w*|grant\w*|processed\w*|completed\w*|bought\w*|purchase\w*|owned\w*)", "remote lesson needs an idempotent reward check"),
+        ),
+    },
+    {
+        "name": "roblox-logic",
+        "learn": "round and match logic with one phase state (Waiting, Countdown, Playing, Results), one transition owner, separate Countdown and Playing timers, a clear win condition, complete reset, PlayerRemoving handling, idempotent rewards and one full-run test",
+        "question": "ask for a server Script (25 to 60 lines) in ServerScriptService for a two-player round: wait for two players, run a short Countdown, then Playing, first to the target score wins, then Results and reset for the next round, without breaking when a player leaves",
+        "teach": "one server Script (25 to 60 lines) for ServerScriptService with one phase variable (Waiting, Countdown, Playing, Results), one setPhase function with a transition guard, a countdown that starts Playing without ending the round, a win condition with exactly one winner, a full reset of health, scores and timers before the next round, and Players.PlayerRemoving handling",
+        "roblox": True,
+        "lessons": 5,
+        "max_chars": 4200,
+        "extended": True,
+        "rules": "Show one server Script in ServerScriptService. Keep one phase string value (Waiting, Countdown, Playing, Results). One function changes the phase and returns early when the phase is already ending or the transition is invalid. Countdown only resets players and counts down; when it reaches zero, switch to Playing. Playing has its own timer or win condition. Give exactly one winner. Reset health, positions, scores, attributes and timers before the next round, and start the next round from the loop. Track active players in a table; remove a leaving player in Players.PlayerRemoving and stop or recheck the round when too few players remain. Never set an end flag true and then call a start or next function that starts with if flag then return end. Include one full-run test: join, countdown, action, score, win, reset, second round, plus leave and late join.",
+        "requires": (
+            (r"(?i)\b(?:Waiting|Countdown|Playing|Results)\b", "logic lesson needs named round phases"),
+            (r"(?i)\bCountdown\b", "logic lesson needs a Countdown phase"),
+            (r"(?i)\bPlaying\b", "logic lesson needs a Playing phase"),
+            (r"(?i)\b(?:phase|phaseName|roundPhase|roundState|gameState|state)\b\s*==?\s*(?:[\"'][A-Za-z]+[\"']|(?:Phase|RoundPhase)\.[A-Za-z]+)|\b(?:setPhase|setState|changePhase)\s*\(", "logic lesson needs one phase state"),
+            (r"(?i)\b(?:phase|roundPhase|roundState|state)\b\s*==?\s*(?:[\"'](?:Countdown|Playing)[\"']|(?:Phase|RoundPhase)\.(?:Countdown|Playing))|\b(?:setPhase|setState)\s*\(\s*(?:[\"'](?:Countdown|Playing)[\"']|(?:Phase|RoundPhase)\.(?:Countdown|Playing))", "logic lesson needs Countdown and Playing transitions"),
+            (r"(?i)(?:\bwins?\b|\bwinner\w*|\bwinning\b|\bwinCount\w*|\bscore\w*|\bpoints?\b)", "logic lesson needs a win condition"),
+            (r"(?i)(?:\breset\w*|\brestart\w*|\brespawn\w*|\bnextRound\w*|\bstartNext\w*)|MaxHealth|\.Health\s*=", "logic lesson needs a reset before the next round"),
+            (r"(?i)\b(?:PlayerRemoving|PlayerRemoved|RemovePlayer|removePlayer|activePlayers|ActivePlayers)\b", "logic lesson needs leaving-player handling"),
+        ),
+    },
+    {
         "name": "full-game-obby",
         "learn": "a complete checkpoint obby: server-owned Stage and Wins in leaderstats, checkpoint and finish parts with debounced Touched events, a saved Stage with DataStoreService in pcall, and a client HUD that shows Stage and Wins",
         "question": "ask for a complete checkpoint obby as two scripts (a server Script in ServerScriptService and a client LocalScript in StarterPlayerScripts) with leaderstats, touch checkpoints, DataStore saving and a ScreenGui HUD",
@@ -320,17 +377,22 @@ STAGES = (
     },
     {
         "name": "full-game-arena",
-        "learn": "a complete round-based arena: Teams, a server round loop with waiting and playing states, a RemoteEvent that tells every client the round state with FireAllClients, a server-side win reward saved with DataStoreService in pcall, and a client HUD with a round state label and Join button",
-        "question": "ask for a complete round-based arena as two scripts (a server Script in ServerScriptService and a client LocalScript in StarterPlayerScripts) with Teams, a round loop, RemoteEvent FireAllClients, a saved win reward and a ScreenGui HUD",
-        "teach": "two complete scripts for a playable round-based arena: the server Script owns the round loop, Teams, win rewards and DataStore saving; the client LocalScript shows the round state with a ScreenGui HUD and receives FireAllClients updates",
+        "learn": "a complete round-based arena: Teams, one phase value (Waiting, Countdown, Playing, Results), one transition owner, countdown separate from Playing, one winner per round with an idempotent win reward saved with DataStoreService in pcall, leaving-player handling, and a client HUD with a round state label and Join button",
+        "question": "ask for a complete round-based arena as two scripts (a server Script in ServerScriptService and a client LocalScript in StarterPlayerScripts) with Teams, round phases Waiting/Countdown/Playing/Results, a RemoteEvent with FireAllClients, a saved win reward through pcall, leaving-player handling and a ScreenGui HUD",
+        "teach": "two complete scripts for a playable round-based arena: the server Script owns one round phase state, the countdown and playing timers, win detection, leaving-player cleanup, idempotent win rewards and DataStore saving in pcall; the client LocalScript shows the round state with a ScreenGui HUD and receives FireAllClients updates",
         "roblox": True,
         "full_game": True,
         "lessons": 4,
-        "max_chars": 7000,
+        "max_chars": 8000,
+        "rules": "The server Script uses one phase value with Waiting, Countdown, Playing and Results. Countdown resets players and counts down; it starts Playing and must not end the round. Only Playing scores hits. End the round once, with one winner, and make the win reward idempotent. Reset all state before the next round. Handle a player leaving in Players.PlayerRemoving. Keep DataStore calls in pcall and never set an end flag true before calling a guarded start or next function.",
         "requires": (
             (r"\bTeams\b", "full game needs teams"),
             (r"\bRemoteEvent\b", "full game needs a RemoteEvent"),
             (r"\bFireAllClients\b", "full game needs a server broadcast"),
+            (r"(?i)\b(?:Waiting|Countdown|Playing|Results)\b", "full game needs named round phases"),
+            (r"(?i)\bCountdown\b", "full game needs a Countdown phase"),
+            (r"(?i)\bPlaying\b", "full game needs a Playing phase"),
+            (r"(?i)\b(?:phase|roundPhase|roundState|state)\b\s*==?\s*(?:[\"'](?:Waiting|Countdown|Playing|Results)[\"']|(?:Phase|RoundPhase)\.(?:Waiting|Countdown|Playing|Results))|\b(?:setPhase|setState)\s*\(", "full game needs one round phase state"),
         ),
     },
 )
@@ -527,6 +589,88 @@ def strip_luau_text(code: str) -> str:
     return cleaned
 
 
+LESSON_PLACEHOLDER = re.compile(
+    r"\b(?:TODO|FIXME)\b|\bplaceholder\b|would go here|\bnot implemented\b|\bfill in (?:here|later|the rest)\b",
+    re.I,
+)
+
+
+def strip_luau_comments(code: str) -> str:
+    """Blank comments only, so structural checks can still see class names in strings."""
+    cleaned = re.sub(r"--\[(=*)\[.*?\]\1\]", "", code, flags=re.S)
+    return re.sub(r"--[^\n]*", "", cleaned)
+
+
+def luau_function_bodies(code: str) -> list[tuple[str, str]]:
+    """Named function bodies from cleaned code, for whole-script logic checks."""
+    cleaned = strip_luau_text(code)
+    tokens = list(re.finditer(r"\b(function|if|for|while|do|repeat|until|end)\b", cleaned))
+    bodies: list[tuple[str, str]] = []
+    for index, token in enumerate(tokens):
+        if token.group(1) != "function":
+            continue
+        name_match = re.match(
+            r"\s+([A-Za-z_][A-Za-z0-9_]*(?:[:.][A-Za-z_][A-Za-z0-9_]*)?)\s*\(",
+            cleaned[token.end():token.end() + 160],
+        )
+        if not name_match:
+            continue
+        name = re.split(r"[:.]", name_match.group(1))[-1]
+        depth = 0
+        previous = ""
+        for inner in tokens[index:]:
+            word = inner.group(1)
+            if not previous:
+                previous = word
+                depth = 1
+                continue
+            if word == "do" and previous in ("for", "while"):
+                previous = word
+                continue
+            if word in ("function", "if", "for", "while", "do", "repeat"):
+                depth += 1
+            elif word in ("end", "until"):
+                depth -= 1
+            if depth <= 0:
+                bodies.append((name, cleaned[token.start():inner.end()]))
+                break
+            previous = word
+    return bodies
+
+
+def dead_guard_error(code: str) -> str:
+    """Reject an end flag that blocks the guarded start or next call right after it is set."""
+    functions = luau_function_bodies(code)
+    if not functions:
+        return ""
+    guarded: list[tuple[str, str]] = []
+    for name, body in functions:
+        guard = re.search(r"\bif\s+((?:self\s*\.\s*)?[A-Za-z_][A-Za-z0-9_]*)\s+then\s+return\b\s+end\b", body)
+        if not guard:
+            continue
+        raw_flag = guard.group(1)
+        flag_name = re.sub(r"^self\s*\.\s*", "", raw_flag)
+        if not re.search(r"(?:ended|finished|over|done|active|running|playing|started|stopped|cancelled|canceled|paused|locked|busy)$", flag_name, re.I):
+            continue
+        flag = f"self.{flag_name}" if re.match(r"^self\s*\.", raw_flag) else flag_name
+        guarded.append((name, flag))
+    for caller, body in functions:
+        for target, flag in guarded:
+            if target == caller or not re.match(r"^_*(?:start|next|begin|reset|restart|continue|tick|update|run)", target, re.I):
+                continue
+            flag_pattern = re.escape(flag)
+            for assignment in re.finditer(rf"(?<![A-Za-z0-9_]){flag_pattern}\s*=\s*true\b", body):
+                after = body[assignment.end():]
+                call = re.search(rf"(?<![A-Za-z0-9_]){re.escape(target)}\s*\(", after)
+                if not call:
+                    continue
+                between = after[:call.start()]
+                if re.search(rf"(?<![A-Za-z0-9_]){flag_pattern}\s*=\s*false\b", between):
+                    continue
+                return f"dead end-flag guard: {flag} = true blocks {target}()"
+    return ""
+
+
 def valid_lesson(topic: str, answer: str, stage: dict | None = None) -> tuple[bool, str]:
     if len(answer.strip()) < 40:
         return False, "answer too short"
@@ -536,8 +680,10 @@ def valid_lesson(topic: str, answer: str, stage: dict | None = None) -> tuple[bo
     for pattern in BAD_PATTERNS:
         if re.search(pattern, answer):
             return False, f"invalid API: {pattern}"
-    # A full game needs a two-way RemoteEvent, so OnServerEvent and FireAllClients may share a lesson.
-    if not full_game and "FireAllClients" in answer and "OnServerEvent" in answer:
+    # A full game or an extended single-script stage can broadcast state after a client event,
+    # so OnServerEvent and FireAllClients may share a lesson there.
+    extended = stage is not None and bool(stage.get("extended"))
+    if not full_game and not extended and "FireAllClients" in answer and "OnServerEvent" in answer:
         return False, "server event mismatch"
     if answer.count("```") % 2:
         return False, "unclosed code block"
@@ -557,7 +703,15 @@ def valid_lesson(topic: str, answer: str, stage: dict | None = None) -> tuple[bo
         block = block.strip()
         if not block:
             return False, "empty code block"
+        for comment in re.finditer(r"--\[(=*)\[.*?\]\1\]|--[^\n]*", block, flags=re.S):
+            text = comment.group(0)
+            if re.search(r"\b(?:do not|don't|never|avoid|instead of)\s+(?:use|write|leave|add|keep|put|include|teach|create)\b", text, re.I):
+                continue
+            if LESSON_PLACEHOLDER.search(text):
+                return False, "placeholder comment in lesson"
         cleaned = strip_luau_text(block)
+        if re.search(r"\b[A-Za-z_]\w*\s*\.\s*Removed\s*:\s*Connect\s*\(", cleaned):
+            return False, "invalid API: Player.Removed handler"
         loops = len(re.findall(r"\b(?:for|while)\b", cleaned))
         do_blocks = len(re.findall(r"\bdo\b", cleaned))
         opens = len(re.findall(r"\b(?:function|if)\b", cleaned)) + max(loops, do_blocks)
@@ -572,6 +726,9 @@ def valid_lesson(topic: str, answer: str, stage: dict | None = None) -> tuple[bo
     code = "\n".join(blocks)
     if len(code.strip()) < 20:
         return False, "code too short"
+    dead = dead_guard_error(code)
+    if dead:
+        return False, dead
     for service in re.findall(r'game:GetService\(\s*["\']([A-Za-z0-9_]+)["\']\s*\)', code):
         if service not in REAL_SERVICES:
             return False, f"unknown service {service}"
@@ -598,11 +755,21 @@ def valid_lesson(topic: str, answer: str, stage: dict | None = None) -> tuple[bo
             return False, "saving must stay in the server Script"
         if not re.search(r"\bDataStoreService\b", server_code):
             return False, "full game needs saving on the server"
+        if not re.search(r"\bpcall\s*\(", server_code):
+            return False, "saving needs pcall"
+        server_rules = strip_luau_comments(server_code)
         for pattern, reason in stage.get("requires", ()):
-            if not re.search(pattern, server_code):
+            if not re.search(pattern, server_rules):
                 return False, reason
         for pattern, reason in stage.get("client_requires", ()):
             if not re.search(pattern, client_block):
+                return False, reason
+    if stage is not None and not full_game:
+        if roblox and re.search(r"\bDataStoreService\b", code) and not re.search(r"\bpcall\s*\(", code):
+            return False, "saving needs pcall"
+        code_rules = strip_luau_comments(code)
+        for pattern, reason in stage.get("requires", ()):
+            if not re.search(pattern, code_rules):
                 return False, reason
     if re.search(r"\bLocalPlayer\b", code) and "ServerScriptService" in answer and not re.search(
         r"LocalScript|StarterPlayerScripts|StarterGui", answer
@@ -678,34 +845,50 @@ def lesson_prompt(topic: str, stage: dict | None = None) -> str:
             "with DataStoreService in pcall; second a client LocalScript for StarterPlayerScripts that builds "
             "a ScreenGui HUD and sends requests with RemoteEvents. Say where each script goes. Keep every helper "
             "function used by a call in the same script. Use only real Roblox APIs. "
+            "Follow the coding standards: complete working code, current APIs, secure server checks, idempotent rewards, "
+            "no placeholder comments, and one short test or expected result. "
             f"Keep the whole answer under {stage['max_chars']} characters."
         )
-        intro = "Teach one complete Roblox game lesson."
+        intro = "Teach one complete Roblox coding lesson."
+    elif stage.get("extended"):
+        layout = (
+            "Show the code in one ```lua block for a server Script in ServerScriptService. "
+            "Say where the script goes. Keep every helper function used by a call in the same script. "
+            "Use only real Roblox APIs, no placeholder comments, and complete working code. "
+            f"Keep the code under 65 lines and the whole answer under {stage['max_chars']} characters."
+        )
+        intro = "Teach one focused Roblox Luau coding lesson."
     elif stage["roblox"]:
         layout = (
             "Show the code in one or two ```lua blocks. Say where each script goes "
             "(ServerScriptService, StarterPlayerScripts, StarterGui, StarterPack, or a Script inside a Part). "
             "Show only what the question asks, with no extra features. "
+            "Use complete working code, current Roblox APIs, server-side validation, and no placeholder comments. "
             "Keep the code under 35 lines and the whole answer under 140 words."
         )
-        intro = "Teach one small Roblox Luau lesson."
+        intro = "Teach one small Roblox Luau coding lesson."
     else:
         layout = (
-            "This is a plain Luau lesson. Do not use Roblox services, parts, players or workspace. "
+            "This is a plain Luau coding lesson. Do not use Roblox services, parts, players or workspace. "
             "Show one ```lua block that runs as plain Luau and prints its result. "
             "After the block, write one short sentence that says what the code prints. "
+            "Use complete working code and no placeholder comments. "
             "Keep the whole answer under 80 words."
         )
-        intro = "Teach one small Luau lesson."
-    return (
-        f"{intro}\n"
-        f"Topic: {topic}\n"
-        f"Stage: {stage['name']}.\n"
-        f"What this stage teaches: {stage['learn']}.\n"
-        f"Code to show: {stage['teach']}.\n"
-        f"{layout}\n"
-        "Use only ideas from this stage and earlier stages. Include one quick expected result when it helps."
-    )
+        intro = "Teach one small Luau coding lesson."
+    lines = [
+        intro,
+        f"Topic: {topic}",
+        f"Stage: {stage['name']}.",
+        f"What this stage teaches: {stage['learn']}.",
+        f"Code to show: {stage['teach']}.",
+        layout,
+        "Every lesson is a coding task: show working code, not a plan or general talk.",
+        "Use only ideas from this stage and earlier stages. Include one quick expected result when it helps.",
+    ]
+    if stage.get("rules"):
+        lines.append(f"Required standards: {stage['rules']}")
+    return "\n".join(lines)
 
 
 def _complete(base_url: str, model: str, body: dict, api_key: str, timeout: int) -> str:
@@ -757,7 +940,7 @@ def chat(
             "max_tokens": max_tokens,
             "stream": False,
         }
-        # The free 550B gateway spends hidden reasoning tokens before it writes content.
+        # The free gateway spends hidden reasoning tokens before it writes content.
         # Topic calls turn that off so the whole budget is not spent on reasoning.
         if "ai-gateway.kilo.ai" in use_base and effort:
             body["reasoning_effort"] = effort
@@ -799,17 +982,24 @@ def ask(
 ) -> str:
     roblox = bool(stage and stage.get("roblox"))
     full_game = bool(stage and stage.get("full_game"))
-    return chat(
-        base_url,
-        model,
-        ROBLOX_SYSTEM if roblox else SYSTEM,
-        lesson_prompt(prompt, stage),
-        temperature=0.2,
-        max_tokens=4096 if full_game else (1800 if roblox else 1100),
-        timeout=timeout,
-        api_key=api_key,
-        effort=effort,
-    )
+    def call(effort_name: str) -> str:
+        return chat(
+            base_url,
+            model,
+            ROBLOX_SYSTEM if roblox else SYSTEM,
+            lesson_prompt(prompt, stage),
+            temperature=0.2,
+            max_tokens=4096 if full_game else (1800 if roblox else 1100),
+            timeout=timeout,
+            api_key=api_key,
+            effort=effort_name,
+        )
+    answer = call(effort)
+    # The free gateway sometimes spends the whole reply on hidden reasoning and returns no
+    # content. Retry once with reasoning off so the default medium effort still yields a lesson.
+    if not answer.strip() and effort != "none":
+        answer = call("none")
+    return answer
 
 
 def ask_topic(
@@ -938,8 +1128,8 @@ def self_test() -> int:
         seen_stages.append(stage["name"])
         return next(fake_topics)
 
-    assert PRESETS["best"]["model"] == "nvidia/nemotron-3-ultra-550b-a55b:free"
-    assert PRESETS["local"]["base_url"] == "http://127.0.0.1:11435/v1"
+    assert PRESETS["best"]["model"] == "nvidia/nemotron-3.5-super-vl:free"
+    assert PRESETS["local"]["base_url"] == "http://127.0.0.1:11436/v1"
     assert len(FALLBACK_ROUTES) >= 2 and FALLBACK_ROUTES[0]["model"] == "nvidia/nemotron-3-ultra-550b"
     assert stage_for_index(0)["name"] == "values"
     assert stage_for_index(65)["name"] == "multiple-returns"
@@ -1025,8 +1215,14 @@ def self_test() -> int:
 
     names = [stage["name"] for stage in STAGES]
     assert names[names.index("lua-programs") + 1] == "roblox-basics", names
+    gui_index = names.index("roblox-gui")
+    assert names[gui_index + 1: gui_index + 3] == ["roblox-remotes", "roblox-logic"], names
     assert names[-4:] == ["full-game-obby", "full-game-tycoon", "full-game-simulator", "full-game-arena"], names
     assert stage_for_index(100)["name"] == "roblox-basics", stage_for_index(100)["name"]
+    logic_stage = next(stage for stage in STAGES if stage["name"] == "roblox-logic")
+    logic_prompt = lesson_prompt("Write a server round loop.", logic_stage)
+    assert "Waiting" in logic_prompt and "Countdown" in logic_prompt and "Playing" in logic_prompt, logic_prompt
+    assert "Required standards:" in logic_prompt and "PlayerRemoving" in logic_prompt, logic_prompt
     obby_stage = next(stage for stage in STAGES if stage["name"] == "full-game-obby")
     assert "exactly two ```lua blocks" in lesson_prompt("Write a complete checkpoint obby.", obby_stage)
     # Minimal fragments check the validator rules; complete game lessons come from the teacher.
@@ -1035,6 +1231,9 @@ def self_test() -> int:
 local Players = game:GetService("Players")
 local DataStoreService = game:GetService("DataStoreService")
 local store = DataStoreService:GetDataStore("Saves")
+local ok, saved = pcall(function()
+    return store:GetAsync("Stage")
+end)
 Players.PlayerAdded:Connect(function(player)
 	local leaderstats = Instance.new("Folder")
 	leaderstats.Name = "leaderstats"
@@ -1071,8 +1270,19 @@ local Teams = game:GetService("Teams")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local DataStoreService = game:GetService("DataStoreService")
 local store = DataStoreService:GetDataStore("Wins")
+local ok, saved = pcall(function()
+    return store:GetAsync("Wins")
+end)
+local phase = "Waiting"
 local roundEvent = Instance.new("RemoteEvent")
 roundEvent.Parent = ReplicatedStorage
+local function setPhase(nextPhase)
+    if phase == "Results" and nextPhase ~= "Waiting" then return end
+    phase = nextPhase
+    roundEvent:FireAllClients(phase)
+end
+setPhase("Countdown")
+setPhase("Playing")
 roundEvent.OnServerEvent:Connect(function(player)
 	roundEvent:FireAllClients("round")
 end)
@@ -1097,9 +1307,159 @@ This arena saves wins and broadcasts each round state to the HUD."""
     assert autonomous != arena_answer
     autonomous_ok, autonomous_reason = valid_lesson("Write a complete round-based arena.", autonomous, arena_stage)
     assert autonomous_ok, autonomous_reason
+    no_pcall = obby_answer.replace("pcall(function()", "print(function()")
+    assert no_pcall != obby_answer
+    no_pcall_ok, no_pcall_reason = valid_lesson("Write a complete checkpoint obby.", no_pcall, obby_stage)
+    assert not no_pcall_ok and no_pcall_reason == "saving needs pcall", no_pcall_reason
+
+    logic_answer = """Server Script in ServerScriptService
+```lua
+local Players = game:GetService("Players")
+local phase = "Waiting"
+local scores = {}
+local winner = nil
+local function setPhase(nextPhase)
+    if phase == "Results" then return end
+    phase = nextPhase
+    print(phase)
+end
+local function resetRound()
+    scores = {}
+    winner = nil
+    setPhase("Waiting")
+end
+Players.PlayerRemoving:Connect(function(player)
+    print(player.Name .. " left")
+end)
+setPhase("Countdown")
+task.wait(1)
+setPhase("Playing")
+if winner then
+    resetRound()
+end
+```
+This round Script waits for two players, runs a Countdown, starts Playing, picks one winner, resets state and starts the next round."""
+    logic_ok, logic_reason = valid_lesson("Write a server round loop.", logic_answer, logic_stage)
+    assert logic_ok, logic_reason
+    remotes_stage = next(stage for stage in STAGES if stage["name"] == "roblox-remotes")
+    remotes_answer = """Server Script in ServerScriptService
+```lua
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local remote = Instance.new("RemoteEvent")
+remote.Name = "Buy"
+remote.Parent = ReplicatedStorage
+local claimed = {}
+remote.OnServerEvent:Connect(function(player, itemId)
+    if typeof(itemId) ~= "string" then return end
+    local now = os.clock()
+    if claimed[player] and now - claimed[player] < 0.5 then return end
+    claimed[player] = now
+    local stats = player:FindFirstChild("leaderstats")
+    if stats then
+        stats.Coins.Value += 10
+    end
+    remote:FireAllClients(itemId)
+end)
+```
+This server Script validates the remote payload, rate limits the request and grants the reward once."""
+    remotes_ok, remotes_reason = valid_lesson("Write a secure reward remote.", remotes_answer, remotes_stage)
+    assert remotes_ok, remotes_reason
+    remotes_plural = (
+        remotes_answer
+        .replace("claimed", "receipts")
+        .replace("local now = os.clock()", "local cooldowns = os.clock()")
+        .replace("now - receipts[player]", "cooldowns - receipts[player]")
+        .replace("receipts[player] = now", "receipts[player] = cooldowns")
+    )
+    remotes_plural_ok, remotes_plural_reason = valid_lesson("Write a secure reward remote.", remotes_plural, remotes_stage)
+    assert remotes_plural_ok, remotes_plural_reason
+    remotes_camel = (
+        remotes_answer
+        .replace("claimed", "claimedCache")
+        .replace("local now = os.clock()", "local lastClaim = tick()")
+        .replace("now - claimedCache[player]", "lastClaim - claimedCache[player]")
+        .replace("claimedCache[player] = now", "claimedCache[player] = lastClaim")
+    )
+    remotes_camel_ok, remotes_camel_reason = valid_lesson("Write a secure reward remote.", remotes_camel, remotes_stage)
+    assert remotes_camel_ok, remotes_camel_reason
+    logic_lower = (
+        logic_answer
+        .replace("Waiting", "waiting")
+        .replace("Countdown", "countdown")
+        .replace("Playing", "playing")
+        .replace("Results", "results")
+    )
+    logic_lower_ok, logic_lower_reason = valid_lesson("Write a server round loop.", logic_lower, logic_stage)
+    assert logic_lower_ok, logic_lower_reason
+    logic_wins = logic_answer.replace("scores", "wins")
+    logic_wins_ok, logic_wins_reason = valid_lesson("Write a server round loop.", logic_wins, logic_stage)
+    assert logic_wins_ok, logic_wins_reason
+    fake_logic = """Server Script in ServerScriptService
+```lua
+local Players = game:GetService("Players")
+local phase = "waiting"
+-- waiting countdown playing results
+Players.PlayerRemoving:Connect(function(player)
+    print(player.Name)
+end)
+task.wait(1)
+```
+This round Script waits for two players and starts the next round."""
+    fake_logic_ok, fake_logic_reason = valid_lesson("Write a server round loop.", fake_logic, logic_stage)
+    assert not fake_logic_ok and fake_logic_reason == "logic lesson needs a Countdown phase", fake_logic_reason
+    explained = """Server Script in ServerScriptService
+```lua
+local Players = game:GetService("Players")
+Players.PlayerRemoving:Connect(function(player)
+    print(player.Name)
+end)
+task.wait(1)
+```
+Do not use player.Removed:Connect; use Players.PlayerRemoving instead."""
+    explained_ok, explained_reason = valid_lesson("How do I clean up a leaving player?", explained)
+    assert explained_ok, explained_reason
+    placeholder_bad, placeholder_reason = valid_lesson(
+        "Write a print snippet.",
+        "```lua\nprint(1) -- TODO finish\n```\nThis prints 1.",
+        STAGES[0],
+    )
+    assert not placeholder_bad and placeholder_reason == "placeholder comment in lesson", placeholder_reason
+    hidden_placeholder, hidden_placeholder_reason = valid_lesson(
+        "Write a print snippet.",
+        "```lua\nprint(1)\n-- never forget TODO finish\n```\nThis prints 1.",
+        STAGES[0],
+    )
+    assert not hidden_placeholder and hidden_placeholder_reason == "placeholder comment in lesson", hidden_placeholder_reason
+    removed_bad, removed_reason = valid_lesson(
+        "Write a player leave script.",
+        "```lua\nlocal Players = game:GetService(\"Players\")\nplayer.Removed:Connect(function() end)\nprint(\"ready\")\n```\nPut this Script in ServerScriptService.",
+    )
+    assert not removed_bad and "invalid API" in removed_reason, removed_reason
+    dead_bug = "local ended = false\nlocal function startNext()\n if ended then return end\nend\nlocal function endRound()\n ended = true\n startNext()\nend"
+    assert dead_guard_error(dead_bug) == "dead end-flag guard: ended = true blocks startNext()", dead_guard_error(dead_bug)
+    dead_fixed = dead_bug.replace(" ended = true\n startNext()", " ended = true\n ended = false\n startNext()")
+    assert dead_guard_error(dead_fixed) == "", dead_guard_error(dead_fixed)
+    oop_bug = (
+        "local M = {}\nfunction M.new() return setmetatable({ roundEnded = false }, M) end\n"
+        "function M:_startNextRound()\n if self.roundEnded then return end\nend\n"
+        "function M:endRound()\n self.roundEnded = true\n self:_startNextRound()\nend"
+    )
+    assert dead_guard_error(oop_bug) == "dead end-flag guard: self.roundEnded = true blocks _startNextRound()", dead_guard_error(oop_bug)
+    original_chat = chat
+    efforts: list[str | None] = []
+    def fake_chat(*args, **kwargs):
+        efforts.append(kwargs.get("effort"))
+        return "" if len(efforts) == 1 else "A lesson."
+    globals()["chat"] = fake_chat
+    try:
+        assert ask("http://127.0.0.1:11436/v1", "local", "Prompt", stage=logic_stage) == "A lesson.", efforts
+        assert efforts == ["medium", "none"], efforts
+    finally:
+        globals()["chat"] = original_chat
     assert stage_need(STAGES[0], empty) == STAGES[0]["lessons"]
     assert stage_need(STAGES[0], filled) == 1
-    print(json.dumps({"ok": True, "tasks": 30, "stages": len(STAGES), "planned_lessons": PLANNED}))
+    print(json.dumps({"ok": True, "tasks": 45, "stages": len(STAGES), "planned_lessons": PLANNED}))
     return 0
 
 
@@ -1123,7 +1483,7 @@ def main() -> int:
         "--preset",
         choices=("best", "local"),
         default="best",
-        help="best uses the free 550B gateway; local keeps every request on this PC",
+        help="best uses the free Kilo gateway; local keeps every request on this PC",
     )
     parser.add_argument("--base-url", default="", help="override the preset endpoint")
     parser.add_argument("--model", default="", help="override the preset model")

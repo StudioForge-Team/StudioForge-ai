@@ -1,25 +1,26 @@
 import { execFile, spawn, type ChildProcess } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { FORGE_TRANSPORT } from "./forgeChat";
 import { trainerBudget } from "./trainerBudget";
 
 /**
- * Forge AI's local chat engine.
+ * Local engine for Forge V1.0 chat and the Local AI teacher during training.
  *
- * The app ships the runner and the small code model in the user's local app-data folder.
- * Nothing is sent off this PC. The runner exposes an OpenAI-compatible endpoint, so the
- * normal Forge chat path can read it without a second chat implementation.
- *
- * The local chat teacher uses a second instance on its own port. That keeps normal Forge chat
- * responsive while the teacher runs with the Trainer's CPU thread and GPU memory limits.
+ * The app looks for the llama.cpp runner and the small Qwen code model in the user's local
+ * app-data folder. Nothing is sent off this PC. The runner exposes an OpenAI-compatible endpoint:
+ * Forge V1.0 chat uses its own server on port 11435, and the Local AI teacher uses a second
+ * server on port 11436 with the Trainer's CPU thread and GPU memory limits. Other chat models use
+ * free remote routes and never start this engine.
  */
-const CHAT_PORT = 11435;
+export const LOCAL_FORGE_CHAT_PORT = 11435;
 export const LOCAL_FORGE_TEACHER_PORT = 11436;
 const CHAT_CONTEXT = 16_384;
 const TEACHER_CONTEXT = 8_192;
 const MODEL_FILE = "qwen2.5-coder-1.5b-instruct-q4_k_m.gguf";
+/** Model name both local routes expect from the llama.cpp server. */
+export const LOCAL_FORGE_MODEL_ALIAS = "qwen2.5-coder-1.5b-instruct";
 /** Qwen2.5-Coder-1.5B has 28 blocks in the bundled GGUF. */
 export const LOCAL_MODEL_LAYERS = 28;
 const DEFAULT_SHARE = 10;
@@ -37,6 +38,7 @@ export type LocalEngineResourceSettings = {
   /** VRAM ceiling for GPU offload, 20-80% of the model layers. */
   gpuMemoryShare?: number;
 };
+export type LocalEnginePurpose = "chat" | "teacher";
 export type LocalEngineLaunchPlan = {
   threads: number;
   gpuLayers: number;
@@ -64,6 +66,71 @@ function serverPath(): string {
 }
 function modelPath(): string {
   return path.join(localForgeEngineDir(), MODEL_FILE);
+}
+
+const ENGINE_KEY_FILE = "local-engine.key";
+const ENGINE_KEY_PATTERN = /^[a-f0-9]{64}$/;
+
+/** The per-user key file that guards both local engine ports. It sits next to the engine folder. */
+export function localForgeEngineKeyPath(): string {
+  return path.join(path.dirname(localForgeEngineDir()), ENGINE_KEY_FILE);
+}
+
+/** Read the local engine key from disk without creating one. Empty means no valid key file. */
+export function readLocalForgeEngineKey(): string {
+  try {
+    const saved = fs.readFileSync(localForgeEngineKeyPath(), "utf8").trim();
+    return ENGINE_KEY_PATTERN.test(saved) ? saved : "";
+  } catch {
+    // First run, or the key file was removed.
+    return "";
+  }
+}
+
+/**
+ * The per-user key for the two loopback local engine ports. It is made from 32 random bytes and
+ * kept in the user's app-data folder. The engine gets it through the LLAMA_API_KEY environment
+ * variable, so the key never shows up in the process command line. Web pages and programs that do
+ * not have the key cannot call the engine; a program running as this Windows user can read the
+ * key file, as the app does. A missing or damaged key file is replaced.
+ */
+export function localForgeEngineKey(): string {
+  const existing = readLocalForgeEngineKey();
+  if (existing) return existing;
+  const file = localForgeEngineKeyPath();
+  const key = randomBytes(32).toString("hex");
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, `${key}\n`, { encoding: "utf8", mode: 0o600 });
+    try {
+      fs.chmodSync(file, 0o600);
+    } catch {
+      // Windows keeps the user's profile permissions.
+    }
+    return key;
+  } catch {
+    return "";
+  }
+}
+
+/** The per-user engine key, or a clear error when the key file cannot be written. */
+function engineKeyOrThrow(): string {
+  const key = localForgeEngineKey();
+  if (!key || !fs.existsSync(localForgeEngineKeyPath())) {
+    throw new Error(
+      `StudioForge could not write its local engine key file at ${localForgeEngineKeyPath()}. Fix the folder permissions, then retry.`,
+    );
+  }
+  return key;
+}
+
+/**
+ * Environment for the local engine process: the per-user key travels as LLAMA_API_KEY, never on
+ * the command line. If the key file cannot be written the engine does not start, so it is never
+ * left open to other programs by mistake.
+ */
+function engineAuthEnv(key: string): NodeJS.ProcessEnv {
+  return { ...process.env, LLAMA_API_KEY: key };
 }
 
 /** True when both the llama.cpp server and the local Qwen model are present. */
@@ -95,20 +162,21 @@ function engineArgs(model: string, port: number, contextSize: number, threads: n
     "-tb", String(threads),
     "-ngl", String(gpuLayers),
     "--jinja",
-    "--alias", FORGE_TRANSPORT.model,
+    "--alias", LOCAL_FORGE_MODEL_ALIAS,
   ];
 }
 
 /**
- * Turn Trainer resource settings into engine limits. CPU threads use the training budget share;
- * a pinned count can lower that number, but the budget still caps it. GPU memory maps to layers of
- * the 28-layer Qwen model; the maximum 80% leaves about a fifth of the model on the CPU for
- * headroom. When no GPU backend is present (or the device is CPU only), the plan is CPU with zero
- * GPU layers.
+ * Turn Trainer resource settings into engine limits. For the teacher, CPU threads use the
+ * training budget share and a pinned count can lower that number, but the budget still caps it.
+ * Chat runs on its own server: it takes up to 10 threads (or the pinned count, capped by the core
+ * count) so normal chat does not wait on the training budget. GPU memory maps to layers of the
+ * 28-layer Qwen model; the maximum 80% leaves about a fifth of the model on the CPU for headroom.
+ * When no GPU backend is present (or the device is CPU only), the plan is CPU with zero GPU layers.
  */
 export function planLocalEngine(
   settings: LocalEngineResourceSettings = {},
-  options: { cores?: number; gpuAvailable?: boolean; purpose?: "chat" | "teacher" } = {},
+  options: { cores?: number; gpuAvailable?: boolean; purpose?: LocalEnginePurpose } = {},
 ): LocalEngineLaunchPlan {
   const cores = Math.max(1, Math.round(options.cores ?? os.cpus()?.length ?? 4));
   const purpose = options.purpose ?? "teacher";
@@ -134,7 +202,7 @@ export function planLocalEngine(
   const label = gpuLayers > 0
     ? `${gpuLayers} of ${LOCAL_MODEL_LAYERS} layers on GPU · ${threads} CPU thread${threads === 1 ? "" : "s"} · ${gpuMemoryShare}% GPU memory target`
     : `CPU only · ${threads} thread${threads === 1 ? "" : "s"} · about ${machineShare}% of this PC`;
-  const port = purpose === "teacher" ? LOCAL_FORGE_TEACHER_PORT : CHAT_PORT;
+  const port = purpose === "teacher" ? LOCAL_FORGE_TEACHER_PORT : LOCAL_FORGE_CHAT_PORT;
   const contextSize = purpose === "teacher" ? TEACHER_CONTEXT : CHAT_CONTEXT;
   return {
     threads,
@@ -197,21 +265,63 @@ export function detectLocalEngineGpu(): Promise<LocalEngineGpuInfo> {
   return gpuProbe;
 }
 
-async function healthy(port: number): Promise<boolean> {
+export type LocalEngineProbe = "ours" | "foreign" | "down";
+
+async function fetchEngine(port: number, pathName: string, key?: string): Promise<Response | null> {
   try {
-    const res = await fetch(`http://127.0.0.1:${port}/health`, {
+    return await fetch(`http://127.0.0.1:${port}${pathName}`, {
+      headers: key ? { Authorization: `Bearer ${key}` } : undefined,
       signal: AbortSignal.timeout(1_500),
     });
-    return res.ok;
   } catch {
-    return false;
+    // Nothing listens on the port yet, or the server is still loading the model.
+    return null;
   }
 }
 
-async function waitForUnhealthy(port: number, timeoutMs = 5_000): Promise<void> {
+/**
+ * Decide whether the server on a local engine port is this app's keyed engine.
+ * - "ours": a request with no key is refused (401/403), and the keyed model list has our model.
+ * - "foreign": something answers without a key (an older keyless build or another program), or
+ *   it refuses this app's key (another key file holds the port).
+ * - "down": nothing answers yet, or a server is still starting.
+ * The public /health endpoint is not used for this decision: it proves only that some server is
+ * listening, not that it enforces this app's key.
+ */
+export async function probeLocalEngine(port: number, key: string): Promise<LocalEngineProbe> {
+  const anonymous = await fetchEngine(port, "/v1/models");
+  if (!anonymous) return "down";
+  if (anonymous.status >= 200 && anonymous.status < 400) return "foreign";
+  if (anonymous.status !== 401 && anonymous.status !== 403) return "down";
+  const authed = await fetchEngine(port, "/v1/models", key);
+  if (!authed) return "down";
+  if (authed.status === 401 || authed.status === 403) return "foreign";
+  if (!authed.ok) return "down";
+  try {
+    const body = await authed.json() as { data?: Array<{ id?: unknown }> };
+    const ids = Array.isArray(body?.data)
+      ? body.data.map((entry) => (entry && typeof entry.id === "string" ? entry.id : ""))
+      : [];
+    return ids.includes(LOCAL_FORGE_MODEL_ALIAS) ? "ours" : "foreign";
+  } catch {
+    return "foreign";
+  }
+}
+
+/** A clear error when another server holds a local engine port without this app's key. */
+function foreignEngineError(port: number): Error & { code: string } {
+  return Object.assign(
+    new Error(
+      `Another program or an older StudioForge engine is using port ${port} without this app's key. Close it and retry.`,
+    ),
+    { code: "ENGINE_FOREIGN" },
+  );
+}
+
+async function waitForEngineDown(port: number, key: string, timeoutMs = 5_000): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
-    if (!(await healthy(port))) return;
+    if ((await probeLocalEngine(port, key)) === "down") return;
     await delay(100);
   }
 }
@@ -220,61 +330,82 @@ function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-let starting: Promise<void> | null = null;
-let server: ChildProcess | null = null;
-let ownsServer = false;
+/* ---- Forge V1.0 chat engine: its own port, so chat stays responsive during training. ---- */
+let chatStarting: Promise<void> | null = null;
+let chatServer: ChildProcess | null = null;
+let chatOwnsServer = false;
+/** Bumped by stopLocalForgeEngine so an in-flight start cancels before any fallback spawn. */
+let chatGeneration = 0;
 
 /** Spawn one chat engine plan and wait until it answers. Returns false when it exits or stalls. */
-async function launchChatEngine(plan: LocalEngineLaunchPlan): Promise<boolean> {
+async function launchChatEngine(plan: LocalEngineLaunchPlan, key: string, cancelled: () => boolean = () => false): Promise<boolean> {
+  if (cancelled()) return false;
   let exited = false;
   const child = spawn(
     serverPath(),
     plan.args,
-    { cwd: localForgeEngineDir(), windowsHide: true, stdio: "ignore" },
+    { cwd: localForgeEngineDir(), windowsHide: true, stdio: "ignore", env: engineAuthEnv(key) },
   );
-  server = child;
-  ownsServer = true;
+  chatServer = child;
+  chatOwnsServer = true;
   child.on("error", () => {
     exited = true;
-    if (server === child) {
-      server = null;
-      ownsServer = false;
+    if (chatServer === child) {
+      chatServer = null;
+      chatOwnsServer = false;
     }
   });
   child.on("exit", () => {
     exited = true;
-    if (server === child) {
-      server = null;
-      ownsServer = false;
+    if (chatServer === child) {
+      chatServer = null;
+      chatOwnsServer = false;
     }
   });
-  child.unref();
+  if (child.pid) {
+    try {
+      os.setPriority(child.pid, os.constants.priority.PRIORITY_BELOW_NORMAL);
+    } catch {
+      // Priority control is a nicety; thread and GPU limits still protect the app.
+    }
+    child.unref();
+  }
   const deadline = Date.now() + 60_000;
   while (Date.now() < deadline) {
-    if (await healthy(CHAT_PORT)) return true;
+    if (cancelled()) break;
+    const state = await probeLocalEngine(LOCAL_FORGE_CHAT_PORT, key);
+    if (state === "ours") return true;
+    if (state === "foreign") break;
     if (exited) break;
     await delay(400);
   }
-  if (server === child) {
+  if (chatServer === child) {
     try { child.kill(); } catch { /* already gone */ }
-    server = null;
-    ownsServer = false;
+    chatServer = null;
+    chatOwnsServer = false;
   }
   return false;
 }
 
 /**
- * Start the normal Forge chat engine once, then reuse it for every Forge turn. It uses the GPU
- * when the engine reports one, which makes replies much faster, and falls back to CPU when a GPU
- * start fails so a weaker machine still answers.
+ * Start the Forge V1.0 chat engine once, then reuse it for every Forge turn. It uses the GPU when
+ * the engine reports one, which makes replies much faster, and falls back to CPU when a GPU start
+ * fails so a weaker machine still answers. Chat never waits for the Trainer's training budget.
  */
 export async function ensureLocalForgeEngine(): Promise<void> {
-  if (await healthy(CHAT_PORT)) return;
-  if (starting) return starting;
-  starting = (async () => {
+  const generation = chatGeneration;
+  const stopped = () => generation !== chatGeneration;
+  const stoppedError = () => new Error("Forge V1.0's local engine was stopped.");
+  const key = engineKeyOrThrow();
+  const state = await probeLocalEngine(LOCAL_FORGE_CHAT_PORT, key);
+  if (state === "ours") return;
+  if (state === "foreign") throw foreignEngineError(LOCAL_FORGE_CHAT_PORT);
+  if (stopped()) throw stoppedError();
+  if (chatStarting) return chatStarting;
+  const task = (async () => {
     if (!localForgeEngineAvailable()) {
       throw new Error(
-        "Forge AI's local engine is missing. Reinstall the app or add the local engine files.",
+        `Forge V1.0's local engine files are missing. Put llama-server.exe in the llama subfolder and ${MODEL_FILE} in ${localForgeEngineDir()}, then retry, or choose another model.`,
       );
     }
     let gpuAvailable = false;
@@ -283,32 +414,40 @@ export async function ensureLocalForgeEngine(): Promise<void> {
     } catch {
       gpuAvailable = false;
     }
+    if (stopped()) throw stoppedError();
     const plan = planLocalEngine(
       { deviceMode: gpuAvailable ? "auto" : "cpu" },
       { gpuAvailable, purpose: "chat" },
     );
-    if (await launchChatEngine(plan)) return;
+    if (await launchChatEngine(plan, key, stopped)) return;
+    if (stopped()) throw stoppedError();
     if (plan.gpuLayers > 0) {
       const cpuPlan = planLocalEngine({ deviceMode: "cpu" }, { gpuAvailable: false, purpose: "chat" });
-      if (await launchChatEngine(cpuPlan)) return;
+      if (await launchChatEngine(cpuPlan, key, stopped)) return;
+      if (stopped()) throw stoppedError();
     }
-    throw new Error("Forge AI's local engine did not start. Try again, or reinstall the app.");
+    if ((await probeLocalEngine(LOCAL_FORGE_CHAT_PORT, key)) === "foreign") {
+      throw foreignEngineError(LOCAL_FORGE_CHAT_PORT);
+    }
+    throw new Error("Forge V1.0's local engine did not start. Try again, or choose another model.");
   })().finally(() => {
-    starting = null;
+    if (chatStarting === task) chatStarting = null;
   });
-  return starting;
+  chatStarting = task;
+  return task;
 }
 
-/** Stop only a normal chat server this app started. A reused server belongs to another run. */
+/** Stop only a chat server this app started. A reused server belongs to another run. */
 export function stopLocalForgeEngine(): void {
-  if (!ownsServer || !server) return;
+  chatGeneration += 1;
+  if (!chatOwnsServer || !chatServer) return;
   try {
-    server.kill();
+    chatServer.kill();
   } catch {
     // The server already exited.
   }
-  server = null;
-  ownsServer = false;
+  chatServer = null;
+  chatOwnsServer = false;
 }
 
 /* ---- Local teacher engine: its own port and the Trainer's CPU/GPU limits. ---- */
@@ -334,7 +473,7 @@ function clearTeacherIdleTimer(): void {
   }
 }
 
-/** Stop the Local AI teacher server. Normal Forge chat on the other port is not touched. */
+/** Stop the Local AI teacher server. Forge chat has its own chat server on another port. */
 export function stopLocalTeacherEngine(): void {
   clearTeacherIdleTimer();
   teacherActivePlan = null;
@@ -364,11 +503,12 @@ export function releaseLocalTeacherEngine(idleMs = TEACHER_IDLE_STOP_MS): void {
 async function launchTeacher(
   plan: LocalEngineLaunchPlan,
   settingsKey: string,
+  key: string,
 ): Promise<void> {
   const child = spawn(
     serverPath(),
     plan.args,
-    { cwd: localForgeEngineDir(), windowsHide: true, stdio: "ignore" },
+    { cwd: localForgeEngineDir(), windowsHide: true, stdio: "ignore", env: engineAuthEnv(key) },
   );
   teacherServer = child;
   teacherOwnsServer = true;
@@ -406,9 +546,15 @@ async function launchTeacher(
     child.unref();
   }
   const deadline = Date.now() + 60_000;
+  let foreign = false;
   while (Date.now() < deadline) {
     if (exited) break;
-    if (await healthy(LOCAL_FORGE_TEACHER_PORT)) return;
+    const state = await probeLocalEngine(LOCAL_FORGE_TEACHER_PORT, key);
+    if (state === "ours") return;
+    if (state === "foreign") {
+      foreign = true;
+      break;
+    }
     await delay(300);
   }
   if (teacherServer === child) {
@@ -418,6 +564,7 @@ async function launchTeacher(
     teacherOwnsServer = false;
     teacherPlanKey = "";
   }
+  if (foreign) throw foreignEngineError(LOCAL_FORGE_TEACHER_PORT);
   throw new Error(plan.gpuLayers > 0
     ? "Local AI engine did not start with GPU offload."
     : "Local AI engine did not start.");
@@ -436,6 +583,7 @@ export async function ensureLocalTeacherEngine(
       "Local AI engine files are missing. Add llama-server and the Qwen model in the local-engine folder, or switch to Best keyless AI.",
     );
   }
+  const key = engineKeyOrThrow();
   clearTeacherIdleTimer();
   const settingsKey = JSON.stringify([
     settings.deviceMode ?? "auto",
@@ -451,9 +599,12 @@ export async function ensureLocalTeacherEngine(
   const gpuInfo = deviceMode !== "cpu" && !teacherGpuDisabled
     ? await detectLocalEngineGpu()
     : { available: false, devices: [] };
-  let plan = planLocalEngine(settings, { gpuAvailable: gpuInfo.available, purpose: "teacher" });
-  if (await healthy(LOCAL_FORGE_TEACHER_PORT)) {
-    // A server on the teacher port that this app did not start is reused as-is.
+  const plan = planLocalEngine(settings, { gpuAvailable: gpuInfo.available, purpose: "teacher" });
+  const state = await probeLocalEngine(LOCAL_FORGE_TEACHER_PORT, key);
+  if (state === "foreign") throw foreignEngineError(LOCAL_FORGE_TEACHER_PORT);
+  if (state === "ours") {
+    // A keyed server on the teacher port that this app did not start (for example from another
+    // app run) is reused as-is.
     if (!teacherOwnsServer) {
       teacherActivePlan = plan;
       return plan;
@@ -463,7 +614,7 @@ export async function ensureLocalTeacherEngine(
       return plan;
     }
     stopLocalTeacherEngine();
-    await waitForUnhealthy(LOCAL_FORGE_TEACHER_PORT);
+    await waitForEngineDown(LOCAL_FORGE_TEACHER_PORT, key);
   }
   if (teacherStarting) {
     try {
@@ -474,17 +625,17 @@ export async function ensureLocalTeacherEngine(
   }
   const start = async (): Promise<LocalEngineLaunchPlan> => {
     try {
-      await launchTeacher(plan, settingsKey);
+      await launchTeacher(plan, settingsKey, key);
       return plan;
     } catch (error) {
-      if (plan.gpuLayers === 0) throw error;
+      if (plan.gpuLayers === 0 || (error as { code?: string } | null)?.code === "ENGINE_FOREIGN") throw error;
       teacherGpuDisabled = true;
       teacherGpuFailureKey = settingsKey;
       const cpuPlan = planLocalEngine(
         { ...settings, deviceMode: "cpu" },
         { gpuAvailable: false, purpose: "teacher" },
       );
-      await launchTeacher(cpuPlan, settingsKey);
+      await launchTeacher(cpuPlan, settingsKey, key);
       return { ...cpuPlan, fallbackFromGpu: true };
     }
   };

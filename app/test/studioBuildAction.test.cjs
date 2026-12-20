@@ -12,7 +12,7 @@ const {
 } = require("../dist-electron/toolLoopGuard.js");
 const { buildGuidance } = require("../dist-electron/chatMode.js");
 const { STUDIO_SYSTEM_PROMPT } = require("../dist-electron/studioTools.js");
-const { FORGE_CHAT_VOICE } = require("../dist-electron/forgeChat.js");
+const { CODING_VOICE, FORGE_CHAT_VOICE } = require("../dist-electron/forgeChat.js");
 
 test("a game ask is a Studio build request, even when it is phrased as a question", () => {
   for (const ask of [
@@ -139,8 +139,9 @@ test("the always-sent rules and app loop push game requests into Studio instead 
   assert.doesNotMatch(STUDIO_SYSTEM_PROMPT, /do not guess the game genre/i, "the genre rule must not contradict the build order");
   assert.match(buildGuidance("Build"), /never end the turn at the plan/i);
   assert.match(buildGuidance("Build"), /Do not stop at a plan, a list of steps/i);
-  assert.match(FORGE_CHAT_VOICE, /Do not answer with steps, a plan or code alone/);
-  assert.match(FORGE_CHAT_VOICE, /Only when the user asks for a plan or for steps/);
+  assert.match(CODING_VOICE, /Do not answer with steps, a plan or code alone/);
+  assert.match(CODING_VOICE, /Only when the user asks for a plan or for steps/);
+  assert.doesNotMatch(FORGE_CHAT_VOICE, /Only when the user asks for a plan or for steps/, "the shared coding standards own the plan rule");
   const root = path.join(__dirname, "..");
   const main = fs.readFileSync(path.join(root, "electron", "main.ts"), "utf8");
   assert.match(main, /looksLikeGameRequest/);
@@ -150,7 +151,8 @@ test("the always-sent rules and app loop push game requests into Studio instead 
   assert.match(main, /let changedThisTurn = false;/);
   assert.match(main, /changedThisTurn = true;/);
   assert.match(main, /const failedBuildTurn = studioBuildRequest && !changedThisTurn && workNudges > 0;/);
-  assert.match(main, /trim\(\)\.length >= 40 && !failedBuildTurn/, "a failed build reply is not learned as a chat lesson");
+  assert.match(main, /const lessonMinChars = forgeChatMinAnswerChars\(turnQuestion\);/);
+  assert.match(main, /trim\(\)\.length >= lessonMinChars && !failedBuildTurn/, "a failed build reply is not learned as a chat lesson");
   assert.match(main, /optsOutOfStudioBuild\(answered\)/, "an ask_user answer can opt out of building");
   assert.doesNotMatch(main, /MAX_WORK_NUDGES/);
   const training = fs.readFileSync(path.join(root, "electron", "forgeChatTraining.ts"), "utf8");

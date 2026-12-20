@@ -1,10 +1,13 @@
 """Train the Forge student with one command.
 
 This is the easy path for a normal user. The AI teacher makes every lesson: on the
-first run it writes a full Luau and Roblox course (values, loops, functions, tables,
-errors, closures, metatables, Roblox services and scripts, and complete two-script
-games: obby, tycoon, simulator and arena), then adds new lessons every round. No
-lesson list is stored in the app. The student starts from random weights (there is no
+first run it writes a coding-only Luau and Roblox course (values, loops, functions,
+tables, errors, closures, metatables, Roblox services and scripts, safe remote
+validation, round logic, and complete two-script games: obby, tycoon, simulator and
+arena), then adds new lessons every round. Lessons follow the shared coding and logic
+standards: complete working code, current APIs, secure remotes, idempotent rewards,
+pcall saving, one round phase value and a full-run test. No lesson list is stored in
+the app. The student starts from random weights (there is no
 pretrained base), learns on this PC, and must pass the code check. After it passes,
 the trainer keeps adding lessons and continues training from our own checkpoint. A
 compact model, word tokens, and length-bucketed batches make a full round finish

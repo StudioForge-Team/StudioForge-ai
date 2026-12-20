@@ -68,11 +68,12 @@ const stageNames = [
   "errors-and-nil", "multiple-returns", "scopes", "closures", "iterators",
   "metatables", "string-patterns", "lua-programs",
   "roblox-basics", "roblox-events", "roblox-saving", "roblox-gui",
+  "roblox-remotes", "roblox-logic",
   "full-game-obby", "full-game-tycoon", "full-game-simulator", "full-game-arena",
 ];
 const checks = {
   installer: size(installer) > 300_000_000,
-  teacher550b: teacherText.includes("nvidia/nemotron-3-ultra-550b-a55b:free"),
+  teacherBest: teacherText.includes("nvidia/nemotron-3.5-super-vl:free"),
   teacherLocal: teacherText.includes("qwen2.5-coder-1.5b-instruct"),
   studentRandom: studentText.includes('"initialization": "random"') && studentText.includes('"base_model": None'),
   studentReset: studentText.includes("--reset"),
@@ -109,10 +110,57 @@ const checks = {
     studentText.includes("def batch_indices"),
   noBuiltInLessons: lessonRows.length === 0 && packagedLessonFiles.length === 0,
   chatTeacherOnly: asarText.includes("setChatTeacherOnly") && asarText.includes("teacherOnly"),
+  chatForgeLocal:
+    asarText.includes("LOCAL_FORGE_CHAT_PORT") &&
+    asarText.includes("ensureLocalForgeEngine") &&
+    asarText.includes("requireChatBaseUrl") &&
+    asarText.includes("LLAMA_API_KEY") &&
+    asarText.includes("local-engine.key") &&
+    asarText.includes("/v1/models") &&
+    asarText.includes("ENGINE_FOREIGN") &&
+    asarText.includes("Forge V1.0 runs only on the local engine on this PC"),
+  ipcGuard:
+    asarText.includes("Blocked an app action from an untrusted page.") &&
+    asarText.includes("isTrustedIpcSender") &&
+    asarText.includes("RENDERER_INDEX") &&
+    asarText.includes("installIpcSenderGuard"),
   chatTeacherModel:
-    asarText.includes("nvidia/nemotron-3-ultra-550b-a55b:free") &&
+    asarText.includes("nvidia/nemotron-3.5-super-vl:free") &&
     asarText.includes("setForgeChatTeacherRunner") &&
     asarText.includes("requestForgeChatTeacherLesson"),
+  chatVoice:
+    asarText.includes("How to talk:") &&
+    asarText.includes("Voice examples") &&
+    asarText.includes("For speech, keep the natural reply short and human") &&
+    asarText.includes("Coding standards:") &&
+    asarText.includes("give working code, not only steps") &&
+    asarText.includes("one server owner") &&
+    asarText.includes("The code check found an issue") &&
+    asarText.includes("shouldRepairChatReply") &&
+    asarText.includes("canLearnChatReply"),
+  gameLogic:
+    asarText.includes("Logic rules:") &&
+    asarText.includes("Countdown starts Playing; it does not end the round") &&
+    asarText.includes("Never set an end flag true") &&
+    asarText.includes("Game logic that survives real play") &&
+    asarText.includes("One server ModuleScript owns shared state and helpers") &&
+    asarText.includes("deadGuardFindings") &&
+    asarText.includes("have no Removed event"),
+  codingTraining:
+    teacherText.includes("roblox-remotes") &&
+    teacherText.includes("roblox-logic") &&
+    teacherText.includes("Coding is the only subject") &&
+    teacherText.includes("Required standards:") &&
+    teacherText.includes("placeholder comment in lesson") &&
+    teacherText.includes("logic lesson needs a win condition") &&
+    teacherText.includes("logic lesson needs a reset before the next round") &&
+    teacherText.includes("saving needs pcall") &&
+    teacherText.includes("dead end-flag guard") &&
+    asarText.includes("Focus on coding: code, APIs, fixes and game logic are the main lessons") &&
+    asarText.includes("Use one phase value (Waiting, Countdown, Playing, Results)") &&
+    asarText.includes("For logic: keep one phase value") &&
+    asarText.includes("hasForgeChatPlaceholderComment") &&
+    asarText.includes("logicBonus"),
   chatTeacherSwitch:
     asarText.includes("setChatTeacherMode") &&
     asarText.includes("Local Qwen2.5 Coder 1.5B") &&

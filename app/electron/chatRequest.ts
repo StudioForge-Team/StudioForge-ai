@@ -26,7 +26,7 @@ export type ChatRequestBody = {
   reasoning?: ReasoningCapability;
   thinking?: string;
   toolDefs?: Array<Record<string, unknown>>;
-  /** Optional sampling controls for a local engine; never replaces the route fields. */
+  /** Optional sampling controls for compatible endpoints; never replaces the route fields. */
   sampling?: ChatSampling;
 };
 

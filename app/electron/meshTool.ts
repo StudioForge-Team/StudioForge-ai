@@ -1,7 +1,7 @@
 import { app } from "electron";
 import fs from "node:fs";
 import path from "node:path";
-import { resolveAiAssetPath } from "./aiFileAccess";
+import { isWebLink, resolveAiAssetPath } from "./aiFileAccess";
 import { MESH_DETAILS, type MeshDetail } from "./meshBuild";
 import { writeMeshOutput } from "./meshOutput";
 import { cleanMeshPrompt } from "./meshUnderstanding";
@@ -36,18 +36,23 @@ function readReferenceFile(value: unknown): Buffer | null {
   return fs.readFileSync(file);
 }
 
-function readReferenceViews(raw: unknown): Array<{ view: ReferenceView; bytes: Buffer }> {
+function readReferenceViews(raw: unknown, problems: string[]): Array<{ view: ReferenceView; bytes: Buffer }> {
   if (!Array.isArray(raw)) return [];
   const views: Array<{ view: ReferenceView; bytes: Buffer }> = [];
   const seen = new Set<ReferenceView>();
   for (const entry of raw.slice(0, REFERENCE_VIEWS.length)) {
     if (!entry || typeof entry !== "object") continue;
     const record = entry as { path?: unknown; view?: unknown };
+    if (isWebLink(record.path)) {
+      problems.push(`"${String(record.path).trim()}" is a web link, not a local image`);
+      continue;
+    }
     let bytes: Buffer | null = null;
     try {
       bytes = readReferenceFile(record.path);
     } catch (error) {
-      if (record.path) throw error;
+      if (record.path) problems.push(error instanceof Error ? error.message : String(error));
+      continue;
     }
     if (!bytes) continue;
     const named = typeof record.view === "string" ? record.view.toLowerCase() : "";
@@ -93,15 +98,15 @@ export const AI_MESH_TOOL_DEF = {
         },
         referenceImage: {
           type: "string",
-          description: "Absolute path to a local PNG, JPEG, WebP or GIF to build the shape from, up to 20 MB. Use the path returned by generate_image or a file the user names. The image's subject should fill the frame with a plain background for the best silhouette.",
+          description: "Absolute local path to a PNG, JPEG, WebP or GIF on this PC, up to 20 MB. Use only the exact path returned by generate_image or the attachment note in the user's message. Never invent a path and never pass a web link or an example URL: links are not files. Omit this field when there is no local image; a text prompt builds the model on its own. The image's subject should fill the frame with a plain background for the best silhouette.",
         },
         referenceViews: {
           type: "array",
-          description: "Optional labelled views of the same object for a tighter depth hull and a full 360° texture. Supply only the views the user actually has.",
+          description: "Optional labelled views of the same object for a tighter depth hull and a full 360° texture. Supply only local image paths from the user's attachments; never web links or example URLs. Omit this field when there are no local view files.",
           items: {
             type: "object",
             properties: {
-              path: { type: "string", description: "Absolute path to the image." },
+              path: { type: "string", description: "Absolute local path to the image on this PC. Never a web link." },
               view: { type: "string", enum: ["front", "right", "back", "left"], description: "Which side this image shows." },
             },
             required: ["path"],
@@ -171,12 +176,30 @@ export async function runAiMeshTool(
   const style = input.style === "block" ? "block" : "smooth";
   const textureEnabled = input.texture !== false;
 
-  const views = readReferenceViews(input.referenceViews);
-  const single = readReferenceFile(input.referenceImage);
+  // A web link, a missing file or an unreadable reference must not waste a model round when a
+  // text prompt can build the model. Record the problem, drop the reference and build from the
+  // prompt; only fail when there is neither a usable reference nor a prompt.
+  const referenceProblems: string[] = [];
+  let views = readReferenceViews(input.referenceViews, referenceProblems);
+  let single: Buffer | null = null;
+  if (isWebLink(input.referenceImage)) {
+    referenceProblems.push(`"${String(input.referenceImage).trim()}" is a web link, not a local image`);
+  } else {
+    try {
+      single = readReferenceFile(input.referenceImage);
+    } catch (error) {
+      if (typeof input.referenceImage === "string" && input.referenceImage.trim()) {
+        referenceProblems.push(error instanceof Error ? error.message : String(error));
+      }
+    }
+  }
   if (single && !views.some((entry) => entry.view === "front")) {
     views.unshift({ view: "front", bytes: single });
   }
   if (!prompt && !views.length) {
+    if (referenceProblems.length) {
+      throw new Error(`${referenceProblems[0]} Describe the 3D model you want, or attach a local image path.`);
+    }
     throw new Error("Describe the 3D model you want, or pass a reference image path.");
   }
   const variationSeed = Math.floor(Math.random() * 0x7fffffff) || 1;
@@ -202,11 +225,15 @@ export async function runAiMeshTool(
   const imageSize = activeModel.image?.size ?? 32;
   const textureSize = activeModel.texture;
   const frontView = views.find((entry) => entry.view === "front") ?? views[0] ?? null;
-  const conditioning = frontView
+  let conditioning = frontView
     ? await conditioningFromUpload(frontView.bytes, imageSize, textureSize?.width, textureSize?.height)
     : null;
   if (views.length && !conditioning) {
-    throw new Error("That reference image had no clear subject to trace. Use a plain background or describe the model.");
+    if (!prompt) {
+      throw new Error("That reference image had no clear subject to trace. Use a plain background or describe the model.");
+    }
+    referenceProblems.push("the reference image had no clear subject to trace");
+    views = [];
   }
 
   // Labels the user actually supplied carve the depth hull; a single front image gets the
@@ -317,7 +344,14 @@ export async function runAiMeshTool(
       // A finished model must not fail on bookkeeping.
     }
   }
-  if (conditioning) {
+  if (referenceProblems.length) {
+    const reason = referenceProblems[0].replace(/[.\s]+$/, "");
+    made.notes.unshift(
+      conditioning
+        ? `Some reference views were skipped (${reason}); the model used the valid reference image.`
+        : `Reference image was not used (${reason}); built from the prompt instead.`,
+    );
+  } else if (conditioning) {
     made.notes.unshift(
       views360
         ? `Shaped from ${Object.keys(views360).length} labelled reference views; their silhouettes carved the depth and their colours were baked into the surface.`

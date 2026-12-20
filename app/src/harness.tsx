@@ -16,6 +16,7 @@ import "./theme-streak.css";
 import "./streak.css";
 import "./chat-mission.css";
 import "./polish.css";
+import { FORGE_CHAT_BASE_URL, FORGE_CHAT_MODEL, FORGE_CHAT_NAME, FORGE_CHAT_PROVIDER, FORGE_CHAT_REASONING, FORGE_CHAT_REQUEST_CONTEXT } from "./chat/forgeChatModel";
 
 const params = new URLSearchParams(location.search);
 const state = params.get("state") ?? "story";
@@ -30,20 +31,16 @@ const image = `data:image/svg+xml,${encodeURIComponent(
 )}`;
 
 const isModelFlow = state === "flow" && flow === "models";
-const savedLocal = isModelFlow && params.get("current") === "local";
 const settings = {
-  baseUrl: savedLocal ? "http://127.0.0.1:11434/v1" : isModelFlow ? "https://ai-gateway.kilo.ai/api/v1" : "https://openrouter.ai/api/v1",
-  model: savedLocal ? "qwen3:8b" : isModelFlow ? "nvidia/nemotron-3.5-super-vl:free" : "anthropic/claude-sonnet-4",
-  modelName: savedLocal ? "Qwen 3 8B" : isModelFlow ? "Nemotron 3.5 Super VL" : "Claude Sonnet 4",
-  providerId: savedLocal ? "ollama" : isModelFlow ? "kilo" : "openrouter",
-  thinking: "high",
-  modelContext: 1_048_576,
-  modelReasoning: {
-    supported: true,
-    efforts: ["low", "medium", "high"],
-    defaultEffort: "medium",
-    source: "provider" as const,
-  },
+  baseUrl: isModelFlow ? FORGE_CHAT_BASE_URL : "https://openrouter.ai/api/v1",
+  model: isModelFlow ? FORGE_CHAT_MODEL : "anthropic/claude-sonnet-4",
+  modelName: isModelFlow ? FORGE_CHAT_NAME : "Claude Sonnet 4",
+  providerId: isModelFlow ? FORGE_CHAT_PROVIDER : "openrouter",
+  thinking: isModelFlow ? "max" : "high",
+  modelContext: isModelFlow ? FORGE_CHAT_REQUEST_CONTEXT : 1_048_576,
+  modelReasoning: isModelFlow
+    ? FORGE_CHAT_REASONING
+    : { supported: true, efforts: ["low", "medium", "high"], defaultEffort: "medium", source: "provider" as const },
   imageInput: true,
   allowAiMeshTool: false,
   aiMeshToolAvailable: true,
@@ -498,6 +495,13 @@ const api = {
         return { ok: false, code: "network", message: "Harness provider is offline." };
       }
       const catalogues: Record<string, Array<{ id: string; name?: string; streaming: boolean; toolCalls: boolean; free?: boolean; vision?: boolean; contextWindow?: number; trainsOnPrompts?: boolean; reasoning?: HarnessReasoning }>> = {
+        aihorde: [
+          { id: "Qwen/Qwen4-35B-A3B", name: "Qwen4 35B", streaming: true, toolCalls: true, free: true, contextWindow: 160_000, reasoning: { supported: true, source: "provider" } },
+          { id: "Qwen/Qwen3.8-Flash-Next", name: "Qwen3.8 Flash Next", streaming: true, toolCalls: true, free: true, contextWindow: 65_000 },
+        ],
+        pollinations: [
+          { id: "openai-fast", name: "GPT-6 Luna", streaming: true, toolCalls: true, free: true, contextWindow: 128_000 },
+        ],
         llm7: [
           { id: "gemma4:31b", name: "Gemma 4 31B", streaming: true, toolCalls: true, free: true, vision: true, contextWindow: 256_000, reasoning: { supported: true, efforts: ["low", "medium", "high"], defaultEffort: "medium", source: "model" } },
           { id: "gpt-oss:20b", name: "GPT OSS 20B", streaming: true, toolCalls: true, free: true, contextWindow: 128_000 },
@@ -552,13 +556,13 @@ const api = {
     remove: async () => ({ ok: true, message: "Harness", status: await api.forge.status() }),
     reveal: async () => ({ ok: true, message: "Harness" }),
     onChange: () => () => undefined,
-    chatStatus: async () => ({ folder: "", examples: 0, chatLessons: 0, teacherOnly: true, teacherModel: "Nemotron 3 Ultra 550B", teacherMode: "best" as const, teacherLocalReady: true, teacherCurated: 0, teacherPending: 0, teacherStatus: "", coding: 0, planning: 0, speech: 0, building: 0, storageBytes: 0, trainedAt: "", quality: 0, smartsHistory: [], previousQuality: 0, checks: 0, message: "" }),
-    setChatTeacherOnly: async () => ({ folder: "", examples: 0, chatLessons: 0, teacherOnly: true, teacherModel: "Nemotron 3 Ultra 550B", teacherMode: "best" as const, teacherLocalReady: true, teacherCurated: 0, teacherPending: 0, teacherStatus: "", coding: 0, planning: 0, speech: 0, building: 0, storageBytes: 0, trainedAt: "", quality: 0, smartsHistory: [], previousQuality: 0, checks: 0, message: "" }),
-    setChatTeacherMode: async (mode: "best" | "local") => ({ folder: "", examples: 0, chatLessons: 0, teacherOnly: true, teacherModel: mode === "local" ? "Local Qwen2.5 Coder 1.5B" : "Nemotron 3 Ultra 550B", teacherMode: mode, teacherLocalReady: true, teacherCurated: 0, teacherPending: 0, teacherStatus: "", coding: 0, planning: 0, speech: 0, building: 0, storageBytes: 0, trainedAt: "", quality: 0, smartsHistory: [], previousQuality: 0, checks: 0, message: "" }),
+    chatStatus: async () => ({ folder: "", examples: 0, chatLessons: 0, teacherOnly: true, teacherModel: "Nemotron 3.5 Super VL", teacherMode: "best" as const, teacherLocalReady: true, teacherCurated: 0, teacherPending: 0, teacherStatus: "", coding: 0, planning: 0, speech: 0, building: 0, storageBytes: 0, trainedAt: "", quality: 0, smartsHistory: [], previousQuality: 0, checks: 0, message: "" }),
+    setChatTeacherOnly: async () => ({ folder: "", examples: 0, chatLessons: 0, teacherOnly: true, teacherModel: "Nemotron 3.5 Super VL", teacherMode: "best" as const, teacherLocalReady: true, teacherCurated: 0, teacherPending: 0, teacherStatus: "", coding: 0, planning: 0, speech: 0, building: 0, storageBytes: 0, trainedAt: "", quality: 0, smartsHistory: [], previousQuality: 0, checks: 0, message: "" }),
+    setChatTeacherMode: async (mode: "best" | "local") => ({ folder: "", examples: 0, chatLessons: 0, teacherOnly: true, teacherModel: mode === "local" ? "Local Qwen2.5 Coder 1.5B" : "Nemotron 3.5 Super VL", teacherMode: mode, teacherLocalReady: true, teacherCurated: 0, teacherPending: 0, teacherStatus: "", coding: 0, planning: 0, speech: 0, building: 0, storageBytes: 0, trainedAt: "", quality: 0, smartsHistory: [], previousQuality: 0, checks: 0, message: "" }),
     retryChatTeacher: async () => await api.forge.chatStatus(),
     openLocalEngineFolder: async () => ({ ok: true, path: "C:\\Users\\you\\AppData\\Local\\StudioForge\\local-engine" }),
     retrainChat: empty,
-    learnChats: async () => ({ folder: "", examples: 0, chatLessons: 0, teacherOnly: true, teacherModel: "Nemotron 3 Ultra 550B", teacherMode: "best" as const, teacherLocalReady: true, teacherCurated: 0, teacherPending: 0, teacherStatus: "", coding: 0, planning: 0, speech: 0, building: 0, storageBytes: 0, trainedAt: "", quality: 0, smartsHistory: [], previousQuality: 0, checks: 0, message: "" }),
+    learnChats: async () => ({ folder: "", examples: 0, chatLessons: 0, teacherOnly: true, teacherModel: "Nemotron 3.5 Super VL", teacherMode: "best" as const, teacherLocalReady: true, teacherCurated: 0, teacherPending: 0, teacherStatus: "", coding: 0, planning: 0, speech: 0, building: 0, storageBytes: 0, trainedAt: "", quality: 0, smartsHistory: [], previousQuality: 0, checks: 0, message: "" }),
     onChatChange: () => () => undefined,
   },
   localReference: {

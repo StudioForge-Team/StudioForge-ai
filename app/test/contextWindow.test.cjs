@@ -215,7 +215,7 @@ test("the reply reserve grows to a tenth of the window", () => {
   assert.ok(estimateTokens(convo) <= 117_965, "the request leaves a tenth of the window for the reply");
 });
 
-test("a local engine overflow message is recognized, and a Forge-sized fit really fits", () => {
+test("a local engine overflow message is recognized, and a custom reply reserve really fits", () => {
   assert.equal(isContextOverflow("the request exceeds the available context size, try increasing it"), true);
   const convo = [
     { role: "system", content: "Rules: " + "r".repeat(30_000) },

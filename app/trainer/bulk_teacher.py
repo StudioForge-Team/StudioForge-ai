@@ -1,5 +1,6 @@
-"""Generate several 550B teacher lessons at once, following the code course.
+"""Generate several 550B teacher coding lessons at once, following the code course.
 
+Every topic is a working-code task; lessons keep the shared coding and logic standards.
 The normal teacher is sequential. This helper asks the same 550B model for a list of
 questions for the next stage, then requests and validates the lessons in parallel.
 It only appends valid teacher lessons to the same JSONL file, so the student stays

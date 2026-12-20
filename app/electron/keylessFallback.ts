@@ -31,7 +31,8 @@ const LLM7: FallbackTarget = {
   modelName: "gpt-oss:20b",
 };
 
-/** A local runtime is never sent to a third party automatically. */
+/** Retired local runtimes are never sent to a third party automatically. Forge V1.0 runs only on
+ * the local engine, so it never falls back to a remote route. */
 const PRIVATE_PROVIDERS = new Set(["ollama", "lmstudio", "custom", "forge"]);
 
 /**

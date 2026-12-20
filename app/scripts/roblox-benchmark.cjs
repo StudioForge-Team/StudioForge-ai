@@ -48,6 +48,7 @@ const { ROBLOX_RULES } = require("../dist-electron/studioTools.js");
 const { autoTrainingBlock } = require("../dist-electron/training.js");
 const { buildGuidance } = require("../dist-electron/chatMode.js");
 const { FREE_DEFAULT } = require("../dist-electron/freeDefault.js");
+const { FORGE_TRANSPORT } = require("../dist-electron/forgeChat.js");
 const { QUIET_MODELS } = require("../dist-electron/busyFallback.js");
 
 const ROOT = path.resolve(__dirname, "..");
@@ -62,12 +63,14 @@ const PROMPTS = ONLY.length > 0 ? ALL_PROMPTS.filter((prompt) => ONLY.includes(p
 const PROMPTS_SHA = crypto.createHash("sha256").update(fs.readFileSync(PROMPTS_PATH)).digest("hex").slice(0, 16);
 if (PROMPTS.length === 0) throw new Error(`STUDIOFORGE_BENCH_ONLY matched no prompt: ${ONLY.join(",")}`);
 const FAKE_STUDIO = path.join(__dirname, "fake-studio-mcp.cjs");
-const BASE_URL = (process.env.STUDIOFORGE_BENCH_BASE_URL || FREE_DEFAULT.baseUrl).replace(/\/+$/, "");
-const APP_MODEL = process.env.STUDIOFORGE_BENCH_APP_MODEL || FREE_DEFAULT.model;
+const BASE_URL = (process.env.STUDIOFORGE_BENCH_BASE_URL || FORGE_TRANSPORT.baseUrl).replace(/\/+$/, "");
+// Forge V1.0 is the app's own model id; by default the benchmark calls its local engine on this PC.
+// Set STUDIOFORGE_BENCH_BASE_URL to compare free remote routes.
+const APP_MODEL = process.env.STUDIOFORGE_BENCH_APP_MODEL || FORGE_TRANSPORT.model;
 const WEAK_MODEL = process.env.STUDIOFORGE_BENCH_WEAK_MODEL
   || QUIET_MODELS.find((model) => model.model === "nvidia/nemotron-3.5-lightning:free")?.model
   || "nvidia/nemotron-3.5-lightning:free";
-const STRONG_MODEL = process.env.STUDIOFORGE_BENCH_STRONG_MODEL || FREE_DEFAULT.model;
+const STRONG_MODEL = process.env.STUDIOFORGE_BENCH_STRONG_MODEL || FORGE_TRANSPORT.model;
 const API_KEY = process.env.STUDIOFORGE_BENCH_API_KEY?.trim();
 const TIMEOUT_MS = Number(process.env.STUDIOFORGE_BENCH_TIMEOUT_MS || 600_000);
 const MAX_TOKENS = Number(process.env.STUDIOFORGE_BENCH_MAX_TOKENS || 20_000);

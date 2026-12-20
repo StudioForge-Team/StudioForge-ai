@@ -20,7 +20,6 @@ const {
   forgeChatQuality,
 } = require("../dist-electron/forgeChatEval.js");
 const { FORGE_CHAT_CONTEXT, FORGE_CHAT_REQUEST_CONTEXT } = require("../dist-electron/forgeChat.js");
-const { FREE_DEFAULT } = require("../dist-electron/freeDefault.js");
 const { contextLabel } = require("../dist-chat/modelChoices.js");
 
 test("the local trainer indexes coding, planning and voice examples", () => {
@@ -66,6 +65,25 @@ test("the local trainer indexes coding, planning and voice examples", () => {
   assert.match(lobby[0].title, /lobby/i);
   const sessionLock = searchForgeChatIndex(index, "lock a player save during an update", 2);
   assert.equal(sessionLock[0].kind, "coding");
+  const codingLogic = {
+    id: "coding-round",
+    kind: "coding",
+    source: "Chat lesson",
+    title: "Round reset logic",
+    text: "Use one phase value: Waiting, Countdown, Playing, Results. Countdown starts Playing and must not end the round. Reset scores before the next round and handle a player leaving.",
+    tags: ["chat", "learned", "coding", "round", "logic"],
+  };
+  const planningRound = {
+    id: "plan-round",
+    kind: "planning",
+    source: "Chat lesson",
+    title: "Plan a round game",
+    text: "Plan the round loop: waiting, countdown, playing, results. Describe the lobby, teams and map for the arena.",
+    tags: ["chat", "learned", "planning", "round", "arena"],
+  };
+  const logicIndex = buildForgeChatIndex([planningRound, codingLogic]);
+  const logicHits = searchForgeChatIndex(logicIndex, "fix my round logic and reset", 2);
+  assert.equal(logicHits[0]?.id, "coding-round", "a logic question prefers a coding lesson with phase rules");
   assert.match(sessionLock[0].title, /lock a player save/i);
   const remote = searchForgeChatIndex(index, "validate a remote event on the server", 2);
   assert.equal(remote[0].kind, "coding");
@@ -190,9 +208,8 @@ test("older turns are retrieved when the chat is over the request limit", () => 
   assert.equal(forgeChatMemoryBlock(messages, "a" ), "", "a query without useful terms adds no memory");
 });
 
-test("Forge AI keeps 5M local memory and asks the local engine for up to 16K", () => {
+test("Forge V1.0 keeps 5M local chat memory with a 16K local request window", () => {
   assert.equal(FORGE_CHAT_CONTEXT, 5_000_000);
   assert.equal(FORGE_CHAT_REQUEST_CONTEXT, 16_384);
-  assert.equal(FREE_DEFAULT.modelContext, 16_384);
   assert.equal(contextLabel(FORGE_CHAT_CONTEXT), "5M context");
 });

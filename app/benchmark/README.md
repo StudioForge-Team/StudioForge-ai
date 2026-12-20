@@ -16,7 +16,7 @@ the stress result is shown separately and does not change that exit rule.
 
 ## Models
 
-- Shipped app path: the app's default, `nvidia/nemotron-3-ultra-550b-a55b:free` (550B). This is what a fresh install uses.
+- Shipped app path: Forge V1.0, the app's default, which runs on our free remote AI route: `nvidia/nemotron-3.5-super-vl:free` through Kilo's keyless gateway. This is what a fresh install uses.
 - Stress app path: `nvidia/nemotron-3.5-lightning:free` (small, fast) with the same app rules and repair.
 - Stronger model alone: `nvidia/nemotron-3-ultra-550b-a55b:free` (550B), one raw generation. Set another model to compare a paid frontier model.
 
@@ -98,6 +98,7 @@ harness runs all four full-game samples plus the single-system samples in real L
 STUDIOFORGE_BENCH_PROMPTS=benchmark/roblox-fullgame-prompts.json npm run benchmark:roblox
 ```
 
-The default endpoint is the app's default model, Forge V1.0, on the local engine. Start the
-app or the local engine first, or set `STUDIOFORGE_BENCH_BASE_URL` to another route. The report
-keeps every failed call and every repair, like the fixed benchmark.
+The default endpoint is the free remote AI route behind Forge V1.0: Nemotron 3.5 Super VL
+through Kilo's keyless gateway. No local engine is needed. Set `STUDIOFORGE_BENCH_BASE_URL` to
+another route if needed. The report keeps every failed call and every repair, like the fixed
+benchmark.

@@ -1,11 +1,11 @@
 /**
  * Forge V1.0 local trainer.
  *
- * It turns finished chats into a small local retrieval model. Forge V1.0 receives the
- * best-matching lessons on a chat turn. This is memory training, not neural-weight training:
- * the local engine writes the reply and every lesson stays on this PC. A separate teacher
- * model can refine each redacted finished turn through a free online route (Best keyless AI) or
- * the on-PC engine (Local AI); the raw lesson is kept when the chosen teacher is unavailable.
+ * It turns finished chats into a small local lesson store. This is memory training, not
+ * neural-weight training: every lesson stays on this PC. A separate teacher model refines each
+ * redacted finished turn through a free online route (Best keyless AI) or the on-PC engine
+ * (Local AI); the raw lesson is kept when the chosen teacher is unavailable. Forge V1.0 chat
+ * replies come from the local engine on this PC, and other models use free remote routes.
  * Built-in patterns and Roblox game files never enter this index or a prompt. Nothing in this
  * file uploads a file.
  */
@@ -14,7 +14,9 @@ import fs from "node:fs";
 import path from "node:path";
 import zlib from "node:zlib";
 import { forgeDir } from "./storagePaths";
+import { FORGE_LESSON_MEMORY_CHARS } from "./forgeChatLimits";
 import type { ForgeChatTrainingStatus } from "./forgeTypes";
+import { reviewRobloxCode } from "./robloxReview";
 import {
   buildForgeChatIndex,
   forgeChatKindCounts,
@@ -33,6 +35,8 @@ import {
   fitForgeChatLessonText,
   defaultForgeChatTeacherModel,
   trimForgeChatLessonText,
+  forgeChatMinAnswerChars,
+  hasForgeChatPlaceholderComment,
   inferForgeChatKind,
   isForgeChatPlaceholderText,
   isForgeChatSmallTalkQuestion,
@@ -50,7 +54,6 @@ import {
   stopLocalTeacherEngine,
 } from "./localForgeEngine";
 
-const KNOWLEDGE_CHARS = 12_000;
 const CHAT_TEACHER_DEBOUNCE_MS = 1_500;
 const CHAT_TEACHER_RETRY_MS = 10 * 60_000;
 const CHAT_TEACHER_LOCAL_RETRY_MS = 2 * 60_000;
@@ -139,7 +142,7 @@ function readJson<T>(file: string): T | null {
   }
 }
 
-/** The saved chat teacher source. Users without a saved file start on Best keyless AI. */
+/** The saved chat teacher source. Users without a saved file start on Local AI, so no chat text leaves the PC. */
 export function getForgeChatTeacherMode(): ForgeChatTeacherMode {
   if (chatTeacherMode === null) {
     const saved = readJson<{ mode?: unknown }>(teacherSettingsPath());
@@ -297,11 +300,37 @@ function balancedCodeFences(text: string): boolean {
 /** Roblox names that do not exist; small models stored them as code. */
 const INVALID_ROBLOX_API = /StarterPlayer\.StarterScript|\.ScriptContent|\.ExecutesInEditMode/;
 
-/** Drop lessons that hold prompt echo, a broken code block or a known invalid Roblox API. */
+/** Run the local code review on fenced Luau blocks; a broken lesson must not enter training. */
+function lessonCodeIssue(text: string): string {
+  const blocks = [...text.matchAll(/```(?:lua|luau)[ \t]*\r?\n([\s\S]*?)```/gi)];
+  if (!blocks.length) return "";
+  const namesServer = /\bServerScriptService\b/.test(text);
+  const namesClient = /\bStarterPlayerScripts\b|\bLocalScript\b/.test(text);
+  for (const match of blocks) {
+    const code = match[1];
+    const context = /\bLocalPlayer\b|\bPlayerGui\b/.test(code)
+      ? "LocalScript"
+      : namesClient && !namesServer
+        ? "LocalScript"
+        : "Script";
+    try {
+      const review = reviewRobloxCode(code, context, true);
+      if (review.errors.length) return review.errors[0];
+      const deadGuard = review.warnings.find((warning) => /sets .* = true and then calls/.test(warning));
+      if (deadGuard) return deadGuard;
+    } catch {
+      // Keep the lesson when the local review cannot run.
+    }
+  }
+  return "";
+}
+
+/** Drop lessons that hold prompt echo, a broken code block, a placeholder comment or a review error. */
 function lessonIsUsable(record: ForgeChatRecord): boolean {
   const text = record.answer ?? record.text;
   if (isForgeChatPlaceholderText(record.title) || isForgeChatPlaceholderText(text)) return false;
-  if (!balancedCodeFences(text) || INVALID_ROBLOX_API.test(text)) return false;
+  if (!balancedCodeFences(text) || INVALID_ROBLOX_API.test(text) || hasForgeChatPlaceholderComment(text)) return false;
+  if (lessonCodeIssue(text)) return false;
   return true;
 }
 
@@ -503,16 +532,16 @@ function trainingStatus(records = readCorpus(), message = ""): ForgeChatTraining
   const teacherMode = getForgeChatTeacherMode();
   const teacherLocalReady = localForgeEngineAvailable();
   const gpuInfo = localEngineGpuInfo();
-  // Files can be added while the app is open; probe once when they appear so the CPU-only note
-  // shows before the first lesson starts.
-  if (teacherLocalReady && !gpuInfo) void detectLocalEngineGpu();
+  // Files can be added while the app is open; probe once when Local AI is selected so the CPU-only
+  // note shows before the first lesson starts. Best keyless AI never starts or probes the engine.
+  if (teacherMode === "local" && teacherLocalReady && !gpuInfo) void detectLocalEngineGpu();
   const activeLocalPlan = teacherMode === "local" ? localTeacherEnginePlan() : null;
   const retryPending = chatTeacherRetryAt > Date.now();
   const teacherLabel = teacherMode === "local" ? "Local AI" : "Free teacher route";
   const teacherStatus = chatTeacherRunning
     ? teacherMode === "local" ? "Local AI is refining lessons." : "Teacher is refining lessons."
     : !chatTrainingEnabled && teacherPending > 0
-      ? "Forge chat training is off. Pending lessons wait until you turn it on."
+      ? "Chat teacher is paused while the Forge chat target is off. Raw lessons are saved for Forge V1.0."
       : chatTeacherError && retryPending
         ? `${teacherLabel} unavailable: ${chatTeacherError}. Raw lessons are kept and a retry is scheduled.`
         : teacherMode === "local" && !teacherLocalReady
@@ -607,13 +636,13 @@ function lessonRecord(user: string, assistant: string): ForgeChatRecord | null {
     redactForgeChatText(assistant.trim()),
     FORGE_CHAT_LESSON_ANSWER_CHARS,
   );
-  if (question.length < 1 || answer.length < 40) return null;
+  if (question.length < 1 || answer.length < forgeChatMinAnswerChars(question)) return null;
   // A refusal or a failed turn is not a lesson. A wrong answer in the corpus becomes a future
   // reference and makes the next reply worse, so keep only complete-looking answers.
   if (/^(I can't|I cannot|Sorry|I don't know|Unable to|The tool failed)/i.test(answer)) return null;
   if (/\b(the tool failed|no visible answer|not verified|could not complete)\b/i.test(answer)) return null;
-  // A broken code block or a known invalid Roblox API must not become a future reference.
-  if (!balancedCodeFences(answer) || INVALID_ROBLOX_API.test(answer)) return null;
+  // A broken code block, placeholder comment, review error or known invalid Roblox API must not become a future reference.
+  if (!balancedCodeFences(answer) || INVALID_ROBLOX_API.test(answer) || hasForgeChatPlaceholderComment(answer) || lessonCodeIssue(answer)) return null;
   const id = `chat-${chatHash(`${question}\n${answer}`)}`;
   const kind = inferForgeChatKind(question, answer, "planning");
   return {
@@ -762,7 +791,7 @@ export function retryForgeChatTeacherNow(): ForgeChatTrainingStatus {
   chatTeacherError = "";
   if (chatTrainingEnabled && chatTeacherRunner && !chatTeacherRunning) scheduleChatTeacher(0);
   const text = !chatTrainingEnabled
-    ? "Chat training is off. Turn on Forge chat to retry lessons."
+    ? "Forge chat target is off. Turn it on to retry the Chat teacher."
     : chatTeacherRunning
       ? "The teacher is already refining lessons."
       : "Teacher retry started. Raw lessons stay local until a teacher refines them.";
@@ -892,7 +921,7 @@ export async function runForgeChatTeacher(): Promise<number> {
         redactForgeChatText(result.answer.trim()),
         FORGE_CHAT_LESSON_ANSWER_CHARS,
       );
-      if (answer.length < 40 || isForgeChatPlaceholderText(answer)) {
+      if (answer.length < forgeChatMinAnswerChars(parts.user) || isForgeChatPlaceholderText(answer)) {
         fresh[at] = { ...current, trainedBy: "skipped" };
         writeCorpus(fresh);
         changed = true;
@@ -956,7 +985,8 @@ export async function runForgeChatTeacher(): Promise<number> {
 export function rememberForgeChatTurns(
   turns: Array<{ user: string; assistant: string }>,
 ): ForgeChatTrainingStatus | null {
-  if (!chatTrainingEnabled) return null;
+  // Raw lessons are always saved from finished chats, even when the Trainer's Forge chat target
+  // is off. That target only gates teacher refinement and automatic training passes.
   const records = readCorpus();
   const ids = new Set(records.map((record) => record.id));
   // Whitespace-only changes create a new hash but not a new lesson. Keep the teacher's memory
@@ -980,27 +1010,24 @@ export function rememberForgeChatTurns(
   writeCorpus(records);
   const noun = added === 1 ? "turn" : "turns";
   scheduleChatLearn(`Learned ${added.toLocaleString()} chat ${noun}. ${records.filter((record) => record.source === "Chat lesson").length.toLocaleString()} teacher lessons are now available.`);
-  scheduleChatTeacher();
+  if (chatTrainingEnabled) scheduleChatTeacher();
   notifyForgeChatUpdated();
   return trainingStatus(records, "Saving these chat lessons…");
 }
 
 /**
- * Learn one finished chat turn. The answer is stored as a local example, then the small
- * retrieval index is rebuilt and the separate teacher model refines the lesson.
+ * Learn one finished chat turn. The answer is always stored as a local example and the retrieval
+ * index is rebuilt. The separate teacher model refines the lesson when the Forge chat target is on.
  */
 let chatLearnTimer: NodeJS.Timeout | null = null;
 let chatLearnMessage = "";
 let chatTrainingEnabled = true;
 
-/** The Trainer's Forge chat target gates automatic learning from finished chats. */
+/** The Trainer's Forge chat target gates teacher refinement and automatic training passes. */
 export function setForgeChatTrainingEnabled(enabled: boolean): void {
   chatTrainingEnabled = enabled !== false;
   if (!chatTrainingEnabled) {
-    if (chatLearnTimer) {
-      clearTimeout(chatLearnTimer);
-      chatLearnTimer = null;
-    }
+    // Keep any pending raw-lesson rebuild: finished chats are always learned and indexed.
     if (chatTeacherTimer) {
       clearTimeout(chatTeacherTimer);
       chatTeacherTimer = null;
@@ -1017,7 +1044,6 @@ export function setForgeChatTrainingEnabled(enabled: boolean): void {
 
 /** Rebuild once after a quiet moment; a busy chat must not rebuild the index on every turn. */
 function scheduleChatLearn(message: string): void {
-  if (!chatTrainingEnabled) return;
   chatLearnMessage = message;
   if (chatLearnTimer) clearTimeout(chatLearnTimer);
   chatLearnTimer = setTimeout(() => {
@@ -1041,7 +1067,6 @@ export function flushForgeChatLearning(): { ok: boolean; message: string; status
   if (!chatLearnTimer) return null;
   clearTimeout(chatLearnTimer);
   chatLearnTimer = null;
-  if (!chatTrainingEnabled) return null;
   try {
     const status = trainForgeChat(chatLearnMessage || "Finished learning this chat turn.");
     notifyForgeChat(status);
@@ -1110,7 +1135,7 @@ function cleanKnowledgeText(value: string): string {
  * The block Forge V1.0 sees. It names the lesson and says to adapt the idea rather than copy
  * names, assets or code blindly.
  */
-export function forgeChatKnowledgeBlock(query: string, maxChars = KNOWLEDGE_CHARS, context = ""): string {
+export function forgeChatKnowledgeBlock(query: string, maxChars = FORGE_LESSON_MEMORY_CHARS, context = ""): string {
   if (!query.trim()) return "";
   const index = loadIndex();
   if (!index || index.count === 0) return "";
@@ -1118,7 +1143,7 @@ export function forgeChatKnowledgeBlock(query: string, maxChars = KNOWLEDGE_CHAR
   // match is a local reference. Recent turns help a short follow-up find the right lesson.
   const matches = searchForgeChatIndex(index, query, 12, context);
   if (!matches.length) return "";
-  // A weak second reference can make a small local model splice two unrelated code blocks
+  // A weak second reference can make a model splice two unrelated code blocks
   // together. Keep only references close to the best match, and skip near-duplicate lessons so
   // five slots can show different useful sides of a broad request.
   const strongest = matches[0].score;
@@ -1139,12 +1164,16 @@ export function forgeChatKnowledgeBlock(query: string, maxChars = KNOWLEDGE_CHAR
   if (!selected.length) return "";
   const guideLines = [
     "Pick only the references that answer this request. Adapt the idea; do not copy names, assets or code blindly.",
-    "For code: name the script type and location, keep game-changing state on the server, validate remote input, and give one test.",
+    "Coding is the main focus. For code: name the script type and location, keep game-changing state on the server, validate remote input, make rewards idempotent, keep DataStore calls in pcall, and give one test.",
+    "For logic: keep one phase value, separate Countdown from Playing, reset state before the next round, guard every transition and handle players leaving.",
     "Only when the user asks for a plan or for steps: state the core loop, the server-owned state, the first milestone and what to verify.",
     "If the references do not cover a fact, say so. Never invent an API or a test result.",
   ];
   if (isForgeChatFullGameQuery(query)) {
     guideLines.splice(2, 0, "For a full game: start from the reference's core loop, keep server-owned state and saving, add the client HUD, and name every script the game needs.");
+  }
+  if (selected.some((match) => match.kind === "speech")) {
+    guideLines.push("For voice lessons: match the user's language, tone and message length. Use short natural sentences and skip filler such as \"Certainly\" or \"Great question\".");
   }
   const guide = guideLines.join("\n");
   const header = [

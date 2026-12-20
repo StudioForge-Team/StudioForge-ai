@@ -123,7 +123,7 @@ def benchmark(model, lessons_path: str, count: int, seed: int, code_only: bool =
         # a short plain-Lua snippet. Never ask for more tokens than the trained window.
         expected = code_answer(answer) if code_only and not (stage is not None and stage["roblox"]) else answer
         window_cap = min(2600, max(120, context - 96))
-        cap = window_cap if stage is not None and stage.get("full_game") else min(900, window_cap)
+        cap = window_cap if stage is not None and (stage.get("full_game") or stage.get("extended")) else min(900, window_cap)
         limit = max(120, min(cap, len(expected.encode("utf-8")) + 60))
         text = model.generate(user, limit, 0.0)
         if stage is not None:

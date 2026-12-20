@@ -11,6 +11,14 @@ function canonical(file: string): string {
   }
 }
 
+/** True for http(s), file, data and other links; Windows drive paths are not links. */
+export function isWebLink(value: unknown): boolean {
+  if (typeof value !== "string") return false;
+  const text = value.trim().replace(/^"|"$/g, "");
+  if (!text || /^[a-z]:[\\/]/i.test(text)) return false;
+  return /^[a-z][a-z0-9+.-]*:/i.test(text);
+}
+
 /**
  * AI tools may read a model or reference image the user asked for, but not arbitrary files.
  * Downloads keeps generated assets and files the user chose to share; chat-images holds the
@@ -19,6 +27,11 @@ function canonical(file: string): string {
 export function resolveAiAssetPath(raw: string): string {
   const text = raw.trim().replace(/^"|"$/g, "");
   if (!text) throw new Error("No file path was given.");
+  if (isWebLink(text)) {
+    throw new Error(
+      `"${text}" is a web link, not a local file. Use the exact local path of an attached image or a generated file, or omit the reference.`,
+    );
+  }
   let resolved: string;
   try {
     resolved = fs.realpathSync(path.resolve(text));

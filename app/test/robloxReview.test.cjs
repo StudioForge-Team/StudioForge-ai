@@ -24,6 +24,30 @@ test("a server Script cannot call FireServer and a LocalScript cannot run OnServ
   assert.equal(clientSend.errors.length, 1);
   assert.match(clientSend.errors[0], /server-only/);
 
+  const clientInvoke = script("buy:InvokeClient(player)", "LocalScript");
+  assert.equal(clientInvoke.errors.length, 1);
+  assert.match(clientInvoke.errors[0], /server-only/);
+
+  const serverClientEvent = script("buy.OnClientEvent:Connect(function() end)", "Script");
+  assert.equal(serverClientEvent.errors.length, 1);
+  assert.match(serverClientEvent.errors[0], /OnClientEvent.*LocalScript/);
+
+  const serverClientInvoke = script("buy.OnClientInvoke = function() end", "Script");
+  assert.equal(serverClientInvoke.errors.length, 1);
+  assert.match(serverClientInvoke.errors[0], /OnClientInvoke.*LocalScript/);
+
+  const serverCompare = script("if buy.OnClientInvoke == nil then print(\"none\") end", "Script");
+  assert.deepEqual(serverCompare.errors, [], "a comparison is not an assignment");
+  const clientCompare = script("if buy.OnServerInvoke == nil then print(\"none\") end", "LocalScript");
+  assert.deepEqual(clientCompare.errors, [], "a comparison is not an assignment");
+
+  const removed = script("player.Removed:Connect(function() end)", "Script");
+  assert.ok(removed.errors.some((error) => /no Removed event/.test(error)), removed.errors.join("\n"));
+  const targetRemoved = script("target.Removed:Connect(function() end)", "Script");
+  assert.ok(targetRemoved.errors.some((error) => /no Removed event/.test(error)), targetRemoved.errors.join("\n"));
+  const properRemoval = script("local Players = game:GetService(\"Players\")\nPlayers.PlayerRemoving:Connect(function(player) end)", "Script");
+  assert.deepEqual(properRemoval.errors, []);
+
   const bind = script("game:BindToClose(function() end)", "LocalScript");
   assert.equal(bind.errors.length, 1);
   assert.match(bind.errors[0], /BindToClose/);
@@ -187,6 +211,70 @@ test("an infinite loop without a yield, a client leaderstats and a client remote
 
   const clientRemote = script("local buy = Instance.new(\"RemoteEvent\")\nbuy.Parent = script", "LocalScript");
   assert.ok(clientRemote.warnings.some((warning) => /RemoteEvent/.test(warning)));
+  const clientRemoteFunction = script("local buy = Instance.new(\"RemoteFunction\")\nbuy.Parent = script", "LocalScript");
+  assert.ok(clientRemoteFunction.warnings.some((warning) => /RemoteEvent or RemoteFunction/.test(warning)));
+  const commentedRemote = script("-- local buy = Instance.new(\"RemoteFunction\")\nprint(\"ok\")", "LocalScript");
+  assert.ok(!commentedRemote.warnings.some((warning) => /RemoteEvent or RemoteFunction/.test(warning)), "a comment is not a created remote");
+});
+
+test("setting an end flag before calling a guarded next-round function is a logic warning", () => {
+  const make = (reset) => script([
+    "local roundEnded = false",
+    "local function startNext()",
+    "    if roundEnded then return end",
+    "    print(\"next round\")",
+    "end",
+    "function endRound()",
+    "    roundEnded = true",
+    ...(reset ? ["    roundEnded = false"] : []),
+    "    startNext()",
+    "end",
+    "endRound()",
+  ].join("\n"));
+  const bug = make(false);
+  assert.equal(bug.errors.length, 0);
+  assert.ok(bug.warnings.some((warning) => /sets roundEnded = true and then calls startNext/.test(warning)), bug.warnings.join("\n"));
+  const fixed = make(true);
+  assert.ok(!fixed.warnings.some((warning) => /sets roundEnded = true and then calls startNext/.test(warning)));
+  const unrelated = script([
+    "local paused = false",
+    "local function cleanup()",
+    "    if paused then return end",
+    "    print(\"cleaned\")",
+    "end",
+    "function stop()",
+    "    paused = true",
+    "    cleanup()",
+    "end",
+    "stop()",
+  ].join("\n"));
+  assert.ok(!unrelated.warnings.some((warning) => /paused = true and then calls cleanup/.test(warning)), "a deliberately guarded cleanup call is not a next-round start");
+
+  const oop = (reset) => script([
+    "local RoundManager = {}",
+    "RoundManager.__index = RoundManager",
+    "function RoundManager.new()",
+    "    return setmetatable({ roundEnded = false }, RoundManager)",
+    "end",
+    "function RoundManager:_startNextRound()",
+    "    if self.roundEnded then return end",
+    "    print(\"next round\")",
+    "end",
+    "function RoundManager:endRound()",
+    "    self.roundEnded = true",
+    ...(reset ? ["    self.roundEnded = false"] : []),
+    "    self:_startNextRound()",
+    "end",
+    "return RoundManager",
+  ].join("\n"));
+  const oopBug = oop(false);
+  assert.equal(oopBug.errors.length, 0);
+  assert.ok(
+    oopBug.warnings.some((warning) => /sets self\.roundEnded = true and then calls _startNextRound/.test(warning)),
+    oopBug.warnings.join("\n"),
+  );
+  const oopFixed = oop(true);
+  assert.ok(!oopFixed.warnings.some((warning) => /_startNextRound/.test(warning)));
 });
 
 test("a clean server and client pair produce no review comments", () => {
@@ -294,6 +382,10 @@ test("a raw write gets its context from the class name, not from the model", () 
 test("a TODO placeholder, client-side damage and a += touch grant are review warnings", () => {
   const placeholder = script("local function grant()\n    -- TODO finish this reward\nend");
   assert.ok(placeholder.warnings.some((warning) => /TODO or placeholder/.test(warning)));
+  const wouldGoHere = script("local function hit()\n    -- range/cooldown validation would go here\n    print(1)\nend");
+  assert.ok(wouldGoHere.warnings.some((warning) => /TODO or placeholder/.test(warning)), wouldGoHere.warnings.join("\n"));
+  const descriptiveFill = script("local function hit()\n    -- fill in the health bar after damage\n    print(1)\nend");
+  assert.ok(!descriptiveFill.warnings.some((warning) => /TODO or placeholder/.test(warning)), "a descriptive comment is not a placeholder");
   const longPlaceholder = script("--[[\n  placeholder: connect the shop later\n]]\nlocal ready = true");
   assert.ok(longPlaceholder.warnings.some((warning) => /TODO or placeholder/.test(warning)));
   const equalsPlaceholder = script("--[=[\n  TODO: finish the shop\n]=]\nlocal ready = true");

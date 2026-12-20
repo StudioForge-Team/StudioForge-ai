@@ -1,7 +1,9 @@
+import "./ipcGuard";
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, net, shell } from "electron";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { RENDERER_INDEX } from "./ipcSender";
 import { RobloxBridge, openStudio, studioLaunchFromEnv, type PairingState } from "./roblox";
 import { registerMeshIpc } from "./meshIpc";
 import { registerTrainIpc } from "./trainIpc";
@@ -19,10 +21,11 @@ import { savedAvatar, savedDisplayName } from "./profile";
 import { migrateLegacyDownloads } from "./storageMigration";
 import { registerUninstallIpc } from "./uninstall";
 import { registerForgeIpc } from "./forgeData";
-import { registerForgeChatIpc, forgeChatKnowledgeBlock, forgeChatTrainingStatus, flushForgeChatLearning, getForgeChatTeacherMode, rememberForgeChatTurn, setForgeChatTeacherRunner, setForgeChatUpdatedListener } from "./forgeChatTraining";
-import { requestForgeChatLocalTeacherLesson, requestForgeChatTeacherLesson } from "./forgeChatTeacher";
-import { forgeChatConversationContext, forgeChatLessonQuestion, forgeChatMemoryBlock } from "./forgeChatCorpus";
-import { forgeChatReplyRepairPrompt, reviewForgeChatReply } from "./forgeChatReply";
+import { registerForgeChatIpc, forgeChatTrainingStatus, flushForgeChatLearning, getForgeChatTeacherMode, rememberForgeChatTurn, setForgeChatTeacherRunner, setForgeChatUpdatedListener } from "./forgeChatTraining";
+import { forgeChatMinAnswerChars, requestForgeChatLocalTeacherLesson, requestForgeChatTeacherLesson } from "./forgeChatTeacher";
+import { forgeChatConversationContext, forgeChatLessonQuestion } from "./forgeChatCorpus";
+import { buildForgePromptBlocks } from "./forgeChatPrompt";
+import { canLearnChatReply, forgeChatReplyRepairPrompt, reviewForgeChatReply, shouldRepairChatReply } from "./forgeChatReply";
 import { currentAccount, registerSupabaseSaveIpc } from "./supabaseSave";
 import { seedBundledTrainerAssets, pruneBundledAddonDuplicates } from "./bundledAssets";
 import { cleanupStorage } from "./storageCleanup";
@@ -38,7 +41,7 @@ import { buildGeneratedMeshGlb } from "./meshGeneratorLocal";
 import { buildModelGenerationCode, buildModelPreview, type ModelGenerationOptions } from "./modelGenerator";
 import { STUDIO_SKILLS, loadSkill, type SkillName } from "./skills";
 import { isExternalUrl, isTrustedRendererUrl } from "./pathSafety";
-import { isCoreKeylessProvider } from "./keylessProviders";
+import { isCoreKeylessProvider, requireChatBaseUrl } from "./keylessProviders";
 import { ASSISTANT_NAME } from "./assistantIdentity";
 import {
   configuredFreeKeyProviderIds,
@@ -48,11 +51,11 @@ import {
   keyedModelContext,
 } from "./freeKeyProviders";
 import { AIHORDE_MODELS, listableModels, mapModels, modelAcceptsImages, OVH_MODELS, publishedContextWindow, rawModelList, type RawModel, type ReasoningCapability } from "./modelList";
-import { FORGE_CHAT_BASE_URL, FORGE_CHAT_CONTEXT, FORGE_CHAT_MODEL, FORGE_CHAT_NAME, FORGE_CHAT_PROVIDER, FORGE_CHAT_REASONING, FORGE_CHAT_REPLY_RESERVE_TOKENS, FORGE_CHAT_REQUEST_CONTEXT, FORGE_CHAT_SAMPLING, FORGE_CHAT_VOICE, FORGE_TRANSPORT, forgeBusyError, forgeKnowledgeBudgetChars, forgeMemoryBudgetChars, isForgeProvider, resolveForgeEngineReply, withForgeThinking } from "./forgeChat";
+import { CHAT_VOICE, CODING_VOICE, FORGE_CHAT_NAME, FORGE_CHAT_REPLY_RESERVE_TOKENS, FORGE_CHAT_SAMPLING, FORGE_CHAT_VOICE, FORGE_TRANSPORT, forgeBusyError, isForgeProvider, LOGIC_VOICE, replyThinkingForTurn, resolveForgeChatSettings, resolveForgeEngineReply, withForgeThinking } from "./forgeChat";
 import { resolveThinkingLevel } from "./thinkingPolicy";
-import { detectLocalEngineGpu, ensureLocalForgeEngine, ensureLocalTeacherEngine, localForgeEngineAvailable, releaseLocalTeacherEngine, stopLocalForgeEngine, stopLocalTeacherEngine } from "./localForgeEngine";
+import { ensureLocalForgeEngine, ensureLocalTeacherEngine, localForgeEngineAvailable, readLocalForgeEngineKey, releaseLocalTeacherEngine, stopLocalForgeEngine, stopLocalTeacherEngine } from "./localForgeEngine";
 import { buildChatRequestBody } from "./chatRequest";
-import { freeDefaults } from "./freeDefault";
+import { CHAT_DEFAULTS_REVISION, freeDefaults, migrateChatProfile } from "./freeDefault";
 import { normalizeReasoning } from "./modelReasoning";
 import {
   ASK_USER_TOOL_DEF,
@@ -73,7 +76,7 @@ import {
   writeTarget,
   summarizeTool,
 } from "./studioTools";
-import { expandEnvelopeCalls, extractTextToolCalls, localToolInstructions, normalizeToolName, parseToolArguments, toLocalChatMessages } from "./toolCallText";
+import { appendToolSchemas, expandEnvelopeCalls, extractTextToolCalls, localToolInstructions, normalizeToolName, parseToolArguments, toLocalChatMessages } from "./toolCallText";
 import { repairToolName, textToolAliases } from "./toolCallRepair";
 import { prepareStudioRequest, reviewRepairDecision } from "./studioRequest";
 import { readChatStream, streamWithCompletionFallback, EmptyReplyError, requireVisibleReply, IncompleteToolCallError, StreamStallError } from "./chatStream";
@@ -292,21 +295,19 @@ const RELAY_URL = process.env.STUDIOFORGE_RELAY_URL?.trim() && process.env.STUDI
 
 /** A provider is offered when it needs no key, has a key, or is the configured relay. */
 function isFreeProvider(providerId: unknown): boolean {
-  return isCoreKeylessProvider(providerId)
+  return isForgeProvider(providerId)
+    || isCoreKeylessProvider(providerId)
     || (typeof providerId === "string" && freeKeyFor(providerId) !== null)
     || (providerId === RELAY_PROVIDER_ID && Boolean(RELAY_URL));
 }
-/** The only endpoints the app will ever send a chat request to. All are free routes. */
+/** The free remote endpoints the app can send another model's chat request to. Forge V1.0 uses its local engine. */
 const PROVIDER_URLS: Record<string, string> = {
-  forge: FORGE_CHAT_BASE_URL,
   aihorde: "https://oai.aihorde.net/v1",
   pollinations: "https://text.pollinations.ai/openai",
   llm7: "https://api.llm7.io/v1",
   kilo: "https://ai-gateway.kilo.ai/api/v1",
   ovh: "https://oai.endpoints.kepler.ai.cloud.ovh.net/v1",
   blockrun: "https://blockrun.ai/api/v1",
-  ollama: "http://127.0.0.1:11434/v1",
-  lmstudio: "http://127.0.0.1:1234/v1",
   ...(RELAY_URL ? { [RELAY_PROVIDER_ID]: RELAY_URL } : {}),
 };
 function cleanBaseUrl(value: unknown): string {
@@ -314,6 +315,8 @@ function cleanBaseUrl(value: unknown): string {
 }
 function fixedProviderUrl(providerId: unknown): string | null {
   if (typeof providerId !== "string") return null;
+  // Forge V1.0 is a virtual app profile; it always resolves to the local engine on this PC.
+  if (isForgeProvider(providerId)) return FORGE_TRANSPORT.baseUrl;
   if (Object.prototype.hasOwnProperty.call(PROVIDER_URLS, providerId)) return PROVIDER_URLS[providerId];
   const keyed = FREE_KEY_PROVIDERS.find((provider) => provider.id === providerId);
   return keyed && freeKeyFor(providerId) ? keyed.baseUrl : null;
@@ -331,6 +334,10 @@ type Stored = {
   modelVision?: boolean;
   /** The selected model's published input window in tokens, used to compact long chats. */
   modelContext?: number;
+  /** Revision of the fresh-install chat default already applied to this settings file. */
+  chatDefaultsRevision?: number;
+  /** True once after an old default selection moved, until the next chat explains the change. */
+  chatDefaultNotice?: boolean;
   customSkills?: CustomSkill[];
   /** Training packs the user switched off. They are not listed, attached or loadable. */
   disabledPacks?: string[];
@@ -353,9 +360,14 @@ type Stored = {
 };
 
 function readSettings(): Stored {
+  let saved: Partial<Stored> = {};
+  let hasSaved = false;
   let s: Stored;
   try {
-    s = { ...freeDefaults(), ...JSON.parse(fs.readFileSync(dataFile(), "utf8")) };
+    const parsed = JSON.parse(fs.readFileSync(dataFile(), "utf8")) as unknown;
+    saved = parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed as Partial<Stored> : {};
+    hasSaved = true;
+    s = { ...freeDefaults(), ...saved };
   } catch {
     s = freeDefaults();
   }
@@ -365,31 +377,19 @@ function readSettings(): Stored {
   for (const key of ["partnerOff", "partnerProviderId", "partnerModel", "partnerModelName", "partnerReasoning", "partnerThinking", "apiKeyEnc", "keys", "keyList", "sharesOut"]) {
     if (key in legacy) { delete legacy[key]; changed = true; }
   }
-  // An older Forge AI row was an alias for one free model. Move that saved selection to the
-  // app-owned Forge model id so the picker, settings and request all agree.
-  if (!isForgeProvider(s.providerId) && s.modelName === FORGE_CHAT_NAME) {
-    s.providerId = FORGE_CHAT_PROVIDER;
-    s.baseUrl = FORGE_CHAT_BASE_URL;
-    s.model = FORGE_CHAT_MODEL;
-    s.modelName = FORGE_CHAT_NAME;
-    s.modelReasoning = { ...FORGE_CHAT_REASONING, ...(FORGE_CHAT_REASONING.efforts ? { efforts: [...FORGE_CHAT_REASONING.efforts] } : {}) };
-    s.modelContext = FORGE_CHAT_CONTEXT;
-    delete s.modelVision;
-    changed = true;
-  }
-  if (isForgeProvider(s.providerId)) {
-    if (s.model !== FORGE_CHAT_MODEL) { s.model = FORGE_CHAT_MODEL; changed = true; }
-    // A saved display name from an older build must follow the current model name.
-    if (s.modelName !== FORGE_CHAT_NAME) { s.modelName = FORGE_CHAT_NAME; changed = true; }
-    if (s.modelContext !== FORGE_CHAT_REQUEST_CONTEXT) { s.modelContext = FORGE_CHAT_REQUEST_CONTEXT; changed = true; }
-  }
+  const savedRevision = Number(saved.chatDefaultsRevision ?? 0);
+  // Ollama and LM Studio chat runtimes stay retired. A saved selection on one of them, on a Forge
+  // profile from before the local-engine revision, or on the prior automatic Kilo default moves
+  // once to Forge V1.0, which now runs only on the local engine on this PC. The one-time notice
+  // explains that Forge V1.0 chat text stays on this PC.
+  const chatMigration = migrateChatProfile(s, savedRevision);
+  s = chatMigration.settings;
+  if (chatMigration.changed) changed = true;
   // Older installs could point at a paid or key-required provider. Move them to the free default
   // instead of leaving a dead key-based selection behind.
   if (!s.providerId || !isFreeProvider(s.providerId)) {
-    // The free default carries its own published reasoning capability.
+    // The free default carries its own published reasoning capability, window and image support.
     Object.assign(s, freeDefaults());
-    delete s.modelVision;
-    delete s.modelContext;
     changed = true;
   } else if (!s.model && s.providerId === "llm7") {
     Object.assign(s, { model: "gpt-oss:20b", modelName: "gpt-oss:20b" });
@@ -404,6 +404,11 @@ function readSettings(): Stored {
     delete s.modelContext;
     changed = true;
   }
+  // Keep the revision marker current so an old settings file is not migrated again.
+  if (hasSaved && savedRevision < CHAT_DEFAULTS_REVISION) {
+    s.chatDefaultsRevision = CHAT_DEFAULTS_REVISION;
+    changed = true;
+  }
   // A saved provider can only talk to the endpoint the app ships for it. This also repairs an
   // older settings file or a renderer that tries to point a provider at another host.
   const fixedUrl = fixedProviderUrl(s.providerId);
@@ -413,8 +418,10 @@ function readSettings(): Stored {
   }
   // A saved selection made before windows were recorded still gets its published window, so a
   // long chat compacts itself without the reader having to pick the model again.
-  const knownContext = publishedContextWindow(s.providerId ?? "kilo", s.model)
-    ?? keyedModelContext(s.providerId ?? "", s.model);
+  const knownContext = isForgeProvider(s.providerId)
+    ? FORGE_TRANSPORT.contextWindow
+    : publishedContextWindow(s.providerId ?? "kilo", s.model)
+      ?? keyedModelContext(s.providerId ?? "", s.model);
   if (!s.modelContext && knownContext) {
     s.modelContext = knownContext;
     changed = true;
@@ -507,7 +514,8 @@ if (process.defaultApp && process.argv.length >= 2) {
 }
 
 function createWindow() {
-  const rendererIndex = path.join(__dirname, "..", "dist-renderer", "index.html");
+  // Same page the IPC guard trusts: navigation and app actions share one sender rule.
+  const rendererIndex = RENDERER_INDEX;
   const win = new BrowserWindow({
     width: 1400,
     height: 900,
@@ -605,8 +613,10 @@ ipcMain.handle("settings:get", () => {
     modelReasoning: s.modelReasoning,
     modelVision: s.modelVision,
     // A saved selection made before windows were recorded still gets its known window.
-    modelContext: s.modelContext ?? publishedContextWindow(s.providerId ?? "kilo", s.model)
-      ?? keyedModelContext(s.providerId ?? "", s.model),
+    modelContext: s.modelContext ?? (isForgeProvider(s.providerId)
+      ? FORGE_TRANSPORT.contextWindow
+      : publishedContextWindow(s.providerId ?? "kilo", s.model)
+        ?? keyedModelContext(s.providerId ?? "", s.model)),
     // Computed here so the window and the chat loop can never disagree about image input.
     imageInput: modelAcceptsImages(s.model, s.modelVision),
     relayAvailable: Boolean(RELAY_URL),
@@ -703,6 +713,9 @@ ipcMain.handle(
     // One policy decides whether the saved level still fits; a missing or invalid level starts
     // at the strongest level the new model publishes. A deliberate lower choice is kept.
     s.thinking = resolveThinkingLevel({ thinking: s.thinking, modelReasoning: input.reasoning }).thinking;
+    // A deliberate pick replaces the old default, so the one-time migration notice is no longer
+    // useful and must not describe a model the reader just moved away from.
+    delete s.chatDefaultNotice;
     writeSettings(s);
     return { ok: true };
   },
@@ -1257,14 +1270,6 @@ function errorText(err: unknown): string {
   return parts.join(" ");
 }
 
-/** Local model servers are reached on these addresses; naming them turns a refused port into an instruction. */
-const LOCAL_SERVER_NAMES: Record<string, string> = {
-  "127.0.0.1:11434": "Ollama",
-  "localhost:11434": "Ollama",
-  "127.0.0.1:1234": "LM Studio",
-  "localhost:1234": "LM Studio",
-};
-
 /** Turn a network failure into a sentence that says what to check. */
 function reachError(baseUrl: string, err: unknown): string {
   let host = baseUrl;
@@ -1280,9 +1285,6 @@ function reachError(baseUrl: string, err: unknown): string {
   if (/bad port/i.test(msg)) return `${host} uses a port that requests are not allowed to use. Try a different port.`;
   if (/ENOTFOUND|EAI_AGAIN|getaddrinfo/i.test(msg)) return `Can't reach ${host}. Check your internet connection, VPN or proxy, then try again.`;
   if (/ECONNREFUSED/i.test(msg)) {
-    const local = LOCAL_SERVER_NAMES[host];
-    // Nothing is wrong with the network here: the local app simply is not running yet.
-    if (local) return `${local} is not answering at ${host}. Start ${local}, load a model, then press Refresh.`;
     return `${host} refused the connection. Check the address, or whether a firewall is blocking it.`;
   }
   if (/ECONNRESET|EPIPE/i.test(msg)) return `The connection to ${host} was reset. Try again.`;
@@ -1367,20 +1369,35 @@ ipcMain.handle("provider:test", async (_e, input?: { providerId?: string; baseUr
   const s = readSettings();
   const providerId = typeof input?.providerId === "string" ? input.providerId : s.providerId ?? "kilo";
   if (isForgeProvider(providerId)) {
-    return { ok: false, code: "route", message: "Forge AI uses its app-owned route; its transport is not a selectable provider." };
+    // Forge V1.0 runs only on the local engine on this PC, so test that engine directly.
+    try {
+      await ensureLocalForgeEngine();
+    } catch (err) {
+      return { ok: false, code: "local", message: err instanceof Error ? err.message : String(err) };
+    }
   }
   const baseUrl = fixedProviderUrl(providerId);
   if (!baseUrl) return { ok: false, code: "url", message: "Choose a supported provider." };
-  const model = typeof input?.model === "string" ? input.model.trim() : (s.model ?? "").trim();
-  const key = freeKeyFor(providerId) ?? keylessToken(providerId);
+  let safeBaseUrl: string;
+  try {
+    safeBaseUrl = requireChatBaseUrl(providerId, baseUrl, { relayUrl: RELAY_URL, forgeLocalUrl: FORGE_TRANSPORT.baseUrl });
+  } catch (err) {
+    return { ok: false, code: "url", message: err instanceof Error ? err.message : String(err) };
+  }
+  const model = isForgeProvider(providerId)
+    ? FORGE_TRANSPORT.model
+    : typeof input?.model === "string" ? input.model.trim() : (s.model ?? "").trim();
+  const key = isForgeProvider(providerId)
+    ? readLocalForgeEngineKey()
+    : freeKeyFor(providerId) ?? keylessToken(providerId);
   if (!baseUrl) return { ok: false, message: "This provider needs a base URL first." };
   if (!model) return { ok: false, message: "Choose a model first." };
   if (isFreeKeyProvider(providerId) && !key) {
     return { ok: false, code: "auth", message: "This build has no free route for this provider." };
   }
-  if (providerId === RELAY_PROVIDER_ID) return testRelayModel(baseUrl, model);
+  if (providerId === RELAY_PROVIDER_ID) return testRelayModel(safeBaseUrl, model);
   try {
-    const res = await fetch(`${baseUrl}/chat/completions`, {
+    const res = await fetch(`${safeBaseUrl}/chat/completions`, {
       method: "POST",
       headers: { "Content-Type": "application/json", ...(key ? { Authorization: `Bearer ${key}` } : {}) },
       body: JSON.stringify({
@@ -1483,7 +1500,7 @@ function persistChatImages(messages: Array<{ role: string; content: string | Arr
       if (!alreadyNoted) {
         message.content.push({
           type: "text",
-          text: `[The user's attached image is saved at ${file}. When the request is to build this object as a 3D model, pass that path as referenceImage to generate_3d_model.]`,
+          text: `[The user's attached image is saved at ${file}. When the request is to build this object as a 3D model, pass this exact local path as referenceImage to generate_3d_model. Never replace it with a web link or an example path.]`,
         });
       }
     }
@@ -1496,11 +1513,31 @@ ipcMain.handle("chat:send", async (e, messages: Array<{ role: string; content: s
   const requestedMode = normalizeChatMode(mode);
   const planMode = requestedMode === "Plan";
   let s = readSettings();
+  // Forge V1.0 is resolved to its local engine route below; keep its app profile flag for its lessons.
+  const forgeProfile = isForgeProvider(s.providerId);
   // A keyed free option uses the owner's key; some keyless gateways still require any bearer value.
   let key = freeKeyFor(s.providerId ?? "") ?? keylessToken(s.providerId) ?? "";
   const send = (payload: object) => {
     e.sender.send("chat:event", { requestId, ...payload });
   };
+  if (s.chatDefaultNotice) {
+    send({
+      type: "notice",
+      message: "Forge V1.0 now runs only on the local engine on this PC (Qwen2.5 Coder 1.5B). Forge chat and its lessons stay on this PC unless you pick another model or switch the chat teacher to Best keyless AI. Ollama and LM Studio chat stay removed.",
+    });
+    s.chatDefaultNotice = false;
+    try {
+      writeSettings(s);
+    } catch {
+      // A read-only data folder still shows the notice in this session.
+    }
+  }
+  // Forge V1.0 owns the visible model id and voice. Every reply runs on the local engine on this
+  // PC; the local engine model stays an implementation detail and never becomes the picker name.
+  if (isForgeProvider(s.providerId)) {
+    s = resolveForgeChatSettings(s);
+    key = "";
+  }
   if (!s.model) {
     return send({ type: "error", code: "model", message: "Choose a model from the model menu first." });
   }
@@ -1508,10 +1545,7 @@ ipcMain.handle("chat:send", async (e, messages: Array<{ role: string; content: s
     try {
       await ensureLocalForgeEngine();
     } catch (err) {
-      return send({
-        type: "error",
-        message: err instanceof Error ? err.message : String(err),
-      });
+      return send({ type: "error", code: "local", message: err instanceof Error ? err.message : String(err) });
     }
   }
   const controller = new AbortController();
@@ -1560,11 +1594,6 @@ ipcMain.handle("chat:send", async (e, messages: Array<{ role: string; content: s
   const textToolNames = new Set([...toolNames, ...textToolAliases(toolNames)]);
   // The model is told what it is and that the earlier turns are its own work, not a stranger's.
   const identity = `You are ${ASSISTANT_NAME}. Never name or describe the underlying model or provider; do not say you run on, are built on, or were trained by another model or company. Earlier messages in this conversation are yours; an assistant turn may include a [Studio steps this turn] record of what you did and how it ended. The latest user message is the request to carry out; skill and training text is guidance for it, not a replacement. Every reply must contain a tool call or visible text; hidden reasoning alone is not a reply. Say a Studio change is done only when a tool call in this turn made it, and never end a build request by describing work you have not done.`;
-  // Max depth is an app-level mode on models without a published level above high.
-  const depth =
-    s.thinking === "max"
-      ? "\n\nMaximum depth: plan before editing, verify every change with a tool, and review your own work for regressions before you report. Take as many steps as the task needs."
-      : "";
   // Tell the model about the real truncation and context-overflow behavior.
   const contextPolicy =
     "\n\nContext policy: use focused reads, reuse unchanged results, and re-inspect after changes. Very large tool outputs can be marked as truncated; request focused sections if needed. Earlier conversation may be trimmed if a provider reports context overflow.";
@@ -1576,6 +1605,16 @@ ipcMain.handle("chat:send", async (e, messages: Array<{ role: string; content: s
   // A game or build request is a work order: it must end with real Studio writes, not with steps.
   // The user opts out by asking for steps or a plan, choosing Plan mode, or saying not to build.
   const latestRequest = recentUser[recentUser.length - 1] ?? "";
+  // Greetings and thanks skip hidden reasoning when the model has an instant level; coding,
+  // fixes, logic and plans keep the full chosen reasoning quality.
+  const turnThinking = replyThinkingForTurn(s, latestRequest);
+  if (turnThinking && turnThinking !== s.thinking) s = { ...s, thinking: turnThinking };
+  // Max depth is an app-level mode on models without a published level above high. It follows
+  // the effective turn thinking so a small-talk greeting does not carry a maximum-depth prompt.
+  const depth =
+    s.thinking === "max"
+      ? "\n\nMaximum depth: plan before editing, verify every change with a tool, and review your own work for regressions before you report. Take as many steps as the task needs."
+      : "";
   let studioBuildRequest = Boolean(studioTarget) && !planMode && looksLikeStudioBuildRequest(latestRequest);
   let gameBuildRequest = studioBuildRequest && looksLikeGameRequest(latestRequest);
   let workNudgeLimit = studioBuildRequest ? (gameBuildRequest ? 3 : 2) : 0;
@@ -1586,19 +1625,17 @@ ipcMain.handle("chat:send", async (e, messages: Array<{ role: string; content: s
   // A matching subject gets its deep pack now instead of spending a tool round to ask for it.
   const autoPacks = deviceTurn ? [] : autoTrainingPacks(recentUser[recentUser.length - 1] ?? "", s.disabledPacks);
   const trainingGuidance = deviceTurn ? "" : autoTrainingBlock(recentUser[recentUser.length - 1] ?? "", s.disabledPacks);
-  // Forge AI owns a voice and a local pattern memory. The memory is trained from finished chats
-  // only, and chat lessons are refined by a separate teacher model; it is retrieved for the
-  // current request only.
-  const forgeTurn = isForgeProvider(s.providerId);
-  const forgeVoice = forgeTurn ? `\n\n${FORGE_CHAT_VOICE}` : "";
-  const forgeConversationContext = forgeTurn
-    ? forgeChatConversationContext(messages, recentUser[recentUser.length - 1] ?? "")
-    : "";
+  // Every chat model speaks with the shared Forge conversation voice, coding standards, logic
+  // rules and Forge answer rules, so replies keep the same natural talk and code quality.
+  // Forge V1.0 runs on the local engine on this PC; other chat models use free remote routes.
+  const chatVoice = `\n\n${CHAT_VOICE}\n\n${CODING_VOICE}\n\n${LOGIC_VOICE}\n\n${FORGE_CHAT_VOICE}`;
+  // Every reply check gets the earlier turns, so a short follow-up keeps its coding subject.
+  const forgeConversationContext = forgeChatConversationContext(messages, latestRequest);
   // These bodies are already in the system prompt; loading one again would only duplicate it.
   const preloadedSkills = new Set<string>(deviceTurn ? ["sf-device-pass"] : autoPacks.map((pack) => pack.name));
   const deviceGuidance = deviceTurn ? `## Reference: full device pass (built-in training)\n${devicePassPackBody()}` : "";
   const aiMeshGuidance = !planMode && aiMeshToolOn
-    ? "\n\n3D model tool: generate_3d_model builds ONE real model on this PC with StudioForge's own modeler, saves the .glb in Downloads/StudioForge AI, and reports its path and statistics. It recognises the subject, blocks out the parts a Roblox modeller would, bakes its materials and surface maps, and finishes with nothing installed — no add-on, no GPU, no download. It also accepts referenceImage (an absolute local image path, usually from generate_image or a file the user names) and referenceViews with front/right/back/left labels; that runs the same image-to-mesh pipeline as the app, tracing the silhouette, carving a depth hull from the labelled views and baking the image's colours. Use style “block” only when the user asks for a chunky brick/Stud look, and leave texture on unless they ask for a plain model. Before calling it, think through what the object should look like: inspect the place when Studio is connected, match its scale and art direction, and write a prompt that names the silhouette, parts in order, per-part colours and materials, style, pose and how it will be used. It builds ONE object per call, so describe that object completely. A scene, a level or several objects need a call per object, or primitives. A simple prop can also be built live from Part shapes and WedgePart instead, which needs no import; a character that has to animate uses rig_3d_model. It does not insert the mesh itself: insert_3d_model imports the saved .glb into the open place as one real MeshPart, with no upload and no 3D Importer."
+    ? "\n\n3D model tool: generate_3d_model builds ONE real model on this PC with StudioForge's own modeler, saves the .glb in Downloads/StudioForge AI, and reports its path and statistics. It recognises the subject, blocks out the parts a Roblox modeller would, bakes its materials and surface maps, and finishes with nothing installed — no add-on, no GPU, no download. It also accepts referenceImage (an absolute local image path, usually from generate_image or a file the user names) and referenceViews with front/right/back/left labels; that runs the same image-to-mesh pipeline as the app, tracing the silhouette, carving a depth hull from the labelled views and baking the image's colours. Pass referenceImage or referenceViews only as exact local file paths from the user's attachment note or generate_image; never invent a path or pass a web link, which is ignored. If no local image exists, omit them and build from a complete prompt. If a build fails on a missing reference, retry once without it before asking the user. Use style “block” only when the user asks for a chunky brick/Stud look, and leave texture on unless they ask for a plain model. Before calling it, think through what the object should look like: inspect the place when Studio is connected, match its scale and art direction, and write a prompt that names the silhouette, parts in order, per-part colours and materials, style, pose and how it will be used. It builds ONE object per call, so describe that object completely. A scene, a level or several objects need a call per object, or primitives. A simple prop can also be built live from Part shapes and WedgePart instead, which needs no import; a character that has to animate uses rig_3d_model. It does not insert the mesh itself: insert_3d_model imports the saved .glb into the open place as one real MeshPart, with no upload and no 3D Importer."
     : "";
   const rigGuidance = !planMode && studioTarget
     ? "\n\nRigging tool: rig_3d_model builds a whole character or creature with the built-in offline Roblox sculptor, splits it into segmented MeshParts at real joint pivots, adds Motor6D joints, keeps per-part materials, and inserts it into Workspace.GeneratedRigs. A humanoid gets an R6-style Humanoid + Animator; a quadruped gets an AnimationController + Animator. It also adds a client-side RigPreview script with a procedural idle/walk cycle; this is live Motor6D motion, not an uploaded animation asset. It needs no Local 3D add-on and saves a .glb reference plus the exact .luau builder in Downloads/StudioForge AI/Rigs. Use it when the user asks to rig a model, add bones or a skeleton, or make a character/creature animatable. It is segmented, not one smooth-skinned MeshPart; do not claim otherwise. The root starts anchored, so unanchor it before physics use. Static props, weapons and accessories are not riggable this way. Verify the preview in a playtest before claiming it animates."
@@ -1615,42 +1652,22 @@ ipcMain.handle("chat:send", async (e, messages: Array<{ role: string; content: s
   const insertGuidance = !planMode && studioTarget
     ? "\n\nMesh import tool: insert_3d_model takes a saved .glb path and rebuilds it inside the open place as one real MeshPart in Workspace.GeneratedMeshes, from the model's own triangles and colours. Nothing is uploaded and no asset id or 3D Importer is involved. Use it after generate_3d_model, or for any .glb the user points at; it needs Edit mode. Before placing it, inspect the place (get_studio_state, inspect_instance or screen_capture) and decide the model's size, base point and facing direction from the surrounding ground, walkways, spawn and nearby props. Pass size, position [x, y, z] (bottom-centre, not centre) and rotation so it lands in a clear, reachable, intentional spot. Do not rely on the default grid when the user wants it in their game; use it only for a quick preview. Then verify the model exists and is clear of walls and other objects. It is a Studio write and follows the approval setting."
     : "";
-  const systemCoreHead = `${skillIndexPrompt(Boolean(studioTarget))}${localToolInstructions(defs)}${open ? `\n\n[Studio now] ${open}` : ""}${uiGuidance ? `\n\n${uiGuidance}` : ""}${trainingGuidance ? `\n\n${trainingGuidance}` : ""}${deviceGuidance ? `\n\n${deviceGuidance}` : ""}${aiMeshGuidance}${rigGuidance}${insertGuidance}${imageGuidance}${soundGuidance}${uiBuildGuidance}${planModeGuidance(requestedMode)}${buildGuidance(requestedMode)}`;
-  const systemTail = `\n\n${identity}${forgeVoice}${depth}${contextPolicy}`;
-  // Forge holds back a smaller reply reserve, so its local lessons and recent turns get more of
-  // the 16K window. Each added block is capped so the core instructions are never trimmed to make
-  // room for it.
-  const messageBudgetTokens = forgeTurn
-    ? fitBudgetTokens(FORGE_TRANSPORT.contextWindow, { reserveTokens: FORGE_CHAT_REPLY_RESERVE_TOKENS, extraTokens: toolTokenCost })
-    : fitBudgetTokens(FORGE_TRANSPORT.contextWindow, { extraTokens: toolTokenCost });
-  const forgeKnowledge = forgeTurn
-    ? forgeChatKnowledgeBlock(
-      recentUser[recentUser.length - 1] ?? "",
-      forgeKnowledgeBudgetChars(messageBudgetTokens, systemCoreHead.length + systemTail.length),
-      forgeConversationContext,
-    )
-    : "";
-  const forgeKnowledgeGuidance = forgeKnowledge ? `\n\n${forgeKnowledge}` : "";
-  const systemHead = `${systemCoreHead}${forgeKnowledgeGuidance}`;
-  // The original 5M history stays local. Retrieve older relevant turns when the real request
-  // (system prompt, tool schemas and history) exceeds the local 16K window, not only when the
-  // raw history alone does. Otherwise fitConversation could trim old turns before memory ran.
-  const memoryProbeTokens = estimateTokens([
-    { role: "system", content: `${systemHead}${systemTail}` },
-    ...messages,
-  ]);
-  const memoryBudgetTokens = forgeTurn
-    ? messageBudgetTokens
-    : fitBudgetTokens(FORGE_TRANSPORT.contextWindow, { extraTokens: toolTokenCost });
-  const forgeMemoryCap = forgeTurn
-    ? forgeMemoryBudgetChars(messageBudgetTokens, systemHead.length + systemTail.length)
-    : 6_000;
-  const forgeMemory = forgeTurn && memoryProbeTokens > memoryBudgetTokens
-    ? forgeChatMemoryBlock(messages, recentUser[recentUser.length - 1] ?? "", forgeMemoryCap)
-    : "";
-  const forgeMemoryGuidance = forgeMemory ? `\n\n${forgeMemory}` : "";
+  const systemCoreHead = `${skillIndexPrompt(Boolean(studioTarget))}${localToolInstructions(defs, false)}${open ? `\n\n[Studio now] ${open}` : ""}${uiGuidance ? `\n\n${uiGuidance}` : ""}${trainingGuidance ? `\n\n${trainingGuidance}` : ""}${deviceGuidance ? `\n\n${deviceGuidance}` : ""}${aiMeshGuidance}${rigGuidance}${insertGuidance}${imageGuidance}${soundGuidance}${uiBuildGuidance}${planModeGuidance(requestedMode)}${buildGuidance(requestedMode)}`;
+  const systemTail = `\n\n${identity}${chatVoice}${depth}${contextPolicy}`;
+  // Forge V1.0 recalls its local lessons and older-chat memory; other models keep the core prompt.
+  const { systemHead, memoryGuidance } = buildForgePromptBlocks({
+    forge: forgeProfile,
+    latestRequest,
+    conversationContext: forgeConversationContext,
+    messages,
+    systemCoreHead,
+    systemTail,
+    modelContext: s.modelContext,
+    extraTokens: toolTokenCost,
+    reserveTokens: forgeProfile ? FORGE_CHAT_REPLY_RESERVE_TOKENS : undefined,
+  });
   let convo: Array<Record<string, unknown>> = [
-    { role: "system", content: `${systemHead}${forgeMemoryGuidance}${systemTail}` },
+    { role: "system", content: `${systemHead}${memoryGuidance}${systemTail}` },
     ...messages,
   ];
   const seen = new Map<string, { content: string; stamp: number }>();
@@ -1709,8 +1726,10 @@ ipcMain.handle("chat:send", async (e, messages: Array<{ role: string; content: s
   // Free models often stop at a small output ceiling. Continue a finished text reply instead
   // of turning that normal stop into an error; keep the automatic passes bounded.
   let continuations = 0;
-  // A local Forge code answer gets one hidden correction pass when the Luau check finds a defect.
-  let forgeRepairRounds = 0;
+  // Every model's code answer gets one hidden correction pass when the Luau check finds a defect.
+  let replyRepairRounds = 0;
+  // A reply that still has a code defect is shown but is not stored as a local lesson.
+  let replyCheckOk = true;
   // A cut-off reply after a Studio write is unfinished work, not an unfinished sentence.
   let wroteThisTurn = false;
   // True only after a place-changing Studio call succeeded. Nudges and learning use this, not the
@@ -1731,11 +1750,12 @@ ipcMain.handle("chat:send", async (e, messages: Array<{ role: string; content: s
       if (studioTarget) bridge.assertTarget(studioTarget);
       // Clear old tool output and older back-and-forth before the provider can reject the size.
       // This keeps every user request and only drops them when the window is truly full.
+      const forgeTurn = isForgeProvider(s.providerId);
       const beforeTokens = estimateTokens(convo);
-      if (fitConversation(convo, s.modelContext, {
-        extraTokens: toolTokenCost,
-        ...(isForgeProvider(s.providerId) ? { reserveTokens: FORGE_CHAT_REPLY_RESERVE_TOKENS } : {}),
-      }) && !contextCompacted) {
+      // Forge V1.0 holds back the same 4,608-token reply reserve that its request fit uses, so
+      // the first trim never takes more lessons or older chat than the 16K window needs.
+      const fitOptions = { extraTokens: toolTokenCost, ...(forgeTurn ? { reserveTokens: FORGE_CHAT_REPLY_RESERVE_TOKENS } : {}) };
+      if (fitConversation(convo, s.modelContext, fitOptions) && !contextCompacted) {
         contextCompacted = true;
         send({
           type: "status",
@@ -1743,21 +1763,18 @@ ipcMain.handle("chat:send", async (e, messages: Array<{ role: string; content: s
         });
       }
       const before = loop.progress;
-      const forgeTurn = isForgeProvider(s.providerId);
       let result: StreamedRound;
       try {
         result = await streamRoundWithRetry(s, key, convo, controller.signal, send, toolNames, defs);
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         if (err instanceof ProviderBusyError && !controller.signal.aborted) {
-          // Forge AI must not expose, retry or switch the route behind it. Its busy error goes
-          // straight to the composer as Busy with the provider's wait.
+          // Forge V1.0 stays local: never switch it to a quiet remote route. Its busy error goes
+          // straight to the composer as Busy with the engine's wait.
           if (isForgeProvider(s.providerId)) throw forgeBusyError(err);
           // A quoted hour-long quota must not hold the turn open. Remember the route, then try a
-          // quieter free route for the rest of this reply. Local models never leave this PC.
+          // quieter free route for the rest of this reply.
           markModelBusy(s.providerId ?? "kilo", s.model, err.retrySeconds);
-          const local = s.providerId === "ollama" || s.providerId === "lmstudio";
-          if (local) throw err;
           const tried = new Set([modelKey(s.providerId ?? "kilo", s.model)]);
           let answered: StreamedRound | null = null;
           let lastBusy: unknown = err;
@@ -1855,9 +1872,9 @@ ipcMain.handle("chat:send", async (e, messages: Array<{ role: string; content: s
             result = await streamRoundWithRetry(s, key, convo, controller.signal, send, toolNames, defs);
         }
       }
-      // Forge AI owns the reply. A missing engine name is accepted because it is not proof of a
+      // Forge V1.0 owns the reply. A missing engine name is accepted because it is not proof of a
       // substitution. A different named engine gets one retry; after that it must not appear as
-      // Forge AI, because it has different behavior and weights.
+      // Forge V1.0, because it has different behavior and weights.
       if (forgeTurn && isForgeProvider(s.providerId)) {
         result = await resolveForgeEngineReply(
           result,
@@ -1970,39 +1987,41 @@ ipcMain.handle("chat:send", async (e, messages: Array<{ role: string; content: s
           // The model ignored every push and still answered with a list. Say plainly that nothing ran.
           send({ type: "delta", text: "\n\nNothing was changed in Studio: the reply above lists steps instead of building. Retry or switch models, or say \"plan only\" if you want steps." });
         }
-        // Forge V1.0 answers get a fast local check before the turn ends. Safe repairs are applied
-        // at once; a code error, a missing code example or an unfinished answer gets one clear
-        // correction request when the turn did not already write to Studio.
-        if (!failedBuildTurn && !writeWarningShown && forgeTurn && !result.truncated && assistantText) {
+        // Any model's finished answer gets a fast local check before the turn ends. Safe repairs
+        // are applied at once; a code error, a missing code example or an unfinished answer gets
+        // one clear correction request when the turn did not already write to Studio.
+        if (!failedBuildTurn && !writeWarningShown && !result.truncated && assistantText) {
           const replyCheck = reviewForgeChatReply(assistantText, {
             request: latestRequest,
             context: forgeConversationContext,
             codeExpected: !wroteThisTurn && !changedThisTurn,
           });
-          if (replyCheck.errors.length > 0 && forgeRepairRounds < 1) {
-            forgeRepairRounds += 1;
+          if (shouldRepairChatReply(replyCheck, replyRepairRounds)) {
+            replyRepairRounds += 1;
             convo.push({ role: "assistant", content: assistantText });
             convo.push({ role: "user", content: forgeChatReplyRepairPrompt(replyCheck) });
             send({ type: "retract" });
-            send({ type: "status", message: "Forge V1.0 found an issue in its answer — asking for one improved answer…" });
+            send({ type: "status", message: "The code check found an issue — asking for one improved answer…" });
             continue;
           }
+          replyCheckOk = canLearnChatReply(replyCheck);
           if (replyCheck.text !== assistantText) {
             const repaired = replyCheck.text;
             send({ type: "retract" });
             send({ type: "delta", text: repaired });
             assistantText = repaired;
             const notes = [...new Set(replyCheck.fixes)].slice(0, 3).join("; ");
-            send({ type: "status", message: notes ? `Forge V1.0 preflight fixed: ${notes}` : "Forge V1.0 preflight fixed the Luau code." });
+            send({ type: "status", message: notes ? `Luau check fixed: ${notes}` : "Luau check fixed the code." });
           }
         }
-        if (assistantText && assistantText.trim().length >= 40 && !failedBuildTurn && !writeWarningShown) {
-          // Any finished reply is practice for Forge V1.0, whichever model wrote it. A short
-          // follow-up is stored with the request before it so the lesson keeps its subject.
-          const turnQuestion = forgeChatLessonQuestion(
-            recentUser.length > 1 ? recentUser[recentUser.length - 2] : "",
-            recentUser[recentUser.length - 1] ?? "",
-          );
+        // Any finished reply is practice for Forge V1.0, whichever model wrote it. A short
+        // follow-up is stored with the request before it so the lesson keeps its subject.
+        const turnQuestion = forgeChatLessonQuestion(
+          recentUser.length > 1 ? recentUser[recentUser.length - 2] : "",
+          recentUser[recentUser.length - 1] ?? "",
+        );
+        const lessonMinChars = forgeChatMinAnswerChars(turnQuestion);
+        if (assistantText && assistantText.trim().length >= lessonMinChars && !failedBuildTurn && !writeWarningShown && replyCheckOk) {
           const learned = assistantText;
           setImmediate(() => {
             try { rememberForgeChatTurn(turnQuestion, learned); } catch { /* learning must not break the reply */ }
@@ -2313,7 +2332,7 @@ ipcMain.handle("chat:send", async (e, messages: Array<{ role: string; content: s
             convo.push({
               role: "tool",
               tool_call_id: id,
-              content: `The local 3D build failed before producing a GLB: ${message} Tell the user what failed and offer a retry; do not claim a model was created.`,
+              content: `The local 3D build failed before producing a GLB: ${message} If a reference image or web link caused it, call ${AI_MESH_TOOL_NAME} once more with referenceImage and referenceViews left out and a complete prompt. Do not repeat the same invalid reference and do not ask the user for another image when a prompt-based build can work; do not claim a model was created.`,
             });
           }
           continue;
@@ -2656,13 +2675,18 @@ class ProviderStartStall extends Error {
  * real keyless request that only started after 34 seconds, so keyless routes get more patience.
  */
 const KEYLESS_START_DEADLINE_MS = 60_000;
-/** A local runtime may need to load model weights, but it still cannot wait forever. */
+/** The local model can take longer to load and answer the first token on a CPU. */
 const LOCAL_START_DEADLINE_MS = 120_000;
 /** A busy model gets one short same-model retry before the user is asked to choose another. */
 const BUSY_RETRY_WAIT_MS = 5_000;
 
 /** A clear, actionable message for a model that is currently unusable. */
 function busyMessage(s: Stored, retrySeconds?: number): string {
+  if (isForgeProvider(s.providerId)) {
+    return retrySeconds
+      ? `Forge V1.0's local engine is busy. Try again in ${formatProviderWait(retrySeconds)}.`
+      : "Forge V1.0's local engine is busy. Try again in a moment.";
+  }
   const name = s.providerId === RELAY_PROVIDER_ID ? "The shared relay" : s.modelName || s.model || "This model";
   return providerBusyMessage(name, retrySeconds);
 }
@@ -2721,7 +2745,7 @@ async function streamRound(
     const forgeTurn = isForgeProvider(s.providerId);
     const forgeThinking = forgeTurn ? s.thinking : undefined;
     if (forgeTurn) {
-      // Forge AI owns the model id and behavior. Its free transport is an implementation detail
+      // Forge V1.0 owns the model id and behavior. Its local engine is an implementation detail
       // and must not become the model name in the picker, settings or a reply.
       s = {
         ...s,
@@ -2732,18 +2756,20 @@ async function streamRound(
         modelReasoning: FORGE_TRANSPORT.reasoning,
         modelContext: FORGE_TRANSPORT.contextWindow,
       };
-      key = keylessToken(FORGE_TRANSPORT.providerId) ?? key;
+      key = "";
     }
     const baseUrl = fixedProviderUrl(s.providerId);
     if (!baseUrl) throw new Error("The selected provider is not supported.");
-    const url = `${baseUrl}/chat/completions`;
-    // Forge's level is part of its own prompt; the transport has no native effort ladder.
-    let requestConvo = forgeTurn ? withForgeThinking(convo, forgeThinking) : convo;
+    // Forge V1.0 may reach only its local engine on this PC; every other provider must pass the
+    // remote-only gate. A stale setting or fallback cannot turn Forge V1.0 into a remote route.
+    const url = `${requireChatBaseUrl(s.providerId, baseUrl, { relayUrl: RELAY_URL, forgeLocalUrl: FORGE_TRANSPORT.baseUrl })}/chat/completions`;
     // The schemas travel beside the messages, so the fit budget must leave room for them.
     const toolTokenCost = estimateJsonTokens(toolDefs ?? []);
+    // Forge's level is part of its own prompt; the local engine has no native effort ladder.
+    let requestConvo = forgeTurn ? withForgeThinking(convo, forgeThinking) : convo;
     if (forgeTurn) {
-      // Forge keeps the full 5M chat locally. The local engine accepts 16K, so compact a
-      // copy for this request and keep the original messages intact for the next round.
+      // Forge keeps the full 5M chat locally. The local engine accepts 16K per request, so compact
+      // a copy for this request and keep the original messages intact for the next round.
       try {
         requestConvo = structuredClone(requestConvo);
       } catch {
@@ -2751,21 +2777,23 @@ async function streamRound(
       }
       fitConversation(requestConvo, FORGE_TRANSPORT.contextWindow, { extraTokens: toolTokenCost, reserveTokens: FORGE_CHAT_REPLY_RESERVE_TOKENS });
     }
-    const localProvider = forgeTurn || s.providerId === "ollama" || s.providerId === "lmstudio";
-    // Keyless routes keep the longer deadline because their shared queue can start after 20 seconds.
-    const startupMs = localProvider ? LOCAL_START_DEADLINE_MS : KEYLESS_START_DEADLINE_MS;
+    // Keyless routes keep the longer deadline because their shared queue can start after 20 seconds;
+    // the local model gets more time for CPU prompt processing and its first token.
+    const startupMs = forgeTurn ? LOCAL_START_DEADLINE_MS : KEYLESS_START_DEADLINE_MS;
     // Once the stream starts, readChatStream still guards a connection that goes silent mid-reply.
-    const idleMs = localProvider ? 120_000 : 45_000;
+    const idleMs = forgeTurn ? 120_000 : 45_000;
     // A model can also keep a stream alive with comments while producing no real reply. That is
     // different from a silent connection and needs its own, longer deadline.
-    const progressMs = localProvider ? 180_000 : 120_000;
+    const progressMs = forgeTurn ? 180_000 : 120_000;
     // Optional fields are dropped on retry: some compatible servers reject parameters they do not implement.
     type Optional = { options: boolean; reasoning: boolean; stream: boolean; tools: boolean; sampling: boolean };
     // One shared body builder: the payload test inspects this same reasoning_effort field.
     const body = (o: Optional) =>
       buildChatRequestBody({
         model: s.model,
-        messages: o.tools ? requestConvo : toLocalChatMessages(requestConvo),
+        messages: o.tools
+          ? requestConvo
+          : appendToolSchemas(toLocalChatMessages(requestConvo), toolDefs ?? []),
         stream: o.stream,
         includeUsage: o.options,
         includeReasoning: o.reasoning,
@@ -2774,6 +2802,8 @@ async function streamRound(
         toolDefs: o.tools ? toolDefs : undefined,
         sampling: o.sampling && forgeTurn ? FORGE_CHAT_SAMPLING : undefined,
       });
+    // Forge's engine requires the per-user key file; remote routes use their own relay or free key.
+    const requestKey = forgeTurn ? readLocalForgeEngineKey() : key;
     const post = (o: Optional, requestSignal: AbortSignal = signal) =>
       fetchChat(
         url,
@@ -2781,7 +2811,7 @@ async function streamRound(
           method: "POST",
           headers: s.providerId === RELAY_PROVIDER_ID
             ? relayHeaders(o.stream)
-            : { "Content-Type": "application/json", ...(key ? { Authorization: `Bearer ${key}` } : {}) },
+            : { "Content-Type": "application/json", ...(requestKey ? { Authorization: `Bearer ${requestKey}` } : {}) },
           body: body(o),
         },
         requestSignal,
@@ -2914,7 +2944,7 @@ async function streamRound(
         const timer = setTimeout(() => fallbackAbort.abort(), COMPLETION_FALLBACK_TIMEOUT_MS);
         try {
           const fallback = await post(
-            { options: false, reasoning: false, stream: false, tools: nativeTools, sampling: false },
+            { options: false, reasoning: false, stream: false, tools: nativeTools, sampling: samplingFields },
             AbortSignal.any([signal, fallbackAbort.signal]),
           );
           if (!fallback.ok) {
@@ -3012,10 +3042,16 @@ async function streamRoundWithRetry(
     if (!interrupted) throw err;
     // A failed stream may already have painted part of an answer. Clear it before reconnecting.
     send({ type: "retract" });
-    const online = await waitForNetwork(signal, send);
+    // The local engine needs no internet, so a Forge V1.0 retry never waits for the network.
+    const online = isForgeProvider(s.providerId) ? true : await waitForNetwork(signal, send);
     if (signal.aborted) throw err;
     if (!online) throw err;
-    send({ type: "status", message: "The provider connection was interrupted — reconnecting once for this step…" });
+    send({
+      type: "status",
+      message: isForgeProvider(s.providerId)
+        ? "Forge V1.0's local engine connection was interrupted — reconnecting once for this step…"
+        : "The provider connection was interrupted — reconnecting once for this step…",
+    });
     send({ type: "retract" });
     await new Promise<void>((resolve) => {
       const timer = setTimeout(resolve, 1500);
@@ -3156,10 +3192,9 @@ function httpMessage(status: number, detail: string, providerId?: string): strin
 }
 
 app.whenReady().then(() => {
-  // Warm the local Forge engine so the first chat does not wait for model load.
+  // Warm Forge V1.0's local chat engine so the first reply does not wait for model load. The Local
+  // AI teacher starts its own engine only when training needs it; other chat models use remote routes.
   void ensureLocalForgeEngine().catch(() => undefined);
-  // Probe the local engine once so the Trainer can show CPU-only status before the first lesson.
-  void detectLocalEngineGpu();
   // If local engine files arrive while the Trainer is closed, notice within a few seconds and
   // retry waiting lessons instead of waiting for the longer retry timer.
   const localTeacherWatch = setInterval(() => {

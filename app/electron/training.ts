@@ -312,7 +312,7 @@ Ship check
     summary: "NPC state machines, pathfinding, perception, combat and crowd cost",
     short: "pathfinding",
     triggers:
-      /\b(npcs?|enem(?:y|ies)|mobs?|boss(?:es)?|pathfind\w*|patrol|behavior tree|state machine|aggro|monsters?)\b/i,
+      /\b(npcs?|enem(?:y|ies)|mobs?|boss(?:es)?|pathfind\w*|patrol|behavior tree|aggro|monsters?)\b/i,
     body: `NPCs that behave and stay affordable
 
 Start here: write the state list and transitions before the movement code: idle, patrol, chase, attack, stunned, dead. One transition function, one current state, no nested if maze.
@@ -676,6 +676,36 @@ Ship check
 - Critical and High findings are fixed or clearly listed before cosmetic notes.
 - The review says what was inspected, what was run and what could not be checked.`,
   },
+  {
+    name: "sf-logic",
+    summary: "Game logic: state phases, transitions, race guards, idempotent rewards and edge cases",
+    short: "game logic, state, phases",
+    triggers:
+      /\b(?:game logic|logic|logic bugs?|state ?machine|round[- ]based|round (?:system|logic|state|flow|loop|manager|timer|countdown|restart|reset|end|start|results?|winner|win condition|never|never ends?|doesn'?t end|won'?t end)|(?:next|new|every|each|second|another|between) rounds?|rounds? (?:with|of|that|never|not|don'?t|doesn'?t|won'?t|resets?|restarts?)|match (?:logic|system|state|flow|loop|manager|timer|countdown|round|restart|reset|ends?|winner|win condition)|(?:next|new|every|each|second|another|between) matches|win (?:condition|state)|winners?|score|scores|scoring|turn[- ]based|player turns?|turn (?:system|order|logic|state|timer|never|ends?)|phases?|soft[- ]?lock|deadlock|race condition|idempot\w*|duplicates?|double[- ]charge|double[- ]grant|edge cases?)\b/i,
+    body: `Game logic that survives real play
+
+Start here: write the state phases and transitions before code: Waiting -> Countdown -> Playing -> Results -> Waiting. Keep one state value (a string or one integer enum), not two booleans that can disagree. Every action checks the current phase.
+
+- Phases: waiting, countdown, playing, results. The countdown only resets players, moves them to spawn and shows the timer; combat, scoring and purchases stay off until Playing. When the countdown reaches zero, start Playing. Do not end the round there. Give Playing its own timer or win condition.
+- One transition owner: a single server function changes the phase and guards against a second call (if phase == "Results" then return end). It resets the phase, timer and flags before the next round. Never set an ended flag true and then call a start or next function that starts with if ended then return end; reset the flag first or call it only from the loop.
+- Guard check-then-act: read and write in the same server step with no yield between the check and the grant. Mark, lock or debounce the player or item before any yield. Make rewards idempotent with a transaction id or state flag so a retry, double click or rejoin cannot pay twice.
+- Exactly one winner: endRound checks a single phase or ended guard so two kills in the same frame cannot score twice. Ties are explicit. A player who leaves during Countdown or Playing is removed from the active set, their pending timers and rewards are cancelled, and the count is checked again. One player left can win by walkover; zero players returns to Waiting without starting a round.
+- Reset complete state: health, position to spawn, tools, temporary attributes, round score and timers. Do not only set Health back to max. Stop or reconnect every loop and timer you created.
+- Active set and loops: keep an explicit activePlayers table, not Players:GetPlayers() mid-round; late joiners wait for the next round. Every loop yields with task.wait and checks the phase or a cancelled flag, so a leaving player cannot leave a stale thread running. Balance teams before the round starts, not during it.
+- Validate edges: nil character or Humanoid, zero or negative values, an empty list before indexing or math.random(1, #list), max caps, duplicate player names and an already-dead Humanoid. Use math.clamp on stats. A damage event validates attacker, victim, phase, cooldown and range on the server.
+- One server ModuleScript owns shared state and helpers; do not expose game logic through _G or trust a client signal.
+- Trace a full run before sending: join -> wait -> countdown -> action -> score -> win -> reset -> second round starts. Then test two quick hits, a player leaving mid-countdown, leaving mid-round, all players leaving, a late join, respawn and timeout. Report which cases were run.
+
+Common failures
+- The round ends as a tie when the countdown ends: countdown and Playing were the same phase or timer.
+- The next round never starts: the ended flag was set true before calling startNext, and startNext begins with if ended then return end.
+- A leaving player breaks the round: the loop waits for a fixed player count or still indexes a removed player.
+- Two kills score twice or a reward pays twice: no single transition guard or no idempotency key.
+
+Ship check
+- One state value and one transition function control the match; each phase allows only its actions.
+- A full round, a second round, a disconnect in each phase, and zero or one active player behave cleanly.`,
+  },
 ];
 
 /**
@@ -725,7 +755,10 @@ export function autoTrainingPacks(latestUserText: string, disabled?: string[]): 
   const gameBuild = matches.find((entry) => entry.name === "sf-game-build");
   // A full-game request needs the loop and build order before any single subject pack.
   if (gameBuild && !wantsProcedure) {
-    const extra = matches.find((entry) => entry.name !== "sf-game-build" && entry.name !== "sf-device-pass");
+    // Round-based and other logic-heavy full games need the phase and transition playbook more
+    // than a second subject pack; the game pack itself still covers saving basics.
+    const extra = matches.find((entry) => entry.name === "sf-logic")
+      ?? matches.find((entry) => entry.name !== "sf-game-build" && entry.name !== "sf-device-pass");
     return extra ? [gameBuild, extra] : [gameBuild];
   }
   if (wantsProcedure && device) return [device];

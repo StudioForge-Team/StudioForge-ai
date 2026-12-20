@@ -3,6 +3,45 @@
 StudioForge AI is a local-first desktop app for Roblox Studio. Provider keys and session tokens
 are stored on the user's machine, and the app sends no telemetry.
 
+## Protections in the app
+
+- The window runs sandboxed with context isolation, no Node.js access and a strict content policy.
+  Only the app's own page can load in the main frame; links open in the browser.
+- Every IPC action checks the sender page. Only the app's own renderer (or the local dev server
+  while developing) can call the app's actions; any other frame is refused.
+- Only clipboard access is granted to the page. Camera, microphone, notifications and other
+  permissions are denied.
+- Account sessions are encrypted with the operating system's keystore (Electron safeStorage).
+- Owner API keys and mailer settings are never packed into public installers. The pack check fails
+  the build if they appear.
+- Forge V1.0 chat and the Local AI teacher run only on loopback addresses (`127.0.0.1`, ports
+  11435 and 11436). Both local engines require a per-user key made from 32 random bytes in
+  `%LOCALAPPDATA%\StudioForge\local-engine.key`. The app passes the key to llama-server through
+  the `LLAMA_API_KEY` environment variable, not the command line. Web pages and programs that do
+  not have the key cannot use the engine. A program running as your Windows user can read the
+  key file, as the app does; keep your Windows account and PC secure. Before the app reuses an
+  engine on port 11435 or 11436, it checks that the server refuses a request with no key and
+  accepts this key. An older keyless engine or another program on the port is refused with a
+  clear error. If the key file cannot be written, the engine does not start. Delete the key file
+  to make a new key when the app is closed.
+- The shared relay keeps provider keys in Cloudflare secrets. It refuses requests without the
+  relay token, limits the request body size, rate-limits each IP to 60 requests a minute (the
+  `RATE_LIMITER` binding in `relay-worker/wrangler.toml`; it takes effect after the next
+  `wrangler deploy`), and removes its key from upstream error text.
+
+## If you run your own cloud server
+
+- Never open ports 11435 or 11436 to the internet. Keep them on `127.0.0.1`. Do not share the
+  `local-engine.key` file with a cloud server; give the server its own key.
+- Put one public HTTPS address in front of your service, with a login or API key and a per-user
+  rate limit. A secure tunnel or reverse proxy can do this.
+- Run the service as a standard user, not an administrator, and keep Windows and llama.cpp
+  updated.
+- Use a hosted payment page (for example Stripe or PayPal) so card data never touches your
+  server. Check the payment on your server before you unlock access, and give each buyer a limit.
+- Keep secrets in environment variables or local secret files, never in the repository or logs.
+  Do not share your `local-engine.key`, `freeKeys.local`, `auth-mailer.env` or `relay.local.json`.
+
 ## Reporting a vulnerability
 
 This repository is private, so GitHub's private vulnerability reporting form is not available.

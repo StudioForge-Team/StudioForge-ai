@@ -37,8 +37,12 @@ test("the Trainer card has no uncopylocked games control and preload does not ex
   assert.doesNotMatch(harness, /pickChat:/);
 });
 
-test("the fresh-install model is Forge AI", () => {
+test("the fresh-install model is Forge V1.0 on the local engine on this PC", () => {
   assert.equal(FREE_DEFAULT.providerId, "forge");
   assert.equal(FREE_DEFAULT.model, "forge-ai-v1.0");
+  assert.equal(FREE_DEFAULT.modelName, "Forge V1.0");
+  assert.equal(FREE_DEFAULT.baseUrl, "http://127.0.0.1:11435/v1");
   assert.equal(FREE_DEFAULT.modelContext, 16_384);
+  assert.equal(FREE_DEFAULT.modelVision, false);
+  assert.equal(FREE_DEFAULT.thinking, "max");
 });

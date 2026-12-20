@@ -2,7 +2,7 @@
  * One payload for the Forge 3D model card, preload bridge and renderer.
  *
  * installed: a Forge 3D checkpoint file exists in the app's installed-model slot.
- * enabled: the owner wants Forge to be the active local model.
+ * enabled: the owner wants Forge 3D to be the active local 3D model.
  * active: the model store is actually serving the installed Forge 3D checkpoint.
  */
 export type ForgeStatus = {

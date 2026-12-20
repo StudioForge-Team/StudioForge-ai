@@ -1,11 +1,11 @@
 /**
- * Fast local checks for a finished Forge V1.0 reply.
+ * Fast local checks for a finished chat reply from any model.
  *
- * The small local engine writes good Luau most of the time, but it can leave `wait()`, a
- * lowercase method name, a missing bracket or client-only code on the server. This module runs
- * the same Luau preflight that guards Studio writes on the fenced code in a chat answer. Safe
- * repairs are applied in place; a definite error gives the turn one clear correction request.
- * A check failure must never break a reply.
+ * Free models write good Luau most of the time, but they can leave `wait()`, a lowercase
+ * method name, a missing bracket, a missing helper or client-only code on the server. This
+ * module runs the same Luau preflight that guards Studio writes on the fenced code in a chat
+ * answer. Safe repairs are applied in place; a definite error gives the turn one clear
+ * correction request. A check failure must never break a reply.
  */
 import { preflightLuau, type LuauContext } from "./luauPreflight";
 import { reviewRobloxCode } from "./robloxReview";
@@ -297,6 +297,21 @@ export function reviewForgeChatReply(text: string, options: ForgeChatReplyOption
     fixes: [...new Set(fixes)],
     errors: [...new Set(errors)],
   };
+}
+
+/** One hidden repair pass is enough to fix a reply without trapping the user in a loop. */
+export const CHAT_REPLY_REPAIR_ROUNDS = 1;
+
+export function shouldRepairChatReply(
+  check: Pick<ForgeChatReplyCheck, "errors">,
+  roundsUsed: number,
+): boolean {
+  return check.errors.length > 0 && roundsUsed < CHAT_REPLY_REPAIR_ROUNDS;
+}
+
+/** A reply that still has a code defect is shown, but it must not become a local lesson. */
+export function canLearnChatReply(check: Pick<ForgeChatReplyCheck, "errors">): boolean {
+  return check.errors.length === 0;
 }
 
 /** One clear correction request for a reply whose Luau still has a definite error. */

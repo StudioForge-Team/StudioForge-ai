@@ -220,9 +220,6 @@ export function ModelDirectory({
     // choice that was just saved: after a failed settings refresh the props still describe the
     // previous model, while that choice carries the new name and capabilities.
     if (current.model && !base.some((choice) => choice.key === modelChoiceKey(current.providerId, current.model))) {
-      // A branded selection can use any live free route. The brand row already represents it, so
-      // do not add a second saved row with the same name and a stale underlying id.
-      if (providerId === "forge" && base.some((choice) => choice.providerId === "forge")) return base;
       const provider = pickerProviders.find((p) => p.id === current.providerId);
       if (provider) {
         const saved = selectedChoice
@@ -397,7 +394,7 @@ export function ModelDirectory({
 
   const failed = Object.entries(errors);
   const page = variant === "page";
-  const think = thinkingView(reasoning, thinking, providerId === "forge");
+  const think = thinkingView(reasoning, thinking);
   const localCurrent = isLocalProvider(providerId);
 
   return (
@@ -478,11 +475,8 @@ export function ModelDirectory({
                 <span className="picker-group-count">{group.choices.length}</span>
               </div>
               {group.choices.map((choice) => {
-                const branded = choice.providerId === "forge";
-                const active = providerId === "forge"
-                  ? branded
-                  : choice.key === modelChoiceKey(selectedModel.providerId, selectedModel.model)
-                    || modelFamilyKey(choice.model.id) === modelFamilyKey(selectedModel.model);
+                const active = choice.key === modelChoiceKey(selectedModel.providerId, selectedModel.model)
+                  || modelFamilyKey(choice.model.id) === modelFamilyKey(selectedModel.model);
                 const index = shown.indexOf(choice);
                 const isCursor = index === cursor;
                 return (
@@ -527,7 +521,7 @@ export function ModelDirectory({
                           {active
                             ? <span className="picker-check" aria-hidden="true">✓</span>
                             : !choice.savedFallback && !choice.facts?.quickStart && (
-                              <span className="picker-status">{choice.tier === "local" ? "On PC" : "Free"}</span>
+                              <span className="picker-status">{choice.tier === "local" || choice.providerId === "forge" ? "On PC" : "Free"}</span>
                             )}
                         </>
                       )}

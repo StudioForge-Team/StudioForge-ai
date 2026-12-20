@@ -3,8 +3,8 @@ import type { ReasoningCapability } from "./modelList";
 /**
  * The effort value to send with a chat request.
  *
- * - Forge AI V1.0: send the nearest published level when the chosen level is not published.
- * - Other models: send only the exact published level the user chose.
+ * - Send the exact published level the user chose. A saved level the provider does not publish
+ *   goes to the nearest level it publishes; Off never becomes a higher level.
  * - A provider that says the model reasons without levels: nothing (the model decides).
  * - A provider that says the model does not reason: nothing.
  * - A provider that publishes nothing: send nothing. Inventing a reasoning field can make a
@@ -54,8 +54,8 @@ export function effortToSend(cap: ReasoningCapability | undefined, thinking: str
   if (normalized === "max" && cap.maxIsMapped) return highestPublished(levels);
   const exact = levels.find((level) => level.toLowerCase() === normalized);
   if (exact) return exact;
-  // Forge AI offers every level. A level the provider did not publish goes to the nearest level
-  // it does publish, so the control still has a real effect. Off never becomes a higher level.
+  // A saved level the provider did not publish goes to the nearest level it publishes, so the
+  // control still has a real effect. Off never becomes a higher level.
   if (normalized === "none") return undefined;
   const target = ORDER.indexOf(normalized);
   if (target < 0) return undefined;

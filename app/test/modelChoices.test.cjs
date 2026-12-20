@@ -93,19 +93,60 @@ test("the directory lists every good free model and puts quality sections first"
   );
 });
 
-test("Forge V1.0 is its own app-level model id with a free transport", () => {
-  const choices = buildModelChoices(PROVIDERS, CATALOG, { providerId: "llm7", model: "gpt-oss:20b" }, { brandForge: true });
-  const choice = choices[0];
-  assert.equal(choice?.label, "Forge V1.0");
-  assert.equal(choice?.providerId, "forge", "Forge V1.0 owns the provider id");
-  assert.equal(choice?.model.id, "forge-ai-v1.0", "Forge V1.0 owns the model id");
-  assert.equal(choice?.providerLabel, "Forge AI");
-  assert.equal(choice?.model.toolCalls, true);
-  assert.deepEqual(choice?.model.reasoning?.efforts, ["none", "minimal", "low", "medium", "high", "xhigh", "max"]);
-  assert.equal(choices.length, 5, "Forge V1.0 leads a five-row list");
-  assert.equal(choices.slice(1).some((row) => row.model.id === choices[0].model.id), false, "Forge V1.0 is not a duplicate route");
-  assert.match(choice?.searchText ?? "", /forge v1\.0/);
-  assert.match(choice?.searchText ?? "", /forge ai v1\.0/);
+test("the cloud directory adds Forge V1.0 as our local AI row and no retired local rows", () => {
+  const plain = buildModelChoices(PROVIDERS, CATALOG, { providerId: "llm7", model: "gpt-oss:20b" });
+  assert.equal(plain.some((choice) => choice.providerId === "forge"), false, "provider catalogues alone add no brand row");
+  assert.equal(plain.some((choice) => choice.providerId === "ollama"), false, "Ollama is not a chat provider");
+  assert.equal(plain.some((choice) => choice.tier === "local"), false, "local chat runtimes stay out");
+
+  const richCatalog = {
+    ...CATALOG,
+    kilo: [
+      ...CATALOG.kilo,
+      { id: "openai/gpt-oss-120b", streaming: true, toolCalls: true, free: true },
+      { id: "nvidia/nemotron-3.5-bolt", streaming: true, toolCalls: true, free: true },
+    ],
+  };
+  const choices = buildModelChoices(
+    PROVIDERS,
+    richCatalog,
+    { providerId: "forge", model: "forge-ai-v1.0" },
+    { brandForge: true },
+  );
+  assert.equal(choices.length, MODEL_DIRECTORY_LIMIT, "Forge V1.0 plus four free routes fill the short list");
+  const forge = choices.find((choice) => choice.providerId === "forge");
+  assert.ok(forge, "Forge V1.0 is a selectable model");
+  assert.equal(forge.model.id, "forge-ai-v1.0");
+  assert.equal(forge.label, "Forge V1.0");
+  assert.equal(forge.providerLabel, "Forge AI");
+  assert.equal(forge.tier, "powerful");
+  assert.equal(forge.model.free, true);
+  assert.equal(forge.model.vision, false);
+  assert.equal(forge.contextWindow, 16_384);
+  assert.equal(forge.facts.strengths, "local AI · 16K context · runs on this PC");
+  assert.doesNotMatch(forge.facts.strengths, /free remote AI|may train on prompts/i);
+  assert.equal(choices[0].key, forge.key, "Forge V1.0 leads the directory");
+  assert.equal(choices.filter((choice) => choice.providerId !== "forge").length, MODEL_DIRECTORY_LIMIT - 1);
+  assert.ok(
+    choices.every((choice) => choice.providerId === "forge" || choice.label !== "Forge V1.0"),
+    "Forge V1.0 is never duplicated by a raw route",
+  );
+  assert.equal(choices.some((choice) => choice.providerId === "kilo" && choice.tier === "local"), false, "remote routes stay remote");
+  assert.equal(choices.filter((choice) => choice.tier === "local").length, 0, "the Forge row leads Powerful and retired local runtimes stay out");
+  assert.equal(modelCursorFor(choices, { providerId: "forge", model: "forge-ai-v1.0" }), 0);
+  assert.equal(filterModelChoices(choices, "forge").length, 1, "search finds Forge V1.0");
+  assert.deepEqual(filterModelChoices(choices, "ollama"), [], "retired local models stay unsearchable");
+
+  const savedRaw = buildModelChoices(
+    PROVIDERS,
+    richCatalog,
+    { providerId: "kilo", model: "nvidia/nemotron-3.5-super-vl:free" },
+    { brandForge: true },
+  );
+  assert.ok(
+    savedRaw.some((choice) => choice.providerId === "kilo" && choice.model.id === "nvidia/nemotron-3.5-super-vl:free"),
+    "a saved raw route stays visible until the reader changes it",
+  );
 });
 
 test("the directory keeps a short list and never hides the saved model", () => {

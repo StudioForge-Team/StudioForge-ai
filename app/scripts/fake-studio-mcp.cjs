@@ -8,12 +8,9 @@
  */
 const fs = require("node:fs");
 const path = require("node:path");
-const { Server } = require("@modelcontextprotocol/sdk/server/index.js");
-const { StdioServerTransport } = require("@modelcontextprotocol/sdk/server/stdio.js");
-const { CallToolRequestSchema, ListToolsRequestSchema } = require("@modelcontextprotocol/sdk/types.js");
 const { preflightLuau, studioWriteContext } = require(path.join(__dirname, "..", "dist-electron", "luauPreflight.js"));
 
-// The MCP SDK gives the child a small environment, so the harness also passes the log path
+// The bridge gives the child a small environment, so the harness also passes the log path
 // as an argument. The env var still works when the server is started by hand.
 const LOG = process.env.FAKE_STUDIO_LOG || process.argv[2] || "";
 
@@ -192,12 +189,7 @@ const tools = [
   },
 ];
 
-const server = new Server({ name: "studioforge-fake-studio", version: "1.0.0" }, { capabilities: { tools: {} } });
-
-server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools }));
-server.setRequestHandler(CallToolRequestSchema, async (request) => {
-  const name = request.params.name;
-  const args = request.params.arguments ?? {};
+function callTool(name, args) {
 
   if (name === "list_roblox_studios") {
     return text({ studios: [{ id: STUDIO_ID, name: "Harness Place" }] });
@@ -249,13 +241,74 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
 
   log({ kind: "call", tool: name, args, accepted: false, reason: "unknown tool" });
   return fail(`the fake Studio does not implement ${name}`);
-});
-
-async function main() {
-  await server.connect(new StdioServerTransport());
 }
 
-main().catch((error) => {
-  if (LOG) fs.appendFileSync(LOG, `${JSON.stringify({ kind: "server-error", message: String(error) })}\n`);
-  process.exit(1);
+function send(message) {
+  process.stdout.write(`${JSON.stringify(message)}\n`);
+}
+
+function handleMessage(message) {
+  if (!message || typeof message !== "object") return;
+  const id = message.id;
+  if (message.method === "initialize") {
+    const requested = message.params && typeof message.params.protocolVersion === "string" ? message.params.protocolVersion : "2025-06-18";
+    if (id !== undefined) {
+      send({
+        jsonrpc: "2.0",
+        id,
+        result: {
+          protocolVersion: requested,
+          capabilities: { tools: {} },
+          serverInfo: { name: "studioforge-fake-studio", version: "1.0.0" },
+        },
+      });
+    }
+    return;
+  }
+  if (message.method === "notifications/initialized") return;
+  if (message.method === "ping") {
+    if (id !== undefined) send({ jsonrpc: "2.0", id, result: {} });
+    return;
+  }
+  if (message.method === "tools/list") {
+    if (id !== undefined) send({ jsonrpc: "2.0", id, result: { tools } });
+    return;
+  }
+  if (message.method === "tools/call") {
+    if (id === undefined) return;
+    const params = message.params && typeof message.params === "object" ? message.params : {};
+    const name = typeof params.name === "string" ? params.name : "";
+    const args = params.arguments && typeof params.arguments === "object" ? params.arguments : {};
+    try {
+      send({ jsonrpc: "2.0", id, result: callTool(name, args) });
+    } catch (error) {
+      send({ jsonrpc: "2.0", id, error: { code: -32603, message: error instanceof Error ? error.message : String(error) } });
+    }
+    return;
+  }
+  if (id !== undefined) send({ jsonrpc: "2.0", id, error: { code: -32601, message: `Method not found: ${String(message.method)}` } });
+}
+
+let buffer = "";
+process.stdin.setEncoding("utf8");
+process.stdin.on("data", (chunk) => {
+  buffer += chunk;
+  let index;
+  while ((index = buffer.indexOf("\n")) !== -1) {
+    const line = buffer.slice(0, index).replace(/\r$/, "");
+    buffer = buffer.slice(index + 1);
+    if (!line.trim()) continue;
+    let message;
+    try {
+      message = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    try {
+      handleMessage(message);
+    } catch (error) {
+      if (LOG) fs.appendFileSync(LOG, `${JSON.stringify({ kind: "server-error", message: String(error) })}\n`);
+      process.exit(1);
+    }
+  }
 });

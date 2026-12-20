@@ -60,3 +60,4 @@ export function isTrustedRendererUrl(raw: string, rendererIndex: string, devUrl?
     return false;
   }
 }
+

@@ -13,8 +13,12 @@ test("model metadata names only providers this build actually ships", () => {
       && shipped.has("google"),
     "the shipped list includes every free and embedded free gateway",
   );
-  for (const retired of ["gemini", "groq"]) {
-    assert.equal(shipped.has(retired), false, `${retired} is not a shipped provider`);
+  const forge = PROVIDERS.find((provider) => provider.id === "forge");
+  assert.ok(forge && forge.virtual === true, "Forge V1.0 ships as the app's virtual model profile");
+  assert.equal(forge.baseUrl, "http://127.0.0.1:11435/v1");
+  assert.match(forge.description, /runs each reply on the local engine on this PC/);
+  for (const retired of ["gemini", "groq", "ollama", "lmstudio"]) {
+    assert.equal(shipped.has(retired), false, `${retired} is not a shipped chat provider`);
   }
   for (const providerId of Object.keys(MODEL_INFO)) {
     assert.ok(shipped.has(providerId), `MODEL_INFO has unreachable provider ${providerId}`);
@@ -97,6 +101,7 @@ test("the free models the directory surfaces have a published strength", () => {
   assert.equal(RECOMMENDED.google, "gemini-4-hydrogen", "Google starts on Gemini 4 Hydrogen");
   assert.equal(RECOMMENDED.relay, "glm-4.7-flash", "the shared relay starts on GLM 4.7 Flash");
   assert.equal(RECOMMENDED.ovh, "DeepSeek-V4.1-Flash-1017", "DeepSeek V4.1 is OVH's recommended top model");
+  assert.equal(RECOMMENDED.kilo, "nvidia/nemotron-3.5-super-vl:free", "Kilo starts on the default reasoning model");
 });
 
 test("the metadata carries only the facts the directory actually renders", () => {

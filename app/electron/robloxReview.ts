@@ -71,6 +71,72 @@ function luauConnectBody(masked: string, from: number): string {
   return masked.slice(from, from + 900);
 }
 
+type NamedFunctionBody = { name: string; body: string; start: number };
+
+/** Named local, global and colon-method function bodies, for small whole-script logic checks. */
+function namedFunctionBodies(masked: string): NamedFunctionBody[] {
+  const result: NamedFunctionBody[] = [];
+  const declaration = /\b(?:local\s+)?function\s+([A-Za-z_][A-Za-z0-9_]*(?:[:.][A-Za-z_][A-Za-z0-9_]*)?)\s*\(/g;
+  for (const match of masked.matchAll(declaration)) {
+    const start = match.index ?? 0;
+    const body = luauConnectBody(masked, start);
+    if (!/\bend\b\s*$/.test(body)) continue;
+    const name = match[1].split(/[:.]/).pop() ?? match[1];
+    result.push({ name, body, start });
+  }
+  return result;
+}
+
+/**
+ * Setting an end flag and then calling a start or next function guarded by that same flag is
+ * dead on arrival: the guarded function returns at once, so the next round never starts. This
+ * is a common state-machine bug in round scripts, and the fix is local and unambiguous.
+ * Both bare functions/flags and OOP methods/self fields are checked.
+ */
+function deadGuardFindings(masked: string): Finding[] {
+  const functions = namedFunctionBodies(masked);
+  if (!functions.length) return [];
+  const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const guarded: Array<{ name: string; flag: string }> = [];
+  for (const fn of functions) {
+    const guard = /\bif\s+((?:self\s*\.\s*)?[A-Za-z_][A-Za-z0-9_]*)\s+then\s+return\b\s+end\b/.exec(fn.body);
+    if (!guard) continue;
+    const rawFlag = guard[1];
+    const flagName = rawFlag.replace(/^self\s*\.\s*/, "");
+    if (!/(?:ended|finished|over|done|active|running|playing|started|stopped|cancelled|canceled|paused|locked|busy)$/i.test(flagName)) continue;
+    const flag = /^self\s*\./.test(rawFlag) ? `self.${flagName}` : flagName;
+    guarded.push({ name: fn.name, flag });
+  }
+  if (!guarded.length) return [];
+  const findings: Finding[] = [];
+  const seen = new Set<string>();
+  for (const caller of functions) {
+    for (const target of guarded) {
+      if (target.name === caller.name) continue;
+      if (!/^_*(?:start|next|begin|reset|restart|continue|tick|update|run)/i.test(target.name)) continue;
+      const flag = escape(target.flag);
+      const assignment = new RegExp(`(^|[^A-Za-z0-9_])${flag}\\s*=\\s*true\\b`, "g");
+      for (const set of caller.body.matchAll(assignment)) {
+        const after = (set.index ?? 0) + set[0].length;
+        const call = new RegExp(`(^|[^A-Za-z0-9_])${escape(target.name)}\\s*\\(`).exec(caller.body.slice(after));
+        if (!call) continue;
+        const callOffset = (call.index ?? 0) + call[1].length;
+        const between = caller.body.slice(after, after + callOffset);
+        if (new RegExp(`(^|[^A-Za-z0-9_])${flag}\\s*=\\s*false\\b`).test(between)) continue;
+        const index = caller.start + after + callOffset;
+        const key = `${target.flag}:${target.name}:${index}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        findings.push({
+          index,
+          text: `The code sets ${target.flag} = true and then calls ${target.name}(), but ${target.name} starts with "if ${target.flag} then return end". That call returns at once, so the next step never runs. Reset ${target.flag} to false before the call or remove the guard.`,
+        });
+      }
+    }
+  }
+  return findings;
+}
+
 function collect(pattern: RegExp, code: string, masked: string, list: Finding[], seen: Set<string>, message: string): void {
   const expression = new RegExp(pattern.source, pattern.flags.includes("g") ? pattern.flags : `${pattern.flags}g`);
   for (let match = expression.exec(masked); match; match = expression.exec(masked)) {
@@ -255,7 +321,7 @@ function reviewScript(name: string, code: string, context: LuauContext, wholeScr
       "OnServerEvent only runs in a server Script. Move this handler to ServerScriptService and have the LocalScript call it with FireServer.",
     );
     collect(
-      /[:.]\s*OnServerInvoke\s*=/,
+      /[:.]\s*OnServerInvoke\s*=(?!=)/,
       code,
       masked,
       errors,
@@ -263,12 +329,12 @@ function reviewScript(name: string, code: string, context: LuauContext, wholeScr
       "OnServerInvoke only runs in a server Script. Move this handler to ServerScriptService.",
     );
     collect(
-      /:\s*(?:FireAllClients|FireClient)\s*\(/,
+      /:\s*(?:FireAllClients|FireClient|InvokeClient)\s*\(/,
       code,
       masked,
       errors,
       errorKeys,
-      "FireClient and FireAllClients are server-only. A LocalScript cannot send events to a client.",
+      "FireClient, FireAllClients and InvokeClient are server-only. A LocalScript cannot send events to a client.",
     );
     collect(
       /:\s*BindToClose\s*\(/,
@@ -289,6 +355,33 @@ function reviewScript(name: string, code: string, context: LuauContext, wholeScr
       errorKeys,
       "FireServer and InvokeServer only run in a LocalScript. The server handles OnServerEvent instead.",
     );
+    collect(
+      /[:.]\s*OnClientEvent\s*:\s*Connect\s*\(/,
+      code,
+      masked,
+      errors,
+      errorKeys,
+      "OnClientEvent only runs in a LocalScript. Move this handler to the client and use FireClient or FireAllClients from the server.",
+    );
+    collect(
+      /[:.]\s*OnClientInvoke\s*=(?!=)/,
+      code,
+      masked,
+      errors,
+      errorKeys,
+      "OnClientInvoke only runs in a LocalScript. Move this handler to the client; the server calls it with InvokeClient.",
+    );
+  }
+
+  if (sideCheck) {
+    collect(
+      /\b[A-Za-z_][A-Za-z0-9_]*\s*\.\s*Removed\s*:\s*Connect\s*\(/,
+      code,
+      masked,
+      errors,
+      errorKeys,
+      "Roblox instances have no Removed event. Use Players.PlayerRemoving on the server to clean up a leaving player, and disconnect that player's connections there.",
+    );
   }
 
   if (isClientSide(context)) {
@@ -308,11 +401,14 @@ function reviewScript(name: string, code: string, context: LuauContext, wholeScr
     for (const finding of undefinedCallFindings(masked)) {
       addFinding(errors, errorKeys, code, finding.index, finding.text);
     }
+    for (const finding of deadGuardFindings(masked)) {
+      addFinding(warnings, warningKeys, code, finding.index, finding.text);
+    }
   }
 
   // A stub left in a finished script is a broken feature, not a style issue. Warn so the model
   // finishes the missing behavior before it reports the game as done.
-  const placeholderWords = "(?:\\bTODO\\b|\\bFIXME\\b|\\bplaceholder\\b|your code here|\\bimplement (?:this|it)\\b)";
+  const placeholderWords = "(?:\\bTODO\\b|\\bFIXME\\b|\\bplaceholder\\b|your code here|\\bimplement (?:this|it)\\b|\\bfill (?:this|it) in\\b|\\bfill in (?:here|later|the rest)\\b|\\bnot implemented\\b|\\bto be implemented\\b|\\b(?:validation|checks?|logic|code)\\s+(?:would\\s+)?go(?:es)?\\s+here\\b)";
   const placeholder = new RegExp(`--\\[(=*)\\[[\\s\\S]*?${placeholderWords}[\\s\\S]*?\\]\\1\\]|--[^\\n]*${placeholderWords}`, "i").exec(code);
   if (placeholder) {
     addFinding(
@@ -409,14 +505,14 @@ function reviewScript(name: string, code: string, context: LuauContext, wholeScr
     );
   }
 
-  const remoteAt = code.search(/Instance\.new\s*\(\s*["']RemoteEvent["']\s*\)/);
+  const remoteAt = plain.search(/Instance\.new\s*\(\s*["'](?:RemoteEvent|RemoteFunction)["']\s*\)/);
   if (isClientSide(context) && remoteAt >= 0) {
     addFinding(
       warnings,
       warningKeys,
       code,
       remoteAt,
-      "A LocalScript cannot create a server RemoteEvent. Create Remotes in a server Script and wait for them on the client.",
+      "A LocalScript cannot create a server RemoteEvent or RemoteFunction. Create Remotes in a server Script and wait for them on the client.",
     );
   }
 

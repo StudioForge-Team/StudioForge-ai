@@ -1,10 +1,10 @@
 import { classifyModel, isLocalProvider, isQualityFreeModel, modelTierMeta, qualityRank, type ModelTier } from "./modelQuality";
 import {
   FORGE_CHAT_MODEL,
-  FORGE_CHAT_REQUEST_CONTEXT,
   FORGE_CHAT_NAME,
   FORGE_CHAT_PROVIDER,
   FORGE_CHAT_REASONING,
+  FORGE_CHAT_REQUEST_CONTEXT,
 } from "./forgeChatModel";
 
 /** Published model facts supplied by the renderer. Kept local so this module stays test-buildable. */
@@ -85,8 +85,13 @@ export type ModelGroup = {
 /** A short list is easier to choose from; the saved model always stays visible. */
 export const MODEL_DIRECTORY_LIMIT = 5;
 
-/** Forge AI is its own row, so the other free routes keep four places in the short list. */
+/** Forge V1.0 is its own row, so the other free remote routes keep four places in the short list. */
 const FORGE_ROUTE_LIMIT = MODEL_DIRECTORY_LIMIT - 1;
+
+/** Facts for our app-owned model row; the local engine runs on this PC and sends nothing out. */
+const FORGE_ROW_FACTS: ModelFacts = {
+  strengths: "local AI · 16K context · runs on this PC",
+};
 
 export function modelChoiceKey(providerId: string, modelId: string): string {
   return `${providerId}\u0000${modelId}`;
@@ -99,7 +104,7 @@ export function contextLabel(tokens: number | undefined): string {
   return `${Math.round(tokens / 1_000)}K context`;
 }
 
-/** "LLM7 (free)" → "LLM7"; "Ollama (local, free)" → "Ollama". */
+/** "LLM7 (free)" → "LLM7". */
 export function providerLabel(name: string): string {
   return name.replace(/\s*\([^)]*\)\s*$/, "").trim() || name;
 }
@@ -172,9 +177,10 @@ function compareChoices(
  *
  * Every remote provider's models are collected first, then sorted into quality sections. Inside
  * a section the active model leads, followed by the strongest free models, then the provider's
- * recommendation, then names. Local runtimes are kept out of this directory, and duplicate
- * families keep only the best route. The derivation is stable: opening the directory twice
- * without a catalogue change produces the same rows.
+ * recommendation, then names. Retired local runtimes are kept out of this directory, and duplicate
+ * families keep only the best route. The derivation is stable: opening the directory twice without
+ * a catalogue change produces the same rows. With `brandForge`, our local Forge V1.0 row leads the
+ * list and the free remote routes keep four places.
  */
 export function buildModelChoices(
   providers: readonly ModelProvider[],
@@ -184,7 +190,7 @@ export function buildModelChoices(
 ): ModelChoice[] {
   const choices: ModelChoice[] = [];
   for (const provider of providers) {
-    // The free directory is remote-only; local runtimes stay in Settings.
+    // The free directory is remote-only; local chat runtimes never appear here.
     if (isLocalProvider(provider.id)) continue;
     // Only real, good free chat models with Studio tools reach a row.
     const models = [...(catalog[provider.id] ?? [])]
@@ -221,8 +227,8 @@ export function buildModelChoices(
   if (saved && !kept.includes(saved)) kept[kept.length - 1] = saved;
   const ranked = kept.sort((a, b) => compareChoices(a, b, current));
   if (!options?.brandForge) return ranked;
-  // Forge AI is its own model, not a renamed third-party row. The main process maps this model
-  // id to one declared local engine; Forge owns the name, voice and memory.
+  // Forge V1.0 is our own model profile, not a renamed third-party row. The main process runs
+  // this model id on the local engine on this PC; the brand owns the name, voice and memory.
   return [
     {
       key: modelChoiceKey(FORGE_CHAT_PROVIDER, FORGE_CHAT_MODEL),
@@ -235,15 +241,18 @@ export function buildModelChoices(
         streaming: true,
         toolCalls: true,
         free: true,
-        reasoning: { ...FORGE_CHAT_REASONING, efforts: [...FORGE_CHAT_REASONING.efforts] },
+        vision: false,
+        reasoning: { ...FORGE_CHAT_REASONING, efforts: [...(FORGE_CHAT_REASONING.efforts ?? [])] },
         contextWindow: FORGE_CHAT_REQUEST_CONTEXT,
+        facts: FORGE_ROW_FACTS,
       },
       label: FORGE_CHAT_NAME,
       recommended: false,
       tier: "powerful",
       rank: 1_000,
+      facts: FORGE_ROW_FACTS,
       contextWindow: FORGE_CHAT_REQUEST_CONTEXT,
-      searchText: "forge v1.0 forge chat forge ai v1.0 forge ai app model free local qwen2.5 coder powerful 5m local memory 16k request context thinking",
+      searchText: "forge v1.0 forge chat forge ai v1.0 forge ai app model studioforge ai our ai local ai on this pc free local qwen2.5 coder powerful 5m local memory 16k request context thinking training",
     },
     ...ranked,
   ];

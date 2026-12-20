@@ -1,7 +1,10 @@
 // StudioForge is free-only for users. Every provider here answers without asking the user for an
 // account, API key or card. A keyed preset uses a free key supplied by the app owner, either in the
-// build or on the owner-run relay; the reader never needs their own key. Local runtimes stay on this PC.
+// build or on the owner-run relay; the reader never needs their own key. Forge V1.0 is the app's
+// own model profile and runs only on the local engine on this PC. Other chat models use free remote
+// providers; the local Ollama and LM Studio chat runtimes are retired.
 import { RELAY_TOKEN, RELAY_URL } from "./relay.local";
+import { FORGE_CHAT_BASE_URL } from "./chat/forgeChatModel";
 
 const RELAY_READY = Boolean(RELAY_URL && RELAY_TOKEN);
 
@@ -30,8 +33,8 @@ export const PROVIDERS: ProviderPreset[] = [
   {
     id: "forge",
     name: "Forge V1.0",
-    description: "Forge V1.0, the app's own model profile. It adds its own instructions and runs each reply on the local engine on this PC.",
-    baseUrl: "http://127.0.0.1:11435/v1",
+    description: "Forge V1.0, StudioForge's own model profile. It adds its own instructions and runs each reply on the local engine on this PC.",
+    baseUrl: FORGE_CHAT_BASE_URL,
     keyless: true,
     virtual: true,
   },
@@ -109,19 +112,5 @@ export const PROVIDERS: ProviderPreset[] = [
     description: "Free Gemini models through the app's Google AI Studio key. No account or key for you.",
     baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai",
     keyed: true,
-  },
-  {
-    id: "ollama",
-    name: "Ollama (local, free)",
-    description: "Models already installed on this PC through Ollama. Nothing leaves the computer.",
-    baseUrl: "http://127.0.0.1:11434/v1",
-    keyless: true,
-  },
-  {
-    id: "lmstudio",
-    name: "LM Studio (local, free)",
-    description: "Models served by LM Studio on this PC. Nothing leaves the computer.",
-    baseUrl: "http://127.0.0.1:1234/v1",
-    keyless: true,
   },
 ];

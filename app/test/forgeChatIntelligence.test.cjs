@@ -12,17 +12,14 @@ const {
   forgeChatMemoryBlock,
   searchForgeChatIndex,
 } = require("../dist-electron/forgeChatCorpus.js");
-const { forgeChatReplyRepairPrompt, forgeChatWantsCode, reviewForgeChatReply } = require("../dist-electron/forgeChatReply.js");
+const { canLearnChatReply, forgeChatReplyRepairPrompt, forgeChatWantsCode, reviewForgeChatReply, shouldRepairChatReply } = require("../dist-electron/forgeChatReply.js");
 const {
-  FORGE_CHAT_REPLY_RESERVE_TOKENS,
-  FORGE_CHAT_SAMPLING,
+  CHAT_VOICE,
+  CODING_VOICE,
   FORGE_CHAT_VOICE,
-  FORGE_TRANSPORT,
-  forgeKnowledgeBudgetChars,
-  forgeMemoryBudgetChars,
+  LOGIC_VOICE,
 } = require("../dist-electron/forgeChat.js");
-const { buildChatRequestBody } = require("../dist-electron/chatRequest.js");
-const { estimateTokens, fitBudgetTokens, fitCharsForTokens, fitConversation } = require("../dist-electron/contextWindow.js");
+const { estimateTokens, fitBudgetTokens, fitConversation } = require("../dist-electron/contextWindow.js");
 const zlib = require("node:zlib");
 const { autoTrainingPacks, trainingIndexLines } = require("../dist-electron/training.js");
 
@@ -123,6 +120,33 @@ test("the knowledge block searches with chat context for a follow-up", async () 
     );
     assert.match(block, /stamina bar/i);
     assert.match(block, /local lessons/i);
+  } finally {
+    if (oldLocalAppData === undefined) delete process.env.LOCALAPPDATA;
+    else process.env.LOCALAPPDATA = oldLocalAppData;
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("short greetings and thanks become speech lessons the local model can recall", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "studioforge-chat-smalltalk-"));
+  const oldLocalAppData = process.env.LOCALAPPDATA;
+  process.env.LOCALAPPDATA = root;
+  try {
+    const trainer = await loadTrainer(root);
+    const first = trainer.rememberForgeChatTurn("hey", "Hey! What are we building today?");
+    assert.equal(first?.chatLessons, 1);
+    assert.equal(first?.speech, 1, "a short greeting is kept as a speech lesson");
+    const second = trainer.rememberForgeChatTurn(
+      "How do I save coins? Follow-up: thanks, that fixed it",
+      "Good to hear. The server owns the check now.",
+    );
+    assert.equal(second?.speech, 2, "a short thanks after a coding turn is speech too");
+    trainer.flushForgeChatLearning();
+    const status = trainer.forgeChatTrainingStatus();
+    assert.equal(status.speech, 2);
+    const block = trainer.forgeChatKnowledgeBlock("hello", 8_000);
+    assert.match(block, /What are we building today/i);
+    assert.match(block, /For voice lessons/);
   } finally {
     if (oldLocalAppData === undefined) delete process.env.LOCALAPPDATA;
     else process.env.LOCALAPPDATA = oldLocalAppData;
@@ -466,10 +490,50 @@ test("debugging and code review playbooks attach to the right requests", () => {
   assert.equal(buildPacks[0]?.name, "sf-game-build", "full-game requests still lead with the game pack");
 });
 
+test("logic requests attach the game logic playbook", () => {
+  assert.match(trainingIndexLines(), /sf-logic/);
+  const names = (text) => autoTrainingPacks(text).map((pack) => pack.name);
+  assert.ok(names("Write the server logic for a two-player round with a countdown and a winner").includes("sf-logic"));
+  assert.ok(names("my round never restarts after the countdown").includes("sf-logic"));
+  const debugPacks = autoTrainingPacks("Fix the logic bug in my round state machine");
+  assert.equal(debugPacks[0]?.name, "sf-debug", "debug workflow stays first");
+  assert.ok(debugPacks.some((pack) => pack.name === "sf-logic"));
+  assert.ok(!names("Make a round table prop in the lobby").includes("sf-logic"), "a prop name is not a game round");
+  const arenaPacks = autoTrainingPacks("Build a complete round-based team arena minigame with a HUD and saved wins.");
+  assert.equal(arenaPacks[0]?.name, "sf-game-build");
+  assert.ok(arenaPacks.some((pack) => pack.name === "sf-logic"), "round-based full games attach the logic playbook");
+  const logic = autoTrainingPacks("Write the server logic for a two-player round with a countdown and a winner")
+    .find((pack) => pack.name === "sf-logic");
+  assert.match(logic.body, /Waiting -> Countdown -> Playing -> Results -> Waiting/);
+  assert.match(logic.body, /The next round never starts/);
+  assert.match(logic.body, /Exactly one winner/);
+});
+
+test("a reply whose end flag blocks its next-round call gets a repair issue", () => {
+  const reply = [
+    "Server Script in ServerScriptService:",
+    "",
+    "```lua",
+    "local roundEnded = false",
+    "local function startNext()",
+    "    if roundEnded then return end",
+    "    print(\"next round\")",
+    "end",
+    "function endRound()",
+    "    roundEnded = true",
+    "    startNext()",
+    "end",
+    "endRound()",
+    "```",
+  ].join("\n");
+  const check = reviewForgeChatReply(reply, { codeExpected: true });
+  assert.ok(check.errors.some((error) => /sets roundEnded = true and then calls startNext/.test(error)), check.errors.join("\n"));
+});
+
 test("memory trigger uses the same fit budget that trims the request", () => {
-  const window = FORGE_TRANSPORT.contextWindow;
+  const window = 16_384;
   const budget = fitBudgetTokens(window);
-  assert.equal(budget, 8_192, "the 16K Forge window keeps an 8K reply reserve");
+  assert.equal(budget, 8_192, "a 16K window keeps an 8K reply reserve");
   assert.equal(fitBudgetTokens(window, { extraTokens: 1_200 }), budget - 1_200);
   const convo = [
     { role: "system", content: "s".repeat(7_000) },
@@ -490,28 +554,63 @@ test("memory trigger uses the same fit budget that trims the request", () => {
 test("the chat loop wires context, reply checks and one repair pass", () => {
   const main = fs.readFileSync(path.join(__dirname, "..", "electron", "main.ts"), "utf8");
   assert.match(main, /forgeChatConversationContext\(messages,/);
+  assert.doesNotMatch(main, /const forgeConversationContext = forgeTurn/);
   assert.match(main, /reviewForgeChatReply\(assistantText, \{/);
   assert.match(main, /codeExpected: !wroteThisTurn && !changedThisTurn/);
   assert.match(main, /forgeChatReplyRepairPrompt\(replyCheck\)/);
-  assert.match(main, /forgeRepairRounds < 1/);
+  assert.match(main, /shouldRepairChatReply\(replyCheck, replyRepairRounds\)/);
   assert.match(main, /writeWarningShown = true/);
-  assert.match(main, /!writeWarningShown && forgeTurn/);
-  assert.match(main, /const memoryProbeTokens = estimateTokens\(\[/);
-  assert.match(main, /memoryBudgetTokens = forgeTurn/);
-  assert.match(main, /memoryProbeTokens > memoryBudgetTokens/);
-  assert.match(main, /\$\{systemHead\}\$\{forgeMemoryGuidance\}\$\{systemTail\}/);
-  assert.doesNotMatch(main, /forgeTurn && estimateTokens\(messages\) > FORGE_TRANSPORT\.contextWindow/);
-  assert.match(main, /forgeKnowledgeBudgetChars\(/);
-  assert.match(main, /forgeMemoryBudgetChars\(/);
-  assert.match(main, /reserveTokens: FORGE_CHAT_REPLY_RESERVE_TOKENS/);
-  assert.match(main, /refreshForgeRequest\(/, "an overflow retry rebuilds Forge's fitted request copy");
+  assert.match(main, /!writeWarningShown && !result\.truncated && assistantText/);
+  assert.doesNotMatch(main, /!writeWarningShown && forgeTurn/);
+  assert.match(main, /replyCheckOk = canLearnChatReply\(replyCheck\)/);
+  assert.match(main, /&& replyCheckOk/);
+  assert.match(main, /The code check found an issue/);
+  assert.doesNotMatch(main, /Forge V1\.0 found an issue/);
+  const badReply = { errors: ["Line 1: missing end"], fixes: [] };
+  const cleanReply = { errors: [], fixes: [] };
+  assert.equal(shouldRepairChatReply(badReply, 0), true);
+  assert.equal(shouldRepairChatReply(badReply, 1), false, "one repair pass per turn");
+  assert.equal(shouldRepairChatReply(cleanReply, 0), false);
+  assert.equal(canLearnChatReply(cleanReply), true);
+  assert.equal(canLearnChatReply(badReply), false, "a reply with a code defect is not learned");
+  assert.doesNotMatch(main, /forgeKnowledgeBudgetChars\(|forgeMemoryBudgetChars\(/);
+  assert.match(main, /const forgeProfile = isForgeProvider\(s\.providerId\);/);
+  assert.match(main, /buildForgePromptBlocks\(\{\s*forge: forgeProfile,/);
+  assert.match(main, /content: `\$\{systemHead\}\$\{memoryGuidance\}\$\{systemTail\}`/);
   assert.match(main, /sampling: o\.sampling && forgeTurn \? FORGE_CHAT_SAMPLING : undefined/);
+  assert.match(main, /ensureLocalForgeEngine/);
+  assert.match(main, /if \(isForgeProvider\(s\.providerId\)\) \{\s+s = resolveForgeChatSettings\(s\);/);
+  assert.match(main, /FORGE_TRANSPORT\.contextWindow/);
+  assert.match(main, /const chatVoice = `\\n\\n\$\{CHAT_VOICE\}\\n\\n\$\{CODING_VOICE\}\\n\\n\$\{LOGIC_VOICE\}\\n\\n\$\{FORGE_CHAT_VOICE\}`;/);
   assert.match(main, /forgeChatLessonQuestion\(/);
-  assert.match(FORGE_CHAT_VOICE, /complete fenced Luau example/);
+  assert.match(CODING_VOICE, /give working code, not only steps/);
+  assert.match(CODING_VOICE, /complete fenced/);
+  assert.match(CODING_VOICE, /When Studio is connected and the user asks for a change or game, build it in Studio with tools now/);
+  assert.match(CODING_VOICE, /Do not answer with steps, a plan or code alone/);
+  assert.match(CODING_VOICE, /one server owner/);
+  assert.match(CODING_VOICE, /BindToClose/);
+  assert.match(CODING_VOICE, /per-player debounce/);
+  assert.match(CODING_VOICE, /Verify: every helper exists/);
+  assert.match(CODING_VOICE, /For a bug report/);
+  assert.match(CODING_VOICE, /For a review/);
+  assert.match(CODING_VOICE, /End a code answer with a short test/);
+  assert.ok(CODING_VOICE.length <= 1300, `the shared coding standards stay compact, got ${CODING_VOICE.length} characters`);
+  assert.match(LOGIC_VOICE, /Use one phase value, not separate booleans/);
+  assert.match(LOGIC_VOICE, /Countdown starts Playing; it does not end the round/);
+  assert.match(LOGIC_VOICE, /Never set an end flag true/);
+  assert.match(LOGIC_VOICE, /Make rewards idempotent/);
+  assert.match(LOGIC_VOICE, /Trace one full run before sending/);
+  assert.ok(LOGIC_VOICE.length <= 1150, `the shared logic rules stay compact, got ${LOGIC_VOICE.length} characters`);
   assert.match(FORGE_CHAT_VOICE, /short follow-up/);
-  assert.match(FORGE_CHAT_VOICE, /Before you send code/);
-  assert.match(FORGE_CHAT_VOICE, /For a bug report/);
-  assert.match(FORGE_CHAT_VOICE, /For a code review/);
+  assert.match(FORGE_CHAT_VOICE, /Reference examples/);
+  assert.match(CHAT_VOICE, /Match the user's language, tone and message length/);
+  assert.match(CHAT_VOICE, /greeting, thanks or casual question/);
+  assert.match(CHAT_VOICE, /Voice examples:/);
+  assert.ok(CHAT_VOICE.length <= 1200, `the shared voice stays compact for the request, got ${CHAT_VOICE.length} characters`);
+  assert.ok(
+    main.includes("const chatVoice = `\\n\\n${CHAT_VOICE}\\n\\n${CODING_VOICE}\\n\\n${LOGIC_VOICE}\\n\\n${FORGE_CHAT_VOICE}`;"),
+    "every chat model gets the shared voice, coding standards, logic rules and Forge answer rules",
+  );
 });
 
 test("a coding request gets one more chance when the reply has no code, unfenced code or an unfinished part", () => {
@@ -519,6 +618,11 @@ test("a coding request gets one more chance when the reply has no code, unfenced
   assert.deepEqual(reviewForgeChatReply(proseOnly).errors, [], "without a coding request the same prose is fine");
   const checked = reviewForgeChatReply(proseOnly, { request: "how do I make a kill brick", codeExpected: true });
   assert.ok(checked.errors.some((error) => /no fenced Luau code block/.test(error)), checked.errors.join("\n"));
+  const followUpContext = forgeChatConversationContext([
+    { role: "user", content: "How do I make a coin that gives 10 coins on touch?" },
+  ], "fix it");
+  const followUp = reviewForgeChatReply(proseOnly, { request: "fix it", context: followUpContext, codeExpected: true });
+  assert.ok(followUp.errors.some((error) => /no fenced Luau code block/.test(error)), "a short follow-up keeps its coding subject for every provider");
   assert.deepEqual(
     reviewForgeChatReply(proseOnly, { request: "how do I make a kill brick", codeExpected: false }).errors,
     [],
@@ -778,45 +882,6 @@ test("newer lessons rank higher and a follow-up question keeps its earlier subje
   assert.match(follow, /sprint bar/);
   assert.match(follow, /Follow-up: make it mobile/);
   assert.ok(follow.length <= 300);
-});
-
-test("Forge prompt budgets keep room for lessons and sampling is sent as numeric engine controls", () => {
-  const window = FORGE_TRANSPORT.contextWindow;
-  const oldBudget = fitBudgetTokens(window, { extraTokens: 1_300 });
-  const forgeBudget = fitBudgetTokens(window, { reserveTokens: FORGE_CHAT_REPLY_RESERVE_TOKENS, extraTokens: 1_300 });
-  assert.equal(forgeBudget, window - FORGE_CHAT_REPLY_RESERVE_TOKENS - 1_300);
-  assert.ok(forgeBudget > oldBudget + 3_000, "the smaller reply reserve gives Forge more room for instructions");
-  assert.equal(fitCharsForTokens(1_000), 3_500);
-  assert.equal(
-    forgeKnowledgeBudgetChars(forgeBudget, 18_000),
-    Math.max(2_500, Math.min(12_000, fitCharsForTokens(Math.floor(forgeBudget * 0.66)) - 18_000)),
-  );
-  assert.equal(
-    forgeMemoryBudgetChars(forgeBudget, 25_000),
-    Math.max(2_000, Math.min(6_000, fitCharsForTokens(Math.floor(forgeBudget * 0.88)) - 25_000)),
-  );
-  assert.equal(forgeKnowledgeBudgetChars(4_000, 10_000), 2_500, "the block never drops below its small floor");
-  assert.equal(forgeMemoryBudgetChars(4_000, 50_000), 2_000, "memory never drops below its small floor");
-
-  const body = JSON.parse(buildChatRequestBody({
-    model: "forge-ai-v1.0",
-    messages: [{ role: "user", content: "hi" }],
-    stream: true,
-    sampling: FORGE_CHAT_SAMPLING,
-  }));
-  assert.equal(body.temperature, 0.7);
-  assert.equal(body.top_p, 0.8);
-  assert.equal(body.top_k, 20);
-  assert.equal(body.repeat_penalty, 1.05);
-  assert.equal(body.max_tokens, 3_584);
-  const plain = JSON.parse(buildChatRequestBody({
-    model: "m",
-    messages: [],
-    stream: true,
-    sampling: { temperature: undefined, max_tokens: 10 },
-  }));
-  assert.equal(plain.max_tokens, 10);
-  assert.equal("temperature" in plain, false, "undefined controls are never sent");
 });
 
 test("a learned lesson stores its creation time in the compact journal", async () => {

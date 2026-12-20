@@ -89,9 +89,10 @@ Never add `ZAI_API_KEY`, `CEREBRAS_API_KEY` or `OPENROUTER_API_KEY` to GitHub.
   leaks.
 - The provider keys are Cloudflare secrets. Never put them in `wrangler.toml`, GitHub, the app, or
   a log.
-- Add a Cloudflare Rate Limiting rule for this Worker (for example 60 requests a minute per IP).
-  The Worker also checks an optional `RATE_LIMITER` binding and returns a clear 429 with
-  `Retry-After` when it is configured.
+- `wrangler.toml` defines the `RATE_LIMITER` binding (60 requests a minute per IP, namespace
+  `1001`). The Worker calls it and returns a clear 429 with `Retry-After`. The limit takes effect
+  after the next `wrangler deploy`. You can also add a Cloudflare Rate Limiting rule for the
+  Worker as a second layer.
 - The request body limit is 2 MB. The relay accepts only the listed models and paths.
 - Upstream error bodies are passed through only after the provider key is redacted.
 - The free upstream quotas are shared by every user. A small user base is the intended use.

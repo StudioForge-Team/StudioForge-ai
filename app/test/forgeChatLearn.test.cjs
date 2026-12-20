@@ -14,6 +14,50 @@ function readCorpusText(root) {
   return fs.existsSync(legacy) ? fs.readFileSync(legacy, "utf8") : "";
 }
 
+test("turning the Forge chat target off after a chat keeps its pending index rebuild", () => {
+  const root = path.join(os.tmpdir(), `sf-chat-learn-flush-${process.pid}-${Date.now()}`);
+  const previous = process.env.LOCALAPPDATA;
+  process.env.LOCALAPPDATA = root;
+  const mock = {
+    app: { getPath: (name) => name === "temp" ? os.tmpdir() : root, getAppPath: () => process.cwd() },
+    BrowserWindow: { getAllWindows: () => [] },
+    ipcMain: { handle: () => undefined },
+  };
+  const load = Module._load;
+  Module._load = function (request, parent, isMain) {
+    if (request === "electron") return mock;
+    return load.call(this, request, parent, isMain);
+  };
+  try {
+    const trainer = require("../dist-electron/forgeChatTraining.js");
+    trainer.setForgeChatTrainingEnabled(true);
+    const learned = trainer.rememberForgeChatTurn(
+      "Write a jump pad.",
+      "Use a server Script with a Touched event, a debounce and a velocity change so the pad launches one player once.",
+    );
+    assert.equal(learned.chatLessons, 1);
+    // Switch the target off inside the debounce window: the raw lesson must still be indexed.
+    trainer.setForgeChatTrainingEnabled(false);
+    const flushed = trainer.flushForgeChatLearning();
+    assert.ok(flushed && flushed.ok, "the pending rebuild is not dropped when the target turns off");
+    const status = trainer.forgeChatTrainingStatus();
+    assert.equal(status.chatLessons, 1);
+    assert.ok(status.quality > 0, `quality was not saved: ${status.quality}`);
+    assert.ok(status.trainedAt, "the lesson card keeps its trained time");
+    assert.equal(status.teacherPending, 1, "the teacher still waits for the target to turn on");
+  } finally {
+    try {
+      require("../dist-electron/forgeChatTraining.js").setForgeChatTrainingEnabled(true);
+    } catch {
+      // The module may not have loaded yet.
+    }
+    Module._load = load;
+    if (previous === undefined) delete process.env.LOCALAPPDATA;
+    else process.env.LOCALAPPDATA = previous;
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("a finished chat becomes one redacted local lesson", async () => {
   const root = path.join(os.tmpdir(), `sf-chat-learn-${process.pid}-${Date.now()}`);
   const previous = process.env.LOCALAPPDATA;
@@ -93,7 +137,7 @@ test("a batch of finished replies from other models becomes local lessons", asyn
   }
 });
 
-test("the Forge chat target gates automatic lesson learning", () => {
+test("finished chats are always learned, while the Forge chat target gates the teacher", () => {
   const root = path.join(os.tmpdir(), `sf-chat-target-${process.pid}-${Date.now()}`);
   const previous = process.env.LOCALAPPDATA;
   process.env.LOCALAPPDATA = root;
@@ -110,24 +154,25 @@ test("the Forge chat target gates automatic lesson learning", () => {
   try {
     const trainer = require("../dist-electron/forgeChatTraining.js");
     trainer.setForgeChatTrainingEnabled(false);
-    assert.equal(
-      trainer.rememberForgeChatTurn(
-        "Write a coin pickup.",
-        "Use a server Script with a Touched event, a debounce and a leaderstats coin reward so one pickup pays once.",
-      ),
-      null,
-    );
-    assert.equal(trainer.forgeChatTrainingStatus().chatLessons, 0);
-    const chatDir = path.join(root, "StudioForge", "forge", "chat-training");
-    assert.equal(fs.existsSync(path.join(chatDir, "index.json")), false, "target off must not rebuild the chat index");
-    trainer.setForgeChatTrainingEnabled(true);
-    const learned = trainer.rememberForgeChatTurn(
+    const learnedOff = trainer.rememberForgeChatTurn(
       "Write a coin pickup.",
       "Use a server Script with a Touched event, a debounce and a leaderstats coin reward so one pickup pays once.",
     );
-    assert.equal(learned.chatLessons, 1);
+    assert.equal(learnedOff.chatLessons, 1, "target off still learns the finished chat");
     trainer.flushForgeChatLearning();
-    assert.equal(trainer.forgeChatTrainingStatus().chatLessons, 1);
+    const paused = trainer.forgeChatTrainingStatus();
+    assert.equal(paused.chatLessons, 1);
+    assert.equal(paused.teacherPending, 1, "target off pauses the teacher, not raw learning");
+    assert.match(readCorpusText(root), /coin pickup/);
+    assert.doesNotMatch(paused.teacherStatus, /pending lessons wait/i);
+    trainer.setForgeChatTrainingEnabled(true);
+    const learned = trainer.rememberForgeChatTurn(
+      "Write a second coin pickup.",
+      "Use a server Script with a Touched event, a debounce and a leaderstats coin reward so one pickup pays once.",
+    );
+    assert.equal(learned.chatLessons, 2);
+    trainer.flushForgeChatLearning();
+    assert.equal(trainer.forgeChatTrainingStatus().chatLessons, 2);
   } finally {
     try {
       require("../dist-electron/forgeChatTraining.js").setForgeChatTrainingEnabled(true);

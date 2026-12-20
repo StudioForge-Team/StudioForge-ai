@@ -1,6 +1,6 @@
-// Thinking controls follow the provider's published levels for ordinary free models. Forge V1.0
-// shows every level plus Auto; a level the provider does not publish goes to the nearest
-// level it does publish. Providers that publish nothing get a truthful static fallback.
+// Thinking controls follow the provider's published levels. Forge V1.0 runs on the local engine
+// on this PC and exposes every level; Forge adds the chosen level to its own instructions. Remote
+// models use their published levels; providers that publish nothing get a truthful static fallback.
 
 import { effortToSend } from "../electron/reasoning";
 import type { ModelReasoning } from "./chat/modelChoices";
@@ -105,49 +105,11 @@ function publishedThinkingView(cap: ReasoningCapability | undefined, current: st
   };
 }
 
-const ALL_LEVELS = ["none", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
-
-/** Forge V1.0 offers every level plus Auto, even when a provider publishes only a few. */
 export function thinkingView(
   cap: ReasoningCapability | undefined,
   current: string | undefined,
-  allLevels = false,
 ): ThinkingView {
-  if (!allLevels) return publishedThinkingView(cap, current);
-  const saved = (current ?? "").toLowerCase() === "off" ? "none" : (current ?? "").toLowerCase();
-  const options: ThinkingOption[] = [
-    { value: "auto", label: "Auto" },
-    ...ALL_LEVELS.map((level) => {
-      // Show where a level the provider does not publish will land. The request maps it to the
-      // nearest published level, so the control never claims an exact level the server ignores.
-      const sent = effortToSend(cap, level);
-      return {
-        value: level,
-        label: sent && sent !== level ? `${levelLabel(level)} · sends ${levelLabel(sent)}` : levelLabel(level),
-      };
-    }),
-  ];
-  const defaultEffort = cap?.defaultEffort?.toLowerCase();
-  const preferred = options.some((option) => option.value === saved)
-    ? saved
-    : defaultEffort && options.some((option) => option.value === defaultEffort)
-      ? defaultEffort
-      : "auto";
-  const published = Boolean(cap?.supported && cap.efforts?.length);
-  return {
-    options,
-    value: preferred,
-    disabled: false,
-    note: published
-      ? "Every level is available for Forge V1.0. Forge includes the chosen level in its own instructions; Auto lets it decide."
-      : cap?.supported
-        ? "Every level is available for Forge V1.0. This model reports no levels, so Auto lets it decide."
-        : cap && !cap.supported
-          ? "Every level is available for Forge V1.0. This model does not advertise thinking; no effort is sent."
-          : "Every level is available for Forge V1.0. No model levels are known yet; Auto lets the model decide.",
-    unknown: !cap?.supported,
-    automatic: !cap?.efforts?.length,
-  };
+  return publishedThinkingView(cap, current);
 }
 
 /** The level to show for a thinking view: the chosen option, or its first safe fallback. */
