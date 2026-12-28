@@ -15,40 +15,20 @@ The site is published as a Freebuff Site named **StudioForge AI**.
 
 ## Deploy
 
-1. Copy the public files into a build folder:
+1. Stage the build folder (it is ignored by git):
 
    ```bash
-   cd app/site
-   rm -rf deploy-build && mkdir -p deploy-build/assets
-   cp index.html styles.css main.js deploy-build/assets/
-   cp -r img fonts deploy-build/assets/
+   node app/site/build-deploy.mjs
    ```
 
-2. Write `deploy-build/worker.mjs`:
+   The script tests that the site inputs exist, then copies `index.html`, `styles.css`,
+   `main.js`, `img/` and `fonts/` into `app/site/deploy-build/assets/` and writes
+   `worker.mjs` and `manifest.json` beside that folder. `worker.mjs` only calls
+   `env.ASSETS.fetch(request)`; `manifest.json` names it as the `esm` entrypoint and sets
+   `assetsDirectory` to `assets` with `spa: false`.
 
-   ```js
-   export default {
-     async fetch(request, env) {
-       return env.ASSETS.fetch(request);
-     },
-   };
-   ```
+2. Deploy `app/site/deploy-build/manifest.json` to the **preview** environment, check the
+   preview URL, then deploy the same folder to **production** and publish it.
 
-3. Write `deploy-build/manifest.json`:
-
-   ```json
-   {
-     "entrypoint": "worker.mjs",
-     "compatibilityDate": "2026-12-28",
-     "modules": [{ "name": "worker.mjs", "type": "esm", "path": "worker.mjs" }],
-     "assetsDirectory": "assets",
-     "spa": false
-   }
-   ```
-
-4. Deploy the build folder to the **preview** environment with `app/site/deploy-build/manifest.json`
-   as the manifest, check the preview URL, then deploy the same folder to **production** and
-   publish it.
-
-`deploy-build/` is ignored by git. It must stay inside the workspace and must not start with a
-dot, and the assets folder must not contain hidden files, source maps or keys.
+`deploy-build/` must stay inside the workspace and must not start with a dot, and the assets
+folder must not contain hidden files, source maps or keys.

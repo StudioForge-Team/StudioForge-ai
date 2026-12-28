@@ -170,7 +170,7 @@ CI runs typecheck and tests on Linux, and builds on macOS and Windows. Tag pushe
 - **macOS (0.1.30):** `StudioForge-0.1.30-arm64.dmg` (200,514,416 bytes) and `StudioForge-0.1.30-x64.dmg` (204,561,510 bytes), plus matching update zips `StudioForge-0.1.30-arm64.zip` (195,896,770 bytes) and `StudioForge-0.1.30-x64.zip` (199,947,463 bytes) — unsigned keyless builds
 - **SHA-256 (macOS):** arm64 DMG `21c22fdb69ee9501fd4e721892d7cb662ce06a13b7a5417e7391b3b88b5afb67`; arm64 ZIP `77474d8181d8f4a767a180177c8c1548de80971bb17f193846bbea2ee6b59476`; x64 DMG `9c6b5b125ed2ccdd31b045c2e0d50566c4034245c5b9fa31a2b0e23ab160c68e`; x64 ZIP `2cf8df6cc8560bdd5754ee1c5fa0be3290d91fa64544c51aece12490164718d1`
 - **Checksums:** [SHA256SUMS.txt](SHA256SUMS.txt) covers the Windows installer, portable zip, app bundle zip, macOS DMGs and update zips, `latest.yml`, and `latest-mac.yml`; the two `latest` manifests also carry SHA-512 hashes for every file they list.
-- **Updates:** Windows builds check the release feed and install an update only when you choose **Restart**. On macOS, download the new `.dmg` until the build is signed and notarized.
+- **Updates:** The public Windows 0.1.36 builds ship without an update feed, so they do not check automatically: download the new installer or portable zip and install it over the old version. The app's App updates card shows the same note. On macOS, download the new `.dmg` until the build is signed and notarized.
 - **Changelog:** [CHANGELOG.md](CHANGELOG.md)
 - **License:** [Proprietary](LICENSE)
 

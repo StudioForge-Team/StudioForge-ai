@@ -1,5 +1,5 @@
 // StudioForge site behaviour: nav state, scroll reveals, a light pointer tilt on the
-// mockup, and platform detection that never promises a build that does not exist.
+// mockup, platform detection for the hero note, hero button and download cards, and the demo.
 (function () {
   const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
@@ -323,12 +323,29 @@
   };
 
   const os = detect();
-  const labels = { windows: "Windows", macos: "macOS", other: "your system" };
 
-  /* Public builds are keyless. The Windows installer is the main button; macOS builds stay on
-   *  0.1.30 until the next macOS release build, so the macOS button opens the download cards. */
+  /* Public builds are keyless. The Windows installer is the main button. On macOS the hero
+   *  button opens the download cards, where both macOS 0.1.30 builds (arm64 and x64) are listed. */
   const card = document.querySelector(`.platform[data-os="${os}"]`);
   if (card) card.classList.add("current");
+
+  const heroDownload = document.getElementById("hero-download");
+  const heroMac = document.getElementById("hero-download-mac");
+  const heroLabel = document.getElementById("hero-download-label");
+  const heroMetaEl = document.getElementById("hero-download-meta");
+  if (heroDownload && os === "macos") {
+    heroDownload.href = "#downloads";
+    const glyph = heroDownload.querySelector("svg.os-glyph");
+    if (glyph) {
+      glyph.classList.remove("win");
+      glyph.classList.add("mac");
+      const use = glyph.querySelector("use");
+      if (use) use.setAttribute("href", "#i-apple");
+    }
+    if (heroLabel) heroLabel.textContent = "Download for macOS";
+    if (heroMetaEl) heroMetaEl.textContent = "0.1.30";
+    if (heroMac) heroMac.hidden = true;
+  }
 
   const meta = document.getElementById("hero-meta");
   if (meta) {
