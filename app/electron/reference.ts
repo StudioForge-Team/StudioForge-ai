@@ -50,7 +50,7 @@ const RETRYABLE = new Set([408, 425, 429, 500, 502, 503, 504]);
  */
 let throttledUntil = 0;
 
-async function politeFetch(
+export async function politeFetch(
   fetchImpl: typeof fetch,
   url: string,
   headers: Record<string, string>,
@@ -173,7 +173,7 @@ export function findCachedReference(file: string, query: string): SubjectReferen
   return readReferenceCache(file).find((entry) => sameQuery(entry.query, query))?.reference ?? null;
 }
 
-function shortExtract(text: string): string {
+export function shortExtract(text: string): string {
   const clean = text.replace(/\s+/g, " ").trim();
   if (clean.length <= MAX_EXTRACT) return clean;
   const cut = clean.slice(0, MAX_EXTRACT);
@@ -265,13 +265,13 @@ function decodeEntities(value: string): string {
   });
 }
 
-function cleanHtml(value: string): string {
+export function cleanHtml(value: string): string {
   return decodeEntities(value.replace(/<[^>]*>/g, " ")).replace(/\s+/g, " ").trim();
 }
 
-type WebResult = { title: string; snippet: string; url?: string };
+export type WebResult = { title: string; snippet: string; url?: string };
 
-function resultUrl(href: string | undefined): string | undefined {
+export function resultUrl(href: string | undefined): string | undefined {
   if (!href) return undefined;
   try {
     const parsed = new URL(href.startsWith("//") ? `https:${href}` : href);
@@ -283,7 +283,7 @@ function resultUrl(href: string | undefined): string | undefined {
 }
 
 /** DuckDuckGo's HTML endpoint works without a key and covers subjects Wikipedia does not have. */
-function parseSearchResults(html: string): WebResult[] {
+export function parseSearchResults(html: string): WebResult[] {
   const titles = [...html.matchAll(/<a\b[^>]*class="[^"]*result__a[^"]*"[^>]*>([\s\S]*?)<\/a>/gi)];
   const snippets = [...html.matchAll(/<a\b[^>]*class="[^"]*result__snippet[^"]*"[^>]*>([\s\S]*?)<\/a>/gi)];
   return titles.map((match, index) => {
@@ -404,7 +404,7 @@ async function duckduckgo(query: string, fetchImpl: typeof fetch, timeoutMs: num
   };
 }
 
-async function fetchSearchResults(query: string, fetchImpl: typeof fetch, timeoutMs: number, signal?: AbortSignal): Promise<WebResult[]> {
+export async function fetchSearchResults(query: string, fetchImpl: typeof fetch, timeoutMs: number, signal?: AbortSignal): Promise<WebResult[]> {
   const response = await politeFetch(
     fetchImpl,
     `https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}`,

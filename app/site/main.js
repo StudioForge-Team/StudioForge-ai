@@ -325,43 +325,19 @@
   const os = detect();
   const labels = { windows: "Windows", macos: "macOS", other: "your system" };
 
-  /** Apple Silicon and Intel Macs need different DMGs. Browsers only expose this as a GPU
-   *  renderer hint; when it is hidden, send the visitor to the release page to choose. */
-  const SECURE_BUILD = "https://github.com/StudioForge-Team/studioforge-ai#free-owner-key-models-app-owner";
-
+  /* Public builds are keyless. The Windows installer is the main button; macOS builds stay on
+   *  0.1.30 until the next macOS release build, so the macOS button opens the download cards. */
   const card = document.querySelector(`.platform[data-os="${os}"]`);
-  if (card) {
-    card.classList.add("current");
-    const tag = card.querySelector("[data-tag]");
-    if (tag && (os === "windows" || os === "macos")) tag.textContent = "Build pending";
-  }
+  if (card) card.classList.add("current");
 
   const meta = document.getElementById("hero-meta");
   if (meta) {
-    const base = "Windows 10 / 11 · x64 · free · no account needed to start";
+    const base = "Windows 10 / 11 · x64 · free · keyless build · no account needed to start";
     if (os === "macos") {
-      meta.textContent = "macOS · Apple Silicon and Intel · free · no account needed to start";
+      meta.textContent = "macOS · Apple Silicon and Intel · free · keyless build · no account needed to start";
     } else {
       meta.textContent = base;
     }
-  }
-
-  const macCardDownload = document.getElementById("mac-card-download");
-  if (macCardDownload) {
-    macCardDownload.href = SECURE_BUILD;
-    macCardDownload.textContent = "Secure build steps";
-  }
-
-  const heroDownload = document.getElementById("hero-download");
-  const heroMac = document.getElementById("hero-download-mac");
-  const heroMeta = document.getElementById("hero-download-meta");
-  const label = document.getElementById("hero-download-label");
-
-  if (heroDownload) {
-    heroDownload.href = SECURE_BUILD;
-    if (label) label.textContent = "Secure build steps";
-    if (heroMeta) heroMeta.textContent = "Pending";
-    if (heroMac) heroMac.hidden = true;
   }
 
   /* ---- Active section in the nav ---- */

@@ -137,6 +137,7 @@ export const TOOL_LABELS: Record<string, string> = {
   user_mouse_input: "Simulating pointer input",
   user_keyboard_input: "Simulating keyboard input",
   http_get: "Reading Roblox documentation",
+  web_search: "Searching the internet",
 };
 
 /** Only stable project reads are reusable. Runtime state, output and input are always live. */
@@ -148,6 +149,31 @@ export function isCacheableRead(name: string): boolean {
 export function labelForTool(name: string): string {
   return TOOL_LABELS[name] ?? "Roblox Studio tool";
 }
+
+/**
+ * First-class internet access for every chat model, including Forge V1.0. It runs in the app
+ * through StudioForge Search (local index, page reader, ranking and cited synthesis) and needs no
+ * Studio connection. Only the search phrase leaves this PC; the user's files and chat stay local.
+ */
+export const WEB_SEARCH_TOOL_DEF = {
+  type: "function" as const,
+  function: {
+    name: "web_search",
+    description:
+      "Search the internet for current facts, documentation, release notes, prices, events or anything you cannot confirm from the project. Returns a cited answer built from real web pages by StudioForge Search. Use it when the user asks you to search online, look something up, or check current information, and cite the sources in your reply.",
+    parameters: {
+      type: "object",
+      properties: {
+        query: {
+          type: "string",
+          description: "A short, specific web search phrase, for example 'latest Roblox Studio release notes'.",
+        },
+      },
+      required: ["query"],
+      additionalProperties: false,
+    },
+  },
+};
 
 /** The AI can pause and ask one question with optional choices, then continue the task. */
 export const ASK_USER_TOOL_DEF = {

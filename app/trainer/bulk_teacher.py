@@ -1,14 +1,16 @@
-"""Generate several 550B teacher coding lessons at once, following the code course.
+"""Generate several 550B teacher lessons at once, following the code course.
 
-Every topic is a working-code task; lessons keep the shared coding and logic standards.
-The normal teacher is sequential. This helper asks the same 550B model for a list of
-questions for the next stage, then requests and validates the lessons in parallel.
+Coding lessons keep the shared coding and logic standards. Logic and plain-answer stages
+produce step-by-step or prose lessons with a plan and no code block. The normal teacher
+is sequential. This helper asks the same 550B model for a list of questions for the next
+stage, then requests and validates the lessons in parallel.
 It only appends valid teacher lessons to the same JSONL file, so the student stays
 teacher-only. The next stage is chosen from the lessons already in the file, so a
 large batch never skips a stage, and after the last stage it cycles for review.
 
     python trainer/bulk_teacher.py --target 20 --workers 4
     python trainer/bulk_teacher.py --plan --workers 4
+    python trainer/bulk_teacher.py --preset local --target 4 --workers 1   # on-PC Qwen teacher
 """
 
 from __future__ import annotations
@@ -16,6 +18,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 import time
 import urllib.error
@@ -23,8 +26,89 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+PLAN_SYSTEM = (
+    "You plan short coding answers for a Luau assistant. Return one or two plain sentences, "
+    "at most 35 words, that say how to solve the task. Do not write code, bullet points, or "
+    "markdown. Start with 'I will'."
+)
+PLAN_SYSTEM_PLAIN = (
+    "You plan short answers for a tutor assistant. Return one or two plain sentences, "
+    "at most 35 words, that say how to answer the question (for logic: find the facts, "
+    "do the steps, check the result; for prose: explain clearly in plain words; for a word: give its meaning "
+    "and an example). "
+    "Do not write code, bullet points, or markdown. Start with 'I will'."
+)
+
+
+def clean_plan(raw: str) -> str:
+    """Keep a short plain plan that fits before the code answer."""
+    text = re.sub(r"```.*?```", " ", raw or "", flags=re.S)
+    text = re.sub(r"\s+", " ", text).strip().strip("\"'` ")
+    text = re.sub(r"^(?:plan|thinking|thought)\s*[:\-]\s*", "", text, flags=re.I)
+    if len(text) > 150:
+        cut = text[:150]
+        end = max(cut.rfind(". "), cut.rfind("! "), cut.rfind("? "))
+        if end > 50:
+            text = cut[:end + 1]
+        else:
+            words: list[str] = []
+            for word in text.split():
+                if len(" ".join([*words, word])) > 150:
+                    break
+                words.append(word)
+            text = " ".join(words).rstrip(",;:- ")
+            trimmed = re.sub(
+                r"(?:\s+(?:a|an|the|to|of|and|or|with|for|in|on|at|by|from|that|is|are|inside|using|into|"
+                r"until|when|so|then|if|because|while|before|after|as|like|per|via|about|over|under|"
+                r"saves?|adds?|checks?|grants?|updates?|award\w*|store\w*|increments?|deducts?))+\s*$",
+                "",
+                text,
+                flags=re.I,
+            ).rstrip(",;:- ")
+            text = (trimmed or text) + "."
+    if text and not re.match(r"^I will\b", text):
+        text = "I will " + text[0].lower() + text[1:]
+    if text and not text.endswith((".", "!", "?")):
+        text += "."
+    return text
+
+
+def make_plan(topic: str, route: dict | None = None, kind: str = "code") -> str:
+    """Ask the teacher for the short plan the student learns before its answer."""
+    route = route or BEST_PRESET
+    plain = kind in ("logic", "prose", "speech", "definition")
+    for _ in range(2):
+        try:
+            raw = chat(
+                base_url=route["base_url"],
+                model=route["model"],
+                system=PLAN_SYSTEM_PLAIN if plain else PLAN_SYSTEM,
+                user=f"Task: {topic.strip()}\nWrite the short plan now.",
+                temperature=0.3,
+                max_tokens=140,
+                timeout=60,
+                effort="none",
+            )
+            plan = clean_plan(raw or "")
+            if len(plan) >= 20:
+                return plan
+        except Exception as error:  # noqa: BLE001 - a plan must not discard the lesson
+            print(f"plan request failed: {error}", flush=True)
+    task = re.sub(r"\s+", " ", topic).strip().rstrip("?.!")
+    if kind == "logic":
+        return f"I will work through this step by step and check the answer: {task}."
+    if kind == "prose":
+        return f"I will explain this clearly in plain words: {task}."
+    if kind == "speech":
+        return f"I will answer this casual message in a friendly Forge V1.0 voice: {task}."
+    if kind == "definition":
+        return f"I will give the meaning of this word in plain words with an example: {task}."
+    return f"I will write Luau code for this task: {task}."
+
+
 from forge_teacher import (  # noqa: E402
     BEST_PRESET,
+    LOCAL_PRESET,
     TOPIC_SYSTEM,
     ask,
     chat,
@@ -33,6 +117,7 @@ from forge_teacher import (  # noqa: E402
     plan_complete,
     stage_counts_for,
     stage_need,
+    stage_kind,
     topic_key,
     topic_prompt,
     valid_lesson,
@@ -92,7 +177,9 @@ def make_topics(
     recent: list[str],
     stage: dict,
     review: bool,
+    route: dict | None = None,
 ) -> list[str]:
+    route = route or BEST_PRESET
     topics: list[str] = []
     want = max(1, count)
     extra = (
@@ -102,8 +189,8 @@ def make_topics(
     for attempt in range(3):
         try:
             raw = ask_with_backoff(
-                base_url=BEST_PRESET["base_url"],
-                model=BEST_PRESET["model"],
+                base_url=route["base_url"],
+                model=route["model"],
                 system=TOPIC_SYSTEM,
                 user=topic_prompt(stage, recent + topics, review) + extra,
                 temperature=0.95,
@@ -127,14 +214,15 @@ def make_topics(
     return topics
 
 
-def make_lesson(topic: str, retries: int, stage: dict) -> tuple[str, str, str]:
+def make_lesson(topic: str, retries: int, stage: dict, route: dict | None = None) -> tuple[str, str, str, str]:
+    route = route or BEST_PRESET
     attempt = 0
     rate_waits = 0
     while True:
         try:
             answer = ask(
-                BEST_PRESET["base_url"],
-                BEST_PRESET["model"],
+                route["base_url"],
+                route["model"],
                 topic,
                 timeout=300,
                 effort="medium",
@@ -148,19 +236,19 @@ def make_lesson(topic: str, retries: int, stage: dict) -> tuple[str, str, str]:
                 time.sleep(wait)
                 continue
             if attempt >= retries:
-                return topic, "", str(error)
+                return topic, "", str(error), ""
             attempt += 1
             continue
         except Exception as error:  # noqa: BLE001 - report the provider error
             if attempt >= retries:
-                return topic, "", str(error)
+                return topic, "", str(error), ""
             attempt += 1
             continue
         ok, reason = valid_lesson(topic, answer, stage)
         if ok:
-            return topic, answer, ""
+            return topic, answer, "", make_plan(topic, route, stage_kind(stage))
         if attempt >= retries:
-            return topic, "", reason
+            return topic, "", reason, ""
         attempt += 1
 
 
@@ -174,8 +262,9 @@ def make_batch(
     before: int,
     stage: dict,
     review: bool,
+    route: dict | None = None,
 ) -> tuple[int, int]:
-    topics = make_topics(count, seen, recent, stage, review)
+    topics = make_topics(count, seen, recent, stage, review, route)
     if not topics:
         return 0, 0
     for topic in topics:
@@ -185,9 +274,9 @@ def make_batch(
     added = 0
     failed = 0
     with ThreadPoolExecutor(max_workers=workers) as pool:
-        futures = {pool.submit(make_lesson, topic, retries, stage): topic for topic in topics}
+        futures = {pool.submit(make_lesson, topic, retries, stage, route): topic for topic in topics}
         for future in as_completed(futures):
-            topic, answer, reason = future.result()
+            topic, answer, reason, think = future.result()
             if answer:
                 with open(out, "a", encoding="utf-8") as handle:
                     handle.write(json.dumps({
@@ -196,6 +285,8 @@ def make_batch(
                             {"role": "assistant", "content": answer},
                         ],
                         "stage": stage["name"],
+                        "kind": stage_kind(stage),
+                        "think": think,
                     }, ensure_ascii=False) + "\n")
                 added += 1
                 print(f"[{before + added}] [{stage['name']}] {topic} ({len(answer)} chars)", flush=True)
@@ -212,17 +303,25 @@ def main() -> int:
     parser.add_argument("--plan", action="store_true", help="stop after one pass of every course stage")
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--retries", type=int, default=1)
+    parser.add_argument(
+        "--preset",
+        choices=("best", "local"),
+        default="best",
+        help="best uses the free keyless AI teacher; local uses the on-PC Qwen teacher on 127.0.0.1:11436 (start it first; --workers 1 is best)",
+    )
     args = parser.parse_args()
     if args.target < 0:
         parser.error("--target cannot be negative")
     if args.workers <= 0:
         parser.error("--workers must be greater than zero")
     os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
+    route = LOCAL_PRESET if args.preset == "local" else BEST_PRESET
     seen, recent, before, counts = existing_topics(args.out)
     target = None if args.plan else (args.target or None)
     print(json.dumps({
         "out": os.path.abspath(args.out),
         "existing": before,
+        "preset": args.preset,
         "target": target if target is not None else ("plan" if args.plan else "endless"),
         "next_stage": next_stage(counts)["name"],
         "stages_done": sum(1 for stage in counts.values() if stage > 0),
@@ -257,7 +356,7 @@ def main() -> int:
             want = max(1, min(args.workers * 2, remaining))
             batch_added, batch_failed = make_batch(
                 want, seen, recent, args.workers, args.retries, args.out,
-                before + added, stage, review,
+                before + added, stage, review, route,
             )
             added += batch_added
             failed += batch_failed

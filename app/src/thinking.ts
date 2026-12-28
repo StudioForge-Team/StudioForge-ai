@@ -1,5 +1,5 @@
 // Thinking controls follow the provider's published levels. Forge V1.0 runs on the local engine
-// on this PC and exposes every level; Forge adds the chosen level to its own instructions. Remote
+// on this PC, exposes every level, and reads the chosen level from Forge's instructions. Remote
 // models use their published levels; providers that publish nothing get a truthful static fallback.
 
 import { effortToSend } from "../electron/reasoning";

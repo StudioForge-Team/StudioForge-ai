@@ -10,10 +10,11 @@ import {
 } from "./forgeChat";
 
 /**
- * Forge V1.0 is the fresh-install model. It is StudioForge's own app-level profile, and chat runs
- * it on the local engine on this PC (a local llama.cpp server with Qwen2.5 Coder 1.5B). No chat
- * request for Forge V1.0 goes to a free remote route. Other models the user picks can still use
- * free remote routes.
+ * Forge V1.0 is the fresh-install model. It is StudioForge's own model profile, and chat runs it
+ * on StudioForge's own student model trained from scratch on this PC (a local Python server).
+ * Qwen2.5 Coder 1.5B is only the training teacher, never the chat model. No chat request for
+ * Forge V1.0 goes to a free remote route. Other models the user picks can still use free remote
+ * routes.
  */
 export const CHAT_DEFAULTS_REVISION = 5;
 

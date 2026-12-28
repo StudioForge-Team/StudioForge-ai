@@ -227,8 +227,8 @@ export function buildModelChoices(
   if (saved && !kept.includes(saved)) kept[kept.length - 1] = saved;
   const ranked = kept.sort((a, b) => compareChoices(a, b, current));
   if (!options?.brandForge) return ranked;
-  // Forge V1.0 is our own model profile, not a renamed third-party row. The main process runs
-  // this model id on the local engine on this PC; the brand owns the name, voice and memory.
+  // Forge V1.0 is our own model, not a renamed third-party row. The main process runs this
+  // model id on StudioForge's own model on this PC; the brand owns the name, voice and memory.
   return [
     {
       key: modelChoiceKey(FORGE_CHAT_PROVIDER, FORGE_CHAT_MODEL),
@@ -252,7 +252,7 @@ export function buildModelChoices(
       rank: 1_000,
       facts: FORGE_ROW_FACTS,
       contextWindow: FORGE_CHAT_REQUEST_CONTEXT,
-      searchText: "forge v1.0 forge chat forge ai v1.0 forge ai app model studioforge ai our ai local ai on this pc free local qwen2.5 coder powerful 5m local memory 16k request context thinking training",
+      searchText: "forge v1.0 forge chat forge ai v1.0 forge ai app model studioforge ai our ai own model local ai on this pc free local model trained here multi-edit internet web search powerful 5m local memory 16k request context thinking training",
     },
     ...ranked,
   ];

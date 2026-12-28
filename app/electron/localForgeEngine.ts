@@ -6,21 +6,24 @@ import path from "node:path";
 import { trainerBudget } from "./trainerBudget";
 
 /**
- * Local engine for Forge V1.0 chat and the Local AI teacher during training.
+ * Local engines for Forge V1.0 chat and the Local AI teacher during training.
  *
- * The app looks for the llama.cpp runner and the small Qwen code model in the user's local
- * app-data folder. Nothing is sent off this PC. The runner exposes an OpenAI-compatible endpoint:
- * Forge V1.0 chat uses its own server on port 11435, and the Local AI teacher uses a second
- * server on port 11436 with the Trainer's CPU thread and GPU memory limits. Other chat models use
- * free remote routes and never start this engine.
+ * Forge V1.0 chat runs StudioForge's own from-scratch student model (PyTorch, CPU) through its
+ * own server on port 11435. Qwen2.5 Coder 1.5B is never the Forge chat model: it is only the
+ * Local AI teacher, served by llama.cpp on port 11436 with the Trainer's CPU thread and GPU
+ * memory limits, that refines lessons for training. Nothing is sent off this PC. Other chat
+ * models use free remote routes and never start these engines.
  */
 export const LOCAL_FORGE_CHAT_PORT = 11435;
 export const LOCAL_FORGE_TEACHER_PORT = 11436;
-const CHAT_CONTEXT = 16_384;
 const TEACHER_CONTEXT = 8_192;
 const MODEL_FILE = "qwen2.5-coder-1.5b-instruct-q4_k_m.gguf";
-/** Model name both local routes expect from the llama.cpp server. */
+/** Teacher model name the llama.cpp server expects on port 11436. Qwen is teacher-only. */
 export const LOCAL_FORGE_MODEL_ALIAS = "qwen2.5-coder-1.5b-instruct";
+/** Forge V1.0's own student model name served on port 11435. */
+export const LOCAL_FORGE_STUDENT_ALIAS = "forge-own-v1";
+const STUDENT_SERVER_FILE = "forge_student_server.py";
+const STUDENT_CHECKPOINT_FILE = "forge-student.pt";
 /** Qwen2.5-Coder-1.5B has 28 blocks in the bundled GGUF. */
 export const LOCAL_MODEL_LAYERS = 28;
 const DEFAULT_SHARE = 10;
@@ -38,7 +41,15 @@ export type LocalEngineResourceSettings = {
   /** VRAM ceiling for GPU offload, 20-80% of the model layers. */
   gpuMemoryShare?: number;
 };
-export type LocalEnginePurpose = "chat" | "teacher";
+export type LocalEnginePurpose = "teacher";
+export type LocalStudentEnginePlan = {
+  threads: number;
+  machineShare: number;
+  share: number;
+  label: string;
+  args: string[];
+  checkpoint: string;
+};
 export type LocalEngineLaunchPlan = {
   threads: number;
   gpuLayers: number;
@@ -66,6 +77,65 @@ function serverPath(): string {
 }
 function modelPath(): string {
   return path.join(localForgeEngineDir(), MODEL_FILE);
+}
+
+/** Bundled trainer scripts and runtime: resources/trainer when packaged, app/trainer in dev. */
+export function trainerResourceDir(): string {
+  if (process.env.SF_RESOURCES_PATH) return path.join(process.env.SF_RESOURCES_PATH, "trainer");
+  if (process.resourcesPath && !process.defaultApp) return path.join(process.resourcesPath, "trainer");
+  return path.join(__dirname, "..", "trainer");
+}
+
+/** The folder where Train-Student.cmd saves the user's own trained checkpoint. */
+export function localForgeStudentDir(): string {
+  return path.join(
+    process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local"),
+    "StudioForge AI",
+    "student",
+  );
+}
+
+/** The user-trained own-model checkpoint first, then the bundled seed checkpoint. */
+export function localForgeStudentCheckpoint(): string {
+  try {
+    const trained = path.join(localForgeStudentDir(), STUDENT_CHECKPOINT_FILE);
+    if (fs.existsSync(trained)) return trained;
+    const seed = path.join(trainerResourceDir(), STUDENT_CHECKPOINT_FILE);
+    if (fs.existsSync(seed)) return seed;
+  } catch {
+    // A missing or unreadable folder means no checkpoint yet.
+  }
+  return "";
+}
+
+/** True when the student server script and a student checkpoint are present. */
+export function localForgeStudentAvailable(): boolean {
+  try {
+    return fs.existsSync(studentServerScript()) && Boolean(localForgeStudentCheckpoint());
+  } catch {
+    return false;
+  }
+}
+
+function studentServerScript(): string {
+  return path.join(trainerResourceDir(), STUDENT_SERVER_FILE);
+}
+
+/** Bundled portable Python when installed; otherwise the system Python on PATH. */
+function studentPython(): string {
+  const name = process.platform === "win32" ? "python.exe" : "python";
+  const bundled = path.join(trainerResourceDir(), "runtime", name);
+  if (fs.existsSync(bundled)) return bundled;
+  return process.platform === "win32" ? "python" : "python3";
+}
+
+function studentCheckpointStamp(checkpoint: string): string {
+  try {
+    const stat = fs.statSync(checkpoint);
+    return `${checkpoint}|${stat.size}|${Math.round(stat.mtimeMs)}`;
+  } catch {
+    return checkpoint;
+  }
 }
 
 const ENGINE_KEY_FILE = "local-engine.key";
@@ -125,15 +195,20 @@ function engineKeyOrThrow(): string {
 }
 
 /**
- * Environment for the local engine process: the per-user key travels as LLAMA_API_KEY, never on
- * the command line. If the key file cannot be written the engine does not start, so it is never
- * left open to other programs by mistake.
+ * Environment for the teacher engine process: the per-user key travels as LLAMA_API_KEY, never
+ * on the command line. If the key file cannot be written the engine does not start, so it is
+ * never left open to other programs by mistake.
  */
-function engineAuthEnv(key: string): NodeJS.ProcessEnv {
+function teacherEngineEnv(key: string): NodeJS.ProcessEnv {
   return { ...process.env, LLAMA_API_KEY: key };
 }
 
-/** True when both the llama.cpp server and the local Qwen model are present. */
+/** Environment for the own-model student server: the key travels as STUDIOFORGE_ENGINE_KEY. */
+function studentEngineEnv(key: string): NodeJS.ProcessEnv {
+  return { ...process.env, STUDIOFORGE_ENGINE_KEY: key, PYTHONUNBUFFERED: "1", PYTHONIOENCODING: "utf-8" };
+}
+
+/** True when both the llama.cpp server and the local Qwen teacher model are present. */
 export function localForgeEngineAvailable(): boolean {
   try {
     return fs.existsSync(serverPath()) && fs.existsSync(modelPath());
@@ -167,31 +242,25 @@ function engineArgs(model: string, port: number, contextSize: number, threads: n
 }
 
 /**
- * Turn Trainer resource settings into engine limits. For the teacher, CPU threads use the
- * training budget share and a pinned count can lower that number, but the budget still caps it.
- * Chat runs on its own server: it takes up to 10 threads (or the pinned count, capped by the core
- * count) so normal chat does not wait on the training budget. GPU memory maps to layers of the
- * 28-layer Qwen model; the maximum 80% leaves about a fifth of the model on the CPU for headroom.
- * When no GPU backend is present (or the device is CPU only), the plan is CPU with zero GPU layers.
+ * Turn Trainer resource settings into teacher engine limits. CPU threads use the training budget
+ * share, and a pinned count can lower that number, but the budget still caps it. GPU memory maps
+ * to layers of the 28-layer Qwen teacher model; the maximum 80% leaves about a fifth of the model
+ * on the CPU for headroom. When no GPU backend is present (or the device is CPU only), the plan
+ * is CPU with zero GPU layers. The teacher is Qwen; it never serves Forge chat.
  */
 export function planLocalEngine(
   settings: LocalEngineResourceSettings = {},
   options: { cores?: number; gpuAvailable?: boolean; purpose?: LocalEnginePurpose } = {},
 ): LocalEngineLaunchPlan {
   const cores = Math.max(1, Math.round(options.cores ?? os.cpus()?.length ?? 4));
-  const purpose = options.purpose ?? "teacher";
   const share = clampShare(settings.share, DEFAULT_SHARE);
   const gpuMemoryShare = clampGpuMemory(settings.gpuMemoryShare);
   const override = clampOverride(settings.cpuThreadsOverride);
   const deviceMode = settings.deviceMode ?? "auto";
   const budgetThreads = trainerBudget(cores, share, 0).threads;
-  const threads = purpose === "teacher"
-    ? override > 0
-      ? Math.min(override, budgetThreads)
-      : budgetThreads
-    : override > 0
-      ? Math.min(cores, Math.max(1, override))
-      : Math.max(1, Math.min(cores, CHAT_THREAD_CAP));
+  const threads = override > 0
+    ? Math.min(override, budgetThreads)
+    : budgetThreads;
   const gpuRequested = deviceMode !== "cpu";
   const gpuAvailable = gpuRequested && options.gpuAvailable === true;
   const gpuLayers = gpuAvailable
@@ -202,8 +271,6 @@ export function planLocalEngine(
   const label = gpuLayers > 0
     ? `${gpuLayers} of ${LOCAL_MODEL_LAYERS} layers on GPU · ${threads} CPU thread${threads === 1 ? "" : "s"} · ${gpuMemoryShare}% GPU memory target`
     : `CPU only · ${threads} thread${threads === 1 ? "" : "s"} · about ${machineShare}% of this PC`;
-  const port = purpose === "teacher" ? LOCAL_FORGE_TEACHER_PORT : LOCAL_FORGE_CHAT_PORT;
-  const contextSize = purpose === "teacher" ? TEACHER_CONTEXT : CHAT_CONTEXT;
   return {
     threads,
     gpuLayers,
@@ -213,8 +280,40 @@ export function planLocalEngine(
     share,
     machineShare,
     device,
-    args: engineArgs(modelPath(), port, contextSize, threads, gpuLayers),
+    args: engineArgs(modelPath(), LOCAL_FORGE_TEACHER_PORT, TEACHER_CONTEXT, threads, gpuLayers),
     label,
+  };
+}
+
+/**
+ * Plan the Forge V1.0 chat engine: StudioForge's own student model in its local Python server.
+ * The student is a small CPU model and never waits for the Trainer's teacher budget. It takes up
+ * to 10 threads, or the pinned count capped by the core count.
+ */
+export function planStudentEngine(
+  settings: LocalEngineResourceSettings = {},
+  options: { cores?: number } = {},
+): LocalStudentEnginePlan {
+  const cores = Math.max(1, Math.round(options.cores ?? os.cpus()?.length ?? 4));
+  const share = clampShare(settings.share, DEFAULT_SHARE);
+  const override = clampOverride(settings.cpuThreadsOverride);
+  const threads = override > 0
+    ? Math.min(cores, Math.max(1, override))
+    : Math.max(1, Math.min(cores, CHAT_THREAD_CAP));
+  const machineShare = Math.round((threads / cores) * 1000) / 10;
+  const checkpoint = localForgeStudentCheckpoint() || path.join(localForgeStudentDir(), STUDENT_CHECKPOINT_FILE);
+  return {
+    threads,
+    machineShare,
+    share,
+    checkpoint,
+    label: `Own model · CPU · ${threads} thread${threads === 1 ? "" : "s"} · about ${machineShare}% of this PC`,
+    args: [
+      studentServerScript(),
+      "--checkpoint", checkpoint,
+      "--port", String(LOCAL_FORGE_CHAT_PORT),
+      "--threads", String(threads),
+    ],
   };
 }
 
@@ -282,6 +381,8 @@ async function fetchEngine(port: number, pathName: string, key?: string): Promis
 /**
  * Decide whether the server on a local engine port is this app's keyed engine.
  * - "ours": a request with no key is refused (401/403), and the keyed model list has our model.
+ *   Port 11435 must list the own student model with PyTorch verification metadata (verified: true,
+ *   engine: "pytorch-transformer"); port 11436 must list the Qwen teacher model.
  * - "foreign": something answers without a key (an older keyless build or another program), or
  *   it refuses this app's key (another key file holds the port).
  * - "down": nothing answers yet, or a server is still starting.
@@ -289,6 +390,7 @@ async function fetchEngine(port: number, pathName: string, key?: string): Promis
  * listening, not that it enforces this app's key.
  */
 export async function probeLocalEngine(port: number, key: string): Promise<LocalEngineProbe> {
+  const expectedAlias = port === LOCAL_FORGE_CHAT_PORT ? LOCAL_FORGE_STUDENT_ALIAS : LOCAL_FORGE_MODEL_ALIAS;
   const anonymous = await fetchEngine(port, "/v1/models");
   if (!anonymous) return "down";
   if (anonymous.status >= 200 && anonymous.status < 400) return "foreign";
@@ -298,11 +400,15 @@ export async function probeLocalEngine(port: number, key: string): Promise<Local
   if (authed.status === 401 || authed.status === 403) return "foreign";
   if (!authed.ok) return "down";
   try {
-    const body = await authed.json() as { data?: Array<{ id?: unknown }> };
-    const ids = Array.isArray(body?.data)
-      ? body.data.map((entry) => (entry && typeof entry.id === "string" ? entry.id : ""))
-      : [];
-    return ids.includes(LOCAL_FORGE_MODEL_ALIAS) ? "ours" : "foreign";
+    const body = await authed.json() as { data?: Array<{ id?: unknown; verified?: unknown; engine?: unknown }> };
+    const entries = Array.isArray(body?.data) ? body.data : [];
+    const match = entries.find((entry) => entry && entry.id === expectedAlias);
+    if (!match) return "foreign";
+    // Never reuse an older own-model server that has not passed PyTorch verification.
+    if (port === LOCAL_FORGE_CHAT_PORT && (match.verified !== true || match.engine !== "pytorch-transformer")) {
+      return "foreign";
+    }
+    return "ours";
   } catch {
     return "foreign";
   }
@@ -330,43 +436,55 @@ function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-/* ---- Forge V1.0 chat engine: its own port, so chat stays responsive during training. ---- */
+/* ---- Forge V1.0 chat engine: StudioForge's own student model on its own port. ---- */
 let chatStarting: Promise<void> | null = null;
 let chatServer: ChildProcess | null = null;
 let chatOwnsServer = false;
+let chatCheckpointStamp = "";
 /** Bumped by stopLocalForgeEngine so an in-flight start cancels before any fallback spawn. */
 let chatGeneration = 0;
 
-/** Spawn one chat engine plan and wait until it answers. Returns false when it exits or stalls. */
-async function launchChatEngine(plan: LocalEngineLaunchPlan, key: string, cancelled: () => boolean = () => false): Promise<boolean> {
-  if (cancelled()) return false;
+/** Spawn the own-model student server and wait until it answers. */
+async function launchChatEngine(
+  plan: LocalStudentEnginePlan,
+  key: string,
+  files: { python: string; script: string },
+  cancelled: () => boolean = () => false,
+): Promise<{ ok: boolean; detail?: string }> {
+  if (cancelled()) return { ok: false };
   let exited = false;
+  let stderr = "";
   const child = spawn(
-    serverPath(),
+    files.python,
     plan.args,
-    { cwd: localForgeEngineDir(), windowsHide: true, stdio: "ignore", env: engineAuthEnv(key) },
+    {
+      cwd: path.dirname(files.script),
+      windowsHide: true,
+      stdio: ["ignore", "ignore", "pipe"],
+      env: studentEngineEnv(key),
+    },
   );
   chatServer = child;
   chatOwnsServer = true;
-  child.on("error", () => {
+  chatCheckpointStamp = studentCheckpointStamp(plan.checkpoint);
+  child.stderr?.on("data", (chunk: Buffer | string) => {
+    stderr = `${stderr}${String(chunk)}`.slice(-2_000);
+  });
+  const forget = () => {
     exited = true;
     if (chatServer === child) {
       chatServer = null;
       chatOwnsServer = false;
+      chatCheckpointStamp = "";
     }
-  });
-  child.on("exit", () => {
-    exited = true;
-    if (chatServer === child) {
-      chatServer = null;
-      chatOwnsServer = false;
-    }
-  });
+  };
+  child.on("error", forget);
+  child.on("exit", forget);
   if (child.pid) {
     try {
       os.setPriority(child.pid, os.constants.priority.PRIORITY_BELOW_NORMAL);
     } catch {
-      // Priority control is a nicety; thread and GPU limits still protect the app.
+      // Priority control is a nicety; the thread limit still protects the app.
     }
     child.unref();
   }
@@ -374,62 +492,73 @@ async function launchChatEngine(plan: LocalEngineLaunchPlan, key: string, cancel
   while (Date.now() < deadline) {
     if (cancelled()) break;
     const state = await probeLocalEngine(LOCAL_FORGE_CHAT_PORT, key);
-    if (state === "ours") return true;
+    if (state === "ours") return { ok: true };
     if (state === "foreign") break;
     if (exited) break;
-    await delay(400);
+    await delay(300);
   }
   if (chatServer === child) {
     try { child.kill(); } catch { /* already gone */ }
     chatServer = null;
     chatOwnsServer = false;
+    chatCheckpointStamp = "";
   }
-  return false;
+  const lines = stderr.trim().split(/\r?\n/).filter(Boolean);
+  return { ok: false, detail: lines.length ? lines[lines.length - 1].slice(0, 300) : undefined };
 }
 
 /**
- * Start the Forge V1.0 chat engine once, then reuse it for every Forge turn. It uses the GPU when
- * the engine reports one, which makes replies much faster, and falls back to CPU when a GPU start
- * fails so a weaker machine still answers. Chat never waits for the Trainer's training budget.
+ * Start the Forge V1.0 chat engine once, then reuse it for every Forge turn. It serves StudioForge's
+ * own student model from a local Python process; Qwen is only the teacher and is never started
+ * here. If the user trains a newer checkpoint, the next turn restarts the student server so it
+ * loads the new weights. Chat never waits for the Trainer's training budget.
  */
-export async function ensureLocalForgeEngine(): Promise<void> {
+export async function ensureLocalForgeEngine(
+  settings: LocalEngineResourceSettings = {},
+): Promise<void> {
   const generation = chatGeneration;
   const stopped = () => generation !== chatGeneration;
   const stoppedError = () => new Error("Forge V1.0's local engine was stopped.");
   const key = engineKeyOrThrow();
+  const checkpoint = localForgeStudentCheckpoint();
   const state = await probeLocalEngine(LOCAL_FORGE_CHAT_PORT, key);
-  if (state === "ours") return;
   if (state === "foreign") throw foreignEngineError(LOCAL_FORGE_CHAT_PORT);
+  const needsReload = state === "ours" && chatOwnsServer && Boolean(checkpoint)
+    && Boolean(chatCheckpointStamp) && chatCheckpointStamp !== studentCheckpointStamp(checkpoint);
+  if (state === "ours" && !needsReload) return;
   if (stopped()) throw stoppedError();
   if (chatStarting) return chatStarting;
+  const activeGeneration = chatGeneration;
+  const activeStopped = () => activeGeneration !== chatGeneration;
   const task = (async () => {
-    if (!localForgeEngineAvailable()) {
+    const script = studentServerScript();
+    if (!checkpoint) {
       throw new Error(
-        `Forge V1.0's local engine files are missing. Put llama-server.exe in the llama subfolder and ${MODEL_FILE} in ${localForgeEngineDir()}, then retry, or choose another model.`,
+        `Forge V1.0's own model is not trained yet. Run Train-Model.cmd on this PC to train StudioForge's own model, or put ${STUDENT_CHECKPOINT_FILE} in ${localForgeStudentDir()}.`,
       );
     }
-    let gpuAvailable = false;
-    try {
-      gpuAvailable = (await detectLocalEngineGpu()).available;
-    } catch {
-      gpuAvailable = false;
+    if (!fs.existsSync(script)) {
+      throw new Error(
+        `Forge V1.0's model server is missing from ${script}. Reinstall StudioForge, then retry.`,
+      );
     }
-    if (stopped()) throw stoppedError();
-    const plan = planLocalEngine(
-      { deviceMode: gpuAvailable ? "auto" : "cpu" },
-      { gpuAvailable, purpose: "chat" },
-    );
-    if (await launchChatEngine(plan, key, stopped)) return;
-    if (stopped()) throw stoppedError();
-    if (plan.gpuLayers > 0) {
-      const cpuPlan = planLocalEngine({ deviceMode: "cpu" }, { gpuAvailable: false, purpose: "chat" });
-      if (await launchChatEngine(cpuPlan, key, stopped)) return;
-      if (stopped()) throw stoppedError();
+    if (needsReload) {
+      // Fresh weights: stop only the server this app started and wait until the port is free
+      // before one server loads the new checkpoint. Concurrent turns share this same task.
+      killChatServer();
+      await waitForEngineDown(LOCAL_FORGE_CHAT_PORT, key);
+      if (activeStopped()) throw stoppedError();
     }
+    const python = studentPython();
+    const plan = planStudentEngine(settings);
+    const result = await launchChatEngine(plan, key, { python, script }, activeStopped);
+    if (result.ok) return;
+    if (activeStopped()) throw stoppedError();
     if ((await probeLocalEngine(LOCAL_FORGE_CHAT_PORT, key)) === "foreign") {
       throw foreignEngineError(LOCAL_FORGE_CHAT_PORT);
     }
-    throw new Error("Forge V1.0's local engine did not start. Try again, or choose another model.");
+    const detail = result.detail ? ` (${result.detail})` : "";
+    throw new Error(`Forge V1.0's own model did not start${detail}. Try again, or choose another model.`);
   })().finally(() => {
     if (chatStarting === task) chatStarting = null;
   });
@@ -437,17 +566,24 @@ export async function ensureLocalForgeEngine(): Promise<void> {
   return task;
 }
 
-/** Stop only a chat server this app started. A reused server belongs to another run. */
-export function stopLocalForgeEngine(): void {
-  chatGeneration += 1;
-  if (!chatOwnsServer || !chatServer) return;
+/** Stop the student server process this app started, without touching the start generation. */
+function killChatServer(): void {
+  const current = chatServer;
+  chatServer = null;
+  chatOwnsServer = false;
+  chatCheckpointStamp = "";
+  if (!current) return;
   try {
-    chatServer.kill();
+    current.kill();
   } catch {
     // The server already exited.
   }
-  chatServer = null;
-  chatOwnsServer = false;
+}
+
+/** Stop only a student server this app started. A reused server belongs to another run. */
+export function stopLocalForgeEngine(): void {
+  chatGeneration += 1;
+  killChatServer();
 }
 
 /* ---- Local teacher engine: its own port and the Trainer's CPU/GPU limits. ---- */
@@ -508,7 +644,7 @@ async function launchTeacher(
   const child = spawn(
     serverPath(),
     plan.args,
-    { cwd: localForgeEngineDir(), windowsHide: true, stdio: "ignore", env: engineAuthEnv(key) },
+    { cwd: localForgeEngineDir(), windowsHide: true, stdio: "ignore", env: teacherEngineEnv(key) },
   );
   teacherServer = child;
   teacherOwnsServer = true;

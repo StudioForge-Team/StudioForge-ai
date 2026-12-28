@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import type { ContributionSettings, ContributionStatus, TrainingDeviceMode } from "../electron/contribute";
-import type { ForgeChatTrainingStatus } from "../electron/forgeTypes";
+import type { ForgeChatTrainingStatus, ForgeOwnModelInfo, ForgeOwnModelStatus } from "../electron/forgeTypes";
 import type { MonitorState } from "../electron/trainerMonitor";
 import { TrainingChart } from "./TrainingChart";
 import { PromptTrainingCard } from "./PromptTrainingCard";
@@ -53,10 +53,14 @@ function statusText(status: ContributionStatus): string {
     return "Automatic 3D passes are off. Forge chat still learns from finished chats; turn on its target to refine lessons with the Chat teacher.";
   }
   if (status.running) {
+    if (status.target > 0 && status.targets.forge) {
+      return `Pass in progress for ${targetText(status)}: ${status.steps.toLocaleString()} of ${status.target.toLocaleString()} steps.`;
+    }
+    if (status.message) return status.message;
     if (status.target > 0) {
       return `Pass in progress for ${targetText(status)}: ${status.steps.toLocaleString()} of ${status.target.toLocaleString()} steps.`;
     }
-    return status.message || "Preparing the training corpus…";
+    return status.targets.forge ? "Preparing the training corpus…" : "Training Forge chat…";
   }
   if (status.state === "background") {
     return status.message || "A pass started before StudioForge closed is still training in the background.";
@@ -100,7 +104,7 @@ function ChatTeacherCard({ chat, busy, chatTargetOn, windowsOnly = false, onSetM
   const teacherPending = chat?.teacherPending ?? 0;
   const localBlocked = teacherMode === "local" && (localMissing || windowsOnly);
   const retryBlockedReason = !chatTargetOn
-    ? "Turn on the Forge chat target to retry the Chat teacher."
+    ? "Turn on the Forge V1.0 target to retry the Chat teacher."
     : teacherMode === "local" && windowsOnly
       ? "Local AI needs the Windows local engine."
       : teacherMode === "local" && localMissing
@@ -142,7 +146,7 @@ function ChatTeacherCard({ chat, busy, chatTargetOn, windowsOnly = false, onSetM
       <p className="tm-card-sub">
         {teacherMode === "best"
           ? `${teacherModelName} refines each lesson through a free online route. Secrets are redacted before each turn is sent. No key is needed.`
-          : "Local AI (Qwen2.5 Coder 1.5B) refines lessons on this PC. No chat text leaves this PC for the teacher. The training budget sets and caps its CPU thread count; a pinned CPU thread count can lower it. GPU memory maps to model layers when a GPU-enabled local engine is installed."}
+          : "Local AI (Qwen2.5 Coder 1.5B) is only the teacher. It refines lessons on this PC for StudioForge's own model; Qwen never answers Forge V1.0 chat. No chat text leaves this PC for the teacher. The training budget sets and caps its CPU thread count; a pinned CPU thread count can lower it. GPU memory maps to model layers when a GPU-enabled local engine is installed."}
       </p>
       {teacherMode === "local" && chat?.teacherLocalGpu === false && !windowsOnly && (
         <p className="tm-card-sub">
@@ -200,13 +204,217 @@ function ChatTeacherCard({ chat, busy, chatTargetOn, windowsOnly = false, onSetM
   );
 }
 
+const OWN_MODEL_CAPABILITIES: Array<{ name: string; detail: string }> = [
+  { name: "Multi-edit", detail: "Targeted script edits in Studio through multi_edit, plus execute_luau and build_ui." },
+  { name: "Internet", detail: "Live web search with page reading and cited sources through StudioForge Search." },
+  { name: "Studio tools", detail: "Reads scripts, runs playtests, and builds UI, 3D models, images and sounds." },
+  { name: "World knowledge", detail: "Bundled encyclopedia, curated facts and a math lab for reasoning." },
+  { name: "Memory", detail: "Your finished chat lessons and the built-in lesson bank." },
+  { name: "On this PC", detail: "The model, lessons and search run locally; only search phrases leave this PC." },
+];
+
+function formatEta(seconds: number): string {
+  if (seconds >= 60) return `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
+  return `${Math.max(0, Math.round(seconds))}s`;
+}
+
+type OwnModelCardProps = {
+  model: ForgeOwnModelStatus | null;
+  chat: ForgeChatTrainingStatus | null;
+  busy: boolean;
+  windowsOnly?: boolean;
+  message: Message;
+  onOpenFolder: () => void;
+  onTrain: () => void;
+  onCancel: () => void;
+};
+
+/** The Forge V1.0 model card: what the local model is, its tools, and live training progress. */
+function OwnModelCard({ model, chat, busy, windowsOnly = false, message, onOpenFolder, onTrain, onCancel }: OwnModelCardProps) {
+  const [verifyBusy, setVerifyBusy] = useState(false);
+  const [verification, setVerification] = useState<{ ok: boolean; text: string; info?: ForgeOwnModelInfo } | null>(null);
+  const job = model?.job;
+  const trained = model?.trained === true;
+  const running = job?.running === true;
+  const checking = running && job?.phase === "checking";
+  const total = job?.target && job.target > 0 ? job.target : 60;
+  const step = Math.min(Math.max(0, job?.step ?? 0), total);
+  const percent = running ? (checking ? 100 : Math.round((step / total) * 100)) : job?.finishedAt && job.passed ? 100 : 0;
+  const loss = typeof job?.loss === "number" && Number.isFinite(job.loss) ? job.loss.toFixed(4) : "—";
+  const rate = job?.rate ?? 0;
+  const eta = running && !checking && rate > 0 ? Math.max(0, Math.round((total - step) / rate)) : null;
+  const lessons = job?.lessons ?? chat?.chatLessons ?? 0;
+  const chatLessons = job?.chatLessons ?? 0;
+  const chatSpeech = job?.chatSpeech ?? chat?.speech ?? 0;
+  const chatPlans = job?.chatPlans ?? 0;
+  const finished = Boolean(job && job.finishedAt > 0 && job.phase !== "idle");
+  const passed = finished && job?.passed === true;
+  const badge = running
+    ? (checking ? "Checking quality" : "Training live")
+    : model && !model.available
+      ? "Setup needed"
+      : trained
+        ? "Your trained model"
+        : "Starter model";
+  const phaseLabel = running
+    ? (checking ? "Quality check" : "Training")
+    : finished
+      ? (passed ? "Passed" : job?.passed === false ? "Rejected" : "Stopped")
+      : "Ready";
+  const verifiedInfo = verification?.ok ? verification.info : undefined;
+  const verifyMeta = verifiedInfo
+    ? [
+        verifiedInfo.framework,
+        `${verifiedInfo.params.toLocaleString("en-US")} parameters`,
+        `${verifiedInfo.layers} layers`,
+        `${verifiedInfo.heads} heads`,
+        `dim ${verifiedInfo.dim}`,
+        `context ${verifiedInfo.context}`,
+        verifiedInfo.initialization === "random" ? "trained from random weights" : `initialization: ${verifiedInfo.initialization || "unknown"}`,
+        `weights ${verifiedInfo.weightsSha256.slice(0, 12)}…`,
+      ].join(" · ")
+    : "";
+  useEffect(() => {
+    setVerification(null);
+  }, [model?.checkpoint, model?.checkpointStamp, job?.running, job?.finishedAt]);
+  const verifyModel = async () => {
+    if (verifyBusy) return;
+    setVerifyBusy(true);
+    setVerification(null);
+    try {
+      const result = await sf.forge.verifyOwnModel();
+      setVerification({ ok: result.ok, text: result.message, info: result.info });
+    } catch (problem) {
+      setVerification({ ok: false, text: problem instanceof Error ? problem.message : String(problem) });
+    } finally {
+      setVerifyBusy(false);
+    }
+  };
+  return (
+    <section className="tm-card tm-model-card" aria-labelledby="own-model-title">
+      <div className="tm-model-hero">
+        <div className="grow-min">
+          <div className="tm-eyebrow">STUDIOFORGE LABS <span> / </span> FORGE V1.0 MODEL</div>
+          <h2 id="own-model-title" className="tm-model-title">Forge V1.0</h2>
+          <p className="tm-model-lede">
+            StudioForge's own model, trained from scratch on this PC. It reads the full chat, earlier
+            turns, saved lessons and bundled docs, checks its draft, and answers with real Luau code,
+            logic steps or a plain explanation. It can use <strong>multi_edit</strong> to change Studio
+            scripts and <strong>web_search</strong> to find current facts on the internet with cited sources.
+            Qwen2.5 Coder 1.5B is only the Local AI teacher that prepares lessons; it never answers Forge V1.0 chat.
+          </p>
+        </div>
+        <span className={`tm-model-badge ${running ? "on" : passed ? "ok" : ""}`}>{badge}</span>
+      </div>
+      <ul className="tm-cap-row" aria-label="Forge V1.0 capabilities">
+        {OWN_MODEL_CAPABILITIES.map((item) => (
+          <li key={item.name} className="tm-cap" title={item.detail}>{item.name}</li>
+        ))}
+      </ul>
+      <div className={`tm-model-job ${running ? "running" : passed ? "passed" : finished ? "failed" : ""}`}>
+        <div className="tm-model-job-head">
+          <span className="tm-model-job-title">
+            {running
+              ? (checking ? "Checking the new checkpoint…" : "Training Forge V1.0 on this PC")
+              : finished
+                ? (passed ? "Last training pass passed" : job?.passed === false ? "Last training pass did not pass" : "Last training pass stopped")
+                : "Ready to train"}
+          </span>
+          <span className="tm-model-job-step">
+            {running ? `Step ${step.toLocaleString()} / ${total.toLocaleString()}` : `${total} steps per pass`}
+          </span>
+        </div>
+        <div
+          className="tm-progress tm-model-bar"
+          role="progressbar"
+          aria-label="Forge V1.0 training progress"
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={percent}
+        >
+          <span style={{ width: `${running ? Math.max(4, percent) : percent}%` }} />
+        </div>
+        <div className="tm-model-stats">
+          <div className="tm-model-stat"><span>Loss</span><b>{loss}</b></div>
+          <div className="tm-model-stat"><span>Speed</span><b>{running && rate > 0 ? `${rate.toFixed(2)}/s` : "—"}</b></div>
+          <div className="tm-model-stat"><span>ETA</span><b>{running ? (checking ? "checking" : eta != null ? formatEta(eta) : "—") : "—"}</b></div>
+          <div className="tm-model-stat" title={chatLessons > 0 ? `${chatLessons.toLocaleString()} from your finished chats` : undefined}><span>Lessons</span><b>{lessons.toLocaleString()}</b></div>
+          <div className="tm-model-stat" title="Speech lessons learned from your finished chats"><span>Chat speech</span><b>{chatSpeech.toLocaleString()}</b></div>
+          <div className="tm-model-stat" title="Chat lessons with a thinking plan that Forge V1.0 learns to write before its answer"><span>Thinking plans</span><b>{chatPlans.toLocaleString()}</b></div>
+          <div className="tm-model-stat"><span>CPU threads</span><b>{job?.threads ? job.threads : "auto"}</b></div>
+          <div className="tm-model-stat"><span>Pass</span><b>{phaseLabel}</b></div>
+        </div>
+        {(job?.message && (running || finished)) && (
+          <p className="tm-model-job-msg">
+            {job.message}
+            {finished && passed && job.promoted && " The new checkpoint is active for your next chat."}
+          </p>
+        )}
+      </div>
+      {model?.checkpoint ? (
+        <p className="tm-model-checkpoint">
+          <span>Active checkpoint</span>
+          <code>{model.checkpoint}</code>
+        </p>
+      ) : (
+        <p className="tm-card-sub danger">No Forge V1.0 checkpoint was found. Train the model or reinstall StudioForge.</p>
+      )}
+      {verification && (
+        <div className={`tm-model-verify ${verification.ok ? "ok" : "danger"}`} role="status">
+          <strong>{verification.ok ? "Actual AI check passed" : "Actual AI check failed"}</strong>
+          <span>{verification.text}</span>
+          {verifyMeta && <span className="tm-model-verify-meta">{verifyMeta}</span>}
+        </div>
+      )}
+      <p className="tm-card-sub">
+        <strong>Verify model</strong> loads the active checkpoint with PyTorch, counts its parameters, checks
+        every weight and runs real forward passes and generation probes. <strong>Train model</strong> runs a real
+        pass right now on the bundled CPU runtime: it builds a local lesson file from the bundled bank and
+        your finished chat lessons, including speech turns and their thinking plans, trains Forge V1.0, then runs
+        the code, logic and plain-answer check. Only a checkpoint that passes replaces the active model, and your
+        next chat loads it. When automatic training is on, new chat lessons trigger a training pass for the
+        Forge V1.0 target even while Forge 3D is on too. Qwen is a frozen teacher and is never trained.
+      </p>
+      {windowsOnly ? (
+        <p className="tm-card-sub danger">Training Forge V1.0 needs Windows x64.</p>
+      ) : (
+        <div className="tm-model-actions">
+          <button type="button" className="tm-teacher-action primary" disabled={busy || running} onClick={onTrain}>
+            {running ? (checking ? "Checking…" : "Training…") : "Train model"}
+          </button>
+          <button
+            type="button"
+            className="tm-teacher-action"
+            disabled={busy || running || verifyBusy || !model?.checkpoint}
+            onClick={() => void verifyModel()}
+          >
+            {verifyBusy ? "Verifying…" : "Verify model"}
+          </button>
+          {running && (
+            <button type="button" className="tm-teacher-action" disabled={busy} onClick={onCancel}>
+              Stop training
+            </button>
+          )}
+          <button type="button" className="tm-teacher-action" disabled={busy} onClick={onOpenFolder}>
+            Open model folder
+          </button>
+          {model?.folder && <span className="tm-teacher-path">{model.folder}</span>}
+        </div>
+      )}
+      {message && <p className={`tm-card-sub ${message.ok ? "" : "danger"}`}>{message.text}</p>}
+    </section>
+  );
+}
+
 /** One live view of the automatic trainer: switch, budget, loss curve and chat status. */
 export function TrainingMonitor() {
   const [status, setStatus] = useState<ContributionStatus | null>(null);
   const [chat, setChat] = useState<ForgeChatTrainingStatus | null>(null);
+  const [ownModel, setOwnModel] = useState<ForgeOwnModelStatus | null>(null);
   const [monitor, setMonitor] = useState<MonitorState | null>(null);
   const [busy, setBusy] = useState<"settings" | null>(null);
   const [message, setMessage] = useState<Message>(null);
+  const [modelMessage, setModelMessage] = useState<Message>(null);
   const [error, setError] = useState("");
 
   const refreshStatus = async () => {
@@ -234,13 +442,28 @@ export function TrainingMonitor() {
     }
   };
 
+  const refreshOwnModel = async () => {
+    try {
+      setOwnModel(await sf.forge.ownModelStatus());
+    } catch {
+      // Older builds and other platforms may not expose the own-model trainer.
+    }
+  };
+
   useEffect(() => {
     void refreshStatus();
     void refreshChat();
+    void refreshOwnModel();
     void refreshMonitor();
-    const statuses = window.setInterval(() => void refreshStatus(), 2_000);
+    const statuses = window.setInterval(() => {
+      void refreshStatus();
+      void refreshOwnModel();
+    }, 2_000);
     const chatStatuses = window.setInterval(() => void refreshChat(), 4_000);
-    const savedHistory = window.setInterval(() => void refreshMonitor(), 10_000);
+    const savedHistory = window.setInterval(() => {
+      void refreshMonitor();
+      void refreshOwnModel();
+    }, 10_000);
     const offChat = sf.forge.onChatChange((next) => setChat(next));
     return () => {
       window.clearInterval(statuses);
@@ -327,13 +550,47 @@ export function TrainingMonitor() {
     }
   };
 
+  const openOwnModelFolder = async () => {
+    setModelMessage(null);
+    try {
+      const result = await sf.forge.openOwnModelFolder();
+      setModelMessage({
+        ok: result.ok,
+        text: result.ok ? `Opened the Forge V1.0 model folder: ${result.path}` : result.message || "Could not open the Forge V1.0 model folder.",
+      });
+    } catch (problem) {
+      setModelMessage({ ok: false, text: problem instanceof Error ? problem.message : String(problem) });
+    }
+  };
+
+  const trainOwnModel = async () => {
+    setModelMessage(null);
+    try {
+      const result = await sf.forge.trainOwnModel();
+      setModelMessage({ ok: result.ok, text: result.message });
+      void refreshOwnModel();
+    } catch (problem) {
+      setModelMessage({ ok: false, text: problem instanceof Error ? problem.message : String(problem) });
+    }
+  };
+
+  const cancelOwnModelTraining = async () => {
+    setModelMessage(null);
+    try {
+      setOwnModel(await sf.forge.cancelOwnModelTraining());
+      setModelMessage({ ok: true, text: "Stopping Forge V1.0 training. The active checkpoint stays in place." });
+    } catch (problem) {
+      setModelMessage({ ok: false, text: problem instanceof Error ? problem.message : String(problem) });
+    }
+  };
+
   if (!status) {
     return (
       <section className="training-monitor" aria-label="Trainer">
         <header className="tm-head">
           <div>
-            <div className="tm-eyebrow">STUDIOFORGE LABS <span> / </span> TRAINING</div>
-            <h1 className="tm-title">Trainer</h1>
+            <div className="tm-eyebrow">STUDIOFORGE LABS <span> / </span> MODEL TRAINING</div>
+            <h1 className="tm-title">Model training</h1>
             <p className="tm-sub">{error || "Reading this PC's training state…"}</p>
           </div>
         </header>
@@ -347,9 +604,9 @@ export function TrainingMonitor() {
       <section className="training-monitor" aria-label="Trainer">
         <header className="tm-head">
           <div>
-            <div className="tm-eyebrow">STUDIOFORGE LABS <span> / </span> TRAINING</div>
-            <h1 className="tm-title">Trainer</h1>
-            <p className="tm-sub">Automatic 3D training, Forge V1.0 chat and Local AI need Windows x64. Free remote models work here.</p>
+            <div className="tm-eyebrow">STUDIOFORGE LABS <span> / </span> MODEL TRAINING</div>
+            <h1 className="tm-title">Model training</h1>
+            <p className="tm-sub">Automatic 3D training, the Forge V1.0 model and Local AI need Windows x64. Free remote models work here.</p>
           </div>
         </header>
         <section className="tm-card tm-live">
@@ -360,6 +617,16 @@ export function TrainingMonitor() {
             3D modeler, Studio bridge, Luau editing, playtests, interface building and cloud saves.
           </p>
         </section>
+        <OwnModelCard
+          model={ownModel}
+          chat={chat}
+          busy={busy !== null}
+          windowsOnly
+          message={modelMessage}
+          onOpenFolder={() => void openOwnModelFolder()}
+          onTrain={() => void trainOwnModel()}
+          onCancel={() => void cancelOwnModelTraining()}
+        />
         <ChatTeacherCard
           chat={chat}
           busy={busy !== null}
@@ -376,10 +643,16 @@ export function TrainingMonitor() {
 
   const running = status.running;
   const device = status.device === "GPU" ? status.gpu || "GPU" : "CPU";
+  const targets = status.targets ?? { forge: true, chat: true };
+  // Chat-only automatic training: the card shows chat lessons, own-model steps, loss and quality
+  // instead of 3D progress, and never claims to prepare a 3D corpus that this mode does not use.
+  const chatOnly = targets.chat !== false && targets.forge === false;
   const lastPoint = status.history[status.history.length - 1] ?? null;
   const shownSteps = running ? status.steps : status.steps || lastPoint?.step || 0;
   const shownLoss = status.loss ?? lastPoint?.loss ?? null;
-  const progress = status.target > 0 ? Math.max(0, Math.min(100, (shownSteps / status.target) * 100)) : 0;
+  const progress = status.target > 0
+    ? Math.max(0, Math.min(100, (shownSteps / status.target) * 100))
+    : chatOnly && !running && status.lastExitCode === 0 ? 100 : 0;
   const validation = status.validation;
   const validationNote = validation
     ? validation.emaImage == null
@@ -394,7 +667,6 @@ export function TrainingMonitor() {
   })).filter((point) => Number.isFinite(point.step) && Number.isFinite(point.loss));
   // Saved history carries the run key; the live status only carries the current pass.
   const forgeHistory = savedForgeHistory.length >= 2 ? savedForgeHistory : status.history;
-  const targets = status.targets ?? { forge: true, chat: true };
   const teacherMode = chat?.teacherMode ?? "best";
   const coreCount = Math.max(1, navigator.hardwareConcurrency || 8);
   const cpuThreadChoices = Array.from({ length: Math.min(coreCount, 16) }, (_, index) => index + 1);
@@ -404,18 +676,18 @@ export function TrainingMonitor() {
     <section className="training-monitor" aria-labelledby="training-title">
       <header className="tm-head">
         <div className="grow-min">
-          <div className="tm-eyebrow">STUDIOFORGE LABS <span> / </span> TRAINER</div>
+          <div className="tm-eyebrow">STUDIOFORGE LABS <span> / </span> MODEL TRAINING</div>
           <div className="tm-title-row">
-            <h1 id="training-title" className="tm-title">Trainer</h1>
+            <h1 id="training-title" className="tm-title">Model training</h1>
             <span className={`tm-status ${status.enabled ? "on" : ""}`} role="status">
               <span className={`tm-dot ${running ? "on" : ""}`} aria-hidden="true" />
               {statusLabel(status)}
             </span>
           </div>
           <p className="tm-sub">
-            {FORGE_3D_NAME} trains the 3D modeler on local scenes. {FORGE_CHAT_TARGET_NAME} always
-            learns from finished chats. Its target keeps the Chat teacher on and includes Forge chat
-            in automatic passes.
+            Train StudioForge's own models on this PC. {FORGE_CHAT_TARGET_NAME} is the local chat model:
+            it learns from finished chats, uses multi_edit and internet search, and trains in automatic
+            passes. {FORGE_3D_NAME} trains the 3D modeler on local scenes.
           </p>
         </div>
         <div className="tm-actions">
@@ -465,34 +737,81 @@ export function TrainingMonitor() {
         </div>
 
         <div className="tm-stats">
-          <div className="tm-stat">
-            <div className="tm-stat-label">{running || !lastPoint ? "Current pass" : "Last pass"}</div>
-            <div className="tm-stat-value">{shownSteps.toLocaleString()}</div>
-            <div className="tm-stat-note">
-              {status.target > 0 ? `of ${status.target.toLocaleString()} steps` : lastPoint ? "last recorded step" : "preparing corpus"}
-            </div>
-          </div>
-          <div className="tm-stat">
-            <div className="tm-stat-label">Loss</div>
-            <div className="tm-stat-value">{shownLoss == null ? "—" : shownLoss.toFixed(2)}</div>
-            <div className="tm-stat-note">{running ? "current batch" : "last batch"}</div>
-          </div>
-          <div className="tm-stat">
-            <div className="tm-stat-label">Validation</div>
-            <div className="tm-stat-value">{validation ? validation.image.toFixed(4) : "—"}</div>
-            <div className="tm-stat-note">{validationNote}</div>
-          </div>
-          <div className="tm-stat">
-            <div className="tm-stat-label">Speed</div>
-            <div className="tm-stat-value">{status.rate > 0 ? status.rate.toFixed(1) : "—"}</div>
-            <div className="tm-stat-note">
-              {running
-                ? `it/s · ${device} · ${status.device === "GPU"
-                  ? `${Math.round(status.duty * 100)}% duty`
-                  : `${status.cpuThreads} thread${status.cpuThreads === 1 ? "" : "s"} · ${Math.round(status.duty * 100)}% duty`}`
-                : "it/s"}
-            </div>
-          </div>
+          {chatOnly ? (
+            <>
+              <div className="tm-stat">
+                <div className="tm-stat-label">{running ? "Current pass" : "Chat lessons"}</div>
+                <div className="tm-stat-value">
+                  {running
+                    ? (status.target > 0 ? status.steps.toLocaleString() : "…")
+                    : (chat?.chatLessons ?? 0).toLocaleString()}
+                </div>
+                <div className="tm-stat-note">
+                  {running
+                    ? status.target > 0
+                      ? `of ${status.target.toLocaleString()} own-model steps`
+                      : "rebuilding chat memory"
+                    : `${(chat?.teacherCurated ?? 0).toLocaleString()} refined by ${chat?.teacherModel || "the Chat teacher"}`}
+                </div>
+              </div>
+              <div className="tm-stat">
+                <div className="tm-stat-label">Loss</div>
+                <div className="tm-stat-value">{running && shownLoss != null ? shownLoss.toFixed(2) : "—"}</div>
+                <div className="tm-stat-note">{running ? "current batch" : "own-model training loss"}</div>
+              </div>
+              <div className="tm-stat">
+                <div className="tm-stat-label">Chat quality</div>
+                <div className="tm-stat-value">{chat ? `${chat.quality}%` : "—"}</div>
+                <div className="tm-stat-note">{chat ? `over ${chat.checks} reference prompts` : "waiting for chat memory"}</div>
+              </div>
+              <div className="tm-stat">
+                <div className="tm-stat-label">Speed</div>
+                <div className="tm-stat-value">{running && status.rate > 0 ? status.rate.toFixed(1) : "—"}</div>
+                <div className="tm-stat-note">
+                  {running
+                    ? `steps/s · ${status.cpuThreads} CPU thread${status.cpuThreads === 1 ? "" : "s"}`
+                    : "steps/s"}
+                </div>
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="tm-stat">
+                <div className="tm-stat-label">{running || !lastPoint ? "Current pass" : "Last pass"}</div>
+                <div className="tm-stat-value">{shownSteps.toLocaleString()}</div>
+                <div className="tm-stat-note">
+                  {status.target > 0
+                    ? `of ${status.target.toLocaleString()} steps`
+                    : running
+                      ? "preparing corpus"
+                      : lastPoint
+                        ? "last recorded step"
+                        : "no 3D pass yet"}
+                </div>
+              </div>
+              <div className="tm-stat">
+                <div className="tm-stat-label">Loss</div>
+                <div className="tm-stat-value">{shownLoss == null ? "—" : shownLoss.toFixed(2)}</div>
+                <div className="tm-stat-note">{running ? "current batch" : "last batch"}</div>
+              </div>
+              <div className="tm-stat">
+                <div className="tm-stat-label">Validation</div>
+                <div className="tm-stat-value">{validation ? validation.image.toFixed(4) : "—"}</div>
+                <div className="tm-stat-note">{validationNote}</div>
+              </div>
+              <div className="tm-stat">
+                <div className="tm-stat-label">Speed</div>
+                <div className="tm-stat-value">{status.rate > 0 ? status.rate.toFixed(1) : "—"}</div>
+                <div className="tm-stat-note">
+                  {running
+                    ? `it/s · ${device} · ${status.device === "GPU"
+                      ? `${Math.round(status.duty * 100)}% duty`
+                      : `${status.cpuThreads} thread${status.cpuThreads === 1 ? "" : "s"} · ${Math.round(status.duty * 100)}% duty`}`
+                    : "it/s"}
+                </div>
+              </div>
+            </>
+          )}
         </div>
 
         <div className="tm-controls">
@@ -545,9 +864,9 @@ export function TrainingMonitor() {
                 <h2 id="trainer-targets-title" className="tm-card-title">Training targets</h2>
                 <p className="tm-live-copy">
                   {FORGE_3D_NAME} trains the 3D modeler. {FORGE_CHAT_TARGET_NAME} trains the local
-                  chat memory that Forge V1.0 recalls in chat. They train separately. Forge 3D and
-                  Forge V1.0 chat stay on this PC; the chat teacher uses Local AI by default, or
-                  Best keyless AI when you pick it.
+                  chat memory and the Forge V1.0 own model that answer chat. They train separately.
+                  Forge 3D and Forge V1.0 chat stay on this PC; the chat teacher uses Local AI by
+                  default, or Best keyless AI when you pick it.
                 </p>
               </div>
               <span className="chip">{targets.forge && targets.chat ? "Both on" : targetName(targets.chat ? "chat" : "forge")}</span>
@@ -576,7 +895,7 @@ export function TrainingMonitor() {
                 <span className="ai-tool-switch" aria-hidden="true" />
                 <span className="ai-tool-toggle-copy">
                   <strong>{targetName("chat")}</strong>
-                  <small>Local chat memory. Always learns from finished chats, even when this target is off. Turn it on to refine lessons with the Chat teacher and include Forge chat in training passes.</small>
+                  <small>The Forge V1.0 local model and its chat memory. Always learns from finished chats, even when this target is off. Turn it on to refine lessons with the Chat teacher, train Forge V1.0 in automatic passes, and show model progress here.</small>
                 </span>
               </label>
             </div>
@@ -656,6 +975,16 @@ export function TrainingMonitor() {
 
         {message && <p className={`tm-message ${message.ok ? "" : "danger"}`}>{message.text}</p>}
       </section>
+
+      <OwnModelCard
+        model={ownModel}
+        chat={chat}
+        busy={busy !== null}
+        message={modelMessage}
+        onOpenFolder={() => void openOwnModelFolder()}
+        onTrain={() => void trainOwnModel()}
+        onCancel={() => void cancelOwnModelTraining()}
+      />
 
       <ChatTeacherCard
         chat={chat}

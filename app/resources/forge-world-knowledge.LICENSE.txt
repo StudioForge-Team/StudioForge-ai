@@ -1,0 +1,29 @@
+Forge V1.0 world knowledge - sources and licenses
+
+1. Wikipedia topic summaries (resources/forge-world-knowledge.json.gz)
+   Source: English Wikipedia, https://en.wikipedia.org/
+   Topics come from Wikipedia:Vital articles (Level 3 and Level 4) plus a
+   curated list of modern topics. Each entry keeps a link to its source page.
+   Text is available under the Creative Commons Attribution-ShareAlike 4.0
+   International License (CC BY-SA 4.0):
+   https://creativecommons.org/licenses/by-sa/4.0/
+   Copyright belongs to the Wikipedia contributors. Summaries are trimmed
+   from each article's lead section and may be edited for length.
+
+2. Country facts (resources/forge-world-facts.json.gz)
+   Country names, capitals, currencies, languages, regions, borders and areas:
+   mledoze/countries, https://github.com/mledoze/countries
+   License: Open Database License (ODbL) 1.0,
+   https://opendatacommons.org/licenses/odbl/1-0/
+   Population figures: World Bank, indicator SP.POP.TOTL (2024),
+   https://data.worldbank.org/indicator/SP.POP.TOTL
+   License: Creative Commons Attribution 4.0 International (CC BY 4.0).
+
+3. Chemical element facts (resources/forge-world-facts.json.gz)
+   Bowserinator/Periodic-Table-JSON,
+   https://github.com/Bowserinator/Periodic-Table-JSON
+   License: MIT.
+
+4. Planet and Sun facts (resources/forge-world-facts.json.gz)
+   NASA planetary fact sheets and overview pages, https://science.nasa.gov/
+   U.S. federal government works are in the public domain.

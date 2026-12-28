@@ -28,6 +28,8 @@ export type ForgeChatRecord = {
   /** Structured source turn fields; older records only carry the display text. */
   question?: string;
   answer?: string;
+  /** First-person thinking plan the student learns to write before the answer. */
+  think?: string;
   /** When this lesson was learned, for recency ranking. Older records have no value. */
   createdAt?: number;
 };
@@ -394,7 +396,7 @@ const TERM_ALIASES: Record<string, string> = {
 /** Words that point back at the previous turn without naming a new subject. */
 const FOLLOW_UP_REFERENCE = /\b(?:it|its|this|that|these|those|them|they|their|same|again|instead)\b/i;
 /** Action and error words with no subject of their own; "fix it" must borrow a subject from chat. */
-const FOLLOW_UP_GENERIC_TERMS = new Set([
+export const FOLLOW_UP_GENERIC_TERMS = new Set([
   "fix", "fixes", "fixed", "fixing", "change", "changes", "changed", "update", "updates",
   "repair", "repairs", "correct", "corrects", "adjust", "tweak", "broken", "broke", "break",
   "error", "errors", "issue", "issues", "problem", "problems", "bug", "bugs", "buggy",

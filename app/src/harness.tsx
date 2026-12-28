@@ -30,7 +30,7 @@ const image = `data:image/svg+xml,${encodeURIComponent(
   `<svg xmlns="http://www.w3.org/2000/svg" width="640" height="400"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#ff8a4c"/><stop offset="1" stop-color="#ff2e6e"/></linearGradient></defs><rect width="640" height="400" fill="#0b1020"/><path d="M0 310 C90 210 150 360 240 260 S390 210 640 290 V400 H0Z" fill="url(#g)" opacity=".9"/><circle cx="480" cy="110" r="54" fill="#ffcf70" opacity=".9"/><text x="32" y="70" fill="#f8fbff" font-family="system-ui" font-size="28" font-weight="700">Lava Cavern</text><text x="32" y="104" fill="#aab8d8" font-family="system-ui" font-size="15">harness reference frame</text></svg>`,
 )}`;
 
-const isModelFlow = state === "flow" && flow === "models";
+const isModelFlow = state === "flow" && (flow === "models" || flow === "forge");
 const settings = {
   baseUrl: isModelFlow ? FORGE_CHAT_BASE_URL : "https://openrouter.ai/api/v1",
   model: isModelFlow ? FORGE_CHAT_MODEL : "anthropic/claude-sonnet-4",
@@ -42,7 +42,7 @@ const settings = {
     ? FORGE_CHAT_REASONING
     : { supported: true, efforts: ["low", "medium", "high"], defaultEffort: "medium", source: "provider" as const },
   imageInput: true,
-  allowAiMeshTool: false,
+  allowAiMeshTool: true,
   aiMeshToolAvailable: true,
   showTips: false,
   showContributionPrompt: false,
@@ -369,7 +369,15 @@ const api = {
       const text = chatContentText(lastUser?.content);
       chatSends.push({ requestId, text, mode, messages: list });
       chatRequests.set(requestId, { cancelled: false });
-      if (/slow/i.test(text)) {
+      if (flow === "forge") {
+        // Forge V1.0 on this PC: the work strip names our own model, then its live thought and plan stream in.
+        chatLater(requestId, 60, () => emitChat({ requestId, type: "status", message: "Forge V1.0 is thinking on this PC…" }));
+        chatLater(requestId, 900, () => emitChat({ requestId, type: "reasoning", text: "You asked: \"make a coin pickup\". I am checking my local lessons and drafting the answer on this PC with StudioForge's own model…" }));
+        chatLater(requestId, 1300, () => emitChat({ requestId, type: "reasoning", text: "\n\nYou asked for a coin pickup. I put a server Script inside the coin Part that gives 10 Coins in a server-owned leaderstats value on touch." }));
+        chatLater(requestId, 1500, () => emitChat({ requestId, type: "delta", text: "Place this server Script inside the coin Part. Set the Part's `Anchored` property to true and keep it slightly raised so players can touch it." }));
+        chatLater(requestId, 1700, () => emitChat({ requestId, type: "usage", usage: { prompt_tokens: 24, completion_tokens: 12, total_tokens: 36 } }));
+        chatLater(requestId, 1850, () => emitChat({ requestId, type: "done" }));
+      } else if (/slow/i.test(text)) {
         chatLater(requestId, 120, () => emitChat({ requestId, type: "delta", text: "Partial reply that is still streaming." }));
       } else if (/fail once/i.test(text) && !failedOnce) {
         failedOnce = true;
@@ -561,6 +569,14 @@ const api = {
     setChatTeacherMode: async (mode: "best" | "local") => ({ folder: "", examples: 0, chatLessons: 0, teacherOnly: true, teacherModel: mode === "local" ? "Local Qwen2.5 Coder 1.5B" : "Nemotron 3.5 Super VL", teacherMode: mode, teacherLocalReady: true, teacherCurated: 0, teacherPending: 0, teacherStatus: "", coding: 0, planning: 0, speech: 0, building: 0, storageBytes: 0, trainedAt: "", quality: 0, smartsHistory: [], previousQuality: 0, checks: 0, message: "" }),
     retryChatTeacher: async () => await api.forge.chatStatus(),
     openLocalEngineFolder: async () => ({ ok: true, path: "C:\\Users\\you\\AppData\\Local\\StudioForge\\local-engine" }),
+    ownModelStatus: async () => ({ trained: false, checkpoint: "C:\\Program Files\\StudioForge AI\\resources\\trainer\\forge-student.pt", folder: "C:\\Users\\you\\AppData\\Local\\StudioForge AI\\student", available: true }),
+    openOwnModelFolder: async () => ({ ok: true, path: "C:\\Users\\you\\AppData\\Local\\StudioForge AI\\student" }),
+    trainOwnModel: async () => ({ ok: true, message: "Forge V1.0 training started." }),
+    verifyOwnModel: async () => ({ ok: false, message: "Model verification runs in the desktop app." }),
+    cancelOwnModelTraining: async () => ({ trained: false, checkpoint: "", folder: "", available: true }),
+    studentStatus: async () => ({ trained: false, checkpoint: "C:\\Program Files\\StudioForge AI\\resources\\trainer\\forge-student.pt", folder: "C:\\Users\\you\\AppData\\Local\\StudioForge AI\\student", available: true }),
+    openStudentFolder: async () => ({ ok: true, path: "C:\\Users\\you\\AppData\\Local\\StudioForge AI\\student" }),
+    trainStudent: async () => ({ ok: true, message: "The own-model trainer opened in a new window." }),
     retrainChat: empty,
     learnChats: async () => ({ folder: "", examples: 0, chatLessons: 0, teacherOnly: true, teacherModel: "Nemotron 3.5 Super VL", teacherMode: "best" as const, teacherLocalReady: true, teacherCurated: 0, teacherPending: 0, teacherStatus: "", coding: 0, planning: 0, speech: 0, building: 0, storageBytes: 0, trainedAt: "", quality: 0, smartsHistory: [], previousQuality: 0, checks: 0, message: "" }),
     onChatChange: () => () => undefined,

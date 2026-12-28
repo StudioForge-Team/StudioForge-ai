@@ -1,14 +1,16 @@
 import type { ReasoningCapability } from "./modelList";
+import { isConnectionFailure } from "./errorCause";
 import { ProviderBusyError } from "./providerRetry";
 import { isForgeChatSmallTalkQuestion } from "./forgeChatTeacher";
-import { LOCAL_FORGE_CHAT_PORT, LOCAL_FORGE_MODEL_ALIAS } from "./localForgeEngine";
+import { LOCAL_FORGE_CHAT_PORT, LOCAL_FORGE_STUDENT_ALIAS } from "./localForgeEngine";
 
 /**
  * Forge V1.0's app-level identity, shared conversation voice and fully local route.
- * Forge V1.0 is our app-owned model id; the main process runs it on the local engine on this PC
- * (Qwen2.5 Coder 1.5B through llama.cpp) and never sends a Forge chat request to a free remote
- * route. The local engine also serves the trainer's Local AI teacher. Other chat models the user
- * picks can still use free remote routes.
+ * Forge V1.0 is our app-owned model id; the main process runs it on StudioForge's own student
+ * model trained from scratch on this PC (a local Python server) and never sends a Forge chat
+ * request to a free remote route. Qwen2.5 Coder 1.5B is only the trainer's Local AI teacher on a
+ * separate port; it never answers Forge chat. Other chat models the user picks can still use free
+ * remote routes.
  */
 export const FORGE_CHAT_PROVIDER = "forge";
 export const FORGE_CHAT_MODEL = "forge-ai-v1.0";
@@ -19,7 +21,7 @@ export const FORGE_CHAT_CONTEXT = 5_000_000;
 export const FORGE_CHAT_REQUEST_CONTEXT = 16_384;
 /** Tokens held back for one local reply; the rest of the 16K window holds instructions and chat. */
 export const FORGE_CHAT_REPLY_RESERVE_TOKENS = 4_608;
-/** Sampling for the local Qwen2.5-Coder engine: steady code output with fewer repeat loops. */
+/** Sampling for the Forge V1.0 own model: steady answers with fewer repeat loops. */
 export const FORGE_CHAT_SAMPLING = {
   temperature: 0.7,
   top_p: 0.8,
@@ -33,7 +35,7 @@ export const FORGE_CHAT_REASONING: ReasoningCapability = {
   efforts: ["none", "minimal", "low", "medium", "high", "xhigh", "max"],
   defaultEffort: "high",
   source: "model",
-  note: `Every level is available for ${FORGE_CHAT_NAME}. The local engine has no effort levels; Forge adds the chosen level to its own instructions.`,
+  note: `Every level is available for ${FORGE_CHAT_NAME}. A higher level thinks longer, tries and tests more, and retries more fixes on this PC.`,
 };
 
 /**
@@ -43,15 +45,15 @@ export const FORGE_CHAT_REASONING: ReasoningCapability = {
 export const FORGE_TRANSPORT = {
   providerId: FORGE_CHAT_PROVIDER,
   baseUrl: FORGE_CHAT_BASE_URL,
-  model: LOCAL_FORGE_MODEL_ALIAS,
-  modelName: "Qwen2.5 Coder 1.5B",
+  model: LOCAL_FORGE_STUDENT_ALIAS,
+  modelName: "StudioForge own model",
   contextWindow: FORGE_CHAT_REQUEST_CONTEXT,
-  // The local model has no selectable levels. Forge still shows its own level list; a level the
-  // model cannot honor is not sent as an invented effort.
+  // The local engine reads the chosen level from Forge's instructions; it has no separate effort
+  // API field, so no invented effort is sent to the server.
   reasoning: {
     supported: true,
     source: "model" as const,
-    note: "The local engine has no selectable effort levels; Forge adds the chosen level to its own instructions.",
+    note: "The local engine reads the chosen level from Forge's instructions: a higher level thinks longer, tries and tests more, and retries more fixes.",
   } satisfies ReasoningCapability,
 };
 
@@ -86,17 +88,33 @@ export const LOGIC_VOICE = `Logic rules:
 - One server function changes the phase and guards a second call. Reset the phase, timers, flags, health and position before the next round. Never set an end flag true and then call a function that returns when that flag is true.
 - Check, then change with no yield between. Lock or debounce before any yield. Make rewards idempotent so a retry, fast double click or rejoin cannot pay twice. One guard picks one winner per round.
 - Handle leaving, respawn, late join and an empty or one-player active set. Remove a leaving player, cancel their pending timer or reward, and check the count again. Every loop yields and can stop.
-- Trace one full run before sending: start, action, score, win, reset, second round. Test two fast hits, leaving in each phase, all players leaving and timeout.`;
+- Trace one full run before sending: start, action, score, win, reset, second round. Test two fast hits, leaving in each phase, all players leaving and timeout.
+- Word or logic question: list facts, step through, check, answer. No script unless asked.`;
 
 export const FORGE_CHAT_VOICE = `Forge answer rules:
 - For a build request, state the server/client split before the code.
+- For a plain question, explain in normal sentences; write code or a script only when the user asks for one.
+- For a web search request, the app searches keyless sources (Wikipedia and DuckDuckGo) and answers with source links; do not answer a search request with Luau code.
 - For a full game, build a runnable core loop first: spawn, objective, action, server reward, HUD, win or fail state and restart. Keep every script complete and wired to the others; do not stop at scenery or TODO placeholders.
 - When the user points back with a short follow-up such as "fix it" or "make it mobile", use the earlier chat to name the exact script, feature and script side first.
 - Reference examples are separate answers. Use the one that matches the request; do not splice a client block from another example.
+- Roblox rules: for a rule question, say plainly what Roblox allows and how to do it right. When a request breaks a rule, say so in one friendly sentence, then give the closest allowed way. Never lecture, shame or repeat the warning.
 - If a fact is unknown, say it. Never claim a Studio change, test or training result that did not happen.`;
 
 export function isForgeProvider(providerId: unknown): boolean {
   return providerId === FORGE_CHAT_PROVIDER;
+}
+
+/**
+ * True when a failed round was cut off by the connection, not refused by the model: a reset
+ * socket, a stopped local engine ("terminated" / "other side closed") or a stream that ended
+ * before its finish event. Those get one reconnect; a busy, rejected or dead model never does.
+ * An HTTP status in the text means the server answered, so it is never a dropped connection.
+ */
+export function isInterruptedReplyError(text: string): boolean {
+  const value = text ?? "";
+  return isConnectionFailure(value)
+    || /did not finish its non-streaming reply|The model stream failed|The (?:student|Forge V1\.0) model failed to answer|stream ended before completion|invalid streaming data/i.test(value);
 }
 
 export type ForgeChatSettings = {
@@ -111,8 +129,8 @@ export type ForgeChatSettings = {
 };
 
 /**
- * Turn a saved Forge V1.0 selection into the real request route on the local engine on this PC.
- * The visible model name stays Forge V1.0; the local engine model stays an implementation detail.
+ * Turn a saved Forge V1.0 selection into the real request route on the own student model on this
+ * PC. The visible model name stays Forge V1.0; the own-model server stays an implementation detail.
  */
 export function resolveForgeChatSettings<T extends ForgeChatSettings>(settings: T): T {
   if (!isForgeProvider(settings.providerId)) return settings;
@@ -132,6 +150,92 @@ export function resolveForgeChatSettings<T extends ForgeChatSettings>(settings: 
 export function forgeBusyError(err: ProviderBusyError): ProviderBusyError {
   if (err.retrySeconds) return err;
   return new ProviderBusyError(err.message, 30);
+}
+
+/** The 12-second start notice for a remote provider that has not sent response headers yet. */
+export const PROVIDER_WAITING_NOTICE = "Waiting for the provider to start replying… Press Stop to cancel.";
+/** Forge V1.0 runs on this PC, so its wait never mentions a provider. */
+export const FORGE_WAITING_NOTICE = `${FORGE_CHAT_NAME} is still thinking on this PC… Press Stop to cancel.`;
+/** What the work strip says while Forge V1.0 thinks on this PC. */
+export const FORGE_THINKING_NOTICE = `${FORGE_CHAT_NAME} is thinking on this PC…`;
+export const FORGE_LOADING_NOTICE = `${FORGE_CHAT_NAME} is starting its own model on this PC…`;
+
+/** The start notice for the waiting model: a remote provider, or Forge V1.0 on this PC. */
+export function startWaitingNotice(providerId: unknown): string {
+  return isForgeProvider(providerId) ? FORGE_WAITING_NOTICE : PROVIDER_WAITING_NOTICE;
+}
+
+/** The start-deadline error: Forge V1.0 names its own local model, never a provider. */
+export function startStallMessage(providerId: unknown, timeoutMs: number): string {
+  const seconds = Math.round(timeoutMs / 1000);
+  return isForgeProvider(providerId)
+    ? `${FORGE_CHAT_NAME} did not start replying within ${seconds} seconds on this PC. Try again.`
+    : `The provider did not start responding within ${seconds} seconds. Choose another model and try again.`;
+}
+
+/** A rejected request names the local engine for Forge V1.0 and the provider for remote models. */
+export function rejectedRequestMessage(providerId: unknown, status: number, detail: string): string {
+  return isForgeProvider(providerId)
+    ? `${FORGE_CHAT_NAME}'s local engine rejected the request (HTTP ${status}). ${detail}`.trim()
+    : `The provider rejected the chat request (HTTP ${status}). ${detail}`.trim();
+}
+
+/** The recovery-timeout error: Forge V1.0 runs on this PC, so it never mentions a provider. */
+export function replyTimeoutMessage(providerId: unknown): string {
+  return isForgeProvider(providerId)
+    ? `${FORGE_CHAT_NAME} did not finish its reply on this PC in time; no pending tools were run. Try again.`
+    : "The provider did not finish its non-streaming reply in time; no pending tools were run. Retry or switch models.";
+}
+
+/**
+ * True when a Forge V1.0 reply is its built-in "I have no local knowledge for this" line.
+ * The app then runs StudioForge Search at once, shows the cited answer in its place and saves
+ * that answer as a chat lesson, so the next time Forge V1.0 can answer it locally.
+ */
+export function isForgeUnseenReply(text: string | null | undefined): boolean {
+  const value = text ?? "";
+  return (
+    /I am built for Roblox and Luau help, simple logic problems, and questions about our chat, so I do not keep a local reference entry for/i.test(value) ||
+    /I do not have a local lesson or Roblox\/Lua reference entry about/i.test(value) ||
+    /I do not have a local lesson or reference entry for/i.test(value) ||
+    /I do not have a complete script for this request in my local lessons yet/i.test(value) ||
+    /I do not have a local lesson that builds/i.test(value) ||
+    /Looking up "[^"]+" in StudioForge Search\./i.test(value)
+  );
+}
+
+/**
+ * Turn a StudioForge Search answer into a compact chat lesson: keep the cited lead and the source
+ * list, and drop the search header, the bullet list and the search-tool footer. A saved lesson is
+ * replayed later as Forge V1.0's own answer, so it must read as an answer, not a search report.
+ */
+export function forgeWebLessonText(answer: string | null | undefined): string {
+  const body: string[] = [];
+  let skipSection = false;
+  for (const rawLine of (answer ?? "").replace(/\r\n/g, "\n").split("\n")) {
+    const line = rawLine.trim();
+    if (/^StudioForge Search results for\b/i.test(line)) continue;
+    if (/^(?:Key points|Top stories):$/i.test(line)) {
+      skipSection = true;
+      continue;
+    }
+    if (/^Sources:$/i.test(line)) {
+      skipSection = false;
+      body.push("Sources:");
+      continue;
+    }
+    if (/^StudioForge Search used\b/i.test(line)) continue;
+    if (skipSection) continue;
+    body.push(rawLine.trimEnd());
+  }
+  return body.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+}
+
+/** The invalid-fallback error names the local engine for Forge V1.0, not a provider. */
+export function invalidCompletionMessage(providerId: unknown): string {
+  return isForgeProvider(providerId)
+    ? `${FORGE_CHAT_NAME}'s local engine returned invalid completion data after a streaming failure.`
+    : "The provider returned invalid completion data after a streaming failure.";
 }
 
 /** The transport may report a versioned form of its model id, but not a different family. */
@@ -186,10 +290,10 @@ export function forgeThinkingDirective(level: string | undefined): string {
     none: "Keep hidden planning short and answer directly unless a Studio tool is needed.",
     minimal: "Use the shortest safe plan; act as soon as the next step is clear.",
     low: "Use a short plan and check only what the task needs.",
-    medium: "Plan the work, then verify the changes that matter.",
-    high: "Plan carefully, use focused checks, and review your own changes before reporting.",
-    xhigh: "Plan deeply, inspect assumptions, and verify each important change before reporting.",
-    max: "Use maximum care: plan, verify every important change with a tool, and review for regressions before reporting.",
+    medium: "Plan the work, then run one check or test on each important change before reporting.",
+    high: "Think longer: plan carefully, try the steps, run focused tests, and fix what fails before reporting.",
+    xhigh: "Think much longer: explore alternatives, try them, test each important change, and retry fixes until the checks pass.",
+    max: "Use maximum care and take the time you need: plan, try several approaches, test every important change with a tool, retry fixes until they pass, and review for regressions before reporting.",
   };
   const text = guidance[value];
   return text ? `\n\nForge V1.0 reasoning level: ${value}. ${text}` : "";

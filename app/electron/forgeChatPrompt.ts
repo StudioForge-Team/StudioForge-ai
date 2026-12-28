@@ -1,7 +1,8 @@
 import { estimateTokens, fitBudgetTokens } from "./contextWindow";
-import { forgeChatMemoryBlock } from "./forgeChatCorpus";
+import { forgeChatMemoryBlock as olderChatBlock } from "./forgeChatCorpus";
 import { forgeChatKnowledgeBlock } from "./forgeChatTraining";
-import { FORGE_LESSON_MEMORY_CHARS, FORGE_OLDER_CHAT_MEMORY_CHARS } from "./forgeChatLimits";
+import { forgeChatMemoryBlock } from "./forgeChatMemory";
+import { FORGE_CHAT_MEMORY_CHARS, FORGE_LESSON_MEMORY_CHARS, FORGE_OLDER_CHAT_MEMORY_CHARS } from "./forgeChatLimits";
 
 export type ForgePromptInput = {
   /** True only when the reader's saved profile is Forge V1.0 before its route is resolved. */
@@ -18,6 +19,7 @@ export type ForgePromptInput = {
 };
 
 export type ForgePromptDeps = {
+  memory?: (maxChars: number) => string;
   lessons?: (query: string, maxChars: number, context: string) => string;
   olderChat?: (messages: Array<Record<string, unknown>>, latestRequest: string, maxChars: number) => string;
 };
@@ -33,6 +35,8 @@ export type ForgePromptBlocks = {
  * published window, so a 1M route keeps the whole chat itself.
  */
 export function buildForgePromptBlocks(input: ForgePromptInput, deps: ForgePromptDeps = {}): ForgePromptBlocks {
+  // Chat memory (who the user is and what they told us) goes first, then the matching lessons.
+  const chatMemory = input.forge ? (deps.memory ?? forgeChatMemoryBlock)(FORGE_CHAT_MEMORY_CHARS) : "";
   const lessons = input.forge
     ? (deps.lessons ?? forgeChatKnowledgeBlock)(
         input.latestRequest,
@@ -40,7 +44,7 @@ export function buildForgePromptBlocks(input: ForgePromptInput, deps: ForgePromp
         input.conversationContext,
       )
     : "";
-  const systemHead = lessons ? `${input.systemCoreHead}\n\n${lessons}` : input.systemCoreHead;
+  const systemHead = [input.systemCoreHead, chatMemory, lessons].filter(Boolean).join("\n\n");
   const probeTokens = estimateTokens([
     { role: "system", content: `${systemHead}${input.systemTail}` },
     ...input.messages,
@@ -49,7 +53,7 @@ export function buildForgePromptBlocks(input: ForgePromptInput, deps: ForgePromp
     extraTokens: input.extraTokens ?? 0,
     reserveTokens: input.reserveTokens,
   })
-    ? (deps.olderChat ?? forgeChatMemoryBlock)(
+    ? (deps.olderChat ?? olderChatBlock)(
         input.messages,
         input.latestRequest,
         FORGE_OLDER_CHAT_MEMORY_CHARS,

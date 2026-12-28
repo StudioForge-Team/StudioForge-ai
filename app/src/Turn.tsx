@@ -188,7 +188,7 @@ function tokenLabel(usage?: Usage): string | null {
   return `${(out ?? input ?? 0).toLocaleString()} tokens`;
 }
 
-function TurnInner({ data, streaming, now, onRetry, onSwitchModel, onBranch, messageIndex, findMatch }: { data: TurnData; streaming: boolean; now: number; onRetry?: () => void; onSwitchModel?: () => void; onBranch?: (index: number) => void; messageIndex?: number; findMatch?: MessageMatch }) {
+function TurnInner({ data, streaming, now, onRetry, onSwitchModel, onBranch, messageIndex, findMatch, keepLiveWorkOpen = false }: { data: TurnData; streaming: boolean; now: number; onRetry?: () => void; onSwitchModel?: () => void; onBranch?: (index: number) => void; messageIndex?: number; findMatch?: MessageMatch; keepLiveWorkOpen?: boolean }) {
   const tools = data.tools ?? [];
   // Generated images belong in the reply itself; captures stay attached to the step that took them.
   const assets = tools.filter((t) => t.name === "generate_image" && t.status === "ok" && (t.image || t.imagePath));
@@ -202,11 +202,21 @@ function TurnInner({ data, streaming, now, onRetry, onSwitchModel, onBranch, mes
   // A reader who opens or closes the log keeps that choice when the reply finishes.
   const touched = useRef(false);
   const wasStreaming = useRef(streaming);
+  // The startedAt of the reply that streamed on this instance. It tells a live Forge V1.0 reply
+  // apart from a saved turn that takes the same list position when the reader opens another chat.
+  const liveStartedAt = useRef<number | null>(null);
+  if (streaming) liveStartedAt.current = data.startedAt ?? null;
 
   useEffect(() => {
-    if (wasStreaming.current && !streaming && hasDetails && !touched.current) setOpen(false);
+    if (wasStreaming.current && !streaming && hasDetails && !touched.current) {
+      // Forge V1.0 is StudioForge's own local model: its live reply keeps its thinking and steps
+      // open after it ends, so the reader always sees what it did. Saved history stays folded.
+      const liveForge = keepLiveWorkOpen && liveStartedAt.current !== null && liveStartedAt.current === data.startedAt;
+      if (!liveForge) setOpen(false);
+    }
+    if (!streaming) liveStartedAt.current = null;
     wasStreaming.current = streaming;
-  }, [streaming, hasDetails]);
+  }, [streaming, hasDetails, keepLiveWorkOpen, data.startedAt]);
 
   // Find must reveal what it found: open the work log, the matching thought, and the matching
   // tool detail. The evidence strip stays visible even for hits in otherwise collapsed records.
@@ -442,6 +452,6 @@ function TurnInner({ data, streaming, now, onRetry, onSwitchModel, onBranch, mes
  * clock only matters while it streams, so a finished turn is never re-rendered for a new timestamp.
  */
 export const Turn = memo(TurnInner, (a, b) => {
-  if (a.data !== b.data || a.streaming !== b.streaming || a.onRetry !== b.onRetry || a.onSwitchModel !== b.onSwitchModel || a.onBranch !== b.onBranch || a.messageIndex !== b.messageIndex || a.findMatch?.key !== b.findMatch?.key) return false;
+  if (a.data !== b.data || a.streaming !== b.streaming || a.onRetry !== b.onRetry || a.onSwitchModel !== b.onSwitchModel || a.onBranch !== b.onBranch || a.messageIndex !== b.messageIndex || a.findMatch?.key !== b.findMatch?.key || a.keepLiveWorkOpen !== b.keepLiveWorkOpen) return false;
   return !a.streaming || a.now === b.now;
 });

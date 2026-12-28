@@ -1,4 +1,6 @@
 import { execFile } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { portableTrainerPython, trainerEnv } from "./trainerRuntime";
 
@@ -54,7 +56,7 @@ function probe(python: string): Promise<GpuRuntime | null> {
     execFile(
       python,
       ["-c", PROBE],
-      { timeout: 8_000, windowsHide: true, maxBuffer: 1024 * 1024, env: trainerEnv({}, { portable: false }) },
+      { timeout: 20_000, windowsHide: true, maxBuffer: 1024 * 1024, env: trainerEnv({}, { portable: false }) },
       (error, stdout) => {
         if (error || !stdout) {
           resolve(null);
@@ -92,9 +94,25 @@ function candidates(): string[] {
   const portable = portableTrainerPython();
   const configured = process.env.SF_GPU_PYTHON?.trim();
   const names = process.platform === "win32" ? ["python", "python3"] : ["python3", "python"];
-  const values = [configured, ...names, portable].filter((value): value is string => Boolean(value));
+  const values: Array<string | null | undefined> = [configured, ...names];
+  if (process.platform === "win32") {
+    // Match trainer/gpu_runtime.py: a per-user Python install works even when it is not on PATH.
+    const local = process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local");
+    try {
+      const base = path.join(local, "Programs", "Python");
+      const folders = fs.readdirSync(base).filter((name) => /^Python3/i.test(name)).sort().reverse();
+      for (const folder of folders) {
+        const exe = path.join(base, folder, "python.exe");
+        if (fs.existsSync(exe)) values.push(exe);
+      }
+    } catch {
+      // No per-user Python folder on this PC.
+    }
+  }
+  values.push(portable);
+  const present = values.filter((value): value is string => typeof value === "string" && value.length > 0);
   const seen = new Set<string>();
-  return values.filter((value) => {
+  return present.filter((value) => {
     const key = path.resolve(value).toLowerCase();
     if (seen.has(key)) return false;
     seen.add(key);

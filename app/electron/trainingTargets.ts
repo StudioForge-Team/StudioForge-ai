@@ -4,10 +4,10 @@ import { FORGE_3D_NAME } from "./modelBrand";
  * The two local training targets.
  *
  * Forge 3D is the 3D modeler: one spatial U-Net trained on every 3D scene in the local corpus.
- * Forge chat is the local chat memory, trained from finished chats only. They train separate
+ * Forge V1.0 is the app's own local model, trained on lessons and finished chats. They train separate
  * models and never share a batch or a progress target.
  */
-export const FORGE_CHAT_TARGET_NAME = "Forge chat";
+export const FORGE_CHAT_TARGET_NAME = "Forge V1.0";
 
 export type TrainingTargets = {
   forge: boolean;

@@ -39,6 +39,11 @@ extraResources:
       # The bundled Python runtime is Windows-only. A developer checkout may have it under
       # trainer/runtime, so exclude that tree even when only .py/.json files are selected.
       - "!**/runtime/**/*"
+  # Read-only knowledge for the local reasoner (kept outside trainer/ in the repo).
+  - from: resources/forge-lessons.json
+    to: trainer/forge-lessons.json
+  - from: resources/forge-search-index.json
+    to: trainer/forge-search-index.json
 electronLanguages:
   - en-US
 publish:

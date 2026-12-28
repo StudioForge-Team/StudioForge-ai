@@ -17,7 +17,8 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { trainerEnv, trainerPython } from "./trainerRuntime";
-import { flushForgeChatLearning, retrainForgeChat, setForgeChatTrainingEnabled } from "./forgeChatTraining";
+import { flushForgeChatLearning, forgeChatHasLessons, retrainForgeChat, setForgeChatTrainingEnabled } from "./forgeChatTraining";
+import { cancelForgeOwnModelTraining, isForgeOwnModelTraining, runForgeOwnModelTraining } from "./forgeStudentTrainer";
 import { detectGpuRuntime } from "./trainerGpu";
 import { gpuTrainerBudget, trainerBudget } from "./trainerBudget";
 import { savedDisplayName } from "./profile";
@@ -180,6 +181,12 @@ type FocusRequest = FocusScene & { requestedAt: number };
 let focusRequest: FocusRequest | null = null;
 // A prompt pass is a deliberate one-off, so it may run even when the automatic loop is off.
 let manualFocus = false;
+/** True while a chat-only pass is rebuilding memory or training the own model. */
+let chatPassRunning = false;
+/** New chat lessons wait here until the next pass trains Forge V1.0, even when Forge 3D is on. */
+let chatTrainPending = false;
+/** Set by "Train own model" so the next automatic chat pass trains even when the lessons match. */
+let chatTrainForce = false;
 let gpuDisabled = false;
 let starting = false;
 let lockServer: net.Server | null = null;
@@ -296,6 +303,8 @@ function load() {
     settings = { ...DEFAULTS };
   }
   setForgeChatTrainingEnabled(settings.targets.chat);
+  // Catch up on saved chat lessons at launch, but do not train the bank alone on a fresh PC.
+  chatTrainPending = settings.targets.chat && forgeChatHasLessons();
   loadHistory();
   status = { ...status, ...settings, state: settings.enabled ? "waiting" : "off", nextRunAt: 0 };
 }
@@ -466,15 +475,30 @@ function snapshotRecoveryCheckpoint(checkpoint: string): void {
   }
 }
 
-function runChatOnlyPass(): void {
+/**
+ * A chat-only pass: rebuild the chat memory, then train Forge V1.0's own student model when the
+ * lesson set changed (or when "Train own model" asked for a fresh pass). Training steps and loss
+ * are reported in the same live status the 3D pass uses, so the Trainer shows real progress.
+ */
+type ChatPassOutcome = { ok: boolean; stopped: boolean };
+
+async function runChatOnlyPass(share: number): Promise<ChatPassOutcome> {
   const previous = status;
+  const seq = ++childSeq;
+  chatPassRunning = true;
   status = {
     ...status,
     ...settings,
     state: "training",
     nextRunAt: 0,
     running: true,
-    message: "training Forge chat from finished chats…",
+    steps: 0,
+    target: 0,
+    loss: null,
+    rate: 0,
+    history: [],
+    passStartedAt: Date.now(),
+    message: "training Forge V1.0 from finished chats…",
     lastModel: "",
     manual: false,
     focusPrompt: "",
@@ -488,19 +512,55 @@ function runChatOnlyPass(): void {
   try {
     // A just-learned chat lesson already has a pending rebuild; flush it instead of training twice.
     const flushed = flushForgeChatLearning();
-    if (flushed) {
-      status.message = flushed.message || "Forge chat memory is up to date.";
+    const memoryMessage = flushed
+      ? flushed.message || "Forge V1.0 chat memory is up to date."
+      : retrainForgeChat().message || "Forge V1.0 chat memory is up to date.";
+    status.message = memoryMessage;
+    if (seq === stopSeq) return { ok: false, stopped: true };
+    const cores = os.cpus()?.length ?? 4;
+    const budget = trainerBudget(cores, share, settings.cpuThreadsOverride);
+    const threads = Math.max(1, Math.min(6, budget.threads));
+    const force = chatTrainForce;
+    chatTrainForce = false;
+    status.message = "training Forge V1.0 chat model…";
+    const trained = await runForgeOwnModelTraining({
+      force,
+      threads,
+      onProgress: (progress) => {
+        if (seq === stopSeq) return;
+        status.steps = progress.step;
+        status.target = progress.target;
+        status.loss = progress.loss;
+        status.rate = progress.rate;
+        status.message = progress.message;
+        status.device = "CPU";
+        status.cpuThreads = threads;
+        if (progress.phase === "training" && progress.step > 0) {
+          const point: ContributionPoint = { at: Date.now(), step: progress.step, loss: progress.loss ?? 0 };
+          const last = status.history[status.history.length - 1];
+          status.history = last?.step === point.step
+            ? [...status.history.slice(0, -1), point].slice(-240)
+            : [...status.history, point].slice(-240);
+        }
+      },
+    });
+    if (seq === stopSeq) return { ok: false, stopped: true };
+    if (!trained.ok) {
+      exitCode = 1;
+      status.message = trained.message;
     } else {
-      const result = retrainForgeChat();
-      status.message = result.message || "Forge chat memory is up to date.";
+      status.message = trained.message || memoryMessage;
     }
   } catch (error) {
     exitCode = 1;
-    status.message = `Forge chat training failed: ${error instanceof Error ? error.message : String(error)}`;
+    status.message = `Forge V1.0 training failed: ${error instanceof Error ? error.message : String(error)}`;
+  } finally {
+    chatPassRunning = false;
   }
+  if (seq === stopSeq) return { ok: false, stopped: true };
   status = {
     ...status,
-    // A chat pass leaves the last 3D steps, loss, validation and history untouched.
+    // A finished chat pass leaves the last 3D steps, loss, validation and history untouched.
     steps: previous.steps,
     target: previous.target,
     loss: previous.loss,
@@ -518,19 +578,13 @@ function runChatOnlyPass(): void {
     lastPassAt: Date.now(),
     lastExitCode: exitCode,
   };
-  if (settings.enabled) {
-    if (exitCode === 0) {
-      // No cooldown: chat-only training waits for the next chat update instead of a timer.
-      status.nextRunAt = 0;
-      nextRunAt = 0;
-      status.message = "Chat memory is up to date. New finished chats train it at once.";
-    } else {
-      schedule(30_000);
-    }
-  } else {
-    status.nextRunAt = 0;
-    nextRunAt = 0;
+  status.nextRunAt = 0;
+  nextRunAt = 0;
+  if (settings.enabled && exitCode === 0 && !status.message) {
+    status.message = "Chat memory is up to date. New finished chats train it at once.";
   }
+  // The caller owns any retry timer, so a chat failure cannot lose its retry behind a 3D pass.
+  return { ok: exitCode === 0, stopped: false };
 }
 
 async function runPass(epoch: number) {
@@ -563,12 +617,24 @@ async function runPass(epoch: number) {
   const passSteps = focus ? Math.min(unetSteps, 1_200) : unetSteps;
   const targets = normalizeTrainingTargets(settings.targets);
   const targetLabel = trainingTargetLabel(targets);
-  // Forge chat is a fast local index rebuild. With only chat enabled, skip the Python 3D pass
-  // and the corpus preparation entirely; finished chats also train it as they happen.
+  // With only Forge chat enabled, skip the 3D pass and the 3D corpus preparation. The chat pass
+  // rebuilds chat memory and trains the Forge V1.0 own model on the local lessons.
   if (!targets.forge) {
     focusRequest = null;
-    runChatOnlyPass();
+    chatTrainPending = false;
+    const chatPass = await runChatOnlyPass(share);
+    if (chatPass.stopped || epoch !== runEpoch) return;
+    if (!chatPass.ok && settings.enabled) schedule(30_000);
     return;
+  }
+  // A new chat lesson trains Forge V1.0's own model first, then the 3D pass continues. A queued
+  // prompt pass keeps its place and chat training runs on the next pass.
+  if (targets.chat && chatTrainPending && !focus) {
+    chatTrainPending = false;
+    const chatPass = await runChatOnlyPass(share);
+    if (chatPass.stopped || epoch !== runEpoch || (!settings.enabled && !manualFocus) || child) return;
+    // A hard chat failure stays pending so the next automatic pass retries it; 3D still runs.
+    if (!chatPass.ok && targets.chat) chatTrainPending = true;
   }
   const outDir = contributeDir();
   fs.mkdirSync(outDir, { recursive: true });
@@ -897,6 +963,11 @@ function stopRun() {
     }
     child = null;
   }
+  if (chatPassRunning) {
+    // The chat pass is awaited in-process: mark it stopped and cancel its own-model job.
+    stopSeq = childSeq;
+    cancelForgeOwnModelTraining();
+  }
   runEpoch += 1;
   status.running = false;
   // A manual stop pauses this pass; the persisted training switch is still on, so the loop
@@ -1035,6 +1106,8 @@ export function saveContribution(next: Partial<ContributionSettings>): Contribut
   };
   const targetsChanged = previousTargets.forge !== settings.targets.forge || previousTargets.chat !== settings.targets.chat;
   setForgeChatTrainingEnabled(settings.targets.chat);
+  if (!settings.targets.chat) chatTrainPending = false;
+  else if (!previousTargets.chat && forgeChatHasLessons()) chatTrainPending = true;
   if (!settings.targets.forge) {
     focusRequest = null;
     status.focusPrompt = "";
@@ -1123,6 +1196,10 @@ export async function finishContribution(timeoutMs = 30_000): Promise<void> {
     clearTimeout(timer);
     timer = null;
   }
+  if (chatPassRunning) {
+    stopSeq = childSeq;
+    cancelForgeOwnModelTraining();
+  }
   stopSeq = childSeq;
   const marker = path.join(contributeDir(), "stop-request");
   try {
@@ -1161,9 +1238,51 @@ export function nudgeContribution() {
   schedule(0);
 }
 
-/** New chat lessons wake chat-only automatic training at once, with no cooldown timer. */
+/**
+ * "Train own model" button: train Forge V1.0's own student model now on this PC.
+ * With chat-only automatic training on, the next chat pass does the training so its steps and loss
+ * show in the Automatic training card. Otherwise a standalone job runs and reports in the own-model
+ * card. Either way the new checkpoint replaces the active one only after it passes the check.
+ */
+export function startForgeStudentTraining(): { ok: boolean; message: string } {
+  if (!TRAINER_SUPPORTED) {
+    return { ok: false, message: "The own-model trainer runs on Windows only." };
+  }
+  if (isForgeOwnModelTraining()) {
+    return {
+      ok: true,
+      message: "Forge V1.0 own-model training is already running. Steps, loss and the check result appear in the Automatic training card and in this card.",
+    };
+  }
+  const targets = normalizeTrainingTargets(settings.targets);
+  if (settings.enabled && targets.chat && !targets.forge) {
+    chatTrainForce = true;
+    if (starting) nudgePending = true;
+    schedule(0);
+    return {
+      ok: true,
+      message: "Forge V1.0 own-model training starts now. Steps, loss and the check result appear in the Automatic training card.",
+    };
+  }
+  if (settings.targets.chat) chatTrainPending = false;
+  const cores = os.cpus()?.length ?? 4;
+  const share = Math.min(MAX_SHARE, Math.max(5, settings.share));
+  const budget = trainerBudget(cores, share, settings.cpuThreadsOverride);
+  const threads = Math.max(1, Math.min(6, budget.threads));
+  void runForgeOwnModelTraining({ force: true, threads });
+  return {
+    ok: true,
+    message: "Forge V1.0 own-model training started on this PC. Steps, loss and the check result appear in this card.",
+  };
+}
+
+/** New chat lessons wake automatic training; chat lessons train even while Forge 3D is on. */
 export function nudgeForgeChatContribution() {
-  if (!settings.enabled || child || !settings.targets.chat) return;
+  if (!settings.targets.chat) return;
+  chatTrainPending = true;
+  if (!settings.enabled) return;
+  // A running 3D pass schedules the next pass when it exits, which trains the pending chats.
+  if (child) return;
   if (starting) {
     nudgePending = true;
     return;

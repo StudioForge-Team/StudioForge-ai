@@ -430,6 +430,8 @@ test("the teacher keeps every finished lesson with no 200-turn cap", async () =>
     assert.equal(corpus.trim().split("\n").length, 250);
     assert.match(corpus, /teacher lesson 249/);
     assert.doesNotMatch(corpus, /Forge AI built-in/);
+    const compactRows = corpus.trim().split("\n").map((line) => JSON.parse(line));
+    assert.ok(compactRows.every((row) => /^I will /.test(row.th || "")), "every raw chat lesson stores a thinking plan");
     const folder = path.join(root, "StudioForge", "forge", "chat-training");
     assert.equal(fs.existsSync(path.join(folder, "index.json")), false, "no duplicate index file is kept");
     assert.equal(fs.existsSync(path.join(folder, "corpus.jsonl")), false, "only the compact gzip journal is kept");
@@ -479,6 +481,76 @@ test("retired uncopylocked-game journals and the import manifest are removed", a
   } finally {
     if (oldLocalAppData === undefined) delete process.env.LOCALAPPDATA;
     else process.env.LOCALAPPDATA = oldLocalAppData;
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("the own-model lesson file keeps chat speech, thinking plans and full chat prose", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "studioforge-own-lesson-file-"));
+  const oldLocalAppData = process.env.LOCALAPPDATA;
+  const oldResources = process.env.SF_RESOURCES_PATH;
+  process.env.LOCALAPPDATA = root;
+  delete process.env.SF_RESOURCES_PATH;
+  const appRoot = path.join(__dirname, "..");
+  const mock = {
+    app: { getPath: () => root, getAppPath: () => appRoot },
+    BrowserWindow: { getAllWindows: () => [] },
+    ipcMain: { handle: () => undefined },
+  };
+  const load = Module._load;
+  try {
+    const folder = path.join(root, "StudioForge", "forge", "chat-training");
+    fs.mkdirSync(folder, { recursive: true });
+    const rows = [
+      { i: "s1", k: "speech", q: "hey", a: "Hey! What are we building today?", th: "I will answer in a short, warm voice and stay friendly." },
+      { i: "p1", k: "planning", q: "tycoon core loop", a: "Start with the core loop: earn, spend, unlock. Test one purchase and a rejoin." },
+      { i: "b1", k: "building", q: "lobby spawn layout", a: "Place the spawn near the center of the lobby with clear signs and room for six players." },
+      { i: "c1", k: "coding", q: "make a print script", a: "Use a Script in ServerScriptService.\n```lua\nprint(1)\n```\nRun the game and check the Output window." },
+      { i: "old1", k: "coding", q: "who are you", a: "I am Forge V1.0, your local Roblox coding assistant. Tell me what to build.", th: "Return only one JSON object." },
+    ];
+    fs.writeFileSync(path.join(folder, "corpus.jsonl.gz"), zlib.gzipSync(Buffer.from(`${rows.map((row) => JSON.stringify(row)).join("\n")}\n`, "utf8")));
+    Module._load = function (request, parent, isMain) {
+      if (request === "electron") return mock;
+      return load.call(this, request, parent, isMain);
+    };
+    const file = require.resolve("../dist-electron/forgeStudentTrainer.js");
+    delete require.cache[file];
+    const student = require(file);
+    const built = student.buildForgeOwnModelLessonFile(path.join(root, "StudioForge AI", "student"));
+    assert.equal(built.chatLessons, 5);
+    assert.equal(built.chatSpeech, 2);
+    assert.equal(built.chatPlans, 5);
+    assert.ok(built.bankLessons > 100, "the bundled bank still joins the lesson file");
+    const lessons = fs.readFileSync(built.file, "utf8").trim().split(/\r?\n/).map((line) => JSON.parse(line));
+    const chatRows = lessons.filter((row) => row.weight === 8);
+    assert.equal(chatRows.length, 5, "chat lessons get the extra sampling weight");
+    const byQuestion = new Map(chatRows.map((row) => [row.messages[0].content, row]));
+    const speech = byQuestion.get("hey");
+    assert.equal(speech.stage, "speech");
+    assert.equal(speech.think, "I will answer in a short, warm voice and stay friendly.");
+    assert.equal(speech.messages[1].content, "Hey! What are we building today?", "the speech lesson keeps its whole warm answer");
+    const planning = byQuestion.get("tycoon core loop");
+    assert.equal(planning.stage, "planning");
+    assert.match(planning.think, /earn and spend loop/i, "a chat lesson without a saved plan gets a fitting local thinking plan");
+    const building = byQuestion.get("lobby spawn layout");
+    assert.equal(building.stage, "building");
+    assert.match(building.think, /^I will /);
+    const coding = byQuestion.get("make a print script");
+    assert.equal(coding.stage, "roblox-chat");
+    assert.match(coding.think, /ServerScriptService/i);
+    assert.match(coding.messages[1].content, /Use a Script in ServerScriptService\./);
+    assert.match(coding.messages[1].content, /```lua/, "a coding chat lesson keeps its placement prose and code");
+    const legacy = byQuestion.get("who are you");
+    assert.equal(legacy.stage, "speech", "the trainer reads the same repaired kind as chat memory");
+    assert.match(legacy.think, /^I will introduce myself as Forge V1\.0/, "the trainer reads the same cleaned fallback plan as chat memory");
+    assert.match(fs.readFileSync(built.file, "utf8"), /"weight":8/);
+  } finally {
+    Module._load = load;
+    try { delete require.cache[require.resolve("../dist-electron/forgeStudentTrainer.js")]; } catch { /* not loaded */ }
+    if (oldLocalAppData === undefined) delete process.env.LOCALAPPDATA;
+    else process.env.LOCALAPPDATA = oldLocalAppData;
+    if (oldResources === undefined) delete process.env.SF_RESOURCES_PATH;
+    else process.env.SF_RESOURCES_PATH = oldResources;
     fs.rmSync(root, { recursive: true, force: true });
   }
 });

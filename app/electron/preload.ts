@@ -7,7 +7,7 @@ import type { UninstallDataOptions } from "./uninstallPlan";
 import type { SdxsStatus } from "./textureModelSDXS";
 import type { ChatMode } from "./modes";
 import type { ReasoningCapability } from "./modelList";
-import type { ForgeChatTrainingStatus, ForgeResult, ForgeStatus } from "./forgeTypes";
+import type { ForgeChatTrainingStatus, ForgeOwnModelVerifyResult, ForgeResult, ForgeStatus, ForgeStudentModelStatus } from "./forgeTypes";
 
 type SaveStatus = {
   configured: boolean;
@@ -524,6 +524,23 @@ const api = {
       ipcRenderer.invoke("forge:retryChatTeacher") as Promise<ForgeChatTrainingStatus>,
     openLocalEngineFolder: () =>
       ipcRenderer.invoke("forge:openLocalEngineFolder") as Promise<{ ok: boolean; path: string; message?: string }>,
+    ownModelStatus: () =>
+      ipcRenderer.invoke("forge:ownModelStatus") as Promise<ForgeStudentModelStatus>,
+    openOwnModelFolder: () =>
+      ipcRenderer.invoke("forge:openOwnModelFolder") as Promise<{ ok: boolean; path: string; message?: string }>,
+    trainOwnModel: () =>
+      ipcRenderer.invoke("forge:trainOwnModel") as Promise<{ ok: boolean; message: string }>,
+    verifyOwnModel: () =>
+      ipcRenderer.invoke("forge:verifyOwnModel") as Promise<ForgeOwnModelVerifyResult>,
+    cancelOwnModelTraining: () =>
+      ipcRenderer.invoke("forge:cancelOwnModelTraining") as Promise<ForgeStudentModelStatus>,
+    // Legacy names stay on the bridge so older callers keep working.
+    studentStatus: () =>
+      ipcRenderer.invoke("forge:studentStatus") as Promise<ForgeStudentModelStatus>,
+    openStudentFolder: () =>
+      ipcRenderer.invoke("forge:openStudentFolder") as Promise<{ ok: boolean; path: string; message?: string }>,
+    trainStudent: () =>
+      ipcRenderer.invoke("forge:trainStudent") as Promise<{ ok: boolean; message: string }>,
     retrainChat: () =>
       ipcRenderer.invoke("forge:retrainChat") as Promise<{
         ok: boolean;

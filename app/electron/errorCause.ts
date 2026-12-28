@@ -6,6 +6,28 @@ import {
   providerRetrySeconds,
 } from "./providerRetry";
 
+/** Socket-close phrases Node and fetch use when a connection drops mid-reply. */
+const DROPPED_CONNECTION_RE = /terminated|other side closed|socket hang up|UND_ERR|premature close|EPIPE|broken pipe|connection (?:was )?closed/i;
+const HTTP_STATUS_RE = /HTTP\s*\d{3}|\bstatus\s*\d{3}\b/i;
+
+/**
+ * True when the text names a dropped socket: Node reports a stopped local engine as
+ * "terminated" with cause "other side closed" (UND_ERR_SOCKET). Text that carries an HTTP
+ * status is not a drop, because the server answered.
+ */
+export function isDroppedConnection(text: string): boolean {
+  const value = text ?? "";
+  return !HTTP_STATUS_RE.test(value) && DROPPED_CONNECTION_RE.test(value);
+}
+
+/** True when the text says the host or engine could not be reached or its socket was cut off. */
+export function isConnectionFailure(text: string): boolean {
+  const value = text ?? "";
+  if (HTTP_STATUS_RE.test(value)) return false;
+  return isDroppedConnection(value)
+    || /fetch failed|ENOTFOUND|ECONNREFUSED|ECONNRESET|EAI_AGAIN|network|TimeoutError/i.test(value);
+}
+
 /** What went wrong, where it came from, and what the user can do, shown next to the raw message. */
 export type ErrorCause = {
   /** Short headline, e.g. "The model provider failed mid-reply". */
@@ -37,6 +59,59 @@ export function explainError(message: string, retrySeconds?: number): ErrorCause
       cause: "The provider's server failed while parsing the model's reply",
       source: "provider",
       next: "Nothing was run in Studio. Retry; if it repeats, switch to another model.",
+    };
+  }
+  if (/Another program or an older StudioForge engine is using port \d+/i.test(m)) {
+    return {
+      cause: "Another program is using Forge V1.0's local engine port on this PC",
+      source: "app",
+      next: "Close that program, then press Retry.",
+    };
+  }
+  if (/Forge V1\.0's local engine/i.test(m)) {
+    if (/is busy/i.test(m)) {
+      const wait = retrySeconds !== undefined && Number.isFinite(retrySeconds) && retrySeconds > 0
+        ? Math.ceil(retrySeconds)
+        : providerRetrySeconds(m) ?? undefined;
+      return {
+        cause: wait ? `Forge V1.0's local engine is busy — retry in ${formatProviderWaitShort(wait)}` : "Forge V1.0's local engine is busy",
+        source: "app",
+        next: wait ? `Nothing was run in Studio. Try again in ${formatProviderWait(wait)}.` : "Nothing was run in Studio. Try again in a moment.",
+        ...(wait ? { retrySeconds: wait } : {}),
+      };
+    }
+    if (/returned (?:an empty reply|no visible answer|only hidden thinking)|stopped answering|did not answer/i.test(m)) {
+      return {
+        cause: "Forge V1.0's local engine did not return an answer this time",
+        source: "app",
+        next: "Nothing was run in Studio. Press Retry to ask again.",
+      };
+    }
+    return {
+      cause: "Forge V1.0's local engine could not complete this reply",
+      source: "app",
+      next: "Nothing was run in Studio. Try again.",
+    };
+  }
+  if (/Forge V1\.0's own model is not trained yet/i.test(m)) {
+    return {
+      cause: "Forge V1.0's own model is not trained on this PC yet",
+      source: "app",
+      next: "Open Model training and click Train model, or run Train-Model.cmd on this PC, then retry.",
+    };
+  }
+  if (/Forge V1\.0's own model did not start|Forge V1\.0's (?:student|model) server is missing|Forge V1\.0's model files are missing/i.test(m)) {
+    return {
+      cause: "Forge V1.0's own model could not start on this PC",
+      source: "app",
+      next: "Press Retry. If it repeats, reinstall StudioForge or run Train-Model.cmd again.",
+    };
+  }
+  if (/Forge V1\.0 did not (?:start replying|finish its reply)/i.test(m)) {
+    return {
+      cause: "Forge V1.0 did not finish its reply on this PC in time",
+      source: "app",
+      next: "Nothing was run in Studio. Try again. If it repeats, close other apps that use much CPU, then retry.",
     };
   }
   if (/did not start responding within|provider may be queued, busy, or offline/i.test(m)) {
@@ -122,6 +197,13 @@ export function explainError(message: string, retrySeconds?: number): ErrorCause
   }
   if (/server error|HTTP 5\d\d/i.test(m)) {
     return { cause: "The provider had a server error", source: "provider", next: `Come back in a bit, or choose ${FREE_MODEL_CHOICE}.` };
+  }
+  if (isDroppedConnection(m)) {
+    return {
+      cause: "The connection closed before the reply finished",
+      source: "network",
+      next: "Nothing was run in Studio. Press Retry to ask again.",
+    };
   }
   if (/did not respond within|Can't reach|ENOTFOUND|ECONNREFUSED|ECONNRESET|EAI_AGAIN|fetch failed/i.test(m)) {
     return { cause: "The app could not reach the model provider", source: "network", next: "Check your connection, VPN or proxy, then retry." };

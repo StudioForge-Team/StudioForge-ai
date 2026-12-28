@@ -49,7 +49,11 @@ export const FORGE_CHAT_TEACHER_ROUTES: readonly ForgeChatTeacherRoute[] = [
 
 export const FORGE_CHAT_TEACHER_NAME = FORGE_CHAT_TEACHER_ROUTES[0].name;
 
-/** The on-PC teacher route. The local engine server runs on its own port with Trainer settings. */
+/**
+ * The on-PC teacher route: Qwen2.5 Coder 1.5B through llama.cpp on its own port (11436) with the
+ * Trainer settings. It only writes and refines training lessons; it never answers Forge V1.0 chat.
+ * Forge V1.0 chat runs StudioForge's own student model on port 11435.
+ */
 export const FORGE_CHAT_LOCAL_TEACHER_ROUTE: ForgeChatTeacherRoute = {
   providerId: "local",
   baseUrl: "http://127.0.0.1:11436/v1",
@@ -92,8 +96,12 @@ export type ForgeChatTeacherLesson = {
   model: string;
   kind: ForgeChatKind;
   title: string;
+  /** One short first-person thinking plan the student writes before its answer. */
+  think: string;
   answer: string;
   tags: string[];
+  /** Short second-person facts about the user that the turn stated; kept only when grounded. */
+  memory?: string[];
 };
 
 export type ForgeChatTeacherResult =
@@ -159,10 +167,12 @@ const TEACHER_SYSTEM = [
   "- If the turn builds or fixes a full game, the lesson must keep the core loop, every script the turn has (the server Script and the client LocalScript), the setup steps and what was tested. A game lesson must still use only facts from the turn.",
   "- Choose kind: coding (code, API, fix or game logic), planning (design or steps), speech (greetings, thanks, casual chat, wording, tone, identity or abilities), or building (3D, UI or level layout). Coding lessons have priority. Speech and planning lessons stay short and never replace a coding lesson.",
   "- For speech, keep the natural reply short and human. Write the lesson as what to say, what to avoid and one example line in the same voice. Do not add code, tools or a task list unless the turn has them.",
+  "- Write think as one short first-person plan that starts with \"I will\" and stays under 240 characters. It is the model's own thinking before the answer: for coding, name the script type, parent, server-owned state and test; for speech, name the short, warm tone; for planning, name the step order and test; for building, name the layout and scale. Never mention the teacher, the prompt, the JSON rules or field names in think.",
   "- Never use filler such as \"Certainly\", \"Great question\", \"I'd be happy to\" or \"Let me know if you need anything else\".",
   "- Set keep to true when the turn has a reusable lesson. A normal finished chat turn is reusable, so keep is usually true. Set keep to false only when the turn is empty, unsafe, or has no reusable lesson.",
+  "- memory lists 0 to 3 short facts the user stated about themselves, their preferences or their project, written to the user, for example \"Your name is Alex.\", \"You like pizza.\" or \"Your game is called Blox Hunt.\". Leave memory as an empty array when the user stated no lasting fact; never invent facts, code, secrets or task steps for it.",
   "- Return only one JSON object, with no markdown fence and no text around it.",
-  "The JSON object has five keys: keep (boolean), kind, title (short title), answer (the lesson text, up to 8000 characters), and tags (an array of 0 to 6 short lowercase search words).",
+  "The JSON object has seven keys: keep (boolean), kind, title (short title), think (one short first-person plan that starts with \"I will\"), answer (the lesson text, up to 8000 characters), tags (an array of 0 to 6 short lowercase search words), and memory (an array of 0 to 3 short facts about the user, or an empty array).",
   "Do not use tools.",
 ].join("\n");
 
@@ -186,16 +196,38 @@ export function hasForgeChatPlaceholderComment(value: string): boolean {
   return false;
 }
 
-const SMALL_TALK_MESSAGE = /^(?:(?:hi|hello|hey|hiya|howdy|yo|sup|what'?s up|good (?:morning|afternoon|evening|night))(?:[ ,!.-]+(?:forge|there|buddy|friend|everyone))?|(?:ok(?:ay)?|cool|nice|great|awesome|got it|sure|alright)|(?:bye|goodbye|see (?:ya|you)|later)(?:[ ,!.-]+forge)?|(?:thanks|thank you|thx|ty|cheers)(?:[ ,!.-]+(?:so much|a lot|forge))?)[!.? ]*$/i;
+const SMALL_TALK_NICK = "(?:forge|there|today|right now|buddy|friend|everyone|mate|bro|dude|man|folks|guys)";
+const SMALL_TALK_SUFFIX = `(?:[ ,!.-]+${SMALL_TALK_NICK}){0,2}`;
+const SMALL_TALK_LEAD = "(?:(?:good (?:morning|afternoon|evening)|morning|hey|hi|hello|hiya|howdy|yo|sup|wass?up|ok(?:ay)?|so|quick question)(?:[ ,!.-]+(?:there|forge|buddy|friend|everyone|mate|bro|dude|man|folks|guys))?[ ,!.-]+)?";
+const SMALL_TALK_MESSAGE = new RegExp(
+  `^${SMALL_TALK_LEAD}(?:(?:hi|hello|hey|hiya|howdy|yo|sup|what'?s up|what up|wass?up|what'?s (?:good|new|going on|happening|cracking|poppin'?|shakin'?)|long time no see|morning|good (?:morning|afternoon|evening|night))(?:[ ,!.-]+(?:forge|there|buddy|friend|everyone|mate|bro|dude|man|folks|guys))?|(?:ok(?:ay)?|k+|cool|nice|neat|sweet|great|awesome|perfect|got it|gotcha|sure(?: thing)?|alright|aight|ight|fine|right|good|yes|yep|yup|yah|yea|yeah|bet|deal|no|nope|nah|naw|not really|idk|i dunno|dunno|hmm+|hm+|oh+|oops|whoops|my bad|same|true|fair(?: enough)?|lol|lmao|rofl|haha+|hehe+|bruh|fr|no thanks|no thank you|no worries|np|never mind|nvm|forget it|whatever|makes sense|i see|understood|agreed|exactly|good job|nice work|well done)|(?:bye|goodbye|see (?:ya|you)|later)(?:[ ,!.-]+forge)?|(?:thanks|thank you|thx|ty|cheers)(?:[ ,!.-]+(?:so much|a lot|forge))?)[!.? ]*$`,
+  "i",
+);
 const SMALL_TALK_THANKS = /^(?:thanks|thank you|thx|ty|cheers)(?:[ ,!.-]+(?:so much|a lot|again|forge|for (?:the|your) (?:help|fix|answer|reply)|that (?:fixed|solved|did) it|that (?:worked|helped)|it works(?: now)?))*[!. ]*$/i;
-const SMALL_TALK_QUESTION = /^(?:(?:hey|hi|hello|ok(?:ay)?|so|quick question)[ ,!.-]+)?(?:who are you|what are you(?: capable of)?|what(?:'s| is) your name|how are you(?: doing)?|how(?:'s| is) it going|how you doin[g]?|what can you do(?: for me)?|what do you have at your disposal|what are your capabilities|introduce yourself|tell me about yourself|are you there|you there|can you help(?: me)?|nice to meet you)(?:[ ,!.-]+(?:forge|today|right now))?[!.? ]*$/i;
+const SMALL_TALK_WELLBEING = "(?:how(?:'?s| is) (?:it|things|everything|your day|your morning|your evening|life|tricks)(?: (?:been|going|goin'?|on|so far|with you|treating you|going for you)){0,3}|how (?:has|have) (?:it|things|everything|your day|your morning|your evening|life) been(?: (?:going|goin'?)(?: on)?| so far)?|how goes (?:it|things|everything|your day|your morning|your evening|life)|how(?:'?re|re) (?:you|u|ya)(?: (?:doing|doin[g]?'?|holding up|feeling))?|how (?:are|r) (?:you|u|ya)(?: (?:doing|doin[g]?'?|holding up|feeling))?|how (?:you|ya|u) (?:doin[g]?'?|been(?: (?:doing|doin[g]?'?))?|holding up|feeling)|how do you do|how do you feel|how have (?:you|u|ya) been(?: (?:doing|doin[g]?'?))?|how (?:was|has) your (?:day|morning|evening)(?: been)?|how are things|how(?:'?ya|ya) (?:doin[g]?'?|been|holding up|feeling)|hru|what(?:'?s| is) (?:up|new|good|going on|happening|cracking|poppin'?|shakin'?) with (?:you|u|ya)|(?:you|u|ya) (?:doing |feeling )?(?:good|ok|okay|alright))";
+const SMALL_TALK_QUESTION = new RegExp(
+  `^${SMALL_TALK_LEAD}(?:who are you|what are you(?: capable of)?|what(?:'s| is) your name|what (?:are|r) (?:you|u|ya) up to|${SMALL_TALK_WELLBEING}|what can you do(?: for me)?|what do you have at your disposal|what are your capabilities|introduce yourself|tell me about yourself|are you there|you there|can you help(?: me)?|nice to meet you)${SMALL_TALK_SUFFIX}[!.? ]*$`,
+  "i",
+);
+const SMALL_TALK_CLAUSE_SPLIT = /(?<=[?!.])\s+|\s+(?:and|then)\s+|[\r\n]+/i;
+
+function matchesForgeChatSmallTalk(text: string): boolean {
+  return SMALL_TALK_MESSAGE.test(text) || SMALL_TALK_THANKS.test(text) || SMALL_TALK_QUESTION.test(text);
+}
 
 /** Identity, greeting, thanks or ability messages are speech, not coding tasks. */
 export function isForgeChatSmallTalkQuestion(question: string): boolean {
   const clean = question.replace(/\s+/g, " ").trim();
   const followUp = clean.match(/ Follow-up: (.*)$/i);
   const text = followUp ? followUp[1].trim() : clean;
-  return SMALL_TALK_MESSAGE.test(text) || SMALL_TALK_THANKS.test(text) || SMALL_TALK_QUESTION.test(text);
+  if (matchesForgeChatSmallTalk(text)) return true;
+  // Two or more short small-talk sentences ("hi, how are you? what can you do?").
+  // Every part must be small talk, so a check-in followed by a task stays a task.
+  const clauses = text
+    .split(SMALL_TALK_CLAUSE_SPLIT)
+    .map((part) => part.replace(/^[ ,!.-]+|[ ,!.-]+$/g, ""))
+    .filter(Boolean);
+  return clauses.length >= 2 && clauses.length <= 4 && clauses.every((part) => matchesForgeChatSmallTalk(part));
 }
 
 /** Short talk lessons stay short. A full answer needs the normal minimum. */
@@ -203,6 +235,71 @@ export const FORGE_CHAT_MIN_ANSWER_CHARS = 40;
 export const FORGE_CHAT_MIN_SPEECH_CHARS = 12;
 export function forgeChatMinAnswerChars(question: string): number {
   return isForgeChatSmallTalkQuestion(question) ? FORGE_CHAT_MIN_SPEECH_CHARS : FORGE_CHAT_MIN_ANSWER_CHARS;
+}
+
+/** One short first-person thinking plan for the student model, before it writes the answer. */
+export const FORGE_CHAT_PLAN_CHARS = 240;
+
+/** A clean local plan for a chat lesson when the teacher did not supply a usable one. */
+export function planForgeChatLesson(question: string, kind: ForgeChatKind, answer = ""): string {
+  const q = (question ?? "").replace(/\s+/g, " ").trim();
+  const a = (answer ?? "").replace(/\s+/g, " ").trim();
+  if (kind === "speech") {
+    if (/\b(?:thanks|thank you|appreciate)\b/i.test(q)) return "I will thank the user briefly and ask what we should build next.";
+    if (/\b(?:how are you|how's it going|how you doin|what's up|you good|how have you been)\b/i.test(q)) return "I will answer warmly and ask what we are building today.";
+    if (/\b(?:who are you|what is your name|what can you do|introduce yourself|tell me about yourself)\b/i.test(q)) return "I will introduce myself as Forge V1.0 and offer to help with Roblox.";
+    if (/\b(?:bye|goodbye|good night|see you|later)\b/i.test(q)) return "I will say goodbye warmly and invite the user back.";
+    if (/\b(?:sorry|my bad|oops)\b/i.test(q)) return "I will accept the apology kindly and keep helping.";
+    return "I will greet the user warmly and ask what we are building today.";
+  }
+  const source = `${q} ${a}`;
+  if (kind === "planning") {
+    if (/\b(?:tycoon|shop|economy|coins?|cash|purchase)\b/i.test(source)) return "I will name the earn and spend loop, the server-owned state, and test one purchase.";
+    if (/\b(?:obby|checkpoint|stage|level)\b/i.test(source)) return "I will list the stage order, the checkpoint state, and test one full run.";
+    if (/\b(?:round|arena|match)\b/i.test(source)) return "I will list the round phases, reset state between rounds, and test one full round.";
+    return "I will list the steps in order, name the server-owned state, and add one clear test.";
+  }
+  if (kind === "building") {
+    if (/\b(?:ui|gui|menu|hud|button|shop)\b/i.test(source)) return "I will plan the screen layout, check the button size and spacing, and test each click.";
+    if (/\b(?:obby|level|map|stage)\b/i.test(source)) return "I will lay out the route and checkpoints, check the spacing, and test one full run.";
+    if (/\b(?:tycoon|base|plot)\b/i.test(source)) return "I will lay out the plot and machines, check the scale and spacing, and test the route.";
+    return "I will plan the layout, check the scale and placement, and test the main path.";
+  }
+  const script = /\bLocalScript\b|\bStarterPlayerScripts\b|\bPlayerGui\b/i.test(source)
+    ? "a LocalScript in StarterPlayerScripts"
+    : /\bModuleScript\b/i.test(source)
+      ? "a ModuleScript"
+      : /\bServerScriptService\b|\bServer Script\b/i.test(source)
+        ? "a Script in ServerScriptService"
+        : "the Luau";
+  const checks: string[] = [];
+  if (/\bDataStoreService\b/.test(source)) checks.push("keep saves in pcall");
+  if (/\bRemoteEvent\b|:FireServer\b|:OnServerEvent\b/.test(source)) checks.push("validate remote input on the server");
+  if (/\bdebounce\b|\bcooldown\b/i.test(source)) checks.push("debounce the trigger on the server");
+  else if (/\bpcall\b/.test(source)) checks.push("keep error handling in pcall");
+  return `I will write ${script} for this task${checks.length ? `, ${checks.slice(0, 2).join(", ")}` : ""}, and test the main path.`;
+}
+
+/** Keep a teacher plan only when it is short, clean and free of prompt echo; otherwise use the local plan. */
+export function cleanForgeChatPlan(value: unknown, kind: ForgeChatKind, question = "", answer = ""): string {
+  const fallback = planForgeChatLesson(question, kind, answer);
+  if (typeof value !== "string") return fallback;
+  let text = redactForgeChatText(value)
+    .replace(/```[\s\S]*?```/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(/^(?:thinking|thought|think|plan)\s*[:\-]\s*/i, "")
+    .trim()
+    .replace(/^["'`]+|["'`]+$/g, "")
+    .trim();
+  if (!text) return fallback;
+  if (!/^I(?:'ll| will)\b/i.test(text)) {
+    text = `I will ${text.charAt(0).toLowerCase()}${text.slice(1)}`;
+  }
+  if (text.length < 16 || text.length > FORGE_CHAT_PLAN_CHARS) return fallback;
+  if (isForgeChatPlaceholderText(text) || /```|\[redacted/i.test(text)) return fallback;
+  if (/\b(?:return only (?:one )?json|json object|field names?|system prompt|search words?|up to \d+ characters)\b/i.test(text)) return fallback;
+  return text;
 }
 
 function looksLikeForgeChatCode(answer: string): boolean {
@@ -289,7 +386,7 @@ function cleanTags(value: unknown): string[] {
 export function parseForgeChatTeacherReply(
   raw: string,
   fallback: { title: string; kind: ForgeChatKind; question?: string },
-): { keep: false } | { keep: true; kind: ForgeChatKind; title: string; answer: string; tags: string[] } {
+): { keep: false } | { keep: true; kind: ForgeChatKind; title: string; think: string; answer: string; tags: string[]; memory: string[] } {
   const value = extractJsonObject(raw);
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     throw new Error("Teacher reply was not a JSON object.");
@@ -339,7 +436,18 @@ export function parseForgeChatTeacherReply(
     : "";
   const title = usableTitle.replace(/\s+/g, " ").trim().slice(0, 90)
     || redactForgeChatText(fallback.title).replace(/\s+/g, " ").trim().slice(0, 90);
-  return { keep: true, kind, title, answer, tags: cleanTags(row.tags) };
+  const memory: string[] = [];
+  const rawMemory = Array.isArray(row.memory) ? row.memory : Array.isArray(row.facts) ? row.facts : [];
+  for (const item of rawMemory) {
+    if (typeof item !== "string") continue;
+    const fact = redactForgeChatText(item).replace(/\s+/g, " ").trim();
+    if (fact.length < 4 || fact.length > 240 || /```|\[redacted/i.test(fact) || isForgeChatPlaceholderText(fact)) continue;
+    if (memory.includes(fact)) continue;
+    memory.push(fact);
+    if (memory.length >= 3) break;
+  }
+  const think = cleanForgeChatPlan(row.think ?? row.plan ?? row.thinking, kind, question, answer);
+  return { keep: true, kind, title, think, answer, tags: cleanTags(row.tags), memory };
 }
 
 function completionText(payload: unknown): string {

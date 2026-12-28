@@ -4,13 +4,15 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>StudioForge AI — describe it, and your Roblox place changes</title>
-<meta name="description" content="StudioForge AI is a desktop assistant for Roblox Studio. Describe a change, watch the plan, and it builds models, terrain and scripts in the open place." />
+<meta name="description" content="StudioForge AI is a desktop AI game maker for Roblox Studio. Describe a change and it plans, writes Luau, builds the UI, terrain and 3D models in the open place. Forge V1.0 chat and training run on your PC." />
 <meta name="theme-color" content="#05070d" />
 <link rel="icon" href="img/logo.png" type="image/png" />
 <link rel="apple-touch-icon" href="img/logo.png" />
 <meta property="og:image" content="img/logo.png" />
 <meta property="og:title" content="StudioForge AI" />
-<meta property="og:description" content="Describe the game. StudioForge builds it — a desktop assistant for Roblox Studio." />
+<meta property="og:url" content="https://studioforge-ai-opcu6x.freebuff.site/" />
+<link rel="canonical" href="https://studioforge-ai-opcu6x.freebuff.site/" />
+<meta property="og:description" content="Describe the game. StudioForge builds it — a desktop AI game maker for Roblox Studio with local chat and training." />
 <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
@@ -65,30 +67,31 @@
     </div>
 
     <img class="hero-mark reveal" src="img/logo.png" alt="StudioForge AI" width="76" height="76" />
-    <p class="eyebrow reveal"><span class="pulse"></span> Version 0.1.27 is out</p>
+    <p class="eyebrow reveal"><span class="pulse"></span> Version 0.1.36 is out · keyless Windows build</p>
     <h1 class="reveal">
       Describe the game.<br />
       <span class="grad">StudioForge builds it.</span>
     </h1>
     <p class="lede reveal">
-      A desktop assistant that works inside Roblox Studio. Ask in plain English — it plans the
-      steps, runs the tools, and writes models, terrain and scripts into the place you have open.
+      A desktop AI game maker that works inside Roblox Studio. Ask in plain English — Forge V1.0
+      plans the steps, runs the tools, and writes scripts, interfaces, models and terrain into the
+      place you have open. It can also train its own model on this PC.
     </p>
     <div class="hero-actions reveal">
-      <a class="btn primary lg" id="hero-download" href="#downloads">
+      <a class="btn primary lg" id="hero-download" href="https://github.com/StudioForge-Team/StudioForge-ai/releases/download/studioforge/StudioForge.Installer.exe">
         <svg class="os-glyph win" aria-hidden="true"><use href="#i-win"></use></svg>
-        <span id="hero-download-label">Secure build steps</span>
-        <span class="btn-meta" id="hero-download-meta">Pending</span>
+        <span id="hero-download-label">Download for Windows</span>
+        <span class="btn-meta" id="hero-download-meta">0.1.36</span>
       </a>
       <a class="btn ghost lg" id="hero-download-mac" href="#downloads">
         <svg class="os-glyph mac" aria-hidden="true"><use href="#i-apple"></use></svg>
-        <span>Secure build steps</span>
-        <span class="btn-meta">See below</span>
+        <span>macOS build</span>
+        <span class="btn-meta">0.1.30</span>
       </a>
       <a class="btn ghost lg" href="#features">Tour the app</a>
     </div>
-    <p class="hero-meta reveal" id="hero-meta">Windows 10 / 11 · x64 · free · no account needed to start</p>
-    <p class="hero-meta reveal"><strong>Security notice:</strong> the current installer is the old owner-key build. Do not publish it; the secure relay build is not posted yet.</p>
+    <p class="hero-meta reveal" id="hero-meta">Windows 10 / 11 · x64 · free · keyless build · no account needed to start</p>
+    <p class="hero-meta reveal"><strong>Keyless build:</strong> no owner API keys and no relay address. The installer is unsigned, so Windows SmartScreen may warn — choose <strong>More info → Run anyway</strong>.</p>
 
     <!-- mockup:start -->
     <div class="stage reveal" id="stage">
@@ -118,7 +121,7 @@
               <button class="side-row" type="button" data-chat="horror" aria-pressed="false">horror game</button>
             </div>
             <p class="side-label">Model</p>
-            <div class="side-row model-row"><span class="status-dot"></span> Openai Fast</div>
+            <div class="side-row model-row"><span class="status-dot"></span> Forge V1.0</div>
             <div class="side-row model-row">Free models</div>
           </div>
           <div class="app-chat">
@@ -147,7 +150,7 @@
               <input class="composer-input" id="demo-input" type="text" autocomplete="off" maxlength="140" placeholder="Ask about your game, or request a change…" aria-label="Ask StudioForge about your game" />
               <div class="composer-bar">
                 <span class="seg"><b>Build</b><span>Plan</span></span>
-                <span class="pill">Openai Fast</span>
+                <span class="pill">Forge V1.0</span>
                 <span class="pill">Medium</span>
                 <span class="ctx">ctx 191</span>
                 <button class="send" type="submit" aria-label="Send request"></button>
@@ -163,7 +166,9 @@
 
     <ul class="strip reveal" aria-label="What it runs on">
       <li><svg class="strip-icon" aria-hidden="true"><use href="#i-plug"></use></svg> Roblox Studio MCP</li>
+      <li><svg class="strip-icon" aria-hidden="true"><use href="#i-chat"></use></svg> Forge V1.0 on this PC</li>
       <li><svg class="strip-icon" aria-hidden="true"><use href="#i-cube"></use></svg> Local 3D builder</li>
+      <li><svg class="strip-icon" aria-hidden="true"><use href="#i-settings"></use></svg> Training on CPU or GPU</li>
       <li><svg class="strip-icon" aria-hidden="true"><use href="#i-cloud"></use></svg> Optional cloud saves</li>
       <li><svg class="strip-icon" aria-hidden="true"><use href="#i-palette"></use></svg> Five themes</li>
     </ul>
@@ -230,14 +235,40 @@
 
       <article class="card span-3 reveal">
         <header class="card-head">
-          <span class="card-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-swap"></use></svg></span>
-          <h3>Swap models mid-thought</h3>
+          <span class="card-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-chat"></use></svg></span>
+          <h3>Forge V1.0 runs on this PC</h3>
         </header>
-        <p>Pick a provider from the composer. When a quota runs out, switch to a free model and continue the same turn.</p>
+        <p>Fresh installs start on StudioForge's own small model. It reads its stored lessons, writes a plan and drafts the answer on your PC, then calls the app's 3D, image, sound, UI and Studio tools when the task needs them.</p>
         <div class="model-strip" aria-hidden="true">
-          <span class="model-pill on">Openai Fast</span>
-          <span class="model-pill">Free models</span>
-          <span class="model-pill">Local 3B</span>
+          <span class="model-pill on">Forge V1.0</span>
+          <span class="model-pill">Own model</span>
+          <span class="model-pill">On this PC</span>
+        </div>
+      </article>
+
+      <article class="card span-3 reveal">
+        <header class="card-head">
+          <span class="card-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-settings"></use></svg></span>
+          <h3>Train it on CPU or GPU</h3>
+        </header>
+        <p>The Trainer teaches Forge V1.0 from your finished chats and new lessons. When your PC has a GPU PyTorch build (CUDA or DirectML), a one-time speed check uses the GPU only when it beats the CPU; otherwise training stays on the bundled CPU runtime.</p>
+        <div class="model-strip" aria-hidden="true">
+          <span class="model-pill">CPU runtime</span>
+          <span class="model-pill on">DirectML</span>
+          <span class="model-pill">CUDA</span>
+        </div>
+      </article>
+
+      <article class="card span-3 reveal">
+        <header class="card-head">
+          <span class="card-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-swap"></use></svg></span>
+          <h3>Pick a model, swap mid-thought</h3>
+        </header>
+        <p>Pick a model in the composer. Fresh installs start on Forge V1.0 on this PC; free keyless remote models are one pick away.</p>
+        <div class="model-strip" aria-hidden="true">
+          <span class="model-pill on">Forge V1.0</span>
+          <span class="model-pill">Free remote models</span>
+          <span class="model-pill">Other picks</span>
         </div>
       </article>
 
@@ -360,7 +391,7 @@
     <div class="section-head reveal">
       <p class="kicker">Downloads</p>
       <h2>Get StudioForge</h2>
-      <p class="section-sub">One desktop app. Roblox Studio only runs on Windows and macOS, so those are the only platforms it can drive. The current installer is the old owner-key build; do not download it. The secure relay installer is not posted yet.</p>
+      <p class="section-sub">One desktop app for Windows and macOS. Public builds are keyless: no owner API keys and no relay address. Windows 0.1.36 is the current build; macOS builds remain 0.1.30 until the next macOS release build.</p>
     </div>
 
     <div class="platform-grid">
@@ -369,13 +400,14 @@
           <svg class="os-glyph win big" aria-hidden="true"><use href="#i-win"></use></svg>
           <div>
             <h3>Windows</h3>
-            <p class="platform-req">Windows 10 / 11 · x64</p>
+            <p class="platform-req">Windows 10 / 11 · x64 · version 0.1.36</p>
           </div>
-          <span class="tag available" data-tag>Build pending</span>
+          <span class="tag available" data-tag>Latest</span>
         </div>
-        <p class="platform-note">The full app: Studio bridge, local 3D builder, trainer monitor and cloud saves.</p>
-        <a class="btn primary wide" href="https://github.com/StudioForge-Team/studioforge-ai#free-owner-key-models-app-owner">Secure build steps</a>
-        <p class="platform-fine">The secure relay installer is not posted yet. Do not use the old owner-key build.</p>
+        <p class="platform-note">The full app: Studio bridge, Forge V1.0 local chat, Forge 3D, the local trainer runtime with GPU support, and cloud saves.</p>
+        <a class="btn primary wide" href="https://github.com/StudioForge-Team/StudioForge-ai/releases/download/studioforge/StudioForge.Installer.exe">Download installer <span class="btn-meta">0.1.36 · 453 MB</span></a>
+        <a class="btn ghost wide" href="https://github.com/StudioForge-Team/StudioForge-ai/releases/download/studioforge/StudioForge-0.1.36-win-x64-portable.zip">Portable zip, no install <span class="btn-meta">532 MB</span></a>
+        <p class="platform-fine">Unsigned build: if Windows SmartScreen warns, choose <strong>More info → Run anyway</strong>. The portable zip unpacks to <strong>win-unpacked\StudioForge AI.exe</strong>. Verify the download with <a href="https://github.com/StudioForge-Team/StudioForge-ai/releases/download/studioforge/SHA256SUMS.txt">SHA256SUMS.txt</a>.</p>
       </article>
 
       <article class="platform reveal" data-os="macos">
@@ -383,16 +415,17 @@
           <svg class="os-glyph mac big" aria-hidden="true"><use href="#i-apple"></use></svg>
           <div>
             <h3>macOS</h3>
-            <p class="platform-req">Apple Silicon &amp; Intel</p>
+            <p class="platform-req">Apple Silicon &amp; Intel · version 0.1.30</p>
           </div>
-          <span class="tag available" data-tag>Build pending</span>
+          <span class="tag available" data-tag>0.1.30</span>
         </div>
-        <p class="platform-note">Studio bridge, mesh building, procedural textures, image and sound tools, and cloud saves. The bundled 3D trainer stays Windows x64 only, and the optional SDXS reference painter is a Windows download.</p>
-        <a class="btn primary wide" id="mac-card-download" href="https://github.com/StudioForge-Team/studioforge-ai#free-owner-key-models-app-owner">Secure build steps</a>
-        <p class="platform-fine">The secure relay installer is not posted yet. Do not use the old disk images.</p>
+        <p class="platform-note">Studio bridge, mesh building, procedural textures, image and sound tools, and cloud saves. Local training with the bundled Python runtime stays Windows x64 only, and so does the optional SDXS reference painter.</p>
+        <a class="btn primary wide" href="https://github.com/StudioForge-Team/StudioForge-ai/releases/download/studioforge/StudioForge-0.1.30-arm64.dmg">Apple Silicon <span class="btn-meta">.dmg · 200 MB</span></a>
+        <a class="btn ghost wide" href="https://github.com/StudioForge-Team/StudioForge-ai/releases/download/studioforge/StudioForge-0.1.30-x64.dmg">Intel <span class="btn-meta">.dmg · 204 MB</span></a>
+        <p class="platform-fine">Unsigned build: right-click (or Control-click) the app in Finder, choose <strong>Open</strong>, then confirm <strong>Open</strong> the first time. macOS updates are manual until the build is signed and notarized.</p>
       </article>
-
     </div>
+    <p class="download-more reveal">All builds, checksums and older notes: <a href="https://github.com/StudioForge-Team/StudioForge-ai/releases/tag/studioforge">the rolling release on GitHub</a>.</p>
   </section>
 
   <!-- Changelog: mirrors the in-app release log -->
@@ -404,25 +437,26 @@
           <div>
             <p class="release-eyebrow">StudioForge AI · Release</p>
             <h2>Release</h2>
-            <p class="release-sub">Version 0.1.27 · <time datetime="2026-12-11">Dec 11, 2026</time></p>
+            <p class="release-sub">Version 0.1.36 · <time datetime="2026-12-28">Dec 28, 2026</time></p>
           </div>
         </div>
-        <a class="release-ghost" href="https://github.com/StudioForge-Team/studioforge-ai/releases/tag/studioforge">Release on GitHub</a>
+        <a class="release-ghost" href="https://github.com/StudioForge-Team/StudioForge-ai/releases/tag/studioforge">Release on GitHub</a>
       </header>
       <div class="release-body">
         <div class="release-spotlight">
           <span class="release-veil" aria-hidden="true"></span>
           <div class="release-spotlight-copy">
-            <p class="release-spotlight-eyebrow">Release · Nov 23, 2026</p>
-            <h3>Version 0.1.27 is here.</h3>
-            <p>StudioForge is a desktop AI game maker for Roblox Studio. Version 0.1.27 adds the secure relay build for the free Z.ai models and keeps cloud saves, light appearances, Aurora and the calmer reading surface.</p>
+            <p class="release-spotlight-eyebrow">Release · Dec 28, 2026</p>
+            <h3>Version 0.1.36 is here.</h3>
+            <p>StudioForge is a desktop AI game maker for Roblox Studio. Version 0.1.36 adds Forge V1.0's own local model, GPU training with a CPU fallback, 819 bundled lessons, chat memory, cited StudioForge Search and faster deep answers. The Windows build is keyless and unsigned; macOS builds remain 0.1.30.</p>
             <div class="release-spotlight-tags">
-              <span>Cloud saves</span>
-              <span>Themes</span>
-              <span>Reading surface</span>
+              <span>Forge V1.0</span>
+              <span>GPU training</span>
+              <span>819 lessons</span>
+              <span>Keyless build</span>
             </div>
           </div>
-          <span class="release-spotlight-version">v0.1.27</span>
+          <span class="release-spotlight-version">v0.1.36</span>
         </div>
         <div class="release-highlights">
           <p class="release-eyebrow">App highlights</p>
@@ -432,36 +466,36 @@
           <li class="release-note">
             <span class="release-note-index" aria-hidden="true">01</span>
             <div class="release-note-copy">
-              <h3>Cloud saves</h3>
-              <p>Chats and settings restore through an email-code sign-in, with a progress dialog while the save uploads.</p>
+              <h3>Forge V1.0 runs on this PC</h3>
+              <p>Fresh installs start on StudioForge's own small model. It writes a plan, checks its stored lessons and drafts the answer on your PC, and calls the app's 3D, image, sound, UI and Studio tools when a task needs them.</p>
             </div>
           </li>
           <li class="release-note">
             <span class="release-note-index" aria-hidden="true">02</span>
             <div class="release-note-copy">
-              <h3>Light appearances</h3>
-              <p>Every preset got its own light palette instead of one shared grey mode.</p>
+              <h3>Train it on CPU or GPU</h3>
+              <p>The Trainer teaches Forge V1.0 from finished chats and new lessons. A one-time speed check picks a GPU (CUDA or DirectML) only when it beats the bundled CPU runtime, and falls back to the CPU when it does not.</p>
             </div>
           </li>
           <li class="release-note">
             <span class="release-note-index" aria-hidden="true">03</span>
             <div class="release-note-copy">
-              <h3>Aurora</h3>
-              <p>A turquoise-over-black preset, redeemable by signing in.</p>
+              <h3>Knows far more Roblox</h3>
+              <p>819 bundled lessons, an 859-page Creator Docs and Lua index, a 978-class Roblox API reference and a 68,055-word dictionary — all read on this PC before the model drafts.</p>
             </div>
           </li>
           <li class="release-note">
             <span class="release-note-index" aria-hidden="true">04</span>
             <div class="release-note-copy">
-              <h3>Save dialog</h3>
-              <p>Paper editorial styling, with the upload built into the flow.</p>
+              <h3>A chat with memory</h3>
+              <p>Forge remembers facts you tell it, learns from every finished chat, follows up on earlier turns, answers arithmetic and summaries, and adds cited web sources when local knowledge runs out.</p>
             </div>
           </li>
           <li class="release-note">
             <span class="release-note-index" aria-hidden="true">05</span>
             <div class="release-note-copy">
-              <h3>Reading surface</h3>
-              <p>Assistant replies became prose instead of boxed bubbles, with real code and table styling.</p>
+              <h3>Clearer, faster answers</h3>
+              <p>Deep thinking levels answer in seconds instead of minutes, writing asks (stories, poems, emails, letters) get a real planner, and Roblox rule questions get one friendly line and the closest allowed way.</p>
             </div>
           </li>
         </ol>
@@ -486,11 +520,15 @@
       </details>
       <details>
         <summary>Is StudioForge safe? Is the installer signed?</summary>
-        <p>Yes. It runs locally: your place stays in Studio, and no telemetry is sent. StudioForge works with no account and no model API key. Free Z.ai models can be served through the app's shared relay; you need no key of your own. The Z.ai key stays on the relay and is never in the app. Both installers are unsigned for now: Windows shows SmartScreen, and macOS needs right-click → Open on first launch. Verify the checksums published with every release before you install.</p>
+        <p>Yes. It runs locally: your place stays in Studio, no telemetry is sent, and Forge V1.0 chat runs on StudioForge's own model on this PC. Public builds are keyless: no owner API keys and no relay address. Both installers are unsigned for now: Windows shows SmartScreen (choose More info → Run anyway), and macOS needs right-click → Open on first launch. Verify the checksums published with every release before you install.</p>
+      </details>
+      <details>
+        <summary>Can training use my GPU?</summary>
+        <p>Yes, when the PC has a Python with a GPU PyTorch build: CUDA, or DirectML for AMD and Intel GPUs on Windows. Auto mode times one real training step on the GPU and on the bundled CPU runtime and uses the GPU only when it is at least as fast. On a slower GPU, training stays on the CPU. Force it with <strong>--device directml</strong> (or <strong>cuda</strong>), or <strong>SF_STUDENT_DEVICE=directml</strong>.</p>
       </details>
       <details>
         <summary>Can I use it offline?</summary>
-        <p>The local 3D builder works without a connection. Chat needs a provider, so a dropped connection stops the tool loop rather than quietly doing something else.</p>
+        <p>Forge V1.0 chat, Forge 3D and the local tools work without a connection. StudioForge Search reads live pages only when it needs them, and free remote models need a connection.</p>
       </details>
     </div>
   </section>
@@ -500,7 +538,7 @@
       <h2>Open a place. Describe a change.</h2>
       <p>That's the whole setup.</p>
     </div>
-    <a class="btn primary lg" href="#downloads"><svg class="os-glyph win" aria-hidden="true"><use href="#i-win"></use></svg> Secure build steps</a>
+    <a class="btn primary lg" href="https://github.com/StudioForge-Team/StudioForge-ai/releases/download/studioforge/StudioForge.Installer.exe"><svg class="os-glyph win" aria-hidden="true"><use href="#i-win"></use></svg> Download for Windows</a>
   </section>
 </main>
 
@@ -523,8 +561,8 @@
       </div>
       <div>
         <h4>Project</h4>
-        <a href="https://github.com/StudioForge-Team/studioforge-ai">GitHub</a>
-        <a href="https://github.com/StudioForge-Team/studioforge-ai/releases">Releases</a>
+        <a href="https://github.com/StudioForge-Team/StudioForge-ai">GitHub</a>
+        <a href="https://github.com/StudioForge-Team/StudioForge-ai/releases/tag/studioforge">Releases</a>
         <a href="#top">Back to top</a>
       </div>
     </nav>
@@ -536,10 +574,10 @@
 </footer>
 
 <div class="mobile-dock" aria-label="Build">
-  <a class="dock-btn" href="https://github.com/StudioForge-Team/studioforge-ai#free-owner-key-models-app-owner">
+  <a class="dock-btn" href="https://github.com/StudioForge-Team/StudioForge-ai/releases/download/studioforge/StudioForge.Installer.exe">
     <svg class="os-glyph win" aria-hidden="true"><use href="#i-win"></use></svg> Windows build
   </a>
-  <a class="dock-btn" href="https://github.com/StudioForge-Team/studioforge-ai#free-owner-key-models-app-owner">
+  <a class="dock-btn" href="#downloads">
     <svg class="os-glyph mac" aria-hidden="true"><use href="#i-apple"></use></svg> macOS build
   </a>
 </div>

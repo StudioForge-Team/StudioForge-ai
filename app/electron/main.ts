@@ -11,7 +11,7 @@ import { setOwnFieldDirectory } from "./ownTrainer";
 import { setMaterialModelCheckpoint } from "./materialModel";
 import { loadInstalledModel, startModelImportWatcher } from "./modelStore";
 import { startTrainedDataSync } from "./trainedData";
-import { contributionStatus, finishContribution, nudgeContribution, nudgeForgeChatContribution, registerContribution, saveContribution, startFocusTraining, stopContribution, trainingResourceSettings, type ContributionSettings } from "./contribute";
+import { contributionStatus, finishContribution, nudgeContribution, nudgeForgeChatContribution, registerContribution, saveContribution, startFocusTraining, startForgeStudentTraining, stopContribution, trainingResourceSettings, type ContributionSettings } from "./contribute";
 import { growMoreScenes, registerTrainingData, trainingDataFolder, trainingDataStatus, triggerTrainingImport } from "./trainingData";
 import { contributionLeaderboard, donationLeaderboard, writeDonationStatus } from "./leaderboard";
 import { cleanDisplayName, checkDisplayName } from "./nameModeration";
@@ -21,10 +21,11 @@ import { savedAvatar, savedDisplayName } from "./profile";
 import { migrateLegacyDownloads } from "./storageMigration";
 import { registerUninstallIpc } from "./uninstall";
 import { registerForgeIpc } from "./forgeData";
-import { registerForgeChatIpc, forgeChatTrainingStatus, flushForgeChatLearning, getForgeChatTeacherMode, rememberForgeChatTurn, setForgeChatTeacherRunner, setForgeChatUpdatedListener } from "./forgeChatTraining";
+import { registerForgeChatIpc, forgeChatTrainingStatus, flushForgeChatLearning, getForgeChatTeacherMode, rememberForgeChatTurn, setForgeChatTeacherRunner, setForgeChatUpdatedListener, setForgeStudentTrainerRunner } from "./forgeChatTraining";
 import { forgeChatMinAnswerChars, requestForgeChatLocalTeacherLesson, requestForgeChatTeacherLesson } from "./forgeChatTeacher";
 import { forgeChatConversationContext, forgeChatLessonQuestion } from "./forgeChatCorpus";
 import { buildForgePromptBlocks } from "./forgeChatPrompt";
+import { handleForgeChatMemoryCommand, isForgeChatLocalQuestion, rememberForgeChatWordAnswer } from "./forgeChatMemory";
 import { canLearnChatReply, forgeChatReplyRepairPrompt, reviewForgeChatReply, shouldRepairChatReply } from "./forgeChatReply";
 import { currentAccount, registerSupabaseSaveIpc } from "./supabaseSave";
 import { seedBundledTrainerAssets, pruneBundledAddonDuplicates } from "./bundledAssets";
@@ -51,7 +52,8 @@ import {
   keyedModelContext,
 } from "./freeKeyProviders";
 import { AIHORDE_MODELS, listableModels, mapModels, modelAcceptsImages, OVH_MODELS, publishedContextWindow, rawModelList, type RawModel, type ReasoningCapability } from "./modelList";
-import { CHAT_VOICE, CODING_VOICE, FORGE_CHAT_NAME, FORGE_CHAT_REPLY_RESERVE_TOKENS, FORGE_CHAT_SAMPLING, FORGE_CHAT_VOICE, FORGE_TRANSPORT, forgeBusyError, isForgeProvider, LOGIC_VOICE, replyThinkingForTurn, resolveForgeChatSettings, resolveForgeEngineReply, withForgeThinking } from "./forgeChat";
+import { CHAT_VOICE, CODING_VOICE, FORGE_CHAT_NAME, FORGE_CHAT_PROVIDER, FORGE_CHAT_REPLY_RESERVE_TOKENS, FORGE_CHAT_SAMPLING, FORGE_CHAT_VOICE, FORGE_LOADING_NOTICE, FORGE_THINKING_NOTICE, FORGE_TRANSPORT, FORGE_WAITING_NOTICE, forgeBusyError, forgeWebLessonText, invalidCompletionMessage, isForgeProvider, isForgeUnseenReply, isInterruptedReplyError, LOGIC_VOICE, rejectedRequestMessage, replyThinkingForTurn, replyTimeoutMessage, resolveForgeChatSettings, resolveForgeEngineReply, startStallMessage, startWaitingNotice, withForgeThinking } from "./forgeChat";
+import { formatWebAnswer, searchWeb, wantsAutoWebSearch, wantsDirectWebSearch, webSearchQuery } from "./webSearch";
 import { resolveThinkingLevel } from "./thinkingPolicy";
 import { ensureLocalForgeEngine, ensureLocalTeacherEngine, localForgeEngineAvailable, readLocalForgeEngineKey, releaseLocalTeacherEngine, stopLocalForgeEngine, stopLocalTeacherEngine } from "./localForgeEngine";
 import { buildChatRequestBody } from "./chatRequest";
@@ -59,6 +61,7 @@ import { CHAT_DEFAULTS_REVISION, freeDefaults, migrateChatProfile } from "./free
 import { normalizeReasoning } from "./modelReasoning";
 import {
   ASK_USER_TOOL_DEF,
+  WEB_SEARCH_TOOL_DEF,
   ROBLOX_RULES,
   STUDIO_SYSTEM_PROMPT,
   STUDIO_TOOLSET,
@@ -94,6 +97,7 @@ import {
 import { RELAY_PROVIDER_ID, fetchRelayModels, relayHeaders, resolveRelayUrl, testRelayModel } from "./relayProvider";
 import { keylessFallbackAfter } from "./keylessFallback";
 import { markModelBusy, modelKey, quietFallbackFor } from "./busyFallback";
+import { isConnectionFailure } from "./errorCause";
 import { StudioSnapshotCache } from "./studioSnapshot";
 import { isPlainRead, leadingReadBatch } from "./readBatch";
 import { buildGuidance, planModeGuidance, toolAllowedInMode } from "./chatMode";
@@ -622,7 +626,7 @@ ipcMain.handle("settings:get", () => {
     relayAvailable: Boolean(RELAY_URL),
     keyedProviders: configuredFreeKeyProviderIds(),
     askBeforeEdits: s.askBeforeEdits === true,
-    allowAiMeshTool: s.allowAiMeshTool === true,
+    allowAiMeshTool: s.allowAiMeshTool !== false,
     showTips: s.showTips !== false,
     showSignInPrompt: s.showSignInPrompt !== false,
     showContributionPrompt: s.showContributionPrompt !== false,
@@ -1019,9 +1023,6 @@ startModelImportWatcher((status) => {
 
 /* ---- Installer-bundled training seed. Existing user files always win. ---- */
 const seededTrainerAssets = seedBundledTrainerAssets();
-if (seededTrainerAssets.copied.length) {
-  console.log(`seeded bundled trainer assets: ${seededTrainerAssets.copied.join(", ")}`);
-}
 
 /* ---- Optional: a small, user-sized training contribution from this PC. ---- */
 // Forge chat auto-training refines each finished chat with the teacher the user picked: the free
@@ -1039,6 +1040,7 @@ setForgeChatTeacherRunner(async (input, context) => {
 });
 registerContribution();
 setForgeChatUpdatedListener(() => nudgeForgeChatContribution());
+setForgeStudentTrainerRunner(startForgeStudentTraining);
 registerForgeIpc();
 registerForgeChatIpc();
 registerUninstallIpc({
@@ -1156,7 +1158,7 @@ registerSupabaseSaveIpc({
     const s = readSettings();
     return {
       askBeforeEdits: s.askBeforeEdits === true,
-      allowAiMeshTool: s.allowAiMeshTool === true,
+      allowAiMeshTool: s.allowAiMeshTool !== false,
       showTips: s.showTips !== false,
       displayName: cleanDisplayName(s.displayName, { allowProductName: isOwnerAccount(currentAccount()?.email) }),
     };
@@ -1369,7 +1371,7 @@ ipcMain.handle("provider:test", async (_e, input?: { providerId?: string; baseUr
   const s = readSettings();
   const providerId = typeof input?.providerId === "string" ? input.providerId : s.providerId ?? "kilo";
   if (isForgeProvider(providerId)) {
-    // Forge V1.0 runs only on the local engine on this PC, so test that engine directly.
+    // Forge V1.0 runs only on StudioForge's own model on this PC, so test that engine directly.
     try {
       await ensureLocalForgeEngine();
     } catch (err) {
@@ -1523,7 +1525,7 @@ ipcMain.handle("chat:send", async (e, messages: Array<{ role: string; content: s
   if (s.chatDefaultNotice) {
     send({
       type: "notice",
-      message: "Forge V1.0 now runs only on the local engine on this PC (Qwen2.5 Coder 1.5B). Forge chat and its lessons stay on this PC unless you pick another model or switch the chat teacher to Best keyless AI. Ollama and LM Studio chat stay removed.",
+      message: "Forge V1.0 now runs only on StudioForge's own model trained on this PC. Qwen2.5 Coder 1.5B is only the teacher used for training; it never answers Forge chat. Forge V1.0 can edit scripts with multi_edit and search the internet with web_search. Forge chat and its lessons stay on this PC unless you pick another model or switch the chat teacher to Best keyless AI. Ollama and LM Studio chat stay removed.",
     });
     s.chatDefaultNotice = false;
     try {
@@ -1532,8 +1534,9 @@ ipcMain.handle("chat:send", async (e, messages: Array<{ role: string; content: s
       // A read-only data folder still shows the notice in this session.
     }
   }
-  // Forge V1.0 owns the visible model id and voice. Every reply runs on the local engine on this
-  // PC; the local engine model stays an implementation detail and never becomes the picker name.
+  // Forge V1.0 owns the visible model id and voice. Every reply runs on StudioForge's own
+  // model on this PC; the own-model server stays an implementation detail and never
+  // becomes the picker name. Qwen is only the training teacher on port 11436.
   if (isForgeProvider(s.providerId)) {
     s = resolveForgeChatSettings(s);
     key = "";
@@ -1542,6 +1545,8 @@ ipcMain.handle("chat:send", async (e, messages: Array<{ role: string; content: s
     return send({ type: "error", code: "model", message: "Choose a model from the model menu first." });
   }
   if (isForgeProvider(s.providerId)) {
+    // The renderer's work strip names our own model while its local engine starts on this PC.
+    send({ type: "status", message: FORGE_LOADING_NOTICE });
     try {
       await ensureLocalForgeEngine();
     } catch (err) {
@@ -1567,10 +1572,12 @@ ipcMain.handle("chat:send", async (e, messages: Array<{ role: string; content: s
   }
   const offeredTools = studioToolDefs(studioTools);
   // Blocky and Smooth build locally with nothing installed, so the setting alone enables the tool.
-  const aiMeshToolOn = !planMode && s.allowAiMeshTool === true;
+  // On by default: the bundled local modeler needs no download or GPU. A saved false still wins.
+  const aiMeshToolOn = !planMode && s.allowAiMeshTool !== false;
   const allDefs = [
     loadToolDef(),
     ASK_USER_TOOL_DEF,
+    WEB_SEARCH_TOOL_DEF,
     AI_IMAGE_TOOL_DEF,
     AI_SOUND_TOOL_DEF,
     ...(studioTarget ? [AI_UI_TOOL_DEF] : []),
@@ -1609,6 +1616,98 @@ ipcMain.handle("chat:send", async (e, messages: Array<{ role: string; content: s
   // fixes, logic and plans keep the full chosen reasoning quality.
   const turnThinking = replyThinkingForTurn(s, latestRequest);
   if (turnThinking && turnThinking !== s.thinking) s = { ...s, thinking: turnThinking };
+  // Forge V1.0 chat memory: "remember that ...", "my name is ...", "forget ..." and "X means ...".
+  // The app saves the fact on this PC at once, teaches it to every later chat and confirms.
+  // Other models keep their own chat flow; this saved memory belongs to Forge V1.0 only.
+  const memoryCommand = forgeProfile ? handleForgeChatMemoryCommand(latestRequest) : null;
+  if (memoryCommand) {
+    const memoryQuestion = forgeChatLessonQuestion(
+      recentUser.length > 1 ? recentUser[recentUser.length - 2] : "",
+      recentUser[recentUser.length - 1] ?? "",
+    );
+    if (forgeProfile) {
+      const said = latestRequest.replace(/\s+/g, " ").trim();
+      const shortSaid = said.length <= 90 ? said : `${said.slice(0, 89)}…`;
+      send({
+        type: "reasoning",
+        text: `You said: "${shortSaid}". I checked this as a chat memory request and saved the fact in Forge V1.0's chat memory on this PC, so I can recall it in later chats.`,
+      });
+    }
+    send({ type: "status", message: memoryCommand.status });
+    setImmediate(() => {
+      try { rememberForgeChatTurn(memoryQuestion, memoryCommand.reply); } catch { /* learning must not break the reply */ }
+    });
+    send({ type: "delta", text: memoryCommand.reply });
+    send({ type: "done" });
+    controllers.delete(requestId);
+    return;
+  }
+  // Forge V1.0 web search runs in the app through StudioForge Search: its own local index,
+  // page reader, ranking and cited answer synthesis, plus live keyless web sources.
+  // No Forge chat text goes to a remote LLM; only the search phrase leaves this PC.
+  // Memory recall questions and word lookups go to Forge V1.0 first: its saved chat memory,
+  // teacher word lessons and wordbook answer locally, and an unknown word replies with the
+  // seamless lookup line that the auto-search branch below turns into a real StudioForge Search.
+  // A search mixed with a Studio change goes through the tool loop so the model can search and
+  // then call multi_edit or another Studio tool in the same turn.
+  const searchWithStudioAction = /\b(?:and|then)\s+(?:also\s+)?(?:edit|update|change|modify|patch|create|make|build|write|add|insert)\b[^.!?\n]{0,60}\b(?:script|localscript|modulescript|place|studio|game|part|gui|ui|model)\b/i.test(latestRequest);
+  if (forgeProfile && wantsDirectWebSearch(latestRequest) && !isForgeChatLocalQuestion(latestRequest) && !searchWithStudioAction) {
+    try {
+      const query = webSearchQuery(latestRequest) || latestRequest;
+      if (query.trim().length < 2) {
+        send({ type: "done" });
+        return;
+      }
+      const toolId = `web_search_${Date.now()}`;
+      send({
+        type: "tool",
+        id: toolId,
+        name: "web_search",
+        label: "StudioForge Search",
+        status: "loading",
+        detail: `${query} · local index + live web`,
+        at: Date.now(),
+      });
+      send({ type: "status", message: `StudioForge Search: looking up "${query}"…` });
+      const found = await searchWeb(latestRequest, {
+        signal: controller.signal,
+        timeoutMs: 12_000,
+        cacheDir: app.getPath("userData"),
+      });
+      if (controller.signal.aborted) {
+        send({ type: "stopped" });
+        return;
+      }
+      send({
+        type: "tool",
+        id: toolId,
+        name: "web_search",
+        label: "StudioForge Search",
+        status: found.results.length ? "loaded" : "failed",
+        detail: found.results.length
+          ? `${found.results.length} source${found.results.length === 1 ? "" : "s"} · ${found.pagesRead} page${found.pagesRead === 1 ? "" : "s"} read`
+          : "No clear results found",
+        at: Date.now(),
+      });
+      const webAnswer = formatWebAnswer(found);
+      send({ type: "delta", text: webAnswer });
+      if (webAnswer.trim().length >= 40) {
+        const turnQuestion = forgeChatLessonQuestion(
+          recentUser.length > 1 ? recentUser[recentUser.length - 2] : "",
+          recentUser[recentUser.length - 1] ?? "",
+        );
+        const learnedText = forgeWebLessonText(webAnswer) || webAnswer;
+        try { rememberForgeChatWordAnswer(latestRequest, learnedText); } catch { /* memory must not break the reply */ }
+        setImmediate(() => {
+          try { rememberForgeChatTurn(turnQuestion, learnedText); } catch { /* learning must not break the reply */ }
+        });
+      }
+      send({ type: "done" });
+    } finally {
+      controllers.delete(requestId);
+    }
+    return;
+  }
   // Max depth is an app-level mode on models without a published level above high. It follows
   // the effective turn thinking so a small-talk greeting does not carry a maximum-depth prompt.
   const depth =
@@ -1732,6 +1831,8 @@ ipcMain.handle("chat:send", async (e, messages: Array<{ role: string; content: s
   let replyCheckOk = true;
   // A cut-off reply after a Studio write is unfinished work, not an unfinished sentence.
   let wroteThisTurn = false;
+  let generatedAssetThisTurn = false;
+  let declinedThisTurn = false;
   // True only after a place-changing Studio call succeeded. Nudges and learning use this, not the
   // attempt flag, so a failed write or a read-only call cannot end a build request with steps.
   let changedThisTurn = false;
@@ -1937,9 +2038,13 @@ ipcMain.handle("chat:send", async (e, messages: Array<{ role: string; content: s
           send({ type: "retract" });
           send({
             type: "error",
-            message: result.reasoning.trim()
-              ? "The model returned only hidden reasoning and no visible answer or tool call; nothing was run in Studio. Retry, or switch to a model that answers directly."
-              : "The model returned no visible answer or tool call; nothing was run in Studio. Retry, or switch models.",
+            message: forgeTurn
+              ? result.reasoning.trim()
+                ? "Forge V1.0's local engine returned only hidden thinking and no visible answer. Nothing was run in Studio. Press Retry to ask again."
+                : "Forge V1.0's local engine returned an empty reply on this PC. Nothing was run in Studio. Press Retry to ask again."
+              : result.reasoning.trim()
+                ? "The model returned only hidden reasoning and no visible answer or tool call; nothing was run in Studio. Retry, or switch to a model that answers directly."
+                : "The model returned no visible answer or tool call; nothing was run in Studio. Retry, or switch models.",
           });
           return;
         }
@@ -1947,12 +2052,95 @@ ipcMain.handle("chat:send", async (e, messages: Array<{ role: string; content: s
           convo.push({ role: "assistant", content: result.text });
           convo.push({ role: "user", content: continuationPrompt(wroteThisTurn) });
           continuations++;
-          send({ type: "status", message: "The free model reached its output limit — continuing automatically…" });
+          send({
+            type: "status",
+            message: forgeTurn
+              ? "Forge V1.0 reached its output limit — continuing automatically…"
+              : "The free model reached its output limit — continuing automatically…",
+          });
           continue;
         }
         if (result.truncated) {
           // Keep this non-fatal: the partial answer is useful and the reader can ask for more.
           send({ type: "delta", text: "\n\n_(Reply cut off by the model's output limit.)_" });
+        }
+        // Forge V1.0 auto-learning: when its reply is the built-in "no local knowledge" line and
+        // the request is a real factual lookup, run StudioForge Search at once, put the cited
+        // answer in place of that line, and save it as a chat lesson. A greeting, a question
+        // about Forge itself or a build request is never replaced by a web result.
+        if (forgeTurn && isForgeUnseenReply(result.text) && wantsAutoWebSearch(latestRequest) && !isForgeChatLocalQuestion(latestRequest)) {
+          const query = (webSearchQuery(latestRequest) || latestRequest).trim();
+          if (query.length >= 2) {
+            send({ type: "retract" });
+            const toolId = `web_search_${Date.now()}`;
+            send({
+              type: "tool",
+              id: toolId,
+              name: "web_search",
+              label: "StudioForge Search",
+              status: "loading",
+              detail: `${query} · local index + live web`,
+              at: Date.now(),
+            });
+            send({ type: "status", message: `StudioForge Search: looking up "${query}" and saving what it finds…` });
+            let found: Awaited<ReturnType<typeof searchWeb>> | null = null;
+            try {
+              found = await searchWeb(latestRequest, {
+                signal: controller.signal,
+                timeoutMs: 12_000,
+                cacheDir: app.getPath("userData"),
+              });
+            } catch {
+              // A failed lookup is reported below as "no clear source"; it never becomes a fake answer.
+              found = null;
+            }
+            if (controller.signal.aborted) {
+              send({ type: "stopped" });
+              return;
+            }
+            const results = found?.results ?? [];
+            const webAnswer = found && results.length ? formatWebAnswer(found).trim() : "";
+            const lessonText = webAnswer ? forgeWebLessonText(webAnswer) : "";
+            // A word lookup also becomes a chat memory fact, so another wording answers at once.
+            if (lessonText.length >= 40) {
+              try { rememberForgeChatWordAnswer(latestRequest, lessonText); } catch { /* memory must not break the reply */ }
+            }
+            // Save only a real, cleaned answer, and say "saved" only when the lesson was stored.
+            let saved = false;
+            if (lessonText.length >= 40) {
+              const turnQuestion = forgeChatLessonQuestion(
+                recentUser.length > 1 ? recentUser[recentUser.length - 2] : "",
+                recentUser[recentUser.length - 1] ?? "",
+              );
+              try {
+                saved = rememberForgeChatTurn(turnQuestion, lessonText) !== null;
+              } catch {
+                // Learning must not break the reply; the cited answer is still shown.
+                saved = false;
+              }
+            }
+            send({
+              type: "tool",
+              id: toolId,
+              name: "web_search",
+              label: "StudioForge Search",
+              status: results.length ? "loaded" : "failed",
+              detail: found && results.length
+                ? `${results.length} source${results.length === 1 ? "" : "s"} · ${found.pagesRead} page${found.pagesRead === 1 ? "" : "s"} read${saved ? " · saved as a lesson" : ""}`
+                : "No clear results found",
+              at: Date.now(),
+            });
+            if (webAnswer.length >= 40) {
+              send({ type: "delta", text: webAnswer });
+            } else {
+              send({
+                type: "delta",
+                text: `StudioForge Search found no clear source to cite for "${query}", so I will not guess. Try different words, or tell me what you know about it and I will learn it from our chat.`,
+              });
+            }
+            send({ type: "done" });
+            return;
+          }
         }
         let writeWarningShown = false;
         if (writeRecovery.needsFreshInspection()) {
@@ -1965,7 +2153,7 @@ ipcMain.handle("chat:send", async (e, messages: Array<{ role: string; content: s
             writeWarningShown = true;
           }
         }
-        if (studioBuildRequest && !changedThisTurn && workNudges < workNudgeLimit) {
+        if (studioBuildRequest && !changedThisTurn && !generatedAssetThisTurn && !declinedThisTurn && loop.failedCalls === 0 && workNudges < workNudgeLimit) {
           // The user asked for a game or a change, the turn is about to end, and nothing was written.
           // Describing steps now is how a build turns into a paragraph that does not exist.
           workNudges++;
@@ -1982,7 +2170,7 @@ ipcMain.handle("chat:send", async (e, messages: Array<{ role: string; content: s
         }
         // A nudged build turn with no successful place change is a failed build, even when the
         // reply does not look like a list. Never store it as a lesson for Forge V1.0.
-        const failedBuildTurn = studioBuildRequest && !changedThisTurn && workNudges > 0;
+        const failedBuildTurn = studioBuildRequest && !changedThisTurn && !generatedAssetThisTurn && workNudges > 0;
         if (failedBuildTurn && looksLikeStepsReply(result.text)) {
           // The model ignored every push and still answered with a list. Say plainly that nothing ran.
           send({ type: "delta", text: "\n\nNothing was changed in Studio: the reply above lists steps instead of building. Retry or switch models, or say \"plan only\" if you want steps." });
@@ -1994,7 +2182,7 @@ ipcMain.handle("chat:send", async (e, messages: Array<{ role: string; content: s
           const replyCheck = reviewForgeChatReply(assistantText, {
             request: latestRequest,
             context: forgeConversationContext,
-            codeExpected: !wroteThisTurn && !changedThisTurn,
+            codeExpected: !wroteThisTurn && !changedThisTurn && !generatedAssetThisTurn && !declinedThisTurn && loop.failedCalls === 0,
           });
           if (shouldRepairChatReply(replyCheck, replyRepairRounds)) {
             replyRepairRounds += 1;
@@ -2104,6 +2292,47 @@ ipcMain.handle("chat:send", async (e, messages: Array<{ role: string; content: s
             if (inner.changed) call.function.arguments = JSON.stringify(args);
           }
         }
+        if (name === "web_search") {
+          const query = String(args.query ?? "").trim().slice(0, 300);
+          if (!query) {
+            send({ type: "tool", id, name, label: "StudioForge Search", status: "failed", detail: "web_search needs a search phrase.", at: Date.now() });
+            convo.push({ role: "tool", tool_call_id: id, content: "web_search needs a non-empty query string. Call it again with the search phrase or answer without it." });
+            continue;
+          }
+          const searchLabel = "StudioForge Search";
+          send({ type: "tool", id, name, label: searchLabel, status: "loading", detail: `${query} · local index + live web`, at: Date.now() });
+          send({ type: "status", message: `StudioForge Search: looking up "${query}"…` });
+          let content: string;
+          try {
+            const found = await searchWeb(query, {
+              signal: controller.signal,
+              timeoutMs: 12_000,
+              cacheDir: app.getPath("userData"),
+            });
+            if (controller.signal.aborted) throw new Error("Stopped by the user.");
+            loop.progress++;
+            const answer = formatWebAnswer(found);
+            content = `${answer}\n\nSearch details: ${found.results.length} source${found.results.length === 1 ? "" : "s"}, ${found.pagesRead} page${found.pagesRead === 1 ? "" : "s"} read. Use these real results in your reply and cite the source links; do not invent facts beyond them.`;
+            send({
+              type: "tool",
+              id,
+              name,
+              label: searchLabel,
+              status: "loaded",
+              detail: found.results.length
+                ? `${found.results.length} source${found.results.length === 1 ? "" : "s"} · ${found.pagesRead} page${found.pagesRead === 1 ? "" : "s"} read`
+                : "No clear results found",
+              at: Date.now(),
+            });
+          } catch (err) {
+            if (controller.signal.aborted) throw err;
+            const reason = err instanceof Error ? err.message : String(err);
+            content = `StudioForge Search could not reach the internet: ${reason}. Tell the user the lookup failed and answer from what you know without inventing current facts.`;
+            send({ type: "tool", id, name, label: searchLabel, status: "failed", detail: reason, at: Date.now() });
+          }
+          convo.push({ role: "tool", tool_call_id: id, content: clampToolOutput(content) });
+          continue;
+        }
         if (name === "load_skill") {
           const skillName = String(args.name ?? "");
           // Every run gets its own id so repeats of the same skill stay separate in the UI.
@@ -2198,6 +2427,8 @@ ipcMain.handle("chat:send", async (e, messages: Array<{ role: string; content: s
         if (name === AI_IMAGE_TOOL_NAME) {
           const prompt = typeof args.prompt === "string" ? args.prompt.trim() : "";
           const label = labelForTool(AI_IMAGE_TOOL_NAME);
+          // Asset-only turns produce a file, not a Studio write: never push them to build in Studio.
+          generatedAssetThisTurn = true;
           send({ type: "tool", id, name, label, status: "loading", detail: `Painting an image asset: ${prompt.slice(0, 120) || "(no prompt)"}`, at: Date.now() });
           try {
             if (!prompt) throw new Error("Describe the image asset you want to generate.");
@@ -2248,6 +2479,7 @@ ipcMain.handle("chat:send", async (e, messages: Array<{ role: string; content: s
         if (name === AI_SOUND_TOOL_NAME) {
           const prompt = typeof args.prompt === "string" ? args.prompt.trim() : "";
           const label = labelForTool(AI_SOUND_TOOL_NAME);
+          generatedAssetThisTurn = true;
           send({ type: "tool", id, name, label, status: "loading", detail: `Designing on this PC: ${prompt.slice(0, 120) || "(no prompt)"}`, at: Date.now() });
           try {
             if (!prompt) throw new Error("Describe the sound you want to create.");
@@ -2282,6 +2514,7 @@ ipcMain.handle("chat:send", async (e, messages: Array<{ role: string; content: s
           continue;
         }
         if (name === AI_MESH_TOOL_NAME) {
+          generatedAssetThisTurn = true;
           const prompt = typeof args.prompt === "string" ? args.prompt.trim() : "";
           const referenceLabel = typeof args.referenceImage === "string" && args.referenceImage.trim()
             ? path.basename(args.referenceImage)
@@ -2424,6 +2657,7 @@ ipcMain.handle("chat:send", async (e, messages: Array<{ role: string; content: s
           send({ type: "tool", id, name, label, status: "loading", detail: `${approvalSummary} — waiting for your approval`, at: Date.now() });
           const approved = await askApproval(approvalId, requestId);
           if (!approved) {
+            declinedThisTurn = true;
             if (WRITE_TOOLS.has(name)) declinedWrites.add(target);
             send({ type: "tool", id, name, label, status: "failed", detail: describeToolOutcome(summary, "you declined this change"), at: Date.now() });
             convo.push({ role: "tool", tool_call_id: id, content: `The user declined: ${summary}. Do not retry it unless they ask.` });
@@ -2588,9 +2822,22 @@ ipcMain.handle("chat:send", async (e, messages: Array<{ role: string; content: s
     if (controller.signal.aborted) {
       send({ type: "stopped" });
     } else {
-      const message = /fetch failed|ENOTFOUND|ECONNREFUSED|ECONNRESET|EAI_AGAIN|network|TimeoutError/i.test(errorText(err))
-        ? reachError(s.baseUrl, err)
-        : err instanceof Error ? err.message : String(err);
+      let message = err instanceof Error ? err.message : String(err);
+      if (isForgeProvider(s.providerId)) {
+        // Forge V1.0 runs on this PC: its failure text names its own local engine, never a provider
+        // and never the network. A plain Retry action is always safe here.
+        if (err instanceof ProviderStartStall || err instanceof ProviderBusyError) {
+          // Keep the Forge-worded stall or busy wait already carried by these errors.
+        } else if (err instanceof EmptyReplyError || /only hidden reasoning|no visible answer or tool call/i.test(message)) {
+          message = "Forge V1.0's local engine returned no visible answer on this PC. Nothing was run in Studio. Press Retry to ask again.";
+        } else if (isConnectionFailure(errorText(err)) && !/^Forge V1\.0/.test(message)) {
+          message = "Forge V1.0's local engine did not answer on this PC. Nothing was run in Studio. Press Retry to start it again.";
+        } else if (err instanceof StreamStallError || /^The model stopped sending data|^The model stream failed|stream ended before completion|invalid streaming data|^The model stopped (?:before finishing|with finish reason)|^The model returned (?:no completion choices|invalid streaming data)|^The model request failed/i.test(message)) {
+          message = "Forge V1.0's local engine stopped answering on this PC; no pending tools were run. Press Retry to ask again.";
+        }
+      } else if (isConnectionFailure(errorText(err))) {
+        message = reachError(s.baseUrl, err);
+      }
       // A busy provider keeps its retry wait so the renderer can show Busy · 47s instead of a
       // generic failure. Every other error stays a message-only event.
       send(chatErrorEvent(err, message));
@@ -2662,10 +2909,10 @@ function visionReady(s: Stored): boolean {
   return modelAcceptsImages(s.model, s.modelVision);
 }
 
-/** A hosted provider that never sends headers is reported so the user can choose another model. */
+/** A model that never sends headers is reported so the user can retry or choose another model. */
 class ProviderStartStall extends Error {
-  constructor(timeoutMs: number) {
-    super(`The provider did not start responding within ${Math.round(timeoutMs / 1000)} seconds. Choose another model and try again.`);
+  constructor(message: string) {
+    super(message);
     this.name = "ProviderStartStall";
   }
 }
@@ -2692,21 +2939,25 @@ function busyMessage(s: Stored, retrySeconds?: number): string {
 }
 
 /**
- * Wait for response headers with a hard start deadline; a queued or dead provider is reported so the
- * user can choose another model. Stop cancels the wait immediately.
+ * Wait for response headers with a hard start deadline; a queued or dead model is reported so the
+ * user can choose another model. Stop cancels the wait immediately. The 12-second notice comes
+ * from the selected model: a remote provider gets the generic line, Forge V1.0 gets its own line
+ * because it runs on this PC and never names a provider.
  */
 async function fetchChat(
   url: string,
   init: RequestInit,
   signal: AbortSignal,
   send: (payload: object) => void,
-  startupMs?: number,
+  startupMs: number | undefined,
+  startNotice: string,
+  stallMessage: string,
 ): Promise<Response> {
   const stall = startupMs ? new AbortController() : null;
   const stallTimer = stall ? setTimeout(() => stall.abort(), startupMs) : undefined;
   const notice = setTimeout(() => {
     if (!signal.aborted) {
-      send({ type: "status", message: "Waiting for the provider to start replying… Press Stop to cancel." });
+      send({ type: "status", message: startNotice });
     }
   }, 12_000);
   try {
@@ -2715,7 +2966,7 @@ async function fetchChat(
       signal: stall ? AbortSignal.any([signal, stall.signal]) : signal,
     });
   } catch (err) {
-    if (stall?.signal.aborted && !signal.aborted) throw new ProviderStartStall(startupMs!);
+    if (stall?.signal.aborted && !signal.aborted) throw new ProviderStartStall(stallMessage);
     throw err;
   } finally {
     clearTimeout(notice);
@@ -2743,6 +2994,8 @@ async function streamRound(
 }> {
   {
     const forgeTurn = isForgeProvider(s.providerId);
+    // Forge V1.0 runs on this PC: the work strip names our own model while its answer is prepared.
+    if (forgeTurn) send({ type: "status", message: FORGE_THINKING_NOTICE });
     const forgeThinking = forgeTurn ? s.thinking : undefined;
     if (forgeTurn) {
       // Forge V1.0 owns the model id and behavior. Its local engine is an implementation detail
@@ -2817,6 +3070,9 @@ async function streamRound(
         requestSignal,
         send,
         startupMs,
+        // Forge V1.0 runs on this PC: its turn never shows the remote-provider wait text.
+        forgeTurn ? FORGE_WAITING_NOTICE : startWaitingNotice(s.providerId),
+        forgeTurn ? startStallMessage(FORGE_CHAT_PROVIDER, startupMs) : startStallMessage(s.providerId, startupMs),
       );
 
     const rejected = (r: Response) => r.status === 400 || r.status === 413 || r.status === 422;
@@ -2881,7 +3137,7 @@ async function streamRound(
         res = await post({ options: optionalFields, reasoning: optionalFields, stream: true, tools: nativeTools, sampling: samplingFields });
         if (rejected(res)) {
           const again = await res.text().catch(() => "");
-          throw new Error(`The provider rejected the chat request (HTTP ${res.status}). ${again.slice(0, 300)}`);
+          throw new Error(rejectedRequestMessage(s.providerId, res.status, again.slice(0, 300)));
         }
       }
     }
@@ -2939,7 +3195,12 @@ async function streamRound(
         // A gateway/model bug can surface only in its streaming parser. Retry the exact same prompt
         // once as an ordinary completion so tool recovery can still use its returned arguments.
         console.warn(`[chat] streaming parser rejected the reply; retrying non-streaming: ${message}`);
-        send({ type: "status", message: "The model's stream failed — retrying this step as a normal request…" });
+        send({
+          type: "status",
+          message: forgeTurn
+            ? "Forge V1.0's local engine had a stream problem — retrying this step as a normal request…"
+            : "The model's stream failed — retrying this step as a normal request…",
+        });
         const fallbackAbort = new AbortController();
         const timer = setTimeout(() => fallbackAbort.abort(), COMPLETION_FALLBACK_TIMEOUT_MS);
         try {
@@ -2955,13 +3216,13 @@ async function streamRound(
             return await fallback.json();
           } catch {
             if (fallbackAbort.signal.aborted && !signal.aborted) {
-              throw new StreamStallError("The provider did not finish its non-streaming reply in time; no pending tools were run. Retry or switch models.");
+              throw new StreamStallError(replyTimeoutMessage(s.providerId));
             }
-            throw new Error("The provider returned invalid completion data after a streaming failure.");
+            throw new Error(invalidCompletionMessage(s.providerId));
           }
         } catch (err) {
           if (fallbackAbort.signal.aborted && !signal.aborted && !(err instanceof StreamStallError)) {
-            throw new StreamStallError("The provider did not finish its non-streaming reply in time; no pending tools were run. Retry or switch models.");
+            throw new StreamStallError(replyTimeoutMessage(s.providerId));
           }
           throw err;
         } finally {
@@ -3038,23 +3299,31 @@ async function streamRoundWithRetry(
     // the same dead endpoint only makes the user wait longer; let the reader choose another model.
     if (err instanceof ProviderStartStall || err instanceof ProviderBusyError) throw err;
     const message = err instanceof Error ? err.message : String(err);
-    const interrupted = /fetch failed|ENOTFOUND|ECONNREFUSED|ECONNRESET|EAI_AGAIN|network|TimeoutError|did not finish its non-streaming reply|The model stream failed|stream ended before completion|invalid streaming data/i.test(message);
-    if (!interrupted) throw err;
+    // fetch() reports a stopped local engine as "terminated" and keeps the real socket reason
+    // ("other side closed") in its cause chain, so test the whole chain, not only the message.
+    if (!isInterruptedReplyError(`${message} ${errorText(err)}`)) throw err;
     // A failed stream may already have painted part of an answer. Clear it before reconnecting.
     send({ type: "retract" });
     // The local engine needs no internet, so a Forge V1.0 retry never waits for the network.
-    const online = isForgeProvider(s.providerId) ? true : await waitForNetwork(signal, send);
+    const forgeRetry = isForgeProvider(s.providerId);
+    const online = forgeRetry ? true : await waitForNetwork(signal, send);
     if (signal.aborted) throw err;
     if (!online) throw err;
+    if (forgeRetry) {
+      // The engine can stop between replies (a crash or a closed port). Start it again before
+      // the one retry. If it cannot start (port taken, checkpoint missing), that real error is
+      // thrown here and shown to the user instead of a generic dropped connection.
+      await ensureLocalForgeEngine();
+    }
     send({
       type: "status",
-      message: isForgeProvider(s.providerId)
+      message: forgeRetry
         ? "Forge V1.0's local engine connection was interrupted — reconnecting once for this step…"
         : "The provider connection was interrupted — reconnecting once for this step…",
     });
     send({ type: "retract" });
     await new Promise<void>((resolve) => {
-      const timer = setTimeout(resolve, 1500);
+      const timer = setTimeout(resolve, forgeRetry ? 500 : 1500);
       signal.addEventListener("abort", () => { clearTimeout(timer); resolve(); }, { once: true });
     });
     if (signal.aborted) throw err;
@@ -3091,10 +3360,15 @@ async function streamRoundWithRetryOnce(
         if (signal.aborted) throw err;
         if (attempt < 1) {
           nativeToolsEnabled = true;
-          attemptConvo = [...convo, { role: "user", content: EMPTY_REPLY_CORRECTION }];
+          // Forge V1.0's local engine ignores the correction prompt and would treat it as the new
+          // question, so a Forge turn simply asks the same question again.
+          const forgeEmpty = isForgeProvider(s.providerId);
+          attemptConvo = forgeEmpty ? convo : [...convo, { role: "user", content: EMPTY_REPLY_CORRECTION }];
           send({
             type: "status",
-            message: `${s.modelName || s.model} only produced hidden reasoning — asking for the visible answer…`,
+            message: forgeEmpty
+              ? "Forge V1.0's local engine returned no visible answer — asking once more…"
+              : `${s.modelName || s.model} only produced hidden reasoning — asking for the visible answer…`,
           });
           send({ type: "retract" });
           await new Promise<void>((resolve) => {
@@ -3126,6 +3400,9 @@ async function streamRoundWithRetryOnce(
         throw err;
       }
       if (signal.aborted) throw err;
+      // A Forge V1.0 stream that breaks off is a local engine problem: correction text in the chat
+      // cannot fix a stopped socket, so let the outer reconnect restart the engine and try once.
+      if (isForgeProvider(s.providerId) && /The model stream failed|stream ended before completion|invalid streaming data/i.test(message)) throw err;
       if (attempt >= 2 || !RETRYABLE_STREAM_ERROR.test(message)) throw err;
       send({
         type: "status",
@@ -3165,6 +3442,12 @@ ipcMain.handle("chat:approve", (_e, approvalId: string, approved: boolean) => {
 });
 
 function httpMessage(status: number, detail: string, providerId?: string): string {
+  if (isForgeProvider(providerId)) {
+    // Forge V1.0 has no remote provider: a failed local request names its own engine on this PC.
+    if (status === 429) return "Forge V1.0's local engine is busy. Try again in a moment.";
+    if (status >= 500) return "Forge V1.0's local engine hit an error on this PC. Try again.";
+    return `Forge V1.0's local engine rejected the request (HTTP ${status}). ${detail.slice(0, 180)}`.trim();
+  }
   if (status === 401 || status === 403) {
     return isFreeKeyProvider(providerId)
       ? "The app's free route was rejected. Pick another free model, or try again later."
@@ -3220,13 +3503,9 @@ app.whenReady().then(() => {
   initUpdates();
   // The installer now carries SDXS/u2netp. Remove the older per-user copies once the bundled
   // originals are verified, reclaiming ~900 MB without changing the models actually used.
-  void pruneBundledAddonDuplicates(app.getPath("userData")).then((freed) => {
-    const bytes = freed.sdxsBytes + freed.matteBytes;
-    if (bytes > 0) console.log(`removed ${(bytes / 1024 ** 2).toFixed(0)} MB of duplicated add-on files`);
-  });
+  void pruneBundledAddonDuplicates(app.getPath("userData"));
   try {
-    const freed = cleanupStorage();
-    if (freed > 0) console.log(`removed ${(freed / 1024 ** 2).toFixed(0)} MB of old training copies`);
+    cleanupStorage();
   } catch { /* cleanup must not block start */ }
   // Studio is reached for straight away, so pairing needs no button press in the common case.
   void autoConnectNow();

@@ -6,6 +6,7 @@ import { prettyModel } from "./modelNames";
 import { thinkingSummary, thinkingView } from "./thinking";
 import { CHAT_MODES, type ChatMode } from "../electron/modes";
 import { isLocalProvider } from "./chat/modelQuality";
+import { FORGE_CHAT_PROVIDER } from "./chat/forgeChatModel";
 import { contextLabel } from "./chat/modelChoices";
 import { SkillsPanel } from "./SkillsPanel";
 import { SettingsPanel } from "./SettingsPanel";
@@ -1451,7 +1452,9 @@ export function App() {
         audioDuration?: number;
       };
       if (e.requestId !== reqId.current) return;
-      if (e.type !== "delta" && e.type !== "reasoning") flushNow();
+      // A replaced reply (retract or discard) clears its queued answer text first, so the old
+      // text never flashes on screen before the replacement.
+      if (e.type !== "delta" && e.type !== "reasoning" && e.type !== "retract" && e.type !== "discard") flushNow();
       const patchLast = (patch: (m: Msg) => Msg) =>
         setMessages((all) => {
           const copy = [...all];
@@ -1467,6 +1470,8 @@ export function App() {
         schedule();
       } else if (e.type === "retract") {
         // The model wrote a tool call as text; it is being run for real, so drop the raw copy.
+        // Drop queued answer text too, so a replaced reply never flashes on screen.
+        textBuffer = "";
         pendingStream.current.text = "";
         patchLast((m) => ({ ...m, content: "" }));
       } else if (e.type === "discard") {
@@ -2532,6 +2537,9 @@ export function App() {
   // The picker hides its thinking control for a local model, so the composer must not claim a level.
   const localModel = settings ? isLocalProvider(settings.providerId) : false;
   const showThinking = Boolean(settings?.model) && !localModel;
+  // Forge V1.0 is StudioForge's own model on this PC. A live reply keeps its thinking and steps
+  // open after it ends, so the reader always sees what it did. Saved turns stay folded.
+  const forgeSelected = settings?.providerId === FORGE_CHAT_PROVIDER;
 
   /** Attach a pasted or dropped image, with a clear reason when it cannot be used. */
   const attachChatFile = async (file: File) => {
@@ -3592,6 +3600,7 @@ export function App() {
                       onBranch={!streaming && !reqId.current && editAt === null && approvals.length === 0 && questions.length === 0 ? branchAt : undefined}
                       messageIndex={i}
                       findMatch={findMatchFor(i)}
+                      keepLiveWorkOpen={forgeSelected}
                     />
                   </div>
                 ),

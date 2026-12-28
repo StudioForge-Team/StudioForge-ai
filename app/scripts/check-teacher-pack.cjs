@@ -7,9 +7,24 @@ const root = path.resolve(__dirname, "..");
 const resources = path.join(root, "release", "win-unpacked", "resources");
 const teacher = path.join(resources, "trainer", "forge_teacher.py");
 const student = path.join(resources, "trainer", "forge_student.py");
+const studentServer = path.join(resources, "trainer", "forge_student_server.py");
+const studentCheckpoint = path.join(resources, "trainer", "forge-student.pt");
+const reasoner = path.join(resources, "trainer", "forge_reasoner.py");
+const reasonerPatterns = path.join(resources, "trainer", "forge_patterns.py");
+const reasonerTools = path.join(resources, "trainer", "forge_tools.py");
+const reasonerLessons = path.join(resources, "trainer", "forge-lessons.json");
+const reasonerDocs = path.join(resources, "trainer", "forge-search-index.json");
+const reasonerRobloxApi = path.join(resources, "trainer", "forge-roblox-api.json.gz");
+const reasonerWordbook = path.join(resources, "trainer", "forge-wordbook.json.gz");
+const reasonerWordbookLicense = path.join(resources, "trainer", "forge-wordbook.LICENSE.txt");
+const reasonerWorldKnowledge = path.join(resources, "trainer", "forge-world-knowledge.json.gz");
+const reasonerWorldFacts = path.join(resources, "trainer", "forge-world-facts.json.gz");
+const reasonerWorldLicense = path.join(resources, "trainer", "forge-world-knowledge.LICENSE.txt");
 const bulkTeacher = path.join(resources, "trainer", "bulk_teacher.py");
 const trainStudent = path.join(resources, "trainer", "train_student.py");
 const checkStudent = path.join(resources, "trainer", "check_student.py");
+const gpuRuntime = path.join(resources, "trainer", "gpu_runtime.py");
+const dynamoStub = path.join(resources, "trainer", "runtime", "Lib", "site-packages", "torch", "_dynamo", "__init__.py");
 const lessonsFile = path.join(resources, "trainer", "lessons.jsonl");
 const asar = path.join(resources, "app.asar");
 const installer = path.join(root, "release", "StudioForge.Installer.exe");
@@ -42,9 +57,14 @@ function lessonFiles(dir) {
 
 const teacherText = text(teacher);
 const studentText = text(student);
+const studentServerText = text(studentServer);
+const reasonerText = text(reasoner);
+const patternsText = text(reasonerPatterns);
+const toolsText = text(reasonerTools);
 const bulkText = text(bulkTeacher);
 const trainText = text(trainStudent);
 const checkText = text(checkStudent);
+const gpuRuntimeText = text(gpuRuntime);
 const asarText = fs.existsSync(asar) ? fs.readFileSync(asar).toString("latin1") : "";
 let asarTool = null;
 try {
@@ -68,9 +88,19 @@ const stageNames = [
   "errors-and-nil", "multiple-returns", "scopes", "closures", "iterators",
   "metatables", "string-patterns", "lua-programs",
   "roblox-basics", "roblox-events", "roblox-saving", "roblox-gui",
-  "roblox-remotes", "roblox-logic",
+  "roblox-remotes", "roblox-logic", "roblox-performance", "roblox-economy",
+  "logic-reasoning", "plain-answers", "roblox-rules", "speech", "word-meaning",
   "full-game-obby", "full-game-tycoon", "full-game-simulator", "full-game-arena",
 ];
+let lessonBank = null;
+try {
+  lessonBank = JSON.parse(text(reasonerLessons));
+} catch {
+  lessonBank = null;
+}
+const bankStages = new Set(Array.isArray(lessonBank?.lessons)
+  ? lessonBank.lessons.map((lesson) => String(lesson?.stage || ""))
+  : []);
 const checks = {
   installer: size(installer) > 300_000_000,
   teacherBest: teacherText.includes("nvidia/nemotron-3.5-super-vl:free"),
@@ -78,6 +108,132 @@ const checks = {
   studentRandom: studentText.includes('"initialization": "random"') && studentText.includes('"base_model": None'),
   studentReset: studentText.includes("--reset"),
   studentCurriculum: studentText.includes("--curriculum") && studentText.includes("--holdout-every"),
+  studentGpuTraining:
+    studentText.includes("def resolve_device") &&
+    studentText.includes("def backward_batch") &&
+    studentText.includes("torch_directml") &&
+    studentText.includes("--device") &&
+    trainText.includes("find_gpu_runtime") &&
+    trainText.includes("--device") &&
+    gpuRuntimeText.includes("torch_directml") &&
+    gpuRuntimeText.includes("def find_gpu_runtime") &&
+    asarText.includes("detectGpuRuntime") &&
+    asarText.includes("--device"),
+  prunedRuntimeDynamoStub:
+    text(dynamoStub).includes("def disable(") &&
+    text(dynamoStub).includes("def graph_break(") &&
+    text(dynamoStub).includes("def is_compiling("),
+  ownModelChat:
+    studentServerText.includes('MODEL_ALIAS = "forge-own-v1"') &&
+    studentServerText.includes("STUDIOFORGE_ENGINE_KEY") &&
+    studentServerText.includes("hmac.compare_digest") &&
+    studentServerText.includes("from forge_student import") &&
+    studentServerText.includes("forge_student_server.py") &&
+    size(studentCheckpoint) > 500_000,
+  ownModelReasoner:
+    reasonerText.includes("def parse_state") &&
+    reasonerText.includes("def parse_local_lessons") &&
+    reasonerText.includes("def solve_logic_problem") &&
+    reasonerText.includes("def compose_answer") &&
+    reasonerText.includes("forge-lessons.json") &&
+    reasonerText.includes("forge-search-index.json") &&
+    reasonerText.includes("import forge_patterns") &&
+    patternsText.includes("RECIPES") &&
+    patternsText.includes("match_recipe") &&
+    size(reasonerPatterns) > 20_000 &&
+    studentServerText.includes("import forge_reasoner") &&
+    studentServerText.includes("reasoner.parse_state") &&
+    studentServerText.includes("reasoner.compose_answer") &&
+    studentServerText.includes("generate_thought") &&
+    size(reasonerLessons) > 100_000 &&
+    size(reasonerDocs) > 500_000 &&
+    reasonerText.includes("forge-roblox-api.json.gz") &&
+    size(reasonerRobloxApi) > 20_000,
+  ownModelWorldKnowledge:
+    reasonerText.includes("forge-world-knowledge.json.gz") &&
+    reasonerText.includes("forge-world-facts.json.gz") &&
+    reasonerText.includes("def search_world_docs") &&
+    reasonerText.includes("def _world_fact_answer") &&
+    reasonerText.includes("def _math_lab_answer") &&
+    size(reasonerWorldKnowledge) > 1_000_000 &&
+    size(reasonerWorldFacts) > 15_000 &&
+    size(reasonerWorldLicense) > 1_000,
+  ownModelWordbook:
+    reasonerText.includes("forge-wordbook.json") &&
+    reasonerText.includes("def word_answer_for") &&
+    teacherText.includes('"name": "word-meaning"') &&
+    teacherText.includes("valid_word_lesson") &&
+    size(reasonerWordbook) > 1_500_000 &&
+    size(reasonerWordbookLicense) > 1_000 &&
+    asarText.includes('Looking up "[^"]+" in StudioForge Search'),
+  ownModelChatMemory:
+    reasonerText.includes("## Forge V1.0 chat memory") &&
+    reasonerText.includes("def parse_chat_memory") &&
+    reasonerText.includes("def _chat_memory_reply") &&
+    !reasonerText.includes("I do not know the word") &&
+    asarText.includes("Forge V1.0 chat memory") &&
+    asarText.includes("handleForgeChatMemoryCommand") &&
+    asarText.includes("rememberForgeChatFacts") &&
+    asarText.includes("rememberForgeChatWordAnswer") &&
+    asarText.includes("rememberForgeChatTurn)(memoryQuestion, memoryCommand.reply)"),
+  ownModelVerifiedAi:
+    studentText.includes("def verify_model") &&
+    studentText.includes("def weights_fingerprint") &&
+    studentText.includes('AI_ENGINE = "pytorch-transformer"') &&
+    studentText.includes("FORGE_V1_MIN_PARAMS = 20_000_000") &&
+    studentText.includes("--verify") &&
+    studentServerText.includes("verify_model(_model, _config)") &&
+    studentServerText.includes("_model_info") &&
+    studentServerText.includes('"verified": True') &&
+    checkText.includes("verify_model(model, cfg)") &&
+    asarText.includes("forge:verifyOwnModel") &&
+    asarText.includes("verifyForgeOwnModel") &&
+    asarText.includes("pytorch-transformer") &&
+    asarText.includes("verified !== true") &&
+    asarText.includes("checkpointStamp") &&
+    asarText.includes("Verify model") &&
+    asarText.includes("Actual AI check passed"),
+  ownModelTools:
+    studentServerText.includes("import forge_tools") &&
+    studentServerText.includes("forge_tools.plan_tool_call") &&
+    studentServerText.includes("forge_tools.summarize_tool_results") &&
+    studentServerText.includes('"finish_reason": "tool_calls"') &&
+    toolsText.includes("def plan_tool_call") &&
+    toolsText.includes("def summarize_tool_results") &&
+    toolsText.includes("def studio_build_plan") &&
+    toolsText.includes("_RECIPE_BUILD") &&
+    toolsText.includes("generate_3d_model") &&
+    toolsText.includes("insert_3d_model") &&
+    toolsText.includes("_plan_multi_edit") &&
+    toolsText.includes("_plan_web_search") &&
+    asarText.includes("WEB_SEARCH_TOOL_DEF") &&
+    asarText.includes("cancelOwnModelTraining") &&
+    asarText.includes("forge:ownModelStatus") &&
+    asarText.includes("Train model") &&
+    asarText.includes("Open model folder") &&
+    size(reasonerTools) > 20_000 &&
+    asarText.includes("local 3D models, images and sounds"),
+  ownModelPlans:
+    studentText.includes("plan_stage") &&
+    studentText.includes("generate_thought") &&
+    studentServerText.includes("generate_thought") &&
+    studentServerText.includes("reasoning_content") &&
+    checkText.includes("no thinking step before the answer") &&
+    bulkText.includes("PLAN_SYSTEM") &&
+    bulkText.includes("def make_plan") &&
+    bulkText.includes('"think": think') &&
+    checkText.includes("cfg.plan_stage") &&
+    trainText.includes('"--prompt-dropout", "0.15"'),
+  onlyOwnModelTrained:
+    studentText.includes('"target_model": "forge-own-v1"') &&
+    studentText.includes("--save-every") &&
+    studentText.includes("save_checkpoint") &&
+    trainText.includes('TARGET_MODEL = "forge-own-v1"') &&
+    trainText.includes('"trains_only": TARGET_MODEL') &&
+    trainText.includes('"--save-every", "500"') &&
+    checkText.includes("WORDING_PROBES") &&
+    size(studentCheckpoint) > 5_000_000 &&
+    asarText.includes("Training updates only Forge V1.0. Qwen is a frozen teacher and is not trained."),
   aiCourseStages: stageNames.every((name) => teacherText.includes(`"name": "${name}"`)),
   aiFullGames:
     teacherText.includes("ROBLOX_SYSTEM") &&
@@ -92,6 +248,45 @@ const checks = {
     checkText.includes("roblox-basics") &&
     checkText.includes("window_cap") &&
     bulkText.includes("stage_need(stage, counts)"),
+  aiPerformanceEconomy:
+    teacherText.includes('"name": "roblox-performance"') &&
+    teacherText.includes('"name": "roblox-economy"') &&
+    teacherText.includes("performance lesson needs a yield or event-driven work") &&
+    teacherText.includes("economy lesson needs a server-side price or cost check") &&
+    teacherText.includes("so the physics engine can sleep") &&
+    trainText.includes("performance and sleep") &&
+    bankStages.has("roblox-performance") &&
+    bankStages.has("roblox-economy") &&
+    Array.isArray(lessonBank?.lessons) && lessonBank.lessons.length > 452,
+  robloxRules:
+    teacherText.includes('"name": "roblox-rules"') &&
+    teacherText.includes("Never write the phrases 'as an AI'") &&
+    bankStages.has("roblox-rules") &&
+    reasonerText.includes('lesson.stage == "roblox-rules"') &&
+    asarText.includes("Never lecture, shame or repeat the warning"),
+  everydayLessons:
+    teacherText.includes('"name": "logic-reasoning"') &&
+    teacherText.includes('"name": "plain-answers"') &&
+    teacherText.includes("valid_plain_lesson") &&
+    teacherText.includes("plain lesson must not contain a code block") &&
+    teacherText.includes("PLAIN_SYSTEM") &&
+    checkText.includes("LOGIC =") &&
+    checkText.includes("PROSE =") &&
+    checkText.includes("everyday_probes") &&
+    checkText.includes('"case": label') &&
+    bulkText.includes("PLAN_SYSTEM_PLAIN") &&
+    bulkText.includes("stage_kind(stage)") &&
+    size(studentCheckpoint) > 5_000_000,
+  webSearch:
+    asarText.includes("StudioForge Search") &&
+    asarText.includes("StudioForge Search results for") &&
+    asarText.includes("StudioForge Search Index") &&
+    asarText.includes("forge-search-index.json") &&
+    asarText.includes("searchWeb") &&
+    asarText.includes("wantsWebSearch") &&
+    asarText.includes("formatWebAnswer") &&
+    studentServerText.includes("search the web") &&
+    checkText.includes("--everyday-probes"),
   aiMakesLessons:
     trainText.includes("bulk_teacher.py") &&
     trainText.includes("add_lessons") &&
@@ -112,13 +307,17 @@ const checks = {
   chatTeacherOnly: asarText.includes("setChatTeacherOnly") && asarText.includes("teacherOnly"),
   chatForgeLocal:
     asarText.includes("LOCAL_FORGE_CHAT_PORT") &&
+    asarText.includes("LOCAL_FORGE_STUDENT_ALIAS") &&
+    asarText.includes("forge_student_server.py") &&
+    asarText.includes("STUDIOFORGE_ENGINE_KEY") &&
     asarText.includes("ensureLocalForgeEngine") &&
     asarText.includes("requireChatBaseUrl") &&
     asarText.includes("LLAMA_API_KEY") &&
     asarText.includes("local-engine.key") &&
     asarText.includes("/v1/models") &&
     asarText.includes("ENGINE_FOREIGN") &&
-    asarText.includes("Forge V1.0 runs only on the local engine on this PC"),
+    asarText.includes("StudioForge own model") &&
+    asarText.includes("Forge V1.0 now runs only on StudioForge's own model trained on this PC"),
   ipcGuard:
     asarText.includes("Blocked an app action from an untrusted page.") &&
     asarText.includes("isTrustedIpcSender") &&
@@ -149,7 +348,7 @@ const checks = {
   codingTraining:
     teacherText.includes("roblox-remotes") &&
     teacherText.includes("roblox-logic") &&
-    teacherText.includes("Coding is the only subject") &&
+    teacherText.includes("Coding is the main subject") &&
     teacherText.includes("Required standards:") &&
     teacherText.includes("placeholder comment in lesson") &&
     teacherText.includes("logic lesson needs a win condition") &&

@@ -133,7 +133,7 @@ test("Trainer has Forge 3D and Forge chat targets with no library modeler target
   const both = normalizeTrainingTargets(undefined);
   assert.deepEqual(both, { forge: true, chat: true });
   assert.equal(trainingTargetArg(both), "forge");
-  assert.equal(trainingTargetLabel(both), "Forge 3D + Forge chat");
+  assert.equal(trainingTargetLabel(both), "Forge 3D + Forge V1.0");
   assert.equal("modeler" in both, false);
 
   const forge = normalizeTrainingTargets({ forge: true, chat: false });
@@ -142,7 +142,7 @@ test("Trainer has Forge 3D and Forge chat targets with no library modeler target
 
   const chat = normalizeTrainingTargets({ forge: false, chat: true });
   assert.equal(trainingTargetArg(chat), "");
-  assert.equal(trainingTargetLabel(chat), "Forge chat only");
+  assert.equal(trainingTargetLabel(chat), "Forge V1.0 only");
 
   // Old { modeler, forge } settings migrate to the single Forge 3D target and start chat on.
   assert.deepEqual(normalizeTrainingTargets({ modeler: true, forge: false }), {

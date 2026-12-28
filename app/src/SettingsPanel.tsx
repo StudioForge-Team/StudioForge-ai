@@ -87,7 +87,7 @@ export function SettingsPanel({ onClose, onChanged, accountSignedIn, theme, them
   const refreshAiTool = async () => {
     const prefs = await sf.settings.get() as { allowAiMeshTool?: boolean; aiMeshToolAvailable?: boolean };
     setAiTool({
-      allowed: prefs.allowAiMeshTool === true,
+      allowed: prefs.allowAiMeshTool !== false,
       available: prefs.aiMeshToolAvailable === true,
       saving: false,
     });
@@ -167,7 +167,7 @@ export function SettingsPanel({ onClose, onChanged, accountSignedIn, theme, them
 
   const title = tab === "settings" ? "Settings" : tab === "themes" ? "Themes" : "Uninstall";
   const subtitle = tab === "settings"
-    ? `Forge V1.0 runs on the local engine on this PC (Qwen2.5 Coder 1.5B); Forge chat text stays on this PC unless you pick another model or set the chat teacher to Best keyless AI. Other models use free remote routes. ${FORGE_3D_NAME}, updates and tools are below.`
+    ? `Forge V1.0 is StudioForge's own model, trained from scratch on this PC. Qwen2.5 Coder 1.5B is only the teacher used for training. Forge chat text stays on this PC unless you pick another model or set the chat teacher to Best keyless AI. The starter model is a small local LLM (about 25M parameters). A local reasoning layer reads the full chat, your earlier turns, local lesson memory and bundled docs, checks the draft, and composes a Luau script, logic steps or a plain answer from its 727-lesson memory, bundled world knowledge and the StudioForge Search index. It can call the app's real tools: multi_edit and execute_luau for Studio scripts, Studio UI and playtest actions when Studio is connected, plus local 3D models, images and sounds. It can search the internet in chat with web_search and StudioForge Search: live keyless sources, page reading, a local page cache and cited answers. It can still miss hard tasks; train it more or pick another model for hard tasks. Training updates only Forge V1.0. Qwen is a frozen teacher and is not trained. Other models use free remote routes. ${FORGE_3D_NAME}, updates and tools are below.`
     : tab === "themes"
       ? "Choose a preset. Dark and light are appearances of the selected theme."
       : "Remove StudioForge AI and choose which local data goes with it.";
@@ -308,7 +308,7 @@ export function SettingsPanel({ onClose, onChanged, accountSignedIn, theme, them
                       </span>
                     </div>
                     <p className="localai-sub">
-                      Lets chat build a .glb with the trained 3D model on this PC: it reads the description, uses the learned surface and colours plus a subject plan, and meshes it here. No connection, no download, no GPU. Saves to Downloads, and chat can import the model into the open place.
+                      On by default. Lets chat build a .glb with the trained 3D model on this PC: it reads the description, uses the learned surface and colours plus a subject plan, and meshes it here. No connection, no download, no GPU. Saves to Downloads, and chat can import the model into the open place.
                     </p>
                   </div>
                 </div>

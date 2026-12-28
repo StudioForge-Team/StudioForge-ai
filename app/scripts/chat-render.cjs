@@ -71,7 +71,7 @@ for (const width of [1100, 1300, 1600]) {
 }
 // End-to-end chat flows use the scripted transport in harness.tsx. They run once at the real
 // workspace width instead of multiplying the visual matrix.
-for (const flow of ["send", "stop", "error", "history", "switch", "notice"]) {
+for (const flow of ["send", "stop", "error", "history", "switch", "notice", "forge"]) {
   scenarios.push({
     name: `flow-${flow}`,
     width: 1600,
@@ -703,6 +703,47 @@ async function runFlow(win, scenario, checks) {
     assert(checks, notice.includes("Retry if you need the selected model"), "the notice tells the reader how to get the selected model");
     await capture(win, scenario.name);
     return { probe: await page(win, PROBE), checks };
+  }
+
+  if (scenario.flow === "forge") {
+    await sendPrompt("Make a coin pickup");
+    await waitFor(win, "document.querySelector('.thread')?.getAttribute('aria-busy') === 'true'", "the Forge streaming state");
+    // While the own model thinks, the work strip names Forge V1.0 on this PC, never a provider.
+    await waitFor(
+      win,
+      "/Forge V1\\.0 is thinking on this PC/.test(document.querySelector('.work-strip')?.textContent ?? '')",
+      "the Forge thinking status",
+    );
+    let text = await bodyText();
+    assert(checks, !/Waiting for the provider/.test(text), "Forge V1.0 never shows the remote-provider waiting notice");
+    await waitFor(win, "document.querySelector('.thought-text')", "the thinking pane to open by itself");
+    assert(checks, await page(win, "document.querySelector('.turn-head')?.getAttribute('aria-expanded') === 'true'"), "Forge V1.0 opens its thinking automatically while it works");
+    assert(checks, /own student model/.test(await page(win, "document.querySelector('.thought-text')?.textContent ?? ''")), "the live thought names StudioForge's own student model");
+    assert(checks, !/Waiting for the provider/.test(await bodyText()), "the live Forge turn never names a provider");
+    await capture(win, `${scenario.name}-live`);
+    await waitIdle();
+    await waitFor(win, "[...document.querySelectorAll('.turn-text')].some((el) => el.textContent?.includes('Place this server Script'))", "the Forge answer");
+    await settle(win);
+    const done = await page(win, PROBE);
+    // No click here: Forge V1.0 keeps its thinking and steps open on their own after the reply.
+    assert(checks, done.toolDetailsOpen, "Forge V1.0 keeps its thinking open after the reply without a click");
+    const finishedThought = await page(win, "document.querySelector('.thought-text')?.textContent ?? ''");
+    assert(checks, /I put a server Script inside the coin Part/.test(finishedThought), `the finished Forge reply shows its plan (${finishedThought.slice(0, 80)})`);
+    assert(checks, /Forge V1\.0 · Worked/.test(await page(win, "document.querySelector('.turn-head')?.textContent ?? ''")), "the Forge turn header names Forge V1.0 and its work");
+    text = await bodyText();
+    assert(checks, !/Waiting for the provider/.test(text), "the finished Forge turn never names a provider");
+    assert(checks, done.turnTexts.some((item) => item.includes("Place this server Script")), "the Forge answer text is rendered");
+    await capture(win, scenario.name);
+    // A saved Forge chat reopens folded: only the live reply keeps its work log open by itself.
+    await waitStored("Place this server Script");
+    await reload();
+    await waitFor(win, "[...document.querySelectorAll('.turn-text')].some((el) => el.textContent?.includes('Place this server Script'))", "the restored Forge reply");
+    const restored = await page(win, PROBE);
+    assert(checks, restored.toolDetailsOpen === false, "a saved Forge chat reopens with its thinking folded");
+    assert(checks, await page(win, "!document.querySelector('.thought-text')"), "a saved Forge turn shows its thoughts only after a click");
+    assert(checks, restored.chatItems === 1, `the saved Forge conversation was restored (${restored.chatItems})`);
+    await capture(win, `${scenario.name}-reloaded`);
+    return { probe: restored, checks };
   }
 
   if (scenario.flow === "stop") {

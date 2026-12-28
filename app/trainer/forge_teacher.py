@@ -1,15 +1,18 @@
-"""Make an endless stream of code lessons for the Forge student.
+"""Make an endless stream of lessons for the Forge student.
 
 The teacher teaches Luau code in small steps: values, decisions, loops, functions,
 tables, text and math, errors, multiple returns, scopes, closures, iterators,
 metatables, string patterns and small complete programs. It then teaches Roblox
 Studio scripts: services and parts, events, DataStore saving, GUI, safe remote
-validation and round logic, then complete two-script games (obby, tycoon, simulator
-and round-based arena) with a server Script and a client LocalScript. Every lesson is
-a coding task and uses the shared coding and logic standards: complete working code,
-current APIs, server-owned state, validated remotes, idempotent rewards, pcall saving,
-one round phase value, safe transitions and a full-run test. Each lesson adds one new
-piece, so the student builds up to writing Roblox games it was never shown.
+validation, round logic, performance and sleep (event-driven work, task.wait()
+yields, anchored parts that let physics sleep), and a server-owned game economy
+(prices, upgrades and one-time grants), then complete two-script games (obby, tycoon,
+simulator and round-based arena) with a server Script and a client LocalScript. Non-code stages, including logic-reasoning, plain-answers and roblox-rules, teach step-by-step
+number and logic answers, plain explanations and Roblox's official rules without a script. Coding lessons use the shared coding
+and logic standards: complete working code, current APIs, server-owned state, validated
+remotes, idempotent rewards, pcall saving, one round phase value, safe transitions and
+a full-run test. Each lesson adds one new piece, so the student builds up to writing
+Roblox games it was never shown.
 
 The default best preset uses the app's free, keyless Kilo gateway and Nemotron 3.5 Super VL.
 The local preset uses the small local engine at 127.0.0.1:11436 and keeps all
@@ -72,6 +75,16 @@ PRESETS = {"best": BEST_PRESET, "local": LOCAL_PRESET}
 _ROUTE_INDEX = 0
 _ROUTE_LOCK = threading.Lock()
 
+PLAIN_SYSTEM = (
+    "You are a patient tutor for a small student model. A small student learns one short answer at a time. "
+    "Every lesson is a plain-language or step-by-step answer, not a coding task. "
+    "Give a short, correct, complete answer for exactly the question. "
+    "Do not use fenced code blocks (```); write normal sentences. "
+    "For a logic or math question, show short steps and end with one line 'Answer: <result>'. "
+    "For an explanation question, answer in two to five clear sentences. "
+    "Never invent facts, APIs or sources. Never say 'as an AI'. Keep the answer under 90 words."
+)
+
 SYSTEM = (
     "You are a Luau coding teacher. A small student model learns one code piece at a time. "
     "Every lesson is a coding task: show complete working code, not just steps or talk. "
@@ -106,16 +119,15 @@ ROBLOX_SYSTEM = (
 )
 
 TOPIC_SYSTEM = (
-    "You plan a Luau and Roblox coding course for a beginner who starts with zero coding knowledge. "
-    "The course moves from plain Luau syntax to functions, tables, multiple returns, scopes, "
-    "closures, iterators, metatables, string patterns and small complete Luau programs, then to "
-    "Roblox Studio scripts with services, events, saving, GUI, validated remotes and round logic, and "
-    "finally to complete two-script Roblox games, one small piece at a time. "
-    "Coding is the only subject: every question must ask for working Luau code that can run, never general "
-    "chat, opinions, lore, voice or tone lessons. "
-    "Write one new practice question for the given stage. The question must ask the student "
-    "to write code. Do not write the answer or code. Do not repeat a recent question. "
-    "Return only one question, with no label, number, or explanation."
+    "You plan a course for a beginner assistant who starts with zero coding knowledge. "
+    "Most lessons ask for working Luau code: plain Luau syntax, functions, tables, small programs, "
+    "then Roblox Studio scripts with services, events, saving, GUI, validated remotes and round logic, "
+    "and complete two-script Roblox games. Some stages teach everyday logic and plain-language answers "
+    "instead. Coding is the main subject: for coding stages every question must ask for working Luau "
+    "code that can run; for non-code stages follow the stage instructions and never ask for code. "
+    "Never ask for opinions, lore, voice or tone lessons. "
+    "Write one new practice question for the given stage. Do not write the answer or code. "
+    "Do not repeat a recent question. Return only one question, with no label, number, or explanation."
 )
 
 # Stages of the course, from the smallest Luau pieces up to complete Roblox scripts.
@@ -325,6 +337,170 @@ STAGES = (
         ),
     },
     {
+        "name": "roblox-performance",
+        "learn": "keeping Roblox games fast and letting work sleep: event-driven code instead of polling every frame, yielding with task.wait() so a long loop does not freeze the script (the script sleeps between steps), anchoring static parts and turning off CanCollide, CanTouch or CanQuery on decor so the physics engine can put them to sleep, throttling or debouncing repeated work, disconnecting connections and destroying unused instances, and measuring with the MicroProfiler",
+        "question": "ask for a small server Script (10 to 25 lines) in ServerScriptService that shows one performance pattern on a named part or a small new part: an event with :Connect instead of polling, a throttled loop that yields with task.wait(), anchoring a static part so physics can sleep, or disconnecting a connection and destroying an unused instance. Ask for one pattern per lesson; do not ask to change every part in workspace or to touch player characters",
+        "teach": "one server Script (10 to 25 lines) for ServerScriptService that lets work sleep or wait for an event: it yields with task.wait() between steps or waits on :Connect instead of polling, anchors or disables collision on only the named part so physics can sleep, and does no heavy work every frame",
+        "roblox": True,
+        "lessons": 5,
+        "max_chars": 2400,
+        "rules": "Show one server Script in ServerScriptService. Do the work only when it is needed: use an event with :Connect instead of a polling loop, or yield with task.wait() between batches so a long loop does not freeze the script. Set Anchored = true on the static part the lesson creates or names, and set CanCollide, CanTouch or CanQuery to false on that decor part so the physics engine can sleep. Change only the parts the lesson creates or names; never anchor or disable collision, touch or query on every part in workspace or on player characters. Never run heavy work every frame; throttle repeated work with task.wait() or a time check, and disconnect connections or destroy instances that are no longer needed. Include one quick test or expected result.",
+        "forbids": (
+            (r"workspace\s*:\s*Get(?:Descendants|Children)\s*\(|workspace\.DescendantAdded\s*:\s*Connect\s*\(", "performance lesson must change only the named parts, not every part in workspace"),
+        ),
+        "requires": (
+            (r"\btask\.wait\s*\(|:Connect\s*\(|\bHeartbeat\b|\bStepped\b|\bRenderStepped\b", "performance lesson needs a yield or event-driven work"),
+            (r"\bAnchored\s*=\s*true\b|\bCanCollide\s*=\s*false\b|\bCanTouch\s*=\s*false\b|\bCanQuery\s*=\s*false\b|\bDisconnect\s*\(|\bDestroy\s*\(|\btask\.wait\s*\(|\bHeartbeat\b|\bStepped\b|\bRenderStepped\b|\bdebounce\w*\b|\bcooldown\w*\b", "performance lesson needs a real performance pattern"),
+        ),
+    },
+    {
+        "name": "roblox-economy",
+        "learn": "a server-owned game economy (an eco system): one source of truth for Coins and prices, earning coins from events or rewards, spending coins in a shop or upgrade through a RemoteEvent with a server-side cost check, an idempotent claim so a retry cannot pay twice, scaling prices and rebirth costs, and saving with DataStoreService in pcall",
+        "question": "ask for a server Script (15 to 35 lines) in ServerScriptService for one focused economy feature: leaderstats Coins and a RemoteEvent shop or upgrade purchase handler that checks the price on the server, grants the item once, and updates leaderstats, or a DataStore saving lesson that loads and saves Coins with pcall. Ask for one clear behavior per lesson; do not ask for price scaling, daily login rewards, rebirth resets, stat multipliers or trading",
+        "teach": "one server Script (15 to 35 lines) for ServerScriptService with leaderstats currency, a server-checked price or upgrade cost, an idempotent one-time grant, and leaderstats updates; when the script saves, it saves in Players.PlayerRemoving and in game:BindToClose with pcall",
+        "roblox": True,
+        "lessons": 5,
+        "max_chars": 3600,
+        "extended": True,
+        "rules": "Show one server Script in ServerScriptService. The server owns every coin amount, price, reward and upgrade cost; never trust a client-sent price or amount. Read the price from a server table, check the player can afford it, deduct the cost and grant the item or upgrade in one handler keyed by a receipt, claim or purchase id so a retry cannot pay or grant twice. Validate the remote payload with typeof or type checks and rate limit with a cooldown or debounce. Update leaderstats. Keep any DataStore call in pcall, and when the script saves player Coins, save in Players.PlayerRemoving and in game:BindToClose. Make the code do every feature the question names; do not leave one out. Include one short test or expected result.",
+        "requires": (
+            (r"\bleaderstats\b", "economy lesson needs leaderstats"),
+            (r"\bRemoteEvent\b", "economy lesson needs a RemoteEvent"),
+            (r"\bOnServerEvent\b", "economy lesson needs a server handler"),
+            (r"(?i)(?:\bprice\w*|\bcost\w*|\bafford\w*|\bbalance\b|\bValue\s*<=?|\bValue\s*>=?)", "economy lesson needs a server-side price or cost check"),
+            (r"(?i)(?:\bclaim\w*|\breceipt\w*|\bpurchaseId\w*|\btransaction\w*|\bprocessed\w*|\bcompleted\w*|\bbought\w*|\bowned\w*|\bidempoten\w*)", "economy lesson needs a one-time grant check"),
+        ),
+    },
+    {
+        "name": "roblox-combat",
+        "learn": "a server-authoritative melee attack: a client LocalScript that binds mouse, touch and gamepad with ContextActionService and only calls FireServer (no damage on the client), and a server Script that handles OnServerEvent, enforces a cooldown, raycasts in front of the character within range, excludes the attacker with the raycast filter and applies damage with TakeDamage",
+        "question": "ask ONE question for a two-script Roblox melee attack example that needs both complete scripts in the same answer: a client LocalScript (10 to 30 lines) in StarterPlayerScripts that binds one attack action for mouse, touch and gamepad with ContextActionService and calls FireServer on a RemoteEvent, and a server Script (15 to 35 lines) in ServerScriptService that handles OnServerEvent, enforces a cooldown, raycasts in front of the character within range, excludes the attacker from the raycast filter and applies damage with TakeDamage. The question must ask for both scripts together; do not split it into separate client and server questions",
+        "teach": "two complete scripts for one server-authoritative melee attack: the client LocalScript in StarterPlayerScripts binds the attack input with ContextActionService for mouse, touch and gamepad and only calls FireServer; the server Script in ServerScriptService handles OnServerEvent, checks a per-player cooldown, raycasts in front of the character within range with the attacker excluded, and calls TakeDamage on the target Humanoid",
+        "roblox": True,
+        "extended": True,
+        "lessons": 5,
+        "max_chars": 5600,
+        "rules": "Show two scripts: a client LocalScript in StarterPlayerScripts and a server Script in ServerScriptService. The client LocalScript deals no damage and never calls TakeDamage; it binds one attack action with ContextActionService for mouse, touch and gamepad and only calls FireServer on the RemoteEvent. The server Script handles remote.OnServerEvent(player), enforces a per-player cooldown with os.clock or a COOLDOWN constant, gets the character and root part, makes a raycast in front of the character within the attack range with a RaycastParams filter that excludes the attacker with FilterDescendantsInstances, checks the hit has a Humanoid, and applies damage on the server with TakeDamage. Never trust the client for range or damage. Never use Players.LocalPlayer in the server Script. Include one short expected result.",
+        "requires": (
+            (r"\bContextActionService\b", "combat lesson needs ContextActionService input"),
+            (r"\bFireServer\s*\(", "combat lesson needs a client FireServer call"),
+            (r"\bRemoteEvent\b", "combat lesson needs a RemoteEvent"),
+            (r"\bOnServerEvent\b", "combat lesson needs a server handler"),
+            (r"\bRaycast\s*\(|\bFindPartOnRay\b", "combat lesson needs a server raycast"),
+            (r"\bFilterDescendantsInstances\b", "combat lesson needs a raycast filter that excludes the attacker"),
+            (r"\bTakeDamage\s*\(", "combat lesson needs server damage"),
+            (r"\bCOOLDOWN\b|\bcooldown\b|\bos\.clock\s*\(|\btick\s*\(", "combat lesson needs a cooldown"),
+        ),
+    },
+    {
+        "name": "roblox-gui-actions",
+        "learn": "a GUI button that asks the server to act (a claim button): a client LocalScript that builds a ScreenGui with a TextButton that works on phone and PC through Activated, calls FireServer on a RemoteEvent and never changes Coins locally, and a server Script that handles OnServerEvent and adds a reward such as 10 Coins to leaderstats.Coins, creating the leaderstats folder and the Coins value when missing",
+        "question": "ask ONE question for a two-script Roblox GUI claim button example that works on phone and PC and needs both complete scripts in the same answer: a client LocalScript (15 to 35 lines) in StarterPlayerScripts that creates a ScreenGui and a TextButton with an Activated handler that calls FireServer on a RemoteEvent, and a server Script (15 to 30 lines) in ServerScriptService that handles OnServerEvent and adds a reward such as 10 Coins to leaderstats, creating the leaderstats folder and the Coins value if needed. The question must ask for both scripts together; do not split it into separate client and server questions",
+        "teach": "two complete scripts: the client LocalScript in StarterPlayerScripts creates a ScreenGui with a TextButton, connects the button's Activated event so mouse, touch and gamepad all work, and only calls FireServer on a RemoteEvent without changing Coins; the server Script in ServerScriptService handles OnServerEvent, creates the leaderstats folder and Coins value when missing, adds the reward (for example 10 Coins) to leaderstats.Coins on the server and rate limits repeated claims",
+        "roblox": True,
+        "extended": True,
+        "lessons": 5,
+        "max_chars": 5600,
+        "rules": "Show two scripts: a client LocalScript in StarterPlayerScripts and a server Script in ServerScriptService. The client LocalScript creates a ScreenGui parented to PlayerGui and a TextButton inside it. It connects the button with Activated (not only MouseButton1Click, so touch and gamepad work on phone and PC), and the handler only calls FireServer on a RemoteEvent that the server also finds (create it in ReplicatedStorage in one script and WaitForChild in the other). The client must not add to or set Coins or leaderstats. The server Script handles remote.OnServerEvent(player), creates the leaderstats folder and the Coins IntValue when the player does not have them, and adds the reward to leaderstats.Coins on the server (for example Value = Value + 10 or Value += REWARD). Enforce a cooldown or debounce so one claim cannot pay twice. Never use Players.LocalPlayer in the server Script. Include one short expected result.",
+        "requires": (
+            (r"\bTextButton\b", "GUI action lesson needs a TextButton"),
+            (r"\bActivated\s*:\s*Connect\s*\(", "GUI action lesson needs an Activated handler"),
+            (r"\bFireServer\s*\(", "GUI action lesson needs a client FireServer call"),
+            (r"\bRemoteEvent\b", "GUI action lesson needs a RemoteEvent"),
+            (r"\bOnServerEvent\b", "GUI action lesson needs a server handler"),
+            (r"\bleaderstats\b", "GUI action lesson needs leaderstats"),
+            (r"Value\s*(?:=\s*[^\n]*\+\s*(?:\d+|REWARD|CLAIM_REWARD|GRANT|COIN_REWARD|REWARD_AMOUNT|CLAIM_AMOUNT|GRANT_AMOUNT)|\+=)", "GUI action lesson needs a server-side Coins reward"),
+        ),
+    },
+    {
+        "name": "roblox-touch-rewards",
+        "learn": "a touch reward part on the server: a coin or reward Part with a Touched event that finds the player from the character with GetPlayerFromCharacter, enforces a per-player cooldown of about one second, and adds a reward such as 10 Coins to leaderstats.Coins, creating the leaderstats folder and the Coins value when missing",
+        "question": "ask for one server Script (20 to 40 lines) in ServerScriptService for a coin or reward Part in Workspace that uses Touched, finds the player from the character with GetPlayerFromCharacter, enforces a per-player cooldown of about one second, and adds a reward such as 10 Coins to leaderstats.Coins, creating the leaderstats folder and the Coins value if needed",
+        "teach": "one server Script in ServerScriptService for a reward Part in Workspace: the Part's Touched event finds the player with GetPlayerFromCharacter, checks a per-player cooldown before paying, ensures the leaderstats folder and Coins IntValue exist, adds the coin reward on the server with a named constant such as GRANT, COIN_AMOUNT or AMOUNT, and uses task.wait instead of bare wait",
+        "roblox": True,
+        "lessons": 5,
+        "max_chars": 3600,
+        "rules": "Show one server Script in ServerScriptService. Find the player from the hit character with Players:GetPlayerFromCharacter(character); ignore hits with no player. Keep one table of last-touch times per player and compare os.clock() against a COOLDOWN constant (for example 1 second) so touching again too soon pays nothing. Create the leaderstats folder and the Coins IntValue when missing, then add the reward to leaderstats.Coins on the server. Name the reward constant GRANT, COIN_AMOUNT or AMOUNT (for example local GRANT = 10) and write Coins.Value = Coins.Value + GRANT or Coins.Value += GRANT. Use task.wait instead of wait, never use Players.LocalPlayer on the server, and keep the code to one Script. Include one short expected result.",
+        "requires": (
+            (r"\.Touched\s*:\s*Connect\s*\(", "touch reward lesson needs a Touched event"),
+            (r"\bGetPlayerFromCharacter\s*\(", "touch reward lesson needs GetPlayerFromCharacter"),
+            (r"\bos\.clock\s*\(|\btick\s*\(|\bCOOLDOWN\b|\bcooldown\b|\bdebounce\b", "touch reward lesson needs a per-player cooldown"),
+            (r"\bleaderstats\b", "touch reward lesson needs leaderstats"),
+            (r"Value\s*(?:=\s*[^\n]*\+\s*(?:\d+|REWARD|GRANT|COIN_AMOUNT|AMOUNT|REWARD_AMOUNT|GRANT_AMOUNT)|\+=)", "touch reward lesson needs a server-side Coins reward"),
+        ),
+    },
+    {
+        "name": "roblox-shop-ownership",
+        "learn": "a secure server-side shop with ownership: one server Script that creates a BuyItem RemoteEvent, reads prices from a PRICES table (for example Sword = 50), validates the item name on the server, checks that the player has enough leaderstats Coins and does not already own the item, charges the server-owned price, and records ownership with a BoolValue in an Inventory folder",
+        "question": "ask for one server Script (25 to 45 lines) in ServerScriptService for a secure shop: it creates a BuyItem RemoteEvent, listens for OnServerEvent(player, itemName), validates that itemName is a string in a PRICES table where a Sword costs 50, checks the player's leaderstats Coins, checks that the player does not already own the item, charges the price, and grants a BoolValue named Sword under an Inventory folder",
+        "teach": "one server Script in ServerScriptService for a secure shop: a PRICES table with named items and coin prices, including Sword = 50; a BuyItem RemoteEvent handler that validates the item name, checks the player's leaderstats.Coins balance and existing ownership in the Inventory folder, deducts the price from leaderstats.Coins, and creates a BoolValue named after the item under Inventory",
+        "roblox": True,
+        "extended": True,
+        "lessons": 3,
+        "max_chars": 4200,
+        "rules": "Show one server Script in ServerScriptService. Create a RemoteEvent named BuyItem. Keep every price in one server table named PRICES with named items such as Sword = 50. In remote.OnServerEvent(player, itemName), check typeof(itemName) == 'string' and that PRICES[itemName] exists, read leaderstats.Coins on the server, return when the balance is below the price, check an Inventory folder on the player for an existing BoolValue with the item name and return when it is already owned, deduct the server price from Coins, set the item BoolValue to true, and leave a short comment or message that tells the player what happened. Never use Players.LocalPlayer on the server and never trust a client price. Include one short expected result.",
+        "requires": (
+            (r"\bRemoteEvent\b", "shop lesson needs a RemoteEvent"),
+            (r"\bOnServerEvent\b", "shop lesson needs a server handler"),
+            (r"\bleaderstats\b", "shop lesson needs leaderstats"),
+            (r"\bPRICES\b", "shop lesson needs a PRICES table"),
+            (r"\bBoolValue\b", "shop lesson needs an ownership BoolValue"),
+            (r"\bFindFirstChild\s*\(", "shop lesson needs an ownership check"),
+            (r"Value\s*(?:=\s*[^\n]*-\s*(?:\w+)|[-+]=)", "shop lesson needs a server-side price deduction"),
+        ),
+    },
+    {
+        "name": "logic-reasoning",
+        "kind": "logic",
+        "learn": "solve short logic and number questions in clear steps: find what is known, pick the operation, check the result and state the answer",
+        "question": "ask a short logic or number word problem that takes 2 or 3 steps, such as coins needed, points left, totals, sharing equally, or a simple round or if-then rule",
+        "teach": "a step-by-step solution in plain sentences that ends with one line 'Answer: <result>'",
+        "roblox": False,
+        "lessons": 8,
+        "max_chars": 900,
+    },
+    {
+        "name": "plain-answers",
+        "kind": "prose",
+        "learn": "answer general and Roblox questions in plain language: explain what something is, compare two ideas, or say when to use one, without writing a script",
+        "question": "ask for a short plain-language explanation or comparison, such as what a variable is, what a LocalScript does, or the difference between two Roblox ideas",
+        "teach": "a short clear explanation in plain sentences with no code block",
+        "roblox": False,
+        "lessons": 8,
+        "max_chars": 1000,
+    },
+    {
+        "name": "roblox-rules",
+        "kind": "prose",
+        "learn": "Roblox's creator rules in plain words and how to stay inside them: paid random items show every outcome and its real odds before purchase and block players whose ArePaidRandomItemsRestricted is true; playable gambling with Robux or items of value is not allowed; game passes and developer products are the way to sell for Robux with ProcessReceipt on the server; off-platform buying, selling, trading or giving of Robux and items is not allowed and free Robux offers are scams; exploiting, cheating and copying another creator's game or assets without permission are not allowed; player chat uses TextChatService and player-written text is filtered with TextService:FilterStringAsync; never ask for a Roblox password, cookie or login code; social links go only through Roblox's Social Links feature, never as raw links or invites inside the game",
+        "question": "ask one short, realistic question a Roblox creator would ask about Roblox's rules, such as paid random items and odds, selling game passes or developer products, Discord or other off-platform links, free Robux, exploiting or copying another game, asking for a player's password, chat filtering, or what happens when a game breaks the rules",
+        "teach": "a friendly, practical answer of 2 to 5 sentences: say plainly what Roblox allows or does not allow, then give the allowed way to do it. When the request itself breaks a rule, say in one short sentence that you will not help with that part, then give the closest allowed option. Never lecture, never call the user a scammer, never write code.",
+        "rules": "Use only these facts: (1) Paid random items: show every possible outcome and its real odds as percentages that add up to 100 before purchase, and check PolicyService:GetPolicyInfoForPlayerAsync() and do not sell paid random items to players whose ArePaidRandomItemsRestricted is true. (2) Playable gambling or betting with Robux or items of value is not allowed, even in 17+ experiences. (3) A game pass is a one-time purchase for a permanent perk; a developer product is a repeatable purchase. Grant on the server, and handle developer products in one server Script with MarketplaceService.ProcessReceipt: check the UserId and ProductId, grant only when the receipt is Open, return PurchaseGranted, and return NotProcessedYet when you could not grant it. Never treat the client's PromptProductPurchaseFinished as proof of purchase. (4) Off-platform buying, selling, trading or giving of Robux or items is not allowed; free Robux, generators and giveaway sites are scams; creators earn Robux only through Roblox's official monetization and payouts. (5) Exploiting or cheating in any experience is not allowed and can get an account deleted; exploit tools are often malware. (6) Copying another creator's game, models, music or images without permission breaks Roblox's intellectual property rules, and credit does not make it allowed. (7) Roblox staff never ask for a password, cookie, login code or 2-step code; never build a screen that asks for them. (8) Raw external links, Discord invites and social handles inside an experience are not allowed; social links go only through Roblox's Social Links feature on the game page, which verified creators aged 16 and older can add and only age-verified players aged 16 and older can see. (9) Player chat must use TextChatService, and player-written text such as signs, pet names and custom names must be filtered with TextService:FilterStringAsync. (10) When a game breaks the rules, Roblox may warn the creator, remove the content or take the game down, restrict its age rating, or suspend the account for serious or repeated problems; many decisions can be appealed. (11) DataStore calls are server-only and use pcall within request limits; HttpService is off until Allow HTTP Requests is enabled, runs on the server only, allows 500 requests a minute per server, and calls only trusted services without sending player personal data. (12) Answer the maturity questionnaire honestly. Do not invent rules, numbers, fines or legal claims that are not listed here. Tone: warm, calm and practical, like a helpful teammate. Never write the phrases 'as an AI', 'I cannot help' or 'I can't help', and never call the user a scammer or a criminal.",
+        "roblox": True,
+        "lessons": 18,
+        "max_chars": 1100,
+    },
+    {
+        "name": "speech",
+        "kind": "speech",
+        "learn": "answer short casual talk naturally in Forge V1.0 voice: acknowledgements and reactions such as nah, yeah, yup, ok, lol, hmm, idk, oops, no thanks, my bad, cool, nice or fair, without saying it has no local entry and without asking the user to search the web",
+        "question": "ask for one short natural chat reply to a casual user message: put the exact short user message in double quotes (such as \"nah\", \"lol\", \"ok\", \"no thanks\", \"idk\", \"my bad\", \"cool\" or \"fair\") and ask for a friendly reply from a Roblox helper",
+        "teach": "one short natural reply of 1 to 3 sentences (10 to 40 words) that answers the user message directly in Forge V1.0 voice, with no code, no list and no meta text",
+        "roblox": False,
+        "lessons": 12,
+        "max_chars": 320,
+    },
+    {
+        "name": "word-meaning",
+        "kind": "definition",
+        "learn": "explain what a modern English word, slang word or chat abbreviation means, in plain words, with one short example of how people use it (such as rizz, sus, yeet, lowkey, bruh, afk, tbh, brb, bff, idk, smh, ngl, pov, bussin or simp)",
+        "question": "ask what one modern slang word, chat abbreviation or new English word means: put the exact word in double quotes and ask what it means (for example \"rizz\", \"sus\", \"lowkey\", \"bruh\", \"afk\", \"tbh\", \"brb\", \"bff\", \"smh\", \"ngl\", \"pov\" or \"yeet\")",
+        "teach": "a short clear definition of 2 to 4 sentences (20 to 55 words): name the word, say what it means in plain words, then give one short example sentence that uses it, with no code, no list and no meta text",
+        "roblox": False,
+        "lessons": 12,
+        "max_chars": 420,
+    },
+    {
         "name": "full-game-obby",
         "learn": "a complete checkpoint obby: server-owned Stage and Wins in leaderstats, checkpoint and finish parts with debounced Touched events, a saved Stage with DataStoreService in pcall, and a client HUD that shows Stage and Wins",
         "question": "ask for a complete checkpoint obby as two scripts (a server Script in ServerScriptService and a client LocalScript in StarterPlayerScripts) with leaderstats, touch checkpoints, DataStore saving and a ScreenGui HUD",
@@ -438,11 +614,11 @@ REAL_SERVICES = {
 }
 
 BEHAVIOR = (
-    r"\.(?:Touched|MouseButton1Click|Activated|Changed|Connect|Triggered)\b|"
+    r"\.(?:Touched|MouseButton1Click|Activated|Changed|Connect|Triggered)\b|:Connect\b|"
     r"\b(?:TweenService|RemoteEvent|RemoteFunction|DataStoreService|UserInputService|"
     r"RunService|Heartbeat|task\.wait|while\s+true|for\s+\w+\s*=)|"
-    r"\.(?:Position|CFrame|Size|Color|WalkSpeed|JumpPower|Text|Transparency|Anchored|CanCollide|Value|Visible)\s*=|"
-    r":(?:TakeDamage|LoadCharacter|PivotTo|FireServer|FireAllClients)\b"
+    r"\.(?:Position|CFrame|Size|Color|WalkSpeed|JumpPower|Text|Transparency|Anchored|CanCollide|Value|Visible|SoundId|Volume|Looped|CameraSubject|CameraType)\s*=|"
+    r":(?:TakeDamage|LoadCharacter|PivotTo|FireServer|FireAllClients|Play|Stop)\b"
 )
 
 SYNTAX_HELPER = os.path.normpath(
@@ -563,6 +739,7 @@ def syntax_error(code: str) -> str:
             capture_output=True,
             text=True,
             timeout=30,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
     except (OSError, subprocess.SubprocessError):
         return ""
@@ -671,7 +848,174 @@ def dead_guard_error(code: str) -> str:
     return ""
 
 
+def stage_kind(stage: dict | None) -> str:
+    """Lesson answer kind: code (default), logic, prose, speech or definition."""
+    return str((stage or {}).get("kind") or "code")
+
+
+def valid_plain_lesson(topic: str, answer: str, stage: dict) -> tuple[bool, str]:
+    """Validate a plain-language or logic lesson that must not contain a code block."""
+    kind = stage_kind(stage)
+    if len(answer.strip()) < 40:
+        return False, "answer too short"
+    if len(answer) > stage["max_chars"]:
+        return False, f"answer too long for stage {stage['name']}"
+    if re.search(r"\b(as an ai|I can't help|I cannot help)\b", answer, re.I):
+        return False, "refusal"
+    if "```" in answer:
+        return False, "plain lesson must not contain a code block"
+    if not re.search(r"[.!?]\s*$", answer.strip()):
+        return False, "answer cuts off"
+    if LESSON_PLACEHOLDER.search(answer):
+        return False, "placeholder text in lesson"
+    prose = re.sub(r"```.*?```|`[^`]*`", " code ", answer, flags=re.S)
+    if re.search(r"(.)\1{5,}", prose):
+        return False, "repeated character garbage"
+    if re.search(r"\b([a-z]{2,})\s+\1\b", prose, re.I):
+        return False, "repeated word"
+    common = {
+        "what", "when", "where", "which", "while", "whom", "whose", "why", "how",
+        "does", "did", "can", "could", "should", "would", "will", "have", "your",
+        "they", "them", "their", "there", "here", "this", "that", "with", "from",
+        "into", "about", "many", "much", "more", "most", "some", "any", "all",
+        "are", "was", "were", "been", "being", "explain", "tell", "use", "used",
+    }
+    asked = {word for word in re.findall(r"[a-z0-9]+", topic.lower()) if len(word) > 3 and word not in common}
+    said = {word for word in re.findall(r"[a-z0-9]+", answer.lower()) if len(word) > 3 and word not in common}
+    if asked and not (asked & said):
+        return False, "answer does not address the question"
+    if kind == "prose":
+        # A named technical subject (LocalScript, RemoteEvent, DataStore, GetService) must be
+        # named in the answer; sharing only a generic word such as "Roblox" is not enough.
+        named = [
+            term for term in re.findall(r"\b(?:[A-Z][a-z]+(?:[A-Z][a-z0-9]+)+|[A-Z]{2,}[A-Za-z0-9]*|[a-z]+[A-Z][A-Za-z0-9]*)\b", topic)
+            if term.lower() not in {"roblox", "lua", "luau", "studio"}
+        ]
+        if named and not any(re.search(rf"\b{re.escape(term.lower())}\b", answer.lower()) for term in named):
+            return False, "answer does not address the named subject"
+    if kind == "logic":
+        if not re.search(r"\bAnswer\s*:\s*\S", answer):
+            return False, "logic lesson needs an Answer: line"
+        if len(re.findall(r"\b(?:first|then|next|because|so|finally|step|total|left|each|check|need|needs)\b", answer, re.I)) < 2:
+            return False, "logic lesson needs reasoning steps"
+        results: list[float] = []
+        for match in re.finditer(
+            r"(?<![\d.])(\d+(?:\.\d+)?)\s*([+\-*/x×])\s*(\d+(?:\.\d+)?)\s*=\s*(\d+(?:\.\d+)?)(?!\d|\.\d)",
+            answer,
+        ):
+            prefix = answer[: match.start()].rstrip()
+            if prefix and prefix[-1] in "x×*/+-":
+                continue  # Part of a chained expression such as 3 x 10 + 5 = 35.
+            left, op, right, shown = float(match.group(1)), match.group(2), float(match.group(3)), float(match.group(4))
+            value = left + right if op == "+" else left - right if op == "-" else left * right if op in "x×*" else left / right
+            if abs(value - shown) > 0.011:
+                return False, f"wrong arithmetic in logic lesson: {match.group(0)}"
+            results.append(shown)
+        answer_line = re.search(r"\bAnswer\s*:\s*([^\n]+)", answer)
+        if answer_line and results:
+            reasoning = answer[: answer_line.start()]
+            known = {float(value) for value in re.findall(r"\d+(?:\.\d+)?", reasoning)}
+            numbers = [float(value) for value in re.findall(r"\d+(?:\.\d+)?", answer_line.group(1))]
+            # A single-number Answer must appear in the working above it. A check equation can
+            # use the answer as an addend (2 + 3 = 5), so any number in the working counts.
+            if len(numbers) == 1 and known and all(abs(numbers[0] - value) > 0.011 for value in known):
+                return False, "logic Answer does not match the arithmetic"
+    return True, ""
+
+
+SPEECH_TOPIC_QUOTE = re.compile(r"[\"\u201c']([^\"\u201d'\n]{1,40})[\"\u201d']")
+SPEECH_MISSING_KNOWLEDGE = re.compile(
+    r"\b(?:as an ai|i can't help|i cannot help|reference entry|local lesson|search the web|look (?:it|that) up|"
+    r"no local|built for roblox and luau help|no idea what that means)\b",
+    re.I,
+)
+
+
+def valid_speech_lesson(topic: str, answer: str, stage: dict) -> tuple[bool, str]:
+    """Validate a casual-speech reply lesson: natural short talk, no code or meta text."""
+    text = answer.strip()
+    if len(text) > stage["max_chars"]:
+        return False, f"answer too long for stage {stage['name']}"
+    words = re.findall(r"[A-Za-z0-9']+", text)
+    if len(words) < 8 or len(text) < 35:
+        return False, "speech answer too short"
+    if len(words) > 45:
+        return False, "speech answer too long"
+    if "```" in text or "`" in text:
+        return False, "speech lesson must not contain code"
+    if re.search(r"^\s*(?:[-*]|\d+[.)])\s+", text, re.M):
+        return False, "speech answer must not be a list"
+    if len([line for line in text.splitlines() if line.strip()]) > 3:
+        return False, "speech answer must be one short reply"
+    if not re.search(r"[.!?]\s*$", text):
+        return False, "answer cuts off"
+    if LESSON_PLACEHOLDER.search(text):
+        return False, "placeholder text in lesson"
+    if re.search(r"(.)\1{5,}", text):
+        return False, "repeated character garbage"
+    if re.search(r"\b([a-z]{2,})\s+\1\b", text, re.I):
+        return False, "repeated word"
+    if SPEECH_MISSING_KNOWLEDGE.search(text):
+        return False, "speech answer must not mention missing knowledge or search"
+    if re.search(r"^(?:question|answer|topic|user|reply|for user|user says)\s*:", text, re.I):
+        return False, "meta framing in speech answer"
+    quotes = [q.strip().lower() for q in SPEECH_TOPIC_QUOTE.findall(topic)]
+    user_line = quotes[0] if quotes else ""
+    if user_line:
+        head = text.lower()
+        negative = re.match(r"^(?:nah|naw|no|nope|no thanks|no thank you|not really)\b", user_line)
+        positive = re.match(r"^(?:yeah|yes|yep|yup|yah|yea|ok|okay|sure|kk|aight|ight|bet|sounds good|deal)\b", user_line)
+        if negative and re.match(r"^(?:yes|yeah|yep|yup|sure|of course|absolutely|great)\b", head):
+            return False, "answer disagrees with a refusal"
+        if positive and re.match(r"^(?:no|nope|nah|never|sorry,? no)\b", head):
+            return False, "answer disagrees with an agreement"
+    return True, ""
+
+
+def valid_word_lesson(topic: str, answer: str, stage: dict) -> tuple[bool, str]:
+    """Validate a word-meaning lesson: a plain definition with an example, no code or meta text."""
+    text = answer.strip()
+    if len(text) > stage["max_chars"]:
+        return False, f"answer too long for stage {stage['name']}"
+    words = re.findall(r"[A-Za-z0-9']+", text)
+    if len(words) < 12 or len(text) < 45:
+        return False, "word answer too short"
+    if len(words) > 65:
+        return False, "word answer too long"
+    if "```" in text or "`" in text:
+        return False, "word lesson must not contain code"
+    if re.search(r"^\s*(?:[-*]|\d+[.)])\s+", text, re.M):
+        return False, "word answer must not be a list"
+    if len([line for line in text.splitlines() if line.strip()]) > 5:
+        return False, "word answer must be one short definition"
+    if not re.search(r'[.!?]["\'\u201d\u2019)]?\s*$', text):
+        return False, "answer cuts off"
+    if LESSON_PLACEHOLDER.search(text):
+        return False, "placeholder text in lesson"
+    if re.search(r"(.)\1{5,}", text):
+        return False, "repeated character garbage"
+    if re.search(r"\b([a-z]{2,})\s+\1\b", text, re.I):
+        return False, "repeated word"
+    if re.search(r"\b(as an ai|i can't help|i cannot help)\b", text, re.I):
+        return False, "refusal"
+    if SPEECH_MISSING_KNOWLEDGE.search(text):
+        return False, "word answer must not mention missing knowledge or search"
+    if re.search(r"^(?:question|answer|topic|user|reply|definition|meaning|word)\s*:", text, re.I):
+        return False, "meta framing in word answer"
+    quotes = [q.strip().lower() for q in SPEECH_TOPIC_QUOTE.findall(topic)]
+    word = quotes[0] if quotes else ""
+    if word and not re.search(rf"(?<![A-Za-z]){re.escape(word)}(?![A-Za-z])", text.lower()):
+        return False, "word answer must name the word it defines"
+    return True, ""
+
+
 def valid_lesson(topic: str, answer: str, stage: dict | None = None) -> tuple[bool, str]:
+    if stage is not None and stage_kind(stage) == "speech":
+        return valid_speech_lesson(topic, answer, stage)
+    if stage is not None and stage_kind(stage) == "definition":
+        return valid_word_lesson(topic, answer, stage)
+    if stage is not None and stage_kind(stage) in ("logic", "prose"):
+        return valid_plain_lesson(topic, answer, stage)
     if len(answer.strip()) < 40:
         return False, "answer too short"
     full_game = stage is not None and bool(stage.get("full_game"))
@@ -768,8 +1112,13 @@ def valid_lesson(topic: str, answer: str, stage: dict | None = None) -> tuple[bo
         if roblox and re.search(r"\bDataStoreService\b", code) and not re.search(r"\bpcall\s*\(", code):
             return False, "saving needs pcall"
         code_rules = strip_luau_comments(code)
+        if roblox and re.search(r"\bDataStoreService\b", code_rules) and re.search(r"\bPlayerRemoving\b", code_rules) and not re.search(r"\bBindToClose\b", code_rules):
+            return False, "saving needs BindToClose"
         for pattern, reason in stage.get("requires", ()):
             if not re.search(pattern, code_rules):
+                return False, reason
+        for pattern, reason in stage.get("forbids", ()):
+            if re.search(pattern, code_rules):
                 return False, reason
     if re.search(r"\bLocalPlayer\b", code) and "ServerScriptService" in answer and not re.search(
         r"LocalScript|StarterPlayerScripts|StarterGui", answer
@@ -810,15 +1159,18 @@ def valid_lesson(topic: str, answer: str, stage: dict | None = None) -> tuple[bo
 
 def topic_prompt(stage: dict, recent: list[str], review: bool = False) -> str:
     avoid = "\n".join(f"- {topic}" for topic in recent[-24:]) or "- none yet"
+    kind = stage_kind(stage)
     lines = [
         f"Stage: {stage['name']}.",
         f"This stage teaches: {stage['learn']}.",
         f"Recent questions to avoid:\n{avoid}",
         "",
         "Write one new practice question for this stage.",
-        f"The question must ask for code: {stage['question']}.",
+        f"The question requirement: {stage['question']}.",
     ]
-    if stage.get("full_game"):
+    if kind in ("logic", "prose", "speech", "definition"):
+        lines.append("This is not a coding stage: do not ask for code, a script or a function.")
+    elif stage.get("full_game"):
         lines.append(
             "It must be a Roblox Studio question that asks for one complete, playable game "
             "with a server Script and a client LocalScript."
@@ -829,15 +1181,84 @@ def topic_prompt(stage: dict, recent: list[str], review: bool = False) -> str:
         lines.append("It must be about plain Luau code, with no Roblox objects or services.")
     if review:
         lines.append("This is a review pass: use a new example or angle, not a repeat.")
-    lines.append(
-        "Start with How do I, How can I, or Write. Do not write the answer or code. "
-        "Return only the question."
-    )
+    if kind == "speech":
+        lines.append(
+            "Put the exact short user message in double quotes inside the question, as the user wrote it. "
+            "Do not write the reply. Return only the question."
+        )
+    elif kind == "definition":
+        lines.append(
+            "Put the exact word or short chat abbreviation in double quotes inside the question, as the user "
+            "would type it. Pick a modern slang word, chat abbreviation or new English word that is not a "
+            "classic dictionary word. Ask what it means, for example: What does \"rizz\" mean? "
+            "Do not write the answer. Return only the question."
+        )
+    elif kind in ("logic", "prose"):
+        lines.append(
+            "Start with What, Why, If, How do I, or Explain. Do not write the answer. "
+            "Return only the question."
+        )
+    else:
+        lines.append(
+            "Start with How do I, How can I, or Write. Do not write the answer or code. "
+            "Return only the question."
+        )
     return "\n".join(lines)
 
 
 def lesson_prompt(topic: str, stage: dict | None = None) -> str:
     stage = stage or STAGES[0]
+    kind = stage_kind(stage)
+    if kind == "speech":
+        return "\n".join([
+            "Teach one short casual-speech lesson: the reply Forge V1.0 gives to a casual user message.",
+            f"Topic: {topic}",
+            f"Stage: {stage['name']}.",
+            f"What this stage teaches: {stage['learn']}.",
+            f"Answer shape: {stage['teach']}.",
+            "Write only the reply itself, as Forge V1.0 would say it to the user. Do not repeat the user message as a heading, "
+            "do not start with 'Answer:', do not put quotes around the whole reply, and do not write a script.",
+            "Match the meaning: a refusal such as nah, no, nope or no thanks gets a friendly acceptance; an agreement such as "
+            "yeah, yup, ok or sure gets a friendly confirmation; laughter or a reaction gets a short friendly response.",
+            "Never say you have no reference entry or local lesson, never tell the user to ask you to search the web, and never refuse the chat.",
+            f"Keep the whole answer under {stage['max_chars']} characters and under 45 words.",
+        ])
+    if kind == "definition":
+        return "\n".join([
+            "Teach one short word-meaning lesson: what a modern word, slang word or chat abbreviation means and how people use it.",
+            f"Topic: {topic}",
+            f"Stage: {stage['name']}.",
+            f"What this stage teaches: {stage['learn']}.",
+            f"Answer shape: {stage['teach']}.",
+            "Write only the answer itself, as Forge V1.0 would say it to the user. Name the word in the first sentence, "
+            "say what it means in plain words, then give one short example sentence that uses it.",
+            "If the word has more than one common meaning, give the meaning the question asks about. Do not put quotes "
+            "around the whole reply, do not start with 'Answer:', and do not write a script.",
+            "Never say you have no reference entry or local lesson, never tell the user to ask you to search the web, and never refuse the question.",
+            f"Keep the whole answer under {stage['max_chars']} characters and under 60 words.",
+        ])
+    if kind in ("logic", "prose"):
+        lines = [
+            "Teach one short non-code lesson in plain language.",
+            f"Topic: {topic}",
+            f"Stage: {stage['name']}.",
+            f"What this stage teaches: {stage['learn']}.",
+            f"Answer shape: {stage['teach']}.",
+        ]
+        if kind == "logic":
+            lines += [
+                "Show two or three short reasoning steps in plain sentences. First name what is known, then do the calculation or rule, then check it and state the result.",
+                "End with one line that starts with 'Answer:' and gives the result. Do not use fenced code blocks or a script.",
+            ]
+        else:
+            lines += [
+                "Answer in two to five clear sentences with a simple example when it helps.",
+                "Do not use fenced code blocks and do not write a script. This is an explanation, not a coding task.",
+            ]
+            if stage.get("rules"):
+                lines.append(f"Facts and tone to follow exactly: {stage['rules']}")
+        lines.append(f"Keep the whole answer under {stage['max_chars']} characters and under 90 words.")
+        return "\n".join(lines)
     if stage.get("full_game"):
         layout = (
             "Build a complete, playable game loop as exactly two ```lua blocks: first a server Script for "
@@ -891,11 +1312,35 @@ def lesson_prompt(topic: str, stage: dict | None = None) -> str:
     return "\n".join(lines)
 
 
+def _loopback_key(base_url: str) -> str:
+    """Use this PC's local-engine key when a loopback teacher endpoint needs it."""
+    if not re.match(r"^https?://(?:127\.0\.0\.1|localhost)(?::|/)", base_url):
+        return ""
+    for name in ("LLAMA_API_KEY", "STUDIOFORGE_ENGINE_KEY", "STUDIOFORGE_TEACHER_API_KEY"):
+        value = os.environ.get(name, "").strip()
+        if value:
+            return value
+    base = os.environ.get("LOCALAPPDATA") or os.environ.get("APPDATA")
+    if not base:
+        return ""
+    for parts in (("StudioForge", "local-engine.key"), ("StudioForge AI", "local-engine.key")):
+        try:
+            with open(os.path.join(base, *parts), "r", encoding="utf-8") as handle:
+                value = handle.read().strip()
+        except OSError:
+            continue
+        if value:
+            return value
+    return ""
+
+
 def _complete(base_url: str, model: str, body: dict, api_key: str, timeout: int) -> str:
     headers = {
         "Content-Type": "application/json",
         "User-Agent": "StudioForge-Teacher/1.0",
     }
+    if not api_key:
+        api_key = _loopback_key(base_url)
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
     request = urllib.request.Request(
@@ -982,14 +1427,15 @@ def ask(
 ) -> str:
     roblox = bool(stage and stage.get("roblox"))
     full_game = bool(stage and stage.get("full_game"))
+    plain = stage_kind(stage) in ("logic", "prose", "speech", "definition")
     def call(effort_name: str) -> str:
         return chat(
             base_url,
             model,
-            ROBLOX_SYSTEM if roblox else SYSTEM,
+            PLAIN_SYSTEM if plain else (ROBLOX_SYSTEM if roblox else SYSTEM),
             lesson_prompt(prompt, stage),
             temperature=0.2,
-            max_tokens=4096 if full_game else (1800 if roblox else 1100),
+            max_tokens=1400 if plain else (4096 if full_game else (1800 if roblox else 1100)),
             timeout=timeout,
             api_key=api_key,
             effort=effort_name,
@@ -1218,7 +1664,107 @@ def self_test() -> int:
     gui_index = names.index("roblox-gui")
     assert names[gui_index + 1: gui_index + 3] == ["roblox-remotes", "roblox-logic"], names
     assert names[-4:] == ["full-game-obby", "full-game-tycoon", "full-game-simulator", "full-game-arena"], names
+    assert names[names.index("roblox-logic") + 1: names.index("roblox-logic") + 6] == [
+        "roblox-performance",
+        "roblox-economy",
+        "roblox-combat",
+        "roblox-gui-actions",
+        "roblox-touch-rewards",
+    ], names
+    assert names[names.index("roblox-logic") + 6] == "roblox-shop-ownership", names
     assert stage_for_index(100)["name"] == "roblox-basics", stage_for_index(100)["name"]
+    performance_stage = next(stage for stage in STAGES if stage["name"] == "roblox-performance")
+    performance_prompt = lesson_prompt("How do I keep a server loop from freezing?", performance_stage)
+    assert "task.wait()" in performance_prompt and "sleep" in performance_prompt, performance_prompt
+    performance_answer = """Server Script in ServerScriptService
+```lua
+local decor = workspace:FindFirstChild("Decor")
+if decor and decor:IsA("BasePart") then
+    decor.Anchored = true
+    decor.CanCollide = false
+    decor.CanTouch = false
+    decor.CanQuery = false
+end
+task.wait()
+print("anchored Decor so physics can sleep")
+```
+It anchors the named Decor part and sets CanCollide, CanTouch and CanQuery to false so physics can sleep, and yields with task.wait() so the script does not freeze."""
+    performance_ok, performance_reason = valid_lesson("How do I keep a long loop from freezing?", performance_answer, performance_stage)
+    assert performance_ok, performance_reason
+    no_yield = performance_answer.replace("task.wait()", "print(index)")
+    assert no_yield != performance_answer
+    no_yield_ok, no_yield_reason = valid_lesson("How do I keep a long loop from freezing?", no_yield, performance_stage)
+    assert not no_yield_ok and "performance lesson needs a yield or event-driven work" == no_yield_reason, no_yield_reason
+    economy_stage = next(stage for stage in STAGES if stage["name"] == "roblox-economy")
+    economy_prompt = lesson_prompt("Make a shop that checks coins.", economy_stage)
+    assert "price" in economy_prompt.lower() and "leaderstats" in economy_prompt, economy_prompt
+    economy_answer = """Server Script in ServerScriptService
+```lua
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local remote = Instance.new("RemoteEvent")
+remote.Name = "Buy"
+remote.Parent = ReplicatedStorage
+local prices = { Sword = 10 }
+local claimed = {}
+remote.OnServerEvent:Connect(function(player, itemId)
+    if typeof(itemId) ~= "string" or not prices[itemId] then return end
+    local stats = player:FindFirstChild("leaderstats")
+    if not stats then return end
+    local coins = stats:FindFirstChild("Coins")
+    if not coins or coins.Value < prices[itemId] then return end
+    local key = tostring(player.UserId) .. ":" .. itemId
+    if claimed[key] then return end
+    claimed[key] = true
+    coins.Value -= prices[itemId]
+end)
+```
+This server Script checks the price on the server, deducts the cost once and updates leaderstats."""
+    economy_ok, economy_reason = valid_lesson("How do I make a coin shop with a server price check?", economy_answer, economy_stage)
+    assert economy_ok, economy_reason
+    no_price_answer = """Server Script in ServerScriptService
+```lua
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local remote = Instance.new("RemoteEvent")
+remote.Name = "Buy"
+remote.Parent = ReplicatedStorage
+local claimed = {}
+remote.OnServerEvent:Connect(function(player, itemId)
+    if typeof(itemId) ~= "string" then return end
+    local stats = player:FindFirstChild("leaderstats")
+    if not stats then return end
+    local coins = stats:FindFirstChild("Coins")
+    if not coins then return end
+    if claimed[player] then return end
+    claimed[player] = true
+    coins.Value += 1
+end)
+```
+This server Script gives one coin for a purchase."""
+    no_price_ok, no_price_reason = valid_lesson("How do I make a coin shop?", no_price_answer, economy_stage)
+    assert not no_price_ok and "economy lesson needs a server-side price or cost check" == no_price_reason, no_price_reason
+    no_close_answer = """Server Script in ServerScriptService
+```lua
+local Players = game:GetService("Players")
+local DataStoreService = game:GetService("DataStoreService")
+local store = DataStoreService:GetDataStore("Coins")
+local function saveCoins(player)
+    local ok = pcall(function()
+        store:SetAsync(tostring(player.UserId), 1)
+    end)
+    return ok
+end
+Players.PlayerRemoving:Connect(saveCoins)
+```
+This server Script saves one coin when a player leaves."""
+    no_close_ok, no_close_reason = valid_lesson("Write a server Script that saves coins when a player leaves.", no_close_answer, economy_stage)
+    assert not no_close_ok and no_close_reason == "saving needs BindToClose", no_close_reason
+    blanket_answer = performance_answer.replace(
+        'local decor = workspace:FindFirstChild("Decor")',
+        "local decor = workspace:GetDescendants()",
+    )
+    assert blanket_answer != performance_answer
+    blanket_ok, blanket_reason = valid_lesson("How do I keep a long loop from freezing?", blanket_answer, performance_stage)
+    assert not blanket_ok and blanket_reason == "performance lesson must change only the named parts, not every part in workspace", blanket_reason
     logic_stage = next(stage for stage in STAGES if stage["name"] == "roblox-logic")
     logic_prompt = lesson_prompt("Write a server round loop.", logic_stage)
     assert "Waiting" in logic_prompt and "Countdown" in logic_prompt and "Playing" in logic_prompt, logic_prompt
@@ -1459,7 +2005,124 @@ Do not use player.Removed:Connect; use Players.PlayerRemoving instead."""
         globals()["chat"] = original_chat
     assert stage_need(STAGES[0], empty) == STAGES[0]["lessons"]
     assert stage_need(STAGES[0], filled) == 1
-    print(json.dumps({"ok": True, "tasks": 45, "stages": len(STAGES), "planned_lessons": PLANNED}))
+    plain_logic = next(stage for stage in STAGES if stage["name"] == "logic-reasoning")
+    plain_prose = next(stage for stage in STAGES if stage["name"] == "plain-answers")
+    logic_ok, logic_reason = valid_lesson(
+        "A player has 2 coins and needs 5 coins. How many more coins do they need?",
+        "First, subtract 2 from 5 to find the missing coins. Then check that 2 + 3 = 5. Answer: 3 coins.",
+        plain_logic,
+    )
+    assert logic_ok, logic_reason
+    prose_ok, prose_reason = valid_lesson(
+        "What is the difference between a Script and a LocalScript?",
+        "A Script runs on the server and a LocalScript runs on one player's client. Use a Script for shared state and a LocalScript for controls and the HUD.",
+        plain_prose,
+    )
+    assert prose_ok, prose_reason
+    fenced_ok, fenced_reason = valid_lesson(
+        "What is a variable?",
+        "```lua\nlocal x = 1\n```\nA variable stores a value.",
+        plain_prose,
+    )
+    assert not fenced_ok and fenced_reason == "plain lesson must not contain a code block", fenced_reason
+    bad_math_ok, bad_math_reason = valid_lesson(
+        "A player has 2 coins and needs 5 coins. How many more coins do they need?",
+        "First, subtract 2 from 5: 5 - 2 = 3. Check that 2 + 3 = 5. Answer: 8 coins.",
+        plain_logic,
+    )
+    assert not bad_math_ok and "arithmetic" in bad_math_reason, bad_math_reason
+    bad_prose_ok, bad_prose_reason = valid_lesson(
+        "What does a LocalScript do in Roblox?",
+        "A SpawnLocation is a Part where players appear when they join or respawn. Roblox picks an enabled SpawnLocation for each player.",
+        plain_prose,
+    )
+    assert not bad_prose_ok and "named subject" in bad_prose_reason, bad_prose_reason
+    speech_stage = next(stage for stage in STAGES if stage["name"] == "speech")
+    speech_ok, speech_reason = valid_lesson(
+        "The user says \"nah\". Write one short natural reply like a friendly Roblox helper.",
+        "No problem. Tell me what you want to build or fix instead, and I will help you with it.",
+        speech_stage,
+    )
+    assert speech_ok, speech_reason
+    speech_prompt = lesson_prompt("The user says \"lol\". Write one short natural reply like a friendly Roblox helper.", speech_stage)
+    assert "casual-speech" in speech_prompt and "Forge V1.0" in speech_prompt, speech_prompt
+    speech_fallback_ok, speech_fallback_reason = valid_lesson(
+        "The user says \"nah\". Write one short natural reply like a friendly Roblox helper.",
+        "I am built for Roblox and Luau help, so I do not keep a local reference entry for that word. Ask me to search the web for it.",
+        speech_stage,
+    )
+    assert not speech_fallback_ok and "missing knowledge" in speech_fallback_reason, speech_fallback_reason
+    speech_yes_ok, speech_yes_reason = valid_lesson(
+        "The user says \"no thanks\". Write one short natural reply like a friendly Roblox helper.",
+        "Yes, sure, I will build that right now for you and add the script to your game.",
+        speech_stage,
+    )
+    assert not speech_yes_ok and "refusal" in speech_yes_reason, speech_yes_reason
+    bad_speech_code_ok, bad_speech_code_reason = valid_lesson(
+        "The user says \"ok\". Write one short natural reply like a friendly Roblox helper.",
+        "Great, here is the script you asked for:\n```lua\nprint(\"ok\")\n```\nTell me if you want more changes to it.",
+        speech_stage,
+    )
+    assert not bad_speech_code_ok and "code" in bad_speech_code_reason, bad_speech_code_reason
+    word_stage = next(stage for stage in STAGES if stage["name"] == "word-meaning")
+    word_ok, word_reason = valid_lesson(
+        'What does "rizz" mean?',
+        'Rizz means charm or skill at attracting someone. For example: "He has great rizz when he talks to new people."',
+        word_stage,
+    )
+    assert word_ok, word_reason
+    word_prompt = lesson_prompt('What does "rizz" mean?', word_stage)
+    assert "word-meaning" in word_prompt and "plain words" in word_prompt, word_prompt
+    word_missing_ok, word_missing_reason = valid_lesson(
+        'What does "rizz" mean?',
+        "I do not have a local lesson for that word yet, so ask me to search the web for it.",
+        word_stage,
+    )
+    assert not word_missing_ok and "missing knowledge" in word_missing_reason, word_missing_reason
+    word_code_ok, word_code_reason = valid_lesson(
+        'What does "rizz" mean?',
+        'Rizz is slang for charm or skill at attracting someone.\n```lua\nprint("rizz")\n```\nTell me if you need more examples.',
+        word_stage,
+    )
+    assert not word_code_ok and "code" in word_code_reason, word_code_reason
+    word_unnamed_ok, word_unnamed_reason = valid_lesson(
+        'What does "rizz" mean?',
+        "It is a slang word for charm or skill at attracting someone, with one short example of how people use it.",
+        word_stage,
+    )
+    assert not word_unnamed_ok and "name the word" in word_unnamed_reason, word_unnamed_reason
+    plain_stage = next(stage for stage in STAGES if stage_kind(stage) == "prose")
+    plain_ok, plain_ok_reason = valid_lesson(
+        "Explain how a checkpoint works.",
+        "A checkpoint saves where a player respawns after they fall or reset in your game.",
+        plain_stage,
+    )
+    assert plain_ok, plain_ok_reason
+    plain_dup_ok, plain_dup_reason = valid_lesson(
+        "Explain how a checkpoint works.",
+        "A checkpoint saves where a player respawns. The the checkpoint also saves progress for each player in the game.",
+        plain_stage,
+    )
+    assert not plain_dup_ok and plain_dup_reason == "repeated word", plain_dup_reason
+    plain_junk_ok, plain_junk_reason = valid_lesson(
+        "Explain how a checkpoint works.",
+        "A checkpoint saves where a player respawns after they fall in the game. aaaaaaa.",
+        plain_stage,
+    )
+    assert not plain_junk_ok and plain_junk_reason == "repeated character garbage", plain_junk_reason
+    speech_junk_ok, speech_junk_reason = valid_lesson(
+        "The user says \"hi\". Write one short natural reply like a friendly Roblox helper.",
+        "Hey there! Ready to build something fun in Roblox today? zzzzzzzzz.",
+        speech_stage,
+    )
+    assert not speech_junk_ok and speech_junk_reason == "repeated character garbage", speech_junk_reason
+    word_junk_ok, word_junk_reason = valid_lesson(
+        'What does "rizz" mean?',
+        "Rizz means charm or skill at attracting someone in social situations. qqqqqqqq.",
+        word_stage,
+    )
+    assert not word_junk_ok and word_junk_reason == "repeated character garbage", word_junk_reason
+    print(json.dumps({"ok": True, "tasks": 49, "stages": len(STAGES), "planned_lessons": PLANNED}))
     return 0
 
 
@@ -1474,6 +2137,14 @@ TOPIC_STARTS = (
     "how do i ",
     "how can i ",
     "what ",
+    "why ",
+    "if ",
+    "how many ",
+    "how much ",
+    "which ",
+    "solve ",
+    "calculate ",
+    "a player ",
 )
 
 

@@ -27,18 +27,40 @@ export type ForgeChatReplyOptions = {
 };
 
 const WANTS_CODE_EXCLUDE = /\b(?:plan|planning|steps|step[- ]by[- ]step|checklist|roadmap|outline|explain|explanation|what is(?!\s+(?:wrong|broken|bad|the (?:error|bug|problem)))|what are(?!\s+wrong)|what does|difference|compare|comparison|review|feedback|opinion|how should (?:i|you|forge)|wording|tone|voice|say|tell me about|describe|overview|guide)\b/i;
+const PLAIN_QUESTION = /\b(?:how many|how much|calculate|solve|what(?:'s| is) the (?:answer|result|total|sum|difference)|in plain (?:english|words)|step[- ]by[- ]step|without (?:writing )?code|no code)\b/i;
+const CODE_WORD = /\b(?:script|luau|lua|code|function|module|snippet)\b/i;
 const CODE_VERB = /\b(?:how (?:do|can|would|should) (?:i|you|we)|make|create|build|add|write|implement|show me|give me|need|fix|repair|debug|solve|stop|prevent|validate|save)\b/i;
-const CODE_EVIDENCE = /\b(?:code|script|luau|lua|function|module|snippet|remote ?event|remotes?|datastore|gui|screen ?gui|ui|tool|sword|gun|raycast|hitbox|tween|runservice|humanoid|leaderstats|touch controls|touch|button|kill brick|stamina|sprint|jump|jumping|progress|blocks?|pads?|dash|keycard|platform|conveyor|trampoline|coins?|cash|money|health bar|hotbar|inventory|npc|quest|shop|round timer|teams?|teleport|badge|sound|music|camera|first person|local ?player|leaderboard|pet|double jump|melee|ragdoll|spawn|avatar|collectionservice|attribute|cooldown|mobile|gamepass|developer product|purchase|proximity ?prompt)\b/i;
-const PROBLEM_SIGNAL = /\b(?:error|errors|bug|bugs|broken|crash(?:es|ed)?|nil|duplicat(?:e|es|ed|ing)|spam(?:med|ming)?|leak(?:s|ing)?|twice|not working|doesn'?t|does not|didn'?t|did not|won'?t|will not|can'?t|cannot|disappear(?:s|ed)?|lose|loses|lost|stuck|freeze|frozen|fail(?:s|ed|ing)?|wrong|invalid|hurt|hurts|harm|damage|damages|bounce|bounces|falls? through|clips? through|not follow\w*|never (?:plays?|works?|stops?|fires?|shows?|saves?|loads?|spawns?|ends?|finishes?|opens?|closes?))\b/i;
+const CODE_EVIDENCE = /\b(?:code|script|luau|lua|function|module|modulescript|snippet|remote ?event|remotes?|datastore|data ?store|gui|screen ?gui|ui|tool|sword|gun|raycast|hitbox|tween|tweenservice|cframe|vector3|model|models|runs?service|humanoid|leaderstats|touch controls|touch|touched|button|kill brick|stamina|sprint|jump|jumping|progress|blocks?|basepart|(?:disappear\w*|vanish\w*|fall(?:ing)?)\s+parts?|part\s+(?:disappear|vanish|fall|move|spin|touch|kill)|anchored|pads?|reward\s*parts?|dash|keycard|platform|conveyor|trampoline|coins?|cash|money|health\s*bar|hp\s*bar|hotbar|inventory|npc|quests?|shop|timers?|round timer|rounds?|teams?|teleport(?:er)?|badge|sound|music|camera|first person|local ?player|leaderboard|pet|double jump|melee|ragdoll|spawn|avatar|collectionservice|attribute|cooldown|mobile|gamepass|developer product|purchase|proximity ?prompt|safe ?zone|damag(?:e|es|ed|ing)|hurt|waves?|enem(?:y|ies)|waypoints?|day ?night|day and night|night cycle|multiple values|player data|per player|data\s+sav(?:e|es|ed|ing)|sav(?:e|es|ed|ing)\s+(?:data|progress|coins|values|player)|projectile|flashlight|dialogue|findfirstchild|waitforchild|attempt to index|nil|health\s*bar|speed\s*(?:boost\s*)?pad|boost\s*pad|speed\s*boost|checkpoint|door|trap|spikes?|ladder|medkit|health\s*pack|heal(?:ing)?\s*(?:pad|pack)|regen\w*|moving\s+platform|platform\s+that\s+moves|moving\s+part|conveyor|belt|player\s+(?:joins?|leaves?|leaving|joining|joined)|playeradded|playerremoving|getplayers|kill\s*wall|death\s*wall|wall\s+that\s+kills|ores?|gems?|crystals?|spin\w*|rotat\w*|kill\s+counter|death\s+counter|unable\s+to\s+cast|cast\s+value|script\s+timeout|exhausted\s+allowed|httpservice|http\s*403|\b403\b|infinite\s+yield|valid\s+member|argument\s*#?\d*\s*missing|missing\s+or\s+nil)\b/i;
+const PROBLEM_SIGNAL = /\b(?:error|errors|bug|bugs|broken|crash(?:es|ed)?|nil|duplicat(?:e|es|ed|ing)|spam(?:med|ming)?|leak(?:s|ing)?|twice|not working|doesn'?t|does not|didn'?t|did not|won'?t|will not|can'?t|cannot|disappear(?:s|ed)?|lose|loses|lost|stuck|freeze|frozen|fail(?:s|ed|ing)?|wrong|invalid|hurt|hurts|harm|damage|damages|bounce|bounces|falls? through|clips? through|not follow\w*|never (?:plays?|works?|stops?|fires?|shows?|saves?|loads?|spawns?|ends?|finishes?|opens?|closes?)|infinite\s+yield|not\s+a\s+valid\s+member|missing\s+argument|unable\s+to\s+cast|cast\s+value|http\s*403|forbidden|exhausted\s+allowed|script\s+timeout)\b/i;
 const PLACEMENT_NOTE = /\b(?:LocalScript|local ?script|ModuleScript|module ?script|client ?script|server ?script|StarterPlayerScripts|StarterCharacterScripts|StarterGui|StarterPack|ServerScriptService|ServerStorage|ReplicatedStorage|PlayerGui)\b/i;
+// Requests that a StudioForge tool performs (assets, Studio actions, Studio reads).
+// They get a tool result, not a Luau code block, so a prose summary is the right answer.
+const TOOL_ACTION_ONLY = /\b(?:3d\s+(?:model|mesh|prop|asset)|3-d\s+model|three[- ]?d\s+(?:model|mesh|prop)|generate_3d_model|generate_image|generate_sound|build_ui|rig_3d_model|insert_3d_model|execute_luau|insert\s+(?:it|the\s+model|this\s+model|the\s+glb|it\s+into\s+studio)|import\s+(?:it|the\s+model|this\s+model|the\s+glb)|\brig(?:ged)?\s+(?:a|an|the|my)?\s*\w*\s*(?:character|creature|model|dragon|humanoid|npc|robot|mech|dog|cat|wolf|fox|bear|bird|monster|animal|quadruped)|\bskeleton\b|playtest|play\s+test|screenshot|screen\s+capture|console\s+output|studio\s+state|viewport\s+capture|script_read|script_grep|search_game_tree|get_studio_state|get_console_output|screen_capture|start_stop_play)\b/i;
+// An asset noun close after a make verb ("create a shop icon", "make a sword sound") means an
+// asset request, even when the noun is modified by a game word such as shop or character.
+const ASSET_MAKE = /\b(?:generate|build|make|create|sculpt|paint|draw|design|render|synthesize)\s+(?:me\s+)?(?:a\s+|an\s+|some\s+|the\s+|new\s+)?(?:[a-z0-9'-]+\s+){0,5}?(?:image|decal|texture|sprite|icon|art|artwork|background|banner|sound(?:\s+effect)?|music|audio|sfx|ambient\s+loop|music\s+loop|wav)\b/i;
+// Structural code words keep real system requests ("make a sound system", "create a teleport
+// pad with a cooldown and sound") as coding requests.
+const ASSET_BLOCKERS = /\b(?:script|code|luau|lua|function|system|event|handler|save|datastore|leaderboard|cooldown|teleport\w*|pads?|keycard|quest|health\s*bar|hud|button|toggle|slider|tabs?|part|when\s+(?:clicked|touched|pressed|activated))\b/i;
 
 /** True when the request asks for working code, not only a plan, review or explanation. */
 export function forgeChatWantsCode(request: string, context = ""): boolean {
   const text = (request ?? "").replace(/\s+/g, " ").trim();
   if (!text) return false;
   if (WANTS_CODE_EXCLUDE.test(text)) return false;
+  // Tool requests are handled by tools that return real results, not by a code reply.
+  if (TOOL_ACTION_ONLY.test(text)) return false;
+  if (ASSET_MAKE.test(text) && !ASSET_BLOCKERS.test(text)) return false;
+  // A help request with no shared code or error asks for debugging guidance first,
+  // not a generated script.
+  if (/\b(?:script|code)\b/i.test(text) && /\bhelps?\b/i.test(text) && /\b(?:does not|doesn't|isn't|is not|won't|not)\s+work/i.test(text)) return false;
+  // Vague quality follow-ups ask for an upgrade plan first, not a rewrite yet.
+  if (/^(?:please\s+|can\s+you\s+(?:please\s+)?|could\s+you\s+(?:please\s+)?)?(?:make\s+(?:it|this)\s+(?:better|shorter|simpler|cleaner|faster|more\s+readable)|improve\s+(?:it|this)|optimize\s+(?:it|this)|clean\s+(?:it|this)\s+up|refine\s+(?:it|this))(?:\s+please)?[!.? ]*$/i.test(text)) return false;
+  const full = `${text}\n${context ?? ""}`;
+  // A logic or arithmetic question is answered in words unless it also names code.
+  if (PLAIN_QUESTION.test(text) && !CODE_WORD.test(full)) return false;
   const asks = CODE_VERB.test(text) || PROBLEM_SIGNAL.test(text);
-  return asks && CODE_EVIDENCE.test(`${text}\n${context ?? ""}`);
+  return asks && CODE_EVIDENCE.test(full);
 }
 
 type CodeBlock = {

@@ -28,6 +28,8 @@ app/trainer/runtime/
 app/trainer/data/
 app/trainer/zips/
 app/trainer/*.pt
+# The bundled starter own-model checkpoint ships with the app (extraResources).
+!app/trainer/forge-student.pt
 app/trainer/*.npz
 app/trainer/*.sqlite
 app/trainer/checkpoint*
@@ -95,3 +97,4 @@ app/benchmark-results/
 # Generated modeler evidence and site previews
 app/docs/modeler-evidence/
 app/site/_shot.html
+app/site/deploy-build/

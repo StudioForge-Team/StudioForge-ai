@@ -6,7 +6,7 @@ import type { ModelFacts } from "./chat/modelChoices";
 export const MODEL_INFO: Record<string, Record<string, ModelFacts>> = {
   forge: {
     "forge-ai-v1.0": {
-      strengths: "Forge V1.0 with its own voice, 5M local chat memory and a local trainer for finished chats; replies run on the local Qwen2.5 Coder 1.5B engine with a 16K request window",
+      strengths: "Forge V1.0 with its own voice, 5M local chat memory, a local trainer for finished chats and a local reasoner that combines its lesson memory, bundled docs and full chat history; replies run on StudioForge's own model trained on this PC, with multi_edit for Studio scripts and web_search for the internet",
     },
   },
   pollinations: {

@@ -14,16 +14,18 @@ are stored on the user's machine, and the app sends no telemetry.
 - Account sessions are encrypted with the operating system's keystore (Electron safeStorage).
 - Owner API keys and mailer settings are never packed into public installers. The pack check fails
   the build if they appear.
-- Forge V1.0 chat and the Local AI teacher run only on loopback addresses (`127.0.0.1`, ports
-  11435 and 11436). Both local engines require a per-user key made from 32 random bytes in
-  `%LOCALAPPDATA%\StudioForge\local-engine.key`. The app passes the key to llama-server through
-  the `LLAMA_API_KEY` environment variable, not the command line. Web pages and programs that do
-  not have the key cannot use the engine. A program running as your Windows user can read the
-  key file, as the app does; keep your Windows account and PC secure. Before the app reuses an
-  engine on port 11435 or 11436, it checks that the server refuses a request with no key and
-  accepts this key. An older keyless engine or another program on the port is refused with a
-  clear error. If the key file cannot be written, the engine does not start. Delete the key file
-  to make a new key when the app is closed.
+- Forge V1.0 chat (StudioForge's own student model) and the Local AI teacher (Qwen2.5 Coder
+  1.5B, teacher-only) run only on loopback addresses (`127.0.0.1`, ports 11435 and 11436). Both
+  local servers require a per-user key made from 32 random bytes in
+  `%LOCALAPPDATA%\StudioForge\local-engine.key`. The app passes the key by environment, not the
+  command line: `STUDIOFORGE_ENGINE_KEY` for the own-model student server, and `LLAMA_API_KEY`
+  for llama-server. Web pages and programs that do not have the key cannot use either server. A
+  program running as your Windows user can read the key file, as the app does; keep your Windows
+  account and PC secure. Before the app reuses a server on port 11435 or 11436, it checks that it
+  refuses a request with no key, accepts this key and lists the expected model (`forge-own-v1` on
+  11435; the Qwen teacher alias on 11436). An older keyless engine, a Qwen reply on the chat port
+  or another program on the port is refused with a clear error. If the key file cannot be written,
+  the server does not start. Delete the key file to make a new key when the app is closed.
 - The shared relay keeps provider keys in Cloudflare secrets. It refuses requests without the
   relay token, limits the request body size, rate-limits each IP to 60 requests a minute (the
   `RATE_LIMITER` binding in `relay-worker/wrangler.toml`; it takes effect after the next

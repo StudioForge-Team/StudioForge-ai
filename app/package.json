@@ -1,7 +1,7 @@
 {
   "name": "studioforge-ai",
   "productName": "StudioForge AI",
-  "version": "0.1.31",
+  "version": "0.1.36",
   "description": "AI coding assistant for Roblox Studio",
   "author": "StudioForge",
   "main": "dist-electron/main.js",
@@ -37,6 +37,10 @@
     ],
     "extraFiles": [
       {
+        "from": "Train-Model.cmd",
+        "to": "Train-Model.cmd"
+      },
+      {
         "from": "Train-Student.cmd",
         "to": "Train-Student.cmd"
       }
@@ -67,6 +71,62 @@
         "to": "trainer/forge_student.py"
       },
       {
+        "from": "trainer/gpu_runtime.py",
+        "to": "trainer/gpu_runtime.py"
+      },
+      {
+        "from": "trainer/forge_student_server.py",
+        "to": "trainer/forge_student_server.py"
+      },
+      {
+        "from": "trainer/forge_reasoner.py",
+        "to": "trainer/forge_reasoner.py"
+      },
+      {
+        "from": "trainer/forge_patterns.py",
+        "to": "trainer/forge_patterns.py"
+      },
+      {
+        "from": "trainer/forge_tools.py",
+        "to": "trainer/forge_tools.py"
+      },
+      {
+        "from": "resources/forge-lessons.json",
+        "to": "trainer/forge-lessons.json"
+      },
+      {
+        "from": "resources/forge-search-index.json",
+        "to": "trainer/forge-search-index.json"
+      },
+      {
+        "from": "resources/forge-roblox-api.json.gz",
+        "to": "trainer/forge-roblox-api.json.gz"
+      },
+      {
+        "from": "resources/forge-wordbook.json.gz",
+        "to": "trainer/forge-wordbook.json.gz"
+      },
+      {
+        "from": "resources/forge-wordbook.LICENSE.txt",
+        "to": "trainer/forge-wordbook.LICENSE.txt"
+      },
+      {
+        "from": "resources/forge-world-knowledge.json.gz",
+        "to": "trainer/forge-world-knowledge.json.gz"
+      },
+      {
+        "from": "resources/forge-world-facts.json.gz",
+        "to": "trainer/forge-world-facts.json.gz"
+      },
+      {
+        "from": "resources/forge-world-knowledge.LICENSE.txt",
+        "to": "trainer/forge-world-knowledge.LICENSE.txt"
+      },
+      {
+        "from": "trainer/forge-student.pt",
+        "to": "trainer/forge-student.pt"
+      },
+      {
         "from": "trainer/bulk_teacher.py",
         "to": "trainer/bulk_teacher.py"
       },
@@ -88,7 +148,12 @@
       },
       {
         "from": "node_modules/luau-parser",
-        "to": "node_modules/luau-parser"
+        "to": "node_modules/luau-parser",
+        "filter": [
+          "package.json",
+          "dist/index.cjs",
+          "dist/index.js"
+        ]
       },
       {
         "from": "trainer/scene_library.py",
@@ -211,7 +276,13 @@
       "!node_modules/onnxruntime-node/bin/napi-v6/win32/arm64/**/*",
       "!node_modules/onnxruntime-node/bin/napi-v6/win32/x64/DirectML.dll",
       "!node_modules/onnxruntime-node/lib/**/*",
-      "!node_modules/onnxruntime-node/script/**/*"
+      "!node_modules/onnxruntime-node/script/**/*",
+      "!node_modules/luau-parser/generated/**/*",
+      "!node_modules/luau-parser/src/**/*",
+      "!node_modules/luau-parser/scripts/**/*",
+      "!node_modules/luau-parser/.github/**/*",
+      "!node_modules/luau-parser/tsconfig.json",
+      "!node_modules/luau-parser/tsup.config.ts"
     ],
     "electronLanguages": [
       "en-US"
@@ -248,7 +319,7 @@
     "bump": "npm version patch --no-git-tag-version",
     "dev": "node scripts/dev.mjs",
     "build:renderer": "npm run relay:ensure && vite build",
-    "build:electron": "npm run relay:ensure && tsc -p tsconfig.electron.json && node scripts/clean-stale-dist.cjs && node scripts/pack-own-weights.mjs && node scripts/copy-xatlas-wasm.cjs && node scripts/copy-material-trainer.cjs",
+    "build:electron": "npm run relay:ensure && tsc -p tsconfig.electron.json && node scripts/clean-stale-dist.cjs && node scripts/copy-search-index.cjs && node scripts/pack-own-weights.mjs && node scripts/copy-xatlas-wasm.cjs && node scripts/copy-material-trainer.cjs",
     "train:material": "npm run build:material",
     "build:material": "npm run build:electron && node scripts/train-material-model.cjs && npm run build:electron",
     "typecheck": "npm run relay:ensure && tsc -p tsconfig.electron.json --noEmit && tsc -p tsconfig.renderer.json --noEmit",

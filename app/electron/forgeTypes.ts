@@ -79,6 +79,82 @@ export type ForgeChatTrainingStatus = {
   message: string;
 };
 
+/** Live state of one in-app own-model training pass (training, then the gate check). */
+export type ForgeOwnModelJob = {
+  running: boolean;
+  phase: "idle" | "training" | "checking" | "done" | "error";
+  step: number;
+  target: number;
+  loss: number | null;
+  rate: number;
+  lessons: number;
+  chatLessons: number;
+  /** Chat lessons whose kind is speech. */
+  chatSpeech: number;
+  /** Chat lessons with a first-person thinking plan. */
+  chatPlans: number;
+  threads: number;
+  startedAt: number;
+  finishedAt: number;
+  /** Gate result of the last finished pass: true passed, false rejected, null not checked. */
+  passed: boolean | null;
+  /** True when the last finished pass replaced the active checkpoint. */
+  promoted: boolean | null;
+  message: string;
+};
+
+/** Which own-model checkpoint answers Forge V1.0 chat, and how to train a new one. */
+export type ForgeStudentModelStatus = {
+  /** True when a checkpoint trained in the Trainer exists for this user. */
+  trained: boolean;
+  /** Active checkpoint path (user-trained first, bundled seed second), or "". */
+  checkpoint: string;
+  /** Size and modification time of the active checkpoint; changes after a new training pass. */
+  checkpointStamp?: string;
+  /** Writable folder where the Trainer saves the user's own checkpoint. */
+  folder: string;
+  /** True when the student server script and a checkpoint are ready. */
+  available: boolean;
+  /** Progress and result of the in-app own-model training job. */
+  job?: ForgeOwnModelJob;
+};
+
+/** Forge V1.0's own model status. Kept under both names for older callers. */
+export type ForgeOwnModelStatus = ForgeStudentModelStatus;
+
+/** Facts from the PyTorch verification of the active Forge V1.0 checkpoint. */
+export type ForgeOwnModelInfo = {
+  engine: string;
+  architecture: string;
+  framework: string;
+  params: number;
+  layers: number;
+  heads: number;
+  dim: number;
+  hidden: number;
+  context: number;
+  vocab: number;
+  planStage: boolean;
+  initialization: string;
+  baseModel: string | null;
+  targetModel: string;
+  method: string;
+  trainedSteps: number;
+  weightsSha256: string;
+  forwardOk: boolean;
+  inputDependent: boolean;
+  generationOk: boolean;
+  finiteWeights: boolean;
+  nonzeroWeights: boolean;
+  checkpoint: string;
+};
+
+export type ForgeOwnModelVerifyResult = {
+  ok: boolean;
+  message: string;
+  info?: ForgeOwnModelInfo;
+};
+
 export type ForgeResult = {
   ok: boolean;
   canceled?: boolean;

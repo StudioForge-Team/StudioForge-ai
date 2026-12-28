@@ -150,7 +150,8 @@ test("the always-sent rules and app loop push game requests into Studio instead 
   assert.match(main, /No game was built yet/);
   assert.match(main, /let changedThisTurn = false;/);
   assert.match(main, /changedThisTurn = true;/);
-  assert.match(main, /const failedBuildTurn = studioBuildRequest && !changedThisTurn && workNudges > 0;/);
+  assert.match(main, /const failedBuildTurn = studioBuildRequest && !changedThisTurn && !generatedAssetThisTurn && workNudges > 0;/);
+  assert.match(main, /generatedAssetThisTurn = true;/, "local asset tools must not trigger Studio build nudges");
   assert.match(main, /const lessonMinChars = forgeChatMinAnswerChars\(turnQuestion\);/);
   assert.match(main, /trim\(\)\.length >= lessonMinChars && !failedBuildTurn/, "a failed build reply is not learned as a chat lesson");
   assert.match(main, /optsOutOfStudioBuild\(answered\)/, "an ask_user answer can opt out of building");
