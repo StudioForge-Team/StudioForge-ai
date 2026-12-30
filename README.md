@@ -7,7 +7,7 @@
 [![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4?logo=windows&logoColor=white)](#windows)
 [![macOS](https://img.shields.io/badge/macOS-Apple%20Silicon%20%7C%20Intel-000000?logo=apple&logoColor=white)](#macos)
 [![Electron](https://img.shields.io/badge/Electron-45-47848F?logo=electron&logoColor=white)](#built-with)
-[![Version](https://img.shields.io/badge/version-0.1.37-6b8cff)](#release-details)
+[![Version](https://img.shields.io/badge/version-0.1.38-6b8cff)](#release-details)
 [![License](https://img.shields.io/badge/license-proprietary-555)](LICENSE)
 
 **The AI game maker for Roblox Studio.**<br />
@@ -159,18 +159,18 @@ CI runs typecheck and tests on Linux, and builds on macOS and Windows. Tag pushe
 
 ## Release details
 
-- **Version:** 0.1.37 (Windows builds; macOS builds remain 0.1.30 until the next macOS release build)
+- **Version:** 0.1.38 (Windows builds; macOS builds remain 0.1.30 until the next macOS release build)
 - **Website:** [studioforge-ai-opcu6x.freebuff.site](https://studioforge-ai-opcu6x.freebuff.site) — downloads, screenshots and release notes
-- **Windows installer:** `StudioForge.Installer.exe` (453,276,226 bytes) — keyless 0.1.37 build with no owner keys and no relay address
-- **SHA-256 (Windows installer):** `a0cfa2d545dd6d291fadb9c49e95f0e725bf5ebc07eee452f6ec26815fd1513b`
-- **Windows portable:** `StudioForge-0.1.37-win-x64-portable.zip` (532,300,960 bytes) — keyless 0.1.37 build with no owner keys and no relay address; unzip and run `win-unpacked\StudioForge AI.exe`; no installation
-- **SHA-256 (Windows portable):** `a9ed6a985d9901eb429f49ef07e77b00d14e314c3059cff70f7fb2c6c348f20b`
-- **Windows app bundle:** `StudioForge-0.1.37-windows-app.zip` (64,405,306 bytes) — built app code and bundled weights for inspection, not an installer; it does not include the trainer runtime or the 3D asset folders
-- **SHA-256 (Windows app bundle):** `dcab5dac48e3f27ba15c3041d7791dcfb3bb950012f01eccae40c3a9ccb14b31`
+- **Windows installer:** `StudioForge.Installer.exe` (453,283,087 bytes) — keyless 0.1.38 build with no owner keys and no relay address
+- **SHA-256 (Windows installer):** `0052d994e050a9982032c04916166535d06652740d2bab1c9bbd9105f4e08a52`
+- **Windows portable:** `StudioForge-0.1.38-win-x64-portable.zip` (532,306,129 bytes) — keyless 0.1.38 build with no owner keys and no relay address; unzip and run `win-unpacked\StudioForge AI.exe`; no installation
+- **SHA-256 (Windows portable):** `26170b351afa579627633d7b2d113373e73caf39d4747e00f580d59cbc1be5b4`
+- **Windows app bundle:** `StudioForge-0.1.38-windows-app.zip` (64,410,289 bytes) — built app code and bundled weights for inspection, not an installer; it does not include the trainer runtime or the 3D asset folders
+- **SHA-256 (Windows app bundle):** `4b079f79ecafe8bdf20241775974f2ba6eddb3dcbe3fbefec0a5af674ceb7a8e`
 - **macOS (0.1.30):** `StudioForge-0.1.30-arm64.dmg` (200,514,416 bytes) and `StudioForge-0.1.30-x64.dmg` (204,561,510 bytes), plus matching update zips `StudioForge-0.1.30-arm64.zip` (195,896,770 bytes) and `StudioForge-0.1.30-x64.zip` (199,947,463 bytes) — unsigned keyless builds
 - **SHA-256 (macOS):** arm64 DMG `21c22fdb69ee9501fd4e721892d7cb662ce06a13b7a5417e7391b3b88b5afb67`; arm64 ZIP `77474d8181d8f4a767a180177c8c1548de80971bb17f193846bbea2ee6b59476`; x64 DMG `9c6b5b125ed2ccdd31b045c2e0d50566c4034245c5b9fa31a2b0e23ab160c68e`; x64 ZIP `2cf8df6cc8560bdd5754ee1c5fa0be3290d91fa64544c51aece12490164718d1`
 - **Checksums:** [SHA256SUMS.txt](SHA256SUMS.txt) covers the Windows installer, portable zip, app bundle zip, macOS DMGs and update zips, `latest.yml`, and `latest-mac.yml`; the two `latest` manifests also carry SHA-512 hashes for every file they list.
-- **Updates:** The public Windows 0.1.37 builds ship without an update feed, so they do not check automatically: download the new installer or portable zip and install it over the old version. The app's App updates card shows the same note. On macOS, download the new `.dmg` until the build is signed and notarized.
+- **Updates:** The public Windows 0.1.38 builds ship without an update feed, so they do not check automatically: download the new installer or portable zip and install it over the old version. The app's App updates card shows the same note. On macOS, download the new `.dmg` until the build is signed and notarized.
 - **Changelog:** [CHANGELOG.md](CHANGELOG.md)
 - **License:** [Proprietary](LICENSE)
 

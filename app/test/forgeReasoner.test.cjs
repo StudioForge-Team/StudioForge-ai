@@ -1538,7 +1538,7 @@ test("package scripts bundle the reasoner, lesson memory and docs index", () => 
   assert.ok(extras.includes("resources/forge-search-index.json=>trainer/forge-search-index.json"), "docs index must be bundled");
   assert.ok(extras.includes("resources/forge-wordbook.json.gz=>trainer/forge-wordbook.json.gz"), "the local wordbook must be bundled");
   assert.ok(extras.includes("resources/forge-wordbook.LICENSE.txt=>trainer/forge-wordbook.LICENSE.txt"), "the wordbook license must be bundled");
-  assert.equal(pkg.version, "0.1.37");
+  assert.equal(pkg.version, "0.1.38");
   const checkSource = fs.readFileSync(path.join(__dirname, "..", "scripts", "check-teacher-pack.cjs"), "utf8");
   assert.match(checkSource, /ownModelReasoner/);
   assert.match(checkSource, /ownModelWordbook/);

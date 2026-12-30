@@ -863,3 +863,30 @@
   .mission-card:hover { transform: none; }
 }
 
+
+/* Studio connection states: the HUD pill doubles as the entry point to the Studio panel. */
+.agent-state.linking {
+  border-color: color-mix(in srgb, var(--accent) 34%, var(--border));
+  color: color-mix(in srgb, var(--accent) 82%, var(--text));
+  background: color-mix(in srgb, var(--accent) 8%, var(--panel));
+}
+.agent-state.linking .agent-state-dot {
+  background: var(--accent);
+  box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 42%, transparent);
+  animation: agent-state-pulse 1.6s ease-out infinite;
+}
+.agent-state.as-button {
+  cursor: pointer;
+  font-family: inherit;
+  transition: border-color 0.15s, color 0.15s, background 0.15s;
+}
+.agent-state.as-button:hover {
+  border-color: color-mix(in srgb, var(--accent) 40%, var(--border));
+  color: var(--text);
+}
+.agent-state.as-button:focus-visible { outline: none; box-shadow: var(--ring); }
+.empty-signal.linking .empty-signal-dot {
+  background: var(--accent);
+  box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 42%, transparent);
+  animation: agent-state-pulse 1.6s ease-out infinite;
+}

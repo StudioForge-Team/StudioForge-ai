@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { RENDERER_INDEX } from "./ipcSender";
-import { RobloxBridge, openStudio, studioLaunchFromEnv, type PairingState } from "./roblox";
+import { RobloxBridge, openStudio, studioInstalled, studioLaunchFromEnv, studioRunning, type PairingState } from "./roblox";
 import { registerMeshIpc } from "./meshIpc";
 import { registerTrainIpc } from "./trainIpc";
 import { setOwnFieldDirectory } from "./ownTrainer";
@@ -263,7 +263,10 @@ function scheduleAutoConnect() {
 async function autoConnectNow() {
   if (!autoConnect) return;
   const state = bridge.getState();
-  if (state.status === "connected" || state.status === "connecting") return;
+  if (state.status === "connected") return;
+  // A start that is still working keeps the bridge; only an attempt that went quiet is replaced.
+  const quiet = state.status === "connecting" && autoAttemptAt > 0 && Date.now() - autoAttemptAt > AUTO_ATTEMPT_LIMIT_MS;
+  if (state.status === "connecting" && !quiet) return;
   autoAttemptAt = Date.now();
   const next = await bridge.connect();
   const code = "code" in next ? next.code : undefined;
@@ -272,12 +275,14 @@ async function autoConnectNow() {
 
 /**
  * Keeps auto-pairing after every state change: silently while Studio is simply not open yet, and with
- * a fresh attempt when a connecting attempt goes quiet.
+ * a fresh attempt when a connecting attempt goes quiet. While the bridge waits for Studio to attach
+ * it polls by itself, so no timer is needed.
  */
 function watchAutoConnect(s: PairingState) {
   if (!autoConnect) return;
   if (s.status === "connected") return clearAutoTimer();
   if (s.status === "connecting") {
+    if (s.stage === "wait") return;
     if (autoAttemptAt && Date.now() - autoAttemptAt > AUTO_ATTEMPT_LIMIT_MS) {
       autoAttemptAt = 0;
       scheduleAutoConnect();
@@ -963,10 +968,31 @@ ipcMain.handle("files:pickImage", async () => {
   return { name: path.basename(file), dataUrl: `data:${mime};base64,${bytes.toString("base64")}` };
 });
 
+/** One Connect request at a time: two quick clicks must not open Studio twice or restart the bridge. */
+let studioConnect: Promise<PairingState> | null = null;
 ipcMain.handle("studio:connect", () => {
   autoConnect = true;
   clearAutoTimer();
-  return bridge.connect();
+  if (studioConnect) return studioConnect;
+  studioConnect = (async () => {
+    const state = bridge.getState();
+    if (state.status === "connected") return state;
+    if (state.status === "connecting" && state.stage !== "wait") return state;
+    // Pressing Connect is a clear request to pair: if Studio is installed but closed, open it and
+    // let the running bridge wait for it. Silent auto-pairing never opens Studio on its own.
+    let openedStudio = false;
+    try {
+      if (!(await studioRunning()) && studioInstalled()) {
+        openedStudio = openStudio().ok;
+      }
+    } catch {
+      /* keep pairing even if the Studio check fails */
+    }
+    return bridge.connect({ openingStudio: openedStudio });
+  })().finally(() => {
+    studioConnect = null;
+  });
+  return studioConnect;
 });
 ipcMain.handle("studio:disconnect", () => {
   // A deliberate disconnect is honoured: auto-pairing stops until Connect is pressed again.

@@ -32,6 +32,7 @@ const image = `data:image/svg+xml,${encodeURIComponent(
 
 const isModelFlow = state === "flow" && (flow === "models" || flow === "forge" || flow === "ultracode");
 const isUltracodeFlow = state === "flow" && flow === "ultracode";
+const isStudioFlow = state === "flow" && flow === "studio";
 const settings = {
   baseUrl: isModelFlow ? FORGE_CHAT_BASE_URL : "https://openrouter.ai/api/v1",
   model: isModelFlow ? FORGE_CHAT_MODEL : "anthropic/claude-sonnet-4",
@@ -198,6 +199,86 @@ const connectedStudio = {
   checkedAt: Date.now() - 8_000,
 };
 
+type MockStudioState = {
+  status: string;
+  stage?: string;
+  step?: string;
+  instances?: Array<{ id: string; name: string; placeId?: string }>;
+  activeId?: string | null;
+  checkedAt?: number;
+};
+type MockStudioWindow = { id: string; name: string; placeId?: string };
+
+// Scripted Studio bridge for the `studio` flow: starts idle, waits after Connect (like the real
+// bridge while Studio's plugin has not attached), then reports two windows so the panel's window
+// chooser and the HUD/sidebar/composer entry points can be driven end to end.
+const studioMock = (() => {
+  const listeners = new Set<(s: unknown) => void>();
+  const windows: MockStudioWindow[] = [
+    { id: "harness-place", name: "Lava Cavern", placeId: "7421906351" },
+    { id: "harness-place-2", name: "Obby Prototype", placeId: "7421906999" },
+  ];
+  const tools = [
+    { name: "execute_luau", description: "Run Luau in a datamodel" },
+    { name: "multi_edit", description: "Apply edits to one script" },
+    { name: "script_read", description: "Read a script" },
+    { name: "get_console_output", description: "Read Studio output" },
+    { name: "get_studio_state", description: "Read the Studio state" },
+    { name: "screen_capture", description: "Capture the viewport" },
+  ];
+  let state: MockStudioState = { status: "idle" };
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const emit = (next: MockStudioState): MockStudioState => {
+    state = { ...next, checkedAt: Date.now() };
+    for (const fn of listeners) fn(state);
+    return state;
+  };
+  const waiting = () => state.status === "connecting" && state.stage === "wait";
+  return {
+    tools,
+    listeners,
+    getState: () => state,
+    windows,
+    connect: async () => {
+      if (timer) clearTimeout(timer);
+      emit({ status: "connecting", stage: "check", step: "Checking Roblox Studio installation" });
+      emit({ status: "connecting", stage: "bridge", step: "Starting the Studio MCP bridge" });
+      emit({ status: "connecting", stage: "wait", step: "Waiting for Roblox Studio — open your place, then it connects on its own" });
+      timer = setTimeout(() => {
+        timer = null;
+        emit({ status: "connected", instances: windows, activeId: windows[0].id });
+      }, 4000);
+      return state;
+    },
+    disconnect: async () => {
+      if (timer) clearTimeout(timer);
+      timer = null;
+      return emit({ status: "idle" });
+    },
+    setActive: (id: string) => {
+      if (state.status !== "connected") return state;
+      return emit({ ...state, activeId: id });
+    },
+    diagnose: () => [
+      { name: "Platform", ok: true, detail: "win32 x64" },
+      { name: "Roblox Studio installed", ok: true, detail: "Roblox Studio 0.751" },
+      { name: "Studio open", ok: state.status === "connected" || waiting(), detail: state.status === "connected" || waiting() ? "Studio is running" : "Studio is not running" },
+      { name: "MCP launcher (mcp.bat)", ok: true, detail: "AppData\\Local\\Roblox\\mcp.bat" },
+      { name: "Bridge running", ok: state.status === "connected" || state.status === "connecting", detail: state.status === "idle" ? "Not started" : "Connected to the Studio bridge" },
+      {
+        name: "MCP server enabled",
+        ok: state.status === "connected",
+        detail:
+          state.status === "connected"
+            ? "Studio answered a read-only request"
+            : waiting()
+              ? "The bridge is running and waiting for Roblox Studio to attach; check that the MCP server is on in Studio"
+              : "Unknown until the bridge connects",
+      },
+    ],
+  };
+})();
+
 const account = {
   configured: signedIn,
   signedIn,
@@ -359,16 +440,23 @@ const api = {
     exportSave: empty,
   },
   studio: {
-    state: async () => connectedStudio,
-    onState: () => () => undefined,
-    tools: async () => ({ tools: [], total: 0 }),
+    state: async () => (isStudioFlow ? studioMock.getState() : connectedStudio),
+    onState: (fn: (s: unknown) => void) => {
+      if (!isStudioFlow) return () => undefined;
+      studioMock.listeners.add(fn);
+      return () => { studioMock.listeners.delete(fn); };
+    },
+    tools: async () => (isStudioFlow ? { tools: studioMock.tools, total: 50 } : { tools: [], total: 0 }),
     devices: async () => [],
-    diagnose: async () => ({ ok: true }),
-    connect: empty,
-    disconnect: empty,
-    setActive: empty,
-    openStudio: empty,
-    refresh: empty,
+    diagnose: async () => (isStudioFlow ? studioMock.diagnose() : { ok: true }),
+    connect: async () => (isStudioFlow ? studioMock.connect() : { ok: true }),
+    disconnect: async () => (isStudioFlow ? studioMock.disconnect() : { ok: true }),
+    setActive: async (id: string) => {
+      if (isStudioFlow) studioMock.setActive(id);
+      return { ok: true };
+    },
+    openStudio: async () => ({ ok: true, message: "Roblox Studio opened." }),
+    refresh: async () => ({ ok: true, message: isStudioFlow ? `${studioMock.windows.length} Studio windows connected.` : "1 Studio window connected." }),
   },
   chat: {
     onEvent: (fn: (event: HarnessChatEvent) => void) => {

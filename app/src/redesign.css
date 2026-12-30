@@ -5771,3 +5771,50 @@ button.localai-model { width: 100%; text-align: left; font: inherit; color: inhe
 .ui-more > div, .ui-more > p { margin: 5px 0 0; color: var(--muted); font-size: 11px; line-height: 1.5; max-width: 72ch; }
 .generator-settings-foot { display: flex; align-items: flex-start; gap: 8px; margin-top: -8px; padding-top: 11px; border-top: 1px solid var(--border); color: var(--muted); font-size: 10.8px; line-height: 1.5; }
 .generator-settings-foot .generator-info-mark { border-color: var(--border); color: var(--accent); }
+
+/* Roblox Studio connection panel and its entry points: sidebar row, HUD pill, composer chip. */
+.studio-panel { width: min(560px, calc(100vw - 40px)); height: auto; max-height: min(720px, calc(100vh - 60px)); }
+.studio-panel-body { padding: 16px 22px 20px; overflow-y: auto; display: flex; flex-direction: column; gap: 14px; }
+.studio-status { display: flex; align-items: flex-start; gap: 11px; padding: 12px 14px; border: 1px solid var(--border); border-radius: 12px; background: color-mix(in srgb, var(--panel-2) 70%, transparent); }
+.studio-status.ok { border-color: color-mix(in srgb, var(--ok) 36%, var(--border)); background: color-mix(in srgb, var(--ok) 8%, var(--panel)); }
+.studio-status.wait { border-color: color-mix(in srgb, var(--accent) 34%, var(--border)); background: color-mix(in srgb, var(--accent) 7%, var(--panel)); }
+.studio-status.err { border-color: color-mix(in srgb, var(--err) 36%, var(--border)); background: color-mix(in srgb, var(--err) 7%, var(--panel)); }
+.studio-status-dot { width: 9px; height: 9px; flex: none; margin-top: 4px; border-radius: 50%; background: var(--muted); }
+.studio-status.ok .studio-status-dot { background: var(--ok); box-shadow: 0 0 0 4px color-mix(in srgb, var(--ok) 14%, transparent); }
+.studio-status.wait .studio-status-dot { background: var(--accent); box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 42%, transparent); animation: agent-state-pulse 1.6s ease-out infinite; }
+.studio-status.err .studio-status-dot { background: var(--err); box-shadow: 0 0 0 4px color-mix(in srgb, var(--err) 14%, transparent); }
+.studio-status-copy { min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.studio-status-title { font-size: 13.5px; font-weight: 600; line-height: 1.3; color: var(--text); overflow-wrap: anywhere; }
+.studio-status-error { font-size: 12.5px; line-height: 1.4; color: color-mix(in srgb, var(--err) 78%, var(--text)); overflow-wrap: anywhere; }
+.studio-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.studio-notice { padding: 0 2px; overflow-wrap: anywhere; }
+.studio-section { display: flex; flex-direction: column; gap: 8px; }
+.studio-section .side-label { padding: 0; }
+.studio-windows { display: flex; flex-direction: column; gap: 6px; }
+.studio-window { display: flex; align-items: center; gap: 9px; min-height: 38px; padding: 6px 11px; border: 1px solid var(--border); border-radius: 10px; background: transparent; color: var(--muted); font: inherit; font-size: 12.8px; text-align: left; cursor: pointer; }
+.studio-window:hover { border-color: color-mix(in srgb, var(--accent) 30%, var(--border)); color: var(--text); }
+.studio-window.on { border-color: color-mix(in srgb, var(--accent) 46%, var(--border)); background: color-mix(in srgb, var(--accent) 10%, var(--panel)); color: var(--text); }
+.studio-window:focus-visible { outline: none; box-shadow: var(--ring); }
+.studio-window-dot { width: 7px; height: 7px; flex: none; border-radius: 50%; background: var(--muted); }
+.studio-window.on .studio-window-dot { background: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 16%, transparent); }
+.studio-window-place { margin-left: auto; flex: none; }
+.studio-tools { flex-direction: row; align-items: center; gap: 8px; padding: 8px 11px; border: 1px solid var(--border); border-radius: 10px; color: var(--muted); font-size: 12px; }
+.studio-tools .icon { flex: none; color: var(--accent); }
+.studio-diag-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.studio-diag { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.studio-diag li { display: grid; grid-template-columns: 18px minmax(104px, auto) 1fr; align-items: start; gap: 8px; font-size: 12.3px; line-height: 1.4; }
+.studio-diag li.studio-diag-loading { display: block; }
+.studio-diag-mark { display: inline-flex; align-items: center; justify-content: center; width: 17px; height: 17px; margin-top: 1px; border-radius: 50%; background: color-mix(in srgb, var(--ok) 14%, transparent); color: var(--ok); }
+.studio-diag li.warn .studio-diag-mark { background: color-mix(in srgb, var(--warn) 16%, transparent); color: var(--warn); }
+.studio-diag-name { color: var(--text); font-weight: 550; overflow-wrap: anywhere; }
+.studio-diag-detail { min-width: 0; overflow-wrap: anywhere; }
+.studio-help { margin: 0; line-height: 1.45; }
+.studio-chip { display: inline-flex; align-items: center; gap: 5px; flex: none; height: 30px; padding: 0 10px; border-radius: 8px; border-color: color-mix(in srgb, var(--warn) 40%, var(--border)); background: color-mix(in srgb, var(--warn) 8%, var(--panel)); color: color-mix(in srgb, var(--warn) 72%, var(--text)); font-size: 12px; font-weight: 600; white-space: nowrap; cursor: pointer; }
+.studio-chip:hover { border-color: color-mix(in srgb, var(--warn) 60%, var(--border)); color: var(--text); }
+.studio-chip.busy { border-color: color-mix(in srgb, var(--accent) 40%, var(--border)); background: color-mix(in srgb, var(--accent) 8%, var(--panel)); color: color-mix(in srgb, var(--accent) 82%, var(--text)); }
+.studio-chip.failed { border-color: color-mix(in srgb, var(--err) 40%, var(--border)); background: color-mix(in srgb, var(--err) 8%, var(--panel)); color: color-mix(in srgb, var(--err) 76%, var(--text)); }
+.studio-chip .icon { flex: none; }
+.studio-chip:focus-visible { outline: none; box-shadow: var(--ring); }
+.side-studio.on .dot.ok { box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 12%, transparent); }
+button.side-studio-error { display: -webkit-box; width: 100%; text-align: left; background: none; border: 0; font-family: inherit; cursor: pointer; }
+button.side-studio-error:hover { color: var(--text); }

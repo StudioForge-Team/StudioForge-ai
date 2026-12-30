@@ -36,6 +36,8 @@ export type ErrorCause = {
   source: "provider" | "network" | "studio" | "app" | "unknown";
   /** One concrete action the user can take. */
   next: string;
+  /** True when connecting Studio (and retrying) can fix the failure, so the chat offers that button. */
+  connectStudio?: boolean;
   /** Present for a busy provider so the chat can show the exact wait, not a generic failure. */
   retrySeconds?: number;
 };
@@ -168,6 +170,14 @@ export function explainError(message: string, retrySeconds?: number): ErrorCause
       cause: "The selected Studio window changed while the task was running",
       source: "studio",
       next: "The result was discarded to protect your place. Check the selected window, then retry.",
+    };
+  }
+  if (/Studio is not connected|Studio is not linked|No Studio instance selected|Studio bridge/i.test(m)) {
+    return {
+      cause: "Roblox Studio is not connected",
+      source: "studio",
+      connectStudio: true,
+      next: "Open your place in Roblox Studio, connect Studio (the app opens Studio for you when it is closed), then press Retry.",
     };
   }
   if (/is busy|free capacity is busy|quota/i.test(m)) {

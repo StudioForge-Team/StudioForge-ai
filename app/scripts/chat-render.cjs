@@ -71,7 +71,7 @@ for (const width of [1100, 1300, 1600]) {
 }
 // End-to-end chat flows use the scripted transport in harness.tsx. They run once at the real
 // workspace width instead of multiplying the visual matrix.
-for (const flow of ["send", "stop", "error", "history", "switch", "notice", "forge", "ultracode"]) {
+for (const flow of ["send", "stop", "error", "history", "switch", "notice", "forge", "ultracode", "studio"]) {
   scenarios.push({
     name: `flow-${flow}`,
     width: 1600,
@@ -107,6 +107,18 @@ scenarios.push({
   appearance: "light",
   themeId: THEME_IDS.light,
   flow: "ultracode",
+});
+// The Studio connection panel is checked in the light theme too, so its status card, diagnostics
+// and window chooser are proven on both surfaces.
+scenarios.push({
+  name: "flow-studio-light",
+  width: 1600,
+  height: 900,
+  state: "flow",
+  theme: "light",
+  appearance: "light",
+  themeId: THEME_IDS.light,
+  flow: "studio",
 });
 const onlyScenario = process.env.CHAT_SCENARIO?.trim();
 if (onlyScenario) {
@@ -1285,6 +1297,79 @@ async function runFlow(win, scenario, checks) {
     await page(win, "window.__chatHarness.failSettingsSelect(false)");
     await page(win, "window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))");
     await waitFor(win, "!document.querySelector('.model-picker')", "the picker to close after the rejected pick");
+    await capture(win, scenario.name);
+    return { probe: await page(win, PROBE), checks };
+  }
+
+  if (scenario.flow === "studio") {
+    const text = (selector) => page(win, `document.querySelector(${JSON.stringify(selector)})?.textContent?.trim() ?? null`);
+    const panelRect = () => page(win, `(() => { const el = document.querySelector('.studio-panel'); if (!el) return null; const r = el.getBoundingClientRect(); return { top: r.top, left: r.left, right: r.right, bottom: r.bottom, vw: innerWidth, vh: innerHeight }; })()`);
+    // 1. Before connecting, every entry point offers the connection.
+    assert(checks, (await text(".agent-state-label")) === "Chat only", "the HUD pill starts as Chat only");
+    assert(checks, (await text(".studio-chip")) === "Connect Studio", "the composer offers Connect Studio");
+    assert(checks, (await text(".side-studio")) === "Connect Studio", "the sidebar Studio row offers Connect Studio");
+    assert(checks, (await text(".empty-signal"))?.includes("Studio not linked"), "the empty chat names the missing Studio link");
+
+    // 2. The sidebar row opens the connection panel with live diagnostics.
+    await page(win, "document.querySelector('.side-studio')?.click()");
+    await waitFor(win, "document.querySelector('.studio-panel[role=dialog]')", "the Studio panel");
+    await waitFor(win, "document.querySelectorAll('.studio-diag li').length >= 6", "the read-only connection check");
+    await settle(win);
+    assert(checks, (await text(".studio-status-title")) === "Not connected", "the panel starts Not connected");
+    assert(checks, (await text(".studio-panel .btn.primary")) === "Connect Studio", "the panel offers Connect Studio");
+    const idle = await panelRect();
+    assert(checks, idle && idle.top >= 0 && idle.left >= 0 && idle.bottom <= idle.vh + 1 && idle.right <= idle.vw + 1, `the Studio panel fits in the viewport (${JSON.stringify(idle)})`);
+    const smallTargets = await page(win, "[...document.querySelectorAll('.studio-panel button')].filter((b) => { const r = b.getBoundingClientRect(); return r.width > 0 && r.height > 0 && r.height < 24; }).length");
+    assert(checks, smallTargets === 0, `every Studio panel control is at least 24px high (${smallTargets} below)`);
+    await capture(win, `${scenario.name}-panel-idle`);
+
+    // 3. Connect keeps the bridge waiting until Studio attaches; the HUD, chip and sidebar follow.
+    await page(win, "document.querySelector('.studio-panel .btn.primary')?.click()");
+    await waitFor(win, "document.querySelector('.studio-status-title')?.textContent?.includes('Waiting for Roblox Studio')", "the waiting state");
+    await settle(win);
+    assert(checks, (await text(".studio-status-copy"))?.includes("open your place"), "the waiting state explains that Studio connects on its own");
+    assert(checks, (await text(".agent-state-label")) === "Waiting for Studio", "the HUD pill shows the wait state");
+    assert(checks, (await text(".studio-chip")) === "Waiting for Studio", "the composer chip shows the wait state");
+    assert(checks, (await text(".side-studio")) === "Waiting for Studio…", "the sidebar row shows the wait state");
+    const waitDiag = await page(win, "[...document.querySelectorAll('.studio-diag li')].map((li) => li.textContent).join(' | ')");
+    assert(checks, waitDiag.includes("waiting for Roblox Studio to attach"), "the connection check explains the running bridge");
+    await capture(win, `${scenario.name}-panel-wait`);
+
+    // 4. Studio attaches: the panel shows both windows, the tool list and the enabled server check.
+    await waitFor(win, "document.querySelector('.studio-status.ok')", "the connected state", 9000);
+    await waitFor(win, "document.querySelectorAll('.studio-window').length === 2", "the window chooser");
+    await waitFor(win, "document.querySelector('.studio-tools')?.textContent?.includes('Studio tools ready')", "the Studio tool count");
+    await waitFor(win, "document.querySelectorAll('.studio-diag li.ok').length >= 6", "the passing connection check");
+    await settle(win);
+    assert(checks, (await text(".studio-status-title")) === "Connected · 2 Studio windows", "the connected title names both windows");
+    assert(checks, (await text(".studio-tools")) === "6 Studio tools ready for chat · 50 tools on the bridge", "the tool count separates chat tools from the full bridge list");
+    assert(checks, (await page(win, "document.querySelectorAll('.studio-window[aria-checked=true]').length")) === 1, "exactly one window is selected");
+    assert(checks, (await page(win, "document.querySelector('.studio-window[aria-checked=true]')?.textContent"))?.includes("Lava Cavern"), "the first window starts selected");
+    await capture(win, `${scenario.name}-panel-connected`);
+
+    // 5. Choosing the other window updates the sidebar and the HUD.
+    await page(win, "[...document.querySelectorAll('.studio-window')][1]?.click()");
+    await waitFor(win, "document.querySelectorAll('.studio-window')[1]?.getAttribute('aria-checked') === 'true'", "the second window to become active");
+    await waitFor(win, "document.querySelector('.side-studio')?.textContent?.includes('Obby Prototype')", "the sidebar to name the active window");
+    assert(checks, (await text(".agent-state-label")) === "Studio linked", "the HUD pill shows Studio linked");
+    assert(checks, (await text(".studio-status-copy"))?.includes("Obby Prototype"), "the panel names the active window");
+
+    // 6. Escape closes the panel; the composer no longer offers a connection chip.
+    await page(win, "document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))");
+    await waitFor(win, "!document.querySelector('.studio-panel')", "the Studio panel to close on Escape");
+    assert(checks, (await page(win, "Boolean(document.querySelector('.studio-chip'))")) === false, "the composer chip disappears once Studio is linked");
+    assert(checks, (await page(win, "Boolean(document.querySelector('.agent-state.as-button.linked'))")) === true, "the HUD pill keeps opening the panel from its linked state");
+
+    // 7. The HUD pill reopens the panel; Disconnect returns every entry point to the idle state.
+    await page(win, "document.querySelector('.agent-state.as-button')?.click()");
+    await waitFor(win, "document.querySelector('.studio-status.ok')", "the connected panel from the HUD pill");
+    await page(win, "[...document.querySelectorAll('.studio-panel .btn')].find((b) => b.textContent?.includes('Disconnect'))?.click()");
+    await waitFor(win, "document.querySelector('.studio-status-title')?.textContent === 'Not connected'", "the idle state after Disconnect");
+    await waitFor(win, "document.querySelector('.studio-chip')?.textContent?.includes('Connect Studio')", "the composer chip after Disconnect");
+    assert(checks, (await text(".agent-state-label")) === "Chat only", "the HUD pill returns to Chat only");
+    assert(checks, (await text(".side-studio")) === "Connect Studio", "the sidebar row returns to Connect Studio");
+    await page(win, "document.querySelector('.studio-panel .icon-btn')?.click()");
+    await waitFor(win, "!document.querySelector('.studio-panel')", "the panel to close from its close button");
     await capture(win, scenario.name);
     return { probe: await page(win, PROBE), checks };
   }

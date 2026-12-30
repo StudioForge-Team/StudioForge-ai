@@ -146,11 +146,17 @@ export class McpStdioClient {
     }
 
     try {
-      const result = await this.request("initialize", {
-        protocolVersion: LATEST_PROTOCOL_VERSION,
-        capabilities: {},
-        clientInfo: { name: "studioforge-ai", version: "0.1.0" },
-      });
+      // The Studio launcher answers initialize in well under a second. A long wait here only
+      // hides a broken or busy launcher, so the handshake gets a shorter limit than tool calls.
+      const result = await this.request(
+        "initialize",
+        {
+          protocolVersion: LATEST_PROTOCOL_VERSION,
+          capabilities: {},
+          clientInfo: { name: "studioforge-ai", version: "0.1.0" },
+        },
+        { timeoutMs: Math.min(this.requestTimeoutMs, 20_000) },
+      );
       if (!isRecord(result) || typeof result.protocolVersion !== "string") {
         throw new Error(`Server sent invalid initialize result: ${JSON.stringify(result)}`);
       }

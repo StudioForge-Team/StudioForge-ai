@@ -10,6 +10,13 @@ const execFileAsync = promisify(execFile);
 /** Studio ships its MCP server inside the app bundle on macOS; there is no .bat wrapper. */
 const MAC_STUDIO_MCP = "/Applications/RobloxStudio.app/Contents/MacOS/StudioMCP";
 
+/** How often a running bridge asks for Studio windows while it waits for Studio to attach. */
+const STUDIO_WAIT_POLL_MS = 2500;
+/** One wait poll gives up after this long, so a busy Studio cannot pile up calls. */
+const STUDIO_POLL_TIMEOUT_MS = 8000;
+/** The first read-only check gets a little longer, because Studio may still be loading the place. */
+const STUDIO_VERIFY_TIMEOUT_MS = 15000;
+
 export type StudioInstance = { id: string; name: string; placeId?: string };
 
 /** Captures the exact window and bridge connection a turn started with. */
@@ -29,7 +36,7 @@ export function studioLaunch(platform: NodeJS.Platform, launcher: string | null)
 }
 
 /** Step in the pairing flow, so the panel can show a checklist instead of a bare spinner. */
-export type StudioStage = "check" | "bridge" | "verify" | "retry";
+export type StudioStage = "check" | "bridge" | "verify" | "wait" | "retry";
 
 /** Why pairing stopped. The panel picks its next action from this, not from prose. */
 export type PairingCode =
@@ -303,6 +310,13 @@ export class RobloxBridge {
   private activeId: string | null = null;
   /** Cached per connection: the Studio tool list does not change while the bridge is up. */
   private tools: StudioTool[] | null = null;
+  /** Timer and counter of the wait loop that keeps a running bridge alive until Studio attaches. */
+  private waitTimer: NodeJS.Timeout | null = null;
+  private waitChecks = 0;
+  /** The attempt that is starting right now, shared by duplicate Connect clicks. */
+  private connecting: Promise<PairingState> | null = null;
+  /** Advances on every new attempt and on disconnect, so a superseded attempt stops silently. */
+  private attempt = 0;
 
   getState(): PairingState {
     return this.state;
@@ -341,10 +355,23 @@ export class RobloxBridge {
   }
 
   /** Step-by-step pairing: detect launcher, start bridge, verify with a read-only call. */
-  async connect(): Promise<PairingState> {
+  async connect(options: { openingStudio?: boolean } = {}): Promise<PairingState> {
+    // A second Connect click while the first attempt is still starting shares that attempt.
+    if (this.connecting) return this.connecting;
+    const attempt = this.doConnect(options.openingStudio === true).finally(() => {
+      if (this.connecting === attempt) this.connecting = null;
+    });
+    this.connecting = attempt;
+    return attempt;
+  }
+
+  private async doConnect(openingStudio: boolean): Promise<PairingState> {
+    const ticket = ++this.attempt;
     this.wantConnected = true;
     if (this.retryTimer) clearTimeout(this.retryTimer);
+    this.stopWaiting();
     await this.disconnectTransport();
+    if (ticket !== this.attempt) return this.getState();
     this.set({ status: "connecting", step: "Checking Roblox Studio installation", stage: "check" });
 
     if (process.platform !== "win32" && process.platform !== "darwin" && !this.launch) {
@@ -364,46 +391,107 @@ export class RobloxBridge {
     }
 
     const running = await studioRunning();
+    if (ticket !== this.attempt) return this.getState();
     this.set({ status: "connecting", step: "Starting the Studio MCP bridge", stage: "bridge" });
     const launch = this.launch ?? studioLaunch(process.platform, launcher);
+    let client: McpStdioClient;
     try {
-      this.client = new McpStdioClient(launch);
+      client = new McpStdioClient(launch);
+      this.client = client;
       this.connection++;
-      this.client.onclose = () => void this.onDisconnected();
-      await this.client.connect();
+      client.onclose = () => void this.onDisconnected(client);
+      await client.connect();
     } catch (err) {
+      if (ticket !== this.attempt) return this.getState();
       await this.disconnectTransport();
       const hint = running
         ? "In Studio, open Assistant ⟩ Manage MCP Servers and turn on \"Enable Studio as MCP server\", then press Retry."
         : "Roblox Studio does not appear to be running. Open your place, turn on Assistant ⟩ Manage MCP Servers ⟩ \"Enable Studio as MCP server\", then press Retry.";
       return this.fail(running ? "mcp-disabled" : "studio-closed", "Bridge", errMsg(err), hint);
     }
+    if (ticket !== this.attempt) return this.getState();
 
     this.set({ status: "connecting", step: "Verifying with a read-only request", stage: "verify" });
+    let instances: StudioInstance[];
     try {
-      const instances = await this.listInstances();
-      if (instances.length === 0) {
-        await this.disconnectTransport();
-        const stillRunning = await studioRunning();
-        return this.fail(
-          stillRunning ? "mcp-disabled" : "studio-closed",
-          "Studio",
-          "The bridge is running, but no Studio window answered.",
-          stillRunning
-            ? "In Studio, open Assistant ⟩ Manage MCP Servers and turn on \"Enable Studio as MCP server\", then press Retry."
-            : "Roblox Studio is not running. Open your place, enable the MCP server in Assistant ⟩ Manage MCP Servers, then press Retry.",
-        );
-      }
-      this.retries = 0;
-      this.tools = null;
-      if (!this.activeId || !instances.some((i) => i.id === this.activeId)) this.activeId = instances[0].id;
-      const next: PairingState = { status: "connected", instances, activeId: this.activeId, checkedAt: Date.now() };
-      this.set(next);
-      return next;
+      instances = await this.listInstances(STUDIO_VERIFY_TIMEOUT_MS);
     } catch (err) {
+      if (ticket !== this.attempt) return this.getState();
       await this.disconnectTransport();
       return this.fail("verify", "Verify", errMsg(err), "The bridge started but did not answer. Restart Studio and press Retry.");
     }
+    if (ticket !== this.attempt) return this.getState();
+    if (instances.length > 0) return this.markConnected(instances);
+
+    // The bridge is up, but Studio's Assistant plugin has not attached to it yet. Studio
+    // connects to this bridge on 127.0.0.1 and retries every few seconds, so keep the bridge
+    // alive and poll it. The earlier loop closed the bridge after one empty check, so Studio
+    // usually missed the short window and the app kept retrying while the place was open.
+    this.waitForStudio(client, running, openingStudio);
+    return this.getState();
+  }
+
+  /** Keeps a running bridge alive and polls it until Studio attaches or the user disconnects. */
+  private waitForStudio(client: McpStdioClient, running: boolean, openingStudio: boolean): void {
+    this.stopWaiting();
+    type WaitingState = { status: "connecting"; stage: "wait"; step: string };
+    const waitingState = (studioOpen: boolean): WaitingState => ({
+      status: "connecting",
+      stage: "wait",
+      step: openingStudio && !studioOpen
+        ? "Opening Roblox Studio — the bridge connects as soon as your place loads"
+        : studioOpen
+          ? "Waiting for Roblox Studio to connect — turn on Assistant ⟩ Manage MCP Servers ⟩ \"Enable Studio as MCP server\""
+          : "Waiting for Roblox Studio — open your place, then it connects on its own",
+    });
+    this.set(waitingState(running));
+    // A poll may still be running when a refresh, a new connect or a disconnect takes over.
+    const stillWaiting = () => this.client === client && this.state.status === "connecting" && this.state.stage === "wait";
+    const tick = async () => {
+      this.waitTimer = null;
+      if (!stillWaiting()) return;
+      this.waitChecks++;
+      try {
+        const instances = await this.listInstances(STUDIO_POLL_TIMEOUT_MS);
+        if (!stillWaiting()) return;
+        if (instances.length > 0) {
+          this.stopWaiting();
+          this.markConnected(instances);
+          return;
+        }
+      } catch {
+        // One slow poll is not a failure; the bridge's close handler owns a dead child.
+        if (!stillWaiting()) return;
+      }
+      // Every fourth poll, refresh the hint so it matches whether Studio is open now.
+      if (this.waitChecks % 4 === 0) {
+        const open = await studioRunning();
+        if (!stillWaiting()) return;
+        const next = waitingState(open);
+        const current = this.state;
+        if (current.status === "connecting" && current.stage === "wait" && current.step !== next.step) this.set(next);
+      }
+      this.waitTimer = setTimeout(() => void tick(), STUDIO_WAIT_POLL_MS);
+      this.waitTimer.unref?.();
+    };
+    this.waitTimer = setTimeout(() => void tick(), 600);
+    this.waitTimer.unref?.();
+  }
+
+  private stopWaiting(): void {
+    if (this.waitTimer) clearTimeout(this.waitTimer);
+    this.waitTimer = null;
+    this.waitChecks = 0;
+  }
+
+  /** Marks the bridge connected to the windows Studio reported. */
+  private markConnected(instances: StudioInstance[]): PairingState {
+    this.retries = 0;
+    this.tools = null;
+    if (!this.activeId || !instances.some((i) => i.id === this.activeId)) this.activeId = instances[0].id;
+    const next: PairingState = { status: "connected", instances, activeId: this.activeId, checkedAt: Date.now() };
+    this.set(next);
+    return next;
   }
 
   /** Every tool Studio exposes. Fetched once per connection and shared with the chat loop. */
@@ -415,9 +503,9 @@ export class RobloxBridge {
     return this.tools;
   }
 
-  async listInstances(): Promise<StudioInstance[]> {
+  async listInstances(timeoutMs?: number): Promise<StudioInstance[]> {
     if (!this.client) throw new Error("Not connected to the Studio bridge.");
-    const res = await this.client.callTool({ name: "list_roblox_studios", arguments: {} });
+    const res = await this.client.callTool({ name: "list_roblox_studios", arguments: {} }, timeoutMs ? { timeoutMs } : undefined);
     return parseStudioList(toolText(res));
   }
 
@@ -440,7 +528,7 @@ export class RobloxBridge {
     let lastError: unknown = null;
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
-        instances = await this.listInstances();
+        instances = await this.listInstances(STUDIO_POLL_TIMEOUT_MS);
         answered = true;
         if (instances.length > 0 && (!this.activeId || instances.some((item) => item.id === this.activeId))) break;
       } catch (err) {
@@ -467,6 +555,7 @@ export class RobloxBridge {
     }
     // Only a list that still lacks the window after both attempts is a real disappearance.
     if (!this.activeId || !instances.some((i) => i.id === this.activeId)) this.activeId = instances[0].id;
+    this.stopWaiting();
     this.set({ status: "connected", instances, activeId: this.activeId, checkedAt: Date.now() });
     return { ok: true, message: `${instances.length} Studio window${instances.length === 1 ? "" : "s"} connected.` };
   }
@@ -486,14 +575,21 @@ export class RobloxBridge {
       detail: launcher ?? `Not found. Looked in ${launcherCandidates().length} location(s).`,
     });
     steps.push({ name: "Bridge running", ok: this.client !== null, detail: this.client ? "Connected to the Studio bridge" : "Not started" });
+    const waiting = this.state.status === "connecting" && this.state.stage === "wait";
     steps.push({
       name: "MCP server enabled",
       ok: this.client !== null && this.state.status === "connected",
-      detail: this.client === null ? "Unknown until the bridge connects" : this.state.status === "connected" ? "Studio answered a read-only request" : "The bridge is running but Studio has not answered yet",
+      detail: this.client === null
+        ? "Unknown until the bridge connects"
+        : this.state.status === "connected"
+          ? "Studio answered a read-only request"
+          : waiting
+            ? "The bridge is running and waiting for Roblox Studio to attach; check that the MCP server is on in Studio"
+            : "The bridge is running but Studio has not answered yet",
     });
     if (this.client) {
       try {
-        const list = await this.listInstances();
+        const list = await this.listInstances(STUDIO_POLL_TIMEOUT_MS);
         steps.push({
           name: "Studio instances",
           ok: list.length > 0,
@@ -517,23 +613,36 @@ export class RobloxBridge {
   async disconnect() {
     this.wantConnected = false;
     this.retries = 0;
+    // A start that is still in flight belongs to the connection the user just dropped.
+    this.attempt++;
+    this.connecting = null;
     if (this.retryTimer) clearTimeout(this.retryTimer);
+    this.stopWaiting();
     await this.disconnectTransport();
     this.set({ status: "idle" });
   }
 
   private async disconnectTransport() {
+    const client = this.client;
+    this.client = null;
+    this.tools = null;
+    if (!client) return;
+    // A deliberate close is not a lost connection: detach the handler first, so the reconnect
+    // loop does not react to a child this bridge is itself replacing.
+    client.onclose = undefined;
     try {
-      await this.client?.close();
+      await client.close();
     } catch {
       /* already closed */
     }
-    this.client = null;
-    this.tools = null;
   }
 
-  private async onDisconnected(): Promise<void> {
+  private async onDisconnected(client: McpStdioClient): Promise<void> {
+    // Ignore a late close from a child that was already replaced or closed on purpose.
+    if (this.client !== client) return;
+    this.stopWaiting();
     this.client = null;
+    this.tools = null;
     if (!this.wantConnected) return;
     if (this.retries >= 5) {
       const running = await studioRunning();

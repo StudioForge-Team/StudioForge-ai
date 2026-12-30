@@ -188,7 +188,7 @@ function tokenLabel(usage?: Usage): string | null {
   return `${(out ?? input ?? 0).toLocaleString()} tokens`;
 }
 
-function TurnInner({ data, streaming, now, onRetry, onSwitchModel, onBranch, messageIndex, findMatch, keepLiveWorkOpen = false }: { data: TurnData; streaming: boolean; now: number; onRetry?: () => void; onSwitchModel?: () => void; onBranch?: (index: number) => void; messageIndex?: number; findMatch?: MessageMatch; keepLiveWorkOpen?: boolean }) {
+function TurnInner({ data, streaming, now, onRetry, onSwitchModel, onConnectStudio, onBranch, messageIndex, findMatch, keepLiveWorkOpen = false }: { data: TurnData; streaming: boolean; now: number; onRetry?: () => void; onSwitchModel?: () => void; onConnectStudio?: () => void; onBranch?: (index: number) => void; messageIndex?: number; findMatch?: MessageMatch; keepLiveWorkOpen?: boolean }) {
   const tools = data.tools ?? [];
   // Generated images belong in the reply itself; captures stay attached to the step that took them.
   const assets = tools.filter((t) => t.name === "generate_image" && t.status === "ok" && (t.image || t.imagePath));
@@ -351,8 +351,13 @@ function TurnInner({ data, streaming, now, onRetry, onSwitchModel, onBranch, mes
             <summary>Raw error</summary>
             <div className="turn-error-body">{data.errorMessage ?? data.content}</div>
           </details>
-          {!streaming && (onRetry || (onSwitchModel && (cause.source === "provider" || cause.source === "unknown"))) && (
+          {!streaming && (onRetry || (onSwitchModel && (cause.source === "provider" || cause.source === "unknown")) || (onConnectStudio && cause.connectStudio)) && (
             <div className="turn-error-actions">
+              {onConnectStudio && cause.connectStudio && (
+                <button className="btn small-btn" onClick={onConnectStudio}>
+                  <Icon name="plug" size={13} />Connect Studio
+                </button>
+              )}
               {onRetry && (
                 <button className="btn small-btn" onClick={onRetry}>
                   <Icon name={data.tools?.length ? "play" : "refresh"} size={13} />{data.tools?.length ? "Continue safely" : "Retry"}
@@ -452,6 +457,6 @@ function TurnInner({ data, streaming, now, onRetry, onSwitchModel, onBranch, mes
  * clock only matters while it streams, so a finished turn is never re-rendered for a new timestamp.
  */
 export const Turn = memo(TurnInner, (a, b) => {
-  if (a.data !== b.data || a.streaming !== b.streaming || a.onRetry !== b.onRetry || a.onSwitchModel !== b.onSwitchModel || a.onBranch !== b.onBranch || a.messageIndex !== b.messageIndex || a.findMatch?.key !== b.findMatch?.key || a.keepLiveWorkOpen !== b.keepLiveWorkOpen) return false;
+  if (a.data !== b.data || a.streaming !== b.streaming || a.onRetry !== b.onRetry || a.onSwitchModel !== b.onSwitchModel || a.onConnectStudio !== b.onConnectStudio || a.onBranch !== b.onBranch || a.messageIndex !== b.messageIndex || a.findMatch?.key !== b.findMatch?.key || a.keepLiveWorkOpen !== b.keepLiveWorkOpen) return false;
   return !a.streaming || a.now === b.now;
 });

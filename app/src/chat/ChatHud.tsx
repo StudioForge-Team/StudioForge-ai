@@ -3,13 +3,14 @@ import { shortcutText } from "../shortcutText";
 import { FORGE_CHAT_NAME } from "./forgeChatModel";
 import type { CopyState } from "../useCopyFeedback";
 
-type AgentState = { tone: string; label: string };
+type AgentState = { tone: string; label: string; title?: string };
 
 /** Mission header for the conversation: title, live agent state, and its global actions. */
 export function ChatHud({
   title,
   model,
   agentState,
+  onAgentState,
   findOpen,
   empty,
   pinned,
@@ -22,6 +23,8 @@ export function ChatHud({
   title: string;
   model: string;
   agentState: AgentState;
+  /** When set, the state pill opens the Roblox Studio connection panel. */
+  onAgentState?: () => void;
   findOpen: boolean;
   empty: boolean;
   pinned: boolean;
@@ -39,10 +42,24 @@ export function ChatHud({
         <h1 className="chat-hud-title" title={title}>{title}</h1>
       </div>
       <div className="chat-hud-meta">
-        <span className={`agent-state ${agentState.tone}`} role="status" aria-live="polite">
-          <span className="agent-state-dot" aria-hidden="true" />
-          <span className="agent-state-label">{agentState.label}</span>
-        </span>
+        {onAgentState ? (
+          <button
+            type="button"
+            className={`agent-state as-button ${agentState.tone}`}
+            onClick={onAgentState}
+            title={agentState.title ?? "Roblox Studio connection"}
+            aria-label={`${agentState.label}. Open Roblox Studio connection.`}
+            aria-haspopup="dialog"
+          >
+            <span className="agent-state-dot" aria-hidden="true" />
+            <span className="agent-state-label">{agentState.label}</span>
+          </button>
+        ) : (
+          <span className={`agent-state ${agentState.tone}`} role="status" aria-live="polite">
+            <span className="agent-state-dot" aria-hidden="true" />
+            <span className="agent-state-label">{agentState.label}</span>
+          </span>
+        )}
         <span className="chat-hud-model" title={model}>{model}</span>
         <span className="chat-hud-divider" aria-hidden="true" />
         <div className="hud-actions">

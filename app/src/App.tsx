@@ -1,4 +1,4 @@
-import { startTransition, useEffect, useRef, useState, type DragEvent as ReactDragEvent } from "react";
+import { startTransition, useCallback, useEffect, useRef, useState, type DragEvent as ReactDragEvent } from "react";
 import { ModelMenu } from "./ModelMenu";
 import { TrainingCard } from "./TrainingCard";
 import { ModelDirectory, modelIpcMessage, type ModelSelectionSettings } from "./ModelDirectory";
@@ -17,6 +17,7 @@ import { FORGE_3D_NAME } from "../electron/modelBrand";
 import { Turn, formatDuration, type TurnData, type Usage } from "./Turn";
 import { Resizer } from "./Resizer";
 import { Shortcuts } from "./Shortcuts";
+import { StudioPanel, type StudioInfo, type StudioWindow } from "./StudioPanel";
 import { shortcutText } from "./shortcutText";
 import { CLASSIC_GOLD_THEME_ID, DEFAULT_THEME_ID, DONATION_LEADERBOARD_THEME_ID, THEMES, TRAINING_LEADERBOARD_THEME_ID, isThemeId, streakThemeIdsForDays, themeById, type ThemeId } from "./themes";
 import { contributionUnlocksTheme, loadOwnedThemes, saveOwnedThemes } from "./themeOwnership";
@@ -221,6 +222,29 @@ type Settings = ModelSelectionSettings & {
 };
 
 const sf = window.sf;
+
+/** One owner for the Studio wording shared by the HUD pill, sidebar row, composer chip and empty chat. */
+function studioStatus(info: StudioInfo) {
+  const connected = info.status === "connected";
+  const connecting = info.status === "connecting";
+  const waiting = connecting && info.stage === "wait";
+  const failed = info.status === "error";
+  return {
+    connected,
+    connecting,
+    failed,
+    /** Dot tone for the sidebar row and empty-chat signal. */
+    tone: connected ? "ok" : connecting ? "warn" : failed ? "err" : "",
+    /** Sidebar row label, also used on the connecting empty-chat button. */
+    sidebar: connected ? info.name ?? "Connected" : waiting ? "Waiting for Studio…" : connecting ? "Connecting…" : failed ? "Retry Studio connection" : "Connect Studio",
+    /** HUD pill label while pairing; null when the pill keeps its normal linked or chat-only wording. */
+    pill: waiting ? "Waiting for Studio" : connecting ? "Studio connecting" : null,
+    /** Composer chip label while Studio is not linked. */
+    chip: waiting ? "Waiting for Studio" : connecting ? "Studio connecting…" : failed ? "Studio connection" : "Connect Studio",
+    /** Empty-chat signal label. */
+    empty: connected ? `${info.name ?? "Roblox Studio"} linked` : waiting ? "Waiting for Studio to connect" : connecting ? "Connecting to Studio…" : "Studio not linked",
+  };
+}
 const ALL_THEME_IDS: readonly ThemeId[] = THEMES.map((theme) => theme.id);
 
 type Chat = { id: string; title: string; updatedAt: number; messages: Msg[] };
@@ -998,8 +1022,12 @@ export function App() {
     window.addEventListener("resize", onResize);
     return () => window.removeEventListener("resize", onResize);
   }, []);
-  const [studioInfo, setStudioInfo] = useState<{ status: string; step?: string; message?: string; hint?: string; count?: number; name?: string }>({ status: "idle" });
+  const [studioInfo, setStudioInfo] = useState<StudioInfo>({ status: "idle" });
+  const [studioWindows, setStudioWindows] = useState<StudioWindow[]>([]);
+  const [studioActiveId, setStudioActiveId] = useState<string | null>(null);
+  const [showStudio, setShowStudio] = useState(false);
   const studioOk = studioInfo.status === "connected";
+  const openStudioPanel = useCallback(() => setShowStudio(true), []);
   const [skipOnboarding, setSkipOnboarding] = useState(() => readSession("sf.skipOnboarding") === "1");
   const reqId = useRef<string | null>(null);
   const [chats, setChats] = useState<Chat[]>(initialChats);
@@ -1351,19 +1379,24 @@ export function App() {
     const apply = (raw: unknown) => {
       const s = raw as {
         status: string;
+        stage?: string;
         step?: string;
         message?: string;
         hint?: string;
-        instances?: Array<{ id: string; name: string }>;
+        instances?: StudioWindow[];
         activeId?: string | null;
       };
-      const active = s.instances?.find((i) => i.id === s.activeId) ?? s.instances?.[0];
+      const list = Array.isArray(s.instances) ? s.instances : [];
+      const active = list.find((i) => i.id === s.activeId) ?? list[0];
+      setStudioWindows(list);
+      setStudioActiveId(s.activeId ?? active?.id ?? null);
       setStudioInfo({
         status: s.status,
+        stage: s.stage,
         step: s.step,
         message: s.message,
         hint: s.hint,
-        count: s.instances?.length,
+        count: list.length,
         name: active?.name,
       });
     };
@@ -2492,6 +2525,8 @@ export function App() {
       const el = e.target as HTMLElement | null;
       const typing = !!el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable);
       const key = e.key.toLowerCase();
+      // The Studio panel is a modal: it owns the keyboard (Escape closes it) while it is open.
+      if (showStudio) return;
       if (mod && key === "k") {
         e.preventDefault();
         if (e.shiftKey) {
@@ -2527,7 +2562,7 @@ export function App() {
         setShowShortcuts(true);
         return;
       }
-      if (e.key === "Escape") {
+      if (e.key === "Escape" && !e.defaultPrevented) {
         if (showShortcuts) setShowShortcuts(false);
         else if (showPicker) closeModelPicker();
       }
@@ -2535,7 +2570,7 @@ export function App() {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [settings, showSidebar, showShortcuts, showPicker, view, messages.length]);
+  }, [settings, showSidebar, showShortcuts, showPicker, showStudio, view, messages.length]);
 
   const modelLabel = settings?.model
     ? settings.modelName || prettyModel(settings.model)
@@ -2644,15 +2679,18 @@ export function App() {
   // The provider's published window, when it has one, so the meter says how full the request is.
   const contextWindowTokens = settings?.modelContext;
   const contextWindowLabel = contextLabel(contextWindowTokens).replace(" context", "");
+  const studioView = studioStatus(studioInfo);
   const agentState = streaming
     ? { tone: "working", label: "Working" }
     : approvals.length > 0 || questions.length > 0
       ? { tone: "waiting", label: "Waiting on you" }
       : !settings?.model
         ? { tone: "needs", label: "No model" }
-        : studioOk
+        : studioView.connected
           ? { tone: "linked", label: "Studio linked" }
-          : { tone: "solo", label: "Chat only" };
+          : studioView.pill
+            ? { tone: "linking", label: studioView.pill }
+            : { tone: "solo", label: "Chat only" };
   const editReplaceCount = editAt === null ? 0 : Math.max(0, messages.length - editAt - 1);
   const editedMessage = editAt === null ? undefined : messages[editAt];
   const editImageMissing = Boolean(editedMessage?.image && !editedMessage.image.dataUrl);
@@ -2853,26 +2891,18 @@ export function App() {
         <div className="side-label"><Icon name="plug" size={11} />Roblox Studio</div>
         <button
           type="button"
-          className="side-item"
-          onClick={() => { if (!studioOk && studioInfo.status !== "connecting") connectStudio(); }}
-          disabled={studioInfo.status === "connecting"}
-          title={studioOk ? studioInfo.name ?? "Connected" : studioInfo.message ?? "Connect to Roblox Studio"}
+          className={`side-item side-studio${studioOk ? " on" : ""}`}
+          onClick={openStudioPanel}
+          aria-haspopup="dialog"
+          title={studioOk ? `${studioInfo.name ?? "Connected"} · Roblox Studio connection` : studioInfo.message ?? "Roblox Studio connection"}
         >
-          <span className={`dot ${studioOk ? "ok" : studioInfo.status === "connecting" ? "warn" : studioInfo.status === "error" ? "err" : ""}`} />
-          <span className="truncate">
-            {studioOk
-              ? studioInfo.name ?? "Connected"
-              : studioInfo.status === "connecting"
-                ? "Connecting…"
-                : studioInfo.status === "error"
-                  ? "Retry Studio connection"
-                  : "Connect Studio"}
-          </span>
+          <span className={`dot ${studioView.tone}`} />
+          <span className="truncate">{studioView.sidebar}</span>
         </button>
         {!studioOk && studioInfo.status === "error" && studioInfo.message && (
-          <div className="side-studio-error muted small" role="alert" title={studioInfo.hint ?? studioInfo.message}>
+          <button type="button" className="side-studio-error muted small" onClick={openStudioPanel} title={studioInfo.hint ?? studioInfo.message}>
             {studioInfo.message}
-          </div>
+          </button>
         )}
         <ForgeStreakBar streak={streak} onOpen={() => setShowStreak(true)} />
       </aside>}
@@ -3521,6 +3551,7 @@ export function App() {
               title={conversationTitle}
               model={settings?.model ? modelLabel : "No model selected"}
               agentState={agentState}
+              onAgentState={openStudioPanel}
               findOpen={findOpen}
               empty={messages.length === 0}
               pinned={!!activeChat && pinnedIds.has(activeChat)}
@@ -3560,9 +3591,9 @@ export function App() {
 
               {messages.length === 0 && (skipOnboarding || !!settings?.model) && (
                 <div className="empty">
-                  <div className={`empty-signal ${studioOk ? "linked" : "solo"}`} role="status">
+                  <div className={`empty-signal ${studioView.connected ? "linked" : studioView.connecting ? "linking" : "solo"}`} role="status">
                     <span className="empty-signal-dot" aria-hidden="true" />
-                    <span>{studioOk ? `${studioInfo.name ?? "Roblox Studio"} linked` : "Studio not linked"}</span>
+                    <span>{studioView.empty}</span>
                     <span className="empty-signal-sep" aria-hidden="true" />
                     <span className="empty-signal-model">{settings?.model ? modelLabel : "Choose a model"}</span>
                   </div>
@@ -3579,9 +3610,14 @@ export function App() {
                         <Icon name="sliders" size={13} />Choose a model
                       </button>
                     )}
-                    {!studioOk && (
-                      <button className="empty-connect" onClick={connectStudio}>
-                        <Icon name="plug" size={13} />Connect Studio
+                    {!studioView.connected && (
+                      <button
+                        className="empty-connect"
+                        onClick={studioView.connecting || studioView.failed ? openStudioPanel : connectStudio}
+                        title={studioView.failed ? studioInfo.hint ?? studioInfo.message : undefined}
+                      >
+                        <Icon name={studioView.connecting ? "loader" : "plug"} size={13} />
+                        {studioView.connecting ? studioView.sidebar : studioView.failed ? "Studio connection help" : "Connect Studio"}
                       </button>
                     )}
                     <span className="empty-trust">Free models · no billing · your place stays yours</span>
@@ -3608,6 +3644,7 @@ export function App() {
                       // Only the latest reply can be retried without losing later conversation.
                       onRetry={!streaming && i === messages.length - 1 ? retry : undefined}
                       onSwitchModel={!streaming && i === messages.length - 1 ? openModels : undefined}
+                      onConnectStudio={!streaming && i === messages.length - 1 ? openStudioPanel : undefined}
                       onBranch={!streaming && !reqId.current && editAt === null && approvals.length === 0 && questions.length === 0 ? branchAt : undefined}
                       messageIndex={i}
                       findMatch={findMatchFor(i)}
@@ -3917,6 +3954,18 @@ export function App() {
                         />
                       )}
                     </div>
+                    {!studioView.connected && (
+                      <button
+                        type="button"
+                        className={`pill studio-chip${studioView.connecting ? " busy" : studioView.failed ? " failed" : ""}`}
+                        onClick={openStudioPanel}
+                        aria-haspopup="dialog"
+                        title={studioView.connecting ? studioInfo.step ?? "Connecting to Roblox Studio" : studioInfo.message ?? "Connect Roblox Studio so chat can read, check and change your place"}
+                      >
+                        <Icon name="plug" size={12} />
+                        <span>{studioView.chip}</span>
+                      </button>
+                    )}
                   </div>
 
                   <div className="composer-run">
@@ -3987,14 +4036,23 @@ export function App() {
       />
       <SponsorPrompt
         active={view === "chat"}
-        blocked={streaming || Boolean(input.trim()) || showPicker || showShortcuts}
+        blocked={streaming || Boolean(input.trim()) || showPicker || showShortcuts || showStudio}
       />
       {showShortcuts && <Shortcuts onClose={() => setShowShortcuts(false)} />}
+      {showStudio && (
+        <StudioPanel
+          info={studioInfo}
+          instances={studioWindows}
+          activeId={studioActiveId}
+          onConnect={connectStudio}
+          onClose={() => setShowStudio(false)}
+        />
+      )}
       {view === "chat" && (skipOnboarding || Boolean(settings?.model)) && (
         <ContributionPrompt
           onOpenTraining={() => setView("training")}
           forceOpenSignal={contributionSignal}
-          blocked={streaming || Boolean(input.trim()) || showPicker || showShortcuts}
+          blocked={streaming || Boolean(input.trim()) || showPicker || showShortcuts || showStudio}
         />
       )}
     </div>

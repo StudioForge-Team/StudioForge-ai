@@ -13,6 +13,11 @@ const { preflightLuau, studioWriteContext } = require(path.join(__dirname, "..",
 // The bridge gives the child a small environment, so the harness also passes the log path
 // as an argument. The env var still works when the server is started by hand.
 const LOG = process.env.FAKE_STUDIO_LOG || process.argv[2] || "";
+// `--wait-file <path>` makes the fake behave like Studio before its plugin attaches: the bridge
+// answers, but no window is listed until the file exists. A test uses it to prove the bridge stays
+// up and connects on its own once Studio appears.
+const waitIndex = process.argv.indexOf("--wait-file");
+const WAIT_FILE = waitIndex !== -1 ? process.argv[waitIndex + 1] || "" : "";
 
 // The same Luau parser the app uses is a second syntax gate here. Lua 5.1 is not enough: a valid
 // Luau script may use `player: Player`, `local x: number` or `+=`, and the fake Studio must
@@ -192,7 +197,9 @@ const tools = [
 function callTool(name, args) {
 
   if (name === "list_roblox_studios") {
-    return text({ studios: [{ id: STUDIO_ID, name: "Harness Place" }] });
+    const list = WAIT_FILE && !fs.existsSync(WAIT_FILE) ? [] : [{ id: STUDIO_ID, name: "Harness Place" }];
+    log({ kind: "list", count: list.length });
+    return text({ studios: list });
   }
   if (name === "get_studio_state") {
     return text({ datamodel_types: ["Edit"], play: false });
