@@ -4674,7 +4674,68 @@ _CHOICE_NOTES: dict[str, tuple[str, str, str]] = {
         "a free 3D modelling and animation program used for games, film and art.",
         "you want to make 3D models and animations",
     ),
+    "datastore": (
+        "DataStore",
+        "Roblox's built-in saved-data service. It works only in a server Script, saves per key, and every call should be wrapped in `pcall`.",
+        "you want the built-in, free way to save player data and your game is small or medium",
+    ),
+    "profileservice": (
+        "ProfileService",
+        "a free community module that wraps DataStore with session locking, retries and safe loading, so two servers do not overwrite the same player's data.",
+        "you have a bigger game with trades or frequent saves and want safer session locking",
+    ),
+    "remoteevent": (
+        "RemoteEvent",
+        "an object for one-way messages between client and server. `FireServer` sends to the server and `FireClient` sends to one player; neither waits for a reply.",
+        "you send events or updates between client and server",
+    ),
+    "remotefunction": (
+        "RemoteFunction",
+        "an object for two-way calls. `InvokeServer` waits for the server to return a value, so a slow handler or a client that disconnects can stall the caller.",
+        "you need a direct answer back from the other side, and you keep the call small",
+    ),
+    "localscript": (
+        "LocalScript",
+        "a script that runs on each player's device. It handles input, the camera and the HUD, and asks the server for anything that changes game state.",
+        "you handle input, the camera or the GUI on the player's device",
+    ),
+    "script": (
+        "Script",
+        "a script that runs on the server. It owns game state, rewards, saving and anything that must be trusted.",
+        "you change the game state, give rewards or save data",
+    ),
+    "modulescript": (
+        "ModuleScript",
+        "a reusable piece of code that returns one table or value. Other scripts load it with `require` and share the same functions.",
+        "you want shared helper code that several scripts `require`",
+    ),
+    "cframe": (
+        "CFrame",
+        "a coordinate frame that stores a position and a rotation. Parts, cameras and `PivotTo` use it.",
+        "you need position and rotation together, such as placing or pivoting a part",
+    ),
+    "vector3": (
+        "Vector3",
+        "a value with X, Y and Z that stores a position, direction or size. It has no rotation.",
+        "you only need a position, direction or size",
+    ),
+    "meshpart": (
+        "MeshPart",
+        "a part whose shape comes from a 3D mesh, so it can look like anything but costs more physics and memory than a plain Part.",
+        "you need a custom shape or a detailed model",
+    ),
 }
+
+
+def _choice_clean_side(text: str) -> str:
+    """Strip question words from one side of a comparison: "what is a RemoteEvent" -> "RemoteEvent"."""
+    side = re.sub(
+        r"^(?:(?:what|which)\s+(?:is|are)\s+(?:a\s+|an\s+|the\s+)?|what's\s+(?:a\s+|an\s+|the\s+)?|(?:is|are)\s+(?:a\s+|an\s+|the\s+)?|a\s+|an\s+|the\s+)+",
+        "",
+        (text or "").strip(),
+        flags=re.I,
+    )
+    return side.strip(" ?!.")
 
 
 def _choice_side_key(text: str) -> str:
@@ -4705,16 +4766,12 @@ def _choice_subjects(request: str) -> tuple[str, str, str] | None:
     if not body:
         m = re.match(r"^(.+?)\s+(?:vs\.?|versus)\s+(.+)$", text, re.I)
         if m and len(m.group(1).split()) <= 5 and len(m.group(2).split()) <= 5:
-            left = re.sub(r"^(?:a|an|the)\s+", "", m.group(1).strip(), flags=re.I)
-            right = re.sub(r"^(?:a|an|the)\s+", "", m.group(2).strip(), flags=re.I)
-            return left, right, ""
+            return _choice_clean_side(m.group(1)), _choice_clean_side(m.group(2)), ""
         m = re.match(r"^(?:what\s+is\s+the\s+|what's\s+the\s+)?(?:difference|diff)\s+between\s+(.+?)\s+and\s+(.+)$", text, re.I)
         if not m:
             m = re.match(r"^(?:can\s+you\s+|please\s+)?compare\s+(.+?)\s+(?:and|with|to)\s+(.+)$", text, re.I)
         if m and len(m.group(1).split()) <= 5 and len(m.group(2).split()) <= 5:
-            left = re.sub(r"^(?:a|an|the)\s+", "", m.group(1).strip(), flags=re.I)
-            right = re.sub(r"^(?:a|an|the)\s+", "", m.group(2).strip(), flags=re.I)
-            return left, right, ""
+            return _choice_clean_side(m.group(1)), _choice_clean_side(m.group(2)), ""
         return None
     body = re.sub(
         r"^(?:to\s+)?(?:learn|use|choose|pick|start\s+with|study|try|get|buy|play|install|main)\s+",
@@ -5496,10 +5553,18 @@ def _roblox_api_member_for(analysis: "Analysis", query: str) -> tuple[str, dict[
         if not (any(ch.isupper() for ch in token) or lead):
             continue
         owners = _ROBLOX_API_MEMBERS.get(token.lower()) or []
-        classes = {owner for owner, _member in owners}
-        if len(classes) != 1:
+        if not owners:
             continue
-        cls_name, member = owners[0]
+        classes = sorted({owner for owner, _member in owners})
+        picked = next((owner for owner, _member in owners if owner.lower() in text.lower()), None)
+        if picked is None:
+            if len(classes) != 1:
+                if not (re.search(r"[a-z][A-Z]", token) or lead):
+                    continue
+                picked = min(classes, key=len)
+            else:
+                picked = classes[0]
+        cls_name, member = next((owner, item) for owner, item in owners if owner == picked)
         if best is None or len(token) > best[0]:
             best = (len(token), cls_name, member)
     if best is None:
@@ -5563,10 +5628,61 @@ def _roblox_api_summary(name: str, kb: "KnowledgeBase | None") -> str:
     return ""
 
 
+def _roblox_api_qualified_member(analysis: "Analysis") -> tuple[str, dict[str, Any]] | None:
+    """(class name, member) for an explicit "Class.Member" or "Class:Member" mention."""
+    api = _roblox_api()
+    if not api:
+        return None
+    text = f"{analysis.request} {analysis.resolved}"
+    by_low = _ROBLOX_API_LOW or {n.lower(): n for n in api}
+    for match in re.finditer(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*[.:]\s*([A-Za-z_][A-Za-z0-9_]*)\b", text):
+        cls_name = by_low.get(match.group(1).lower(), "")
+        if not cls_name:
+            continue
+        seen: set[str] = set()
+        current = cls_name
+        while current and current in api and current not in seen:
+            seen.add(current)
+            for member in api[current].get("members") or []:
+                if isinstance(member, dict) and str(member.get("name") or "").lower() == match.group(2).lower():
+                    return cls_name, member
+            current = str(api[current].get("super") or "")
+    return None
+
+
+def _roblox_api_example_args(params: list[Any]) -> str:
+    out: list[str] = []
+    for raw in params[:3]:
+        low = str(raw).lower()
+        if "string" in low:
+            if any(word in low for word in ("key", "url", "id")):
+                out.append('"Key"')
+            elif "name" in low:
+                out.append('"Name"')
+            else:
+                out.append('"Text"')
+        elif "tuple" in low:
+            out.append('"data"')
+        elif "bool" in low:
+            out.append("true")
+        elif any(word in low for word in ("int", "float", "double", "number")):
+            out.append("1")
+        elif "function" in low:
+            out.append("function() end")
+        else:
+            out.append("nil")
+    return ", ".join(out)
+
+
 def _roblox_api_answer(analysis: "Analysis", query: str, kb: "KnowledgeBase | None" = None) -> tuple[str, str] | None:
     api = _roblox_api()
-    name = _roblox_api_class_for(analysis, query)
+    explicit = _roblox_api_qualified_member(analysis)
     focus: dict[str, Any] | None = None
+    name = ""
+    if explicit is not None:
+        name, focus = explicit
+    if not name:
+        name = _roblox_api_class_for(analysis, query)
     if not name:
         member_hit = _roblox_api_member_for(analysis, query)
         if member_hit is not None:
@@ -5590,6 +5706,55 @@ def _roblox_api_answer(analysis: "Analysis", query: str, kb: "KnowledgeBase | No
     props = _pick("Property", 5)
     cbs = _pick("Callback", 2)
     summary = _roblox_api_summary(name, kb)
+    # "How do I use PostAsync / :GetChildren?" keeps the class answer with the member listed;
+    # "What does FindFirstChild do?" gets the member-first answer.
+    use_ask = re.match(r"^\s*how\s+(?:do|can|should|would)\s+i\s+(?:use|call|invoke|fire|connect|set|get|make)\b", analysis.request or "", re.I)
+    if focus is not None and not use_ask:
+        kind = str(focus.get("kind") or "Member")
+        member_name = str(focus.get("name") or "")
+        focus_tags = [str(t) for t in (focus.get("tags") or [])]
+        focus_params = [str(p) for p in (focus.get("params") or []) if p]
+        focus_returns = str(focus.get("returns") or "").strip()
+        kind_label = {"Function": "method", "Event": "event", "Callback": "callback", "Property": "property"}.get(kind, "member")
+        lines = [f"**`{name}:{member_name}`** is a {kind_label} on the **{name}** class."]
+        if focus_params:
+            lines.append("- **Parameters:** " + ", ".join(f"`{p}`" for p in focus_params))
+        if kind in ("Function", "Callback") and focus_returns and focus_returns != "null":
+            lines.append(f"- **Returns:** `{focus_returns}`" + (" (the call may wait for a reply)" if "Yields" in focus_tags else ""))
+        if kind == "Property":
+            lines.append(f"- **Type:** `{str(focus.get('type') or 'any')}`")
+        if "ReadOnly" in focus_tags:
+            lines.append("- **Read-only:** read it, do not set it.")
+        if "Deprecated" in focus_tags:
+            lines.append("- **Deprecated:** Roblox marks it as deprecated; use a newer member when one exists.")
+        blocks = ["\n".join(lines)]
+        if summary:
+            blocks.append(summary)
+        receiver = "object" if name == "Instance" else name[:1].lower() + name[1:]
+        if kind == "Function":
+            call = f"{receiver}:{member_name}({_roblox_api_example_args(focus_params)})"
+            example = f"local result = {call}" if (focus_returns and focus_returns != "null") else call
+        elif kind == "Event":
+            example = f"{receiver}.{member_name}:Connect(function(...)\n    print(\"fired\")\nend)"
+        elif kind == "Callback":
+            example = f"{receiver}.{member_name} = function(...)\n    return nil\nend"
+        elif kind == "Property":
+            example = f"local value = {receiver}.{member_name}" if "ReadOnly" in focus_tags else f"{receiver}.{member_name} = value"
+        else:
+            example = f"{receiver}:{member_name}()"
+        blocks.append("Example:\n\n```lua\n" + example + "\n```")
+        others = [
+            m for m in members
+            if m is not focus and m.get("kind") in ("Function", "Event") and "Deprecated" not in (m.get("tags") or [])
+        ]
+        if others:
+            blocks.append(f"Other members of {name}: " + ", ".join(_roblox_api_member_text(m) for m in others[:5]))
+        blocks.append("Ask me how to use it in a script, and I will show the steps.")
+        thinking = (
+            f"You asked about {name}:{member_name}. I found it in my bundled Roblox API reference and will give its signature, "
+            "what kind of member it is, and a small example."
+        )
+        return thinking, "\n\n".join(blocks)
     if service:
         intro = (
             f"**{name}** is a Roblox service (inherits `{supers}`). Get it on the server or client with:\n\n"
@@ -5692,9 +5857,12 @@ def _topic_debug_hints(topic: str) -> list[str]:
     hints: list[str] = []
     if re.search(r"players\.players|does not contain|not a valid member|not a member of", low):
         hints.append("That error means the parent or the child name is wrong. `Players.Players` does not exist: get the service once with `local Players = game:GetService(\"Players\")`, then use `Players:FindFirstChild(...)`, `Players:GetPlayerFromCharacter(...)` or the exact child name.")
+    if re.search(r"datastore|data\s*store|saving|save|saved|load", low):
+        hints.append("DataStore calls work only in a server Script, never in a LocalScript. Wrap every `GetAsync` and `SetAsync` in `pcall`, check the success value, and print the error text.")
+        hints.append("Save on `Players.PlayerRemoving` and again in `game:BindToClose`, keep one key per player (for example `\"Player_\" .. player.UserId`), and turn on API Services in Game Settings. Test saving in a published place, not only in Studio.")
+        hints.append("If progress resets, check that nothing writes the default value after the load ends. Load first, then connect the save handlers.")
     if re.search(r"shop|purchase|saved|save|data|leaderboard|leaderstats", low):
         hints.append("For saved data and shops, check that the server Script is in ServerScriptService, the RemoteEvent is in ReplicatedStorage, and the server validates the item and price.")
-        hints.append("For DataStore problems, look for a red `pcall` or HTTP error in Output; check API Services are enabled in Studio and test in a published place.")
     if re.search(r"gui|button|hud|mobile|screen", low):
         hints.append("For GUI problems, check that the LocalScript is in StarterPlayerScripts or StarterGui, the ScreenGui is parented to PlayerGui, and the button uses `Activated`.")
     if re.search(r"tool|sword|gun|flashlight|projectile", low):
@@ -5799,7 +5967,7 @@ def _compose_debug_answer(state: ChatState, analysis: Analysis) -> tuple[str, st
             )
         return thinking, reply
     hints = _topic_debug_hints(topic)
-    hint_text = ("\n\n" + "\n".join(f"- {item}" for item in hints[:3])) if hints else ""
+    hint_text = ("\n\n" + "\n".join(f"- {item}" for item in hints[:4])) if hints else ""
     if previous_user:
         lead = f'I remember your earlier request ("{shorten(previous_user, 65)}"). '
     else:
@@ -6262,6 +6430,494 @@ def _finalize_coding_thinking(thinking: str, review_note: str) -> str:
     if review_note:
         thinking = f"{thinking}{review_note}"
     return re.sub(r"\s+", " ", thinking).strip()
+
+
+# ---------------------------------------------------------------------------
+# Roblox mentor: curated answers for learning, performance, physics and design
+# ---------------------------------------------------------------------------
+
+_MENTOR_LEARN_WORD_RE = re.compile(
+    r"\b(?:learn(?:ing)?|study(?:ing)?|get\s+(?:good|better)\s+at|improve\s+(?:at|my|your)\b|"
+    r"become\s+(?:good|better)\s+at|master|teach\s+me|practice)\b",
+    re.I,
+)
+_MENTOR_ROBLOX_WORD_RE = re.compile(
+    r"\b(?:roblox|studio|luau|lua|script(?:ing|s)?|game\s*dev\w*|obby|making\s+games?|game\s+on\s+roblox)\b",
+    re.I,
+)
+_MENTOR_START_RE = re.compile(
+    r"\b(?:where\s+(?:do|should)\s+i\s+(?:start|begin)|how\s+(?:do|should)\s+i\s+(?:start|begin)\s+(?:learning|with\s+roblox|scripting|making|building)|"
+    r"what\s+should\s+i\s+learn\s+first|first\s+(?:thing|step)\s+to\s+learn|getting\s+started|new\s+(?:to\s+)?(?:roblox|studio|game\s*dev\w*)|"
+    r"beginner(?:'s)?\s+(?:guide|tips)?|tips\s+for\s+(?:a\s+)?(?:new|beginner)|advice\s+for\s+(?:a\s+)?new|start(?:ing)?\s+(?:on\s+)?roblox)\b",
+    re.I,
+)
+_MENTOR_WEEK_RE = re.compile(
+    r"\b(?:week|7[- ]day|seven[- ]day|schedule|routine|daily|day\s+plan|plan\s+my|plan\s+for|month|30[- ]day)\b",
+    re.I,
+)
+_MENTOR_ADVICE_RE = re.compile(r"\b(?:advice|tips|mistakes|should\s+i\s+know|need\s+to\s+know|beginner|new\s+(?:to\s+)?(?:roblox|studio|game\s*dev\w*))\b", re.I)
+_MENTOR_MOTIVATION_RE = re.compile(
+    r"\b(?:stay\s+motivated|keep\s+(?:myself\s+)?motivated|motivation|motivated|not\s+give\s+up|giving\s+up|feel\s+like\s+quitting|"
+    r"quit(?:ting)?\s+learning|stay\s+focused|how\s+(?:do|can)\s+i\s+focus|procrastinat\w*|burn(?:ed|t)?\s*out|discouraged|"
+    r"too\s+hard\s+to\s+learn)\b",
+    re.I,
+)
+_MENTOR_PERF_RE = re.compile(
+    r"\b(?:lag(?:gy|ging|s)?|optimize|optimise|optimization|optimisation|performance|fps|frame\s*rate|stutter\w*|"
+    r"freez(?:e|es|ing)|slow(?:er|s|ness)?|smooth(?:er)?|faster|speed\s+up|run\s+faster|make\s+it\s+faster|"
+    r"less\s+lag|reduce\s+lag|fix\s+(?:the\s+)?lag)\b",
+    re.I,
+)
+_MENTOR_DESIGN_RE = re.compile(
+    r"\b(?:fun|boring|players?\s+(?:leave|quit|stay|come\s+back|retention)|retention|keep\s+players|get(?:ting)?\s+(?:more\s+)?players|"
+    r"more\s+players|popular|grow\s+my\s+game|game\s+design|core\s+loop|gameplay\s+loop|onboarding|first\s+minute)\b",
+    re.I,
+)
+_MENTOR_BUILD_ASK_RE = re.compile(r"^how\s+(?:do|can|should)\s+i\s+(?:make|build|create|write|script|code|get)\b", re.I)
+_MENTOR_FRIENDS_RE = re.compile(
+    r"\b(?:make|making|get|getting|find|finding|have|having)\s+(?:new\s+|some\s+|more\s+|a\s+)?friends?\b"
+    r"|\bfriends?\b[\s\S]{0,40}\b(?:at\s+school|online|in\s+(?:a\s+)?(?:new\s+)?(?:school|class|game|city|town))\b",
+    re.I,
+)
+
+
+def _mentor_motivation_answer(request: str, low: str) -> tuple[str, str] | None:
+    if not _MENTOR_MOTIVATION_RE.search(low):
+        return None
+    if not re.search(r"\b(?:learn|learn(?:ing)?|study|studying|code|coding|programming|script(?:ing)?|roblox|luau|lua|practice|game\s*dev\w*)\b", low):
+        return None
+    thinking = (
+        "You asked how to stay motivated while learning. I will give the habits that keep progress visible, "
+        "make being stuck short, and keep the work fun."
+    )
+    reply = (
+        "Motivation follows progress, so make progress easy to see:\n\n"
+        "- **Build small and finish often.** One working script a day beats ten half-finished ones. Each finished piece is proof you are improving.\n"
+        "- **Keep a list of wins.** Write down every small thing you get working. On a slow day, read the list.\n"
+        "- **Time-box it.** Work for 25 minutes, then take a short break. Stop while it still feels good.\n"
+        "- **Ask fast when stuck.** If you are stuck for more than 10 minutes, paste the error here and ask. Staying stuck quietly is what drains most beginners.\n"
+        "- **Compare to yourself, not to others.** Read code you wrote two weeks ago; that gap is the progress.\n"
+        "- **Build something you want to play.** Your own idea pulls you back to the editor.\n"
+        "- **Rest fixes bugs.** A walk and a good sleep often solve what staring does not.\n\n"
+        "Tell me what you are learning and how much time you have each day, and I will turn it into a small plan."
+    )
+    return thinking, reply
+
+
+def _mentor_friends_answer(request: str, low: str) -> tuple[str, str] | None:
+    if not _MENTOR_FRIENDS_RE.search(low):
+        return None
+    if re.search(r"\b(?:script|gui|system|event|request|list|leaderstats|api|code|function|variable|datastore|remote|friend\s*service|party)\b", low):
+        return None
+    if not re.search(r"\b(?:how|tips?|advice|help|what\s+should|any\s+way|ways?)\b", low):
+        return None
+    thinking = (
+        "You asked how to make friends. I will give a few simple steps that work in most places, without treating it like a Roblox script."
+    )
+    reply = (
+        "Making friends usually comes from doing things with the same people a few times:\n\n"
+        "- **Join a group or activity you like.** A club, a class, a team or a game lets you talk about something you already share.\n"
+        "- **Start small.** Say hi, ask a simple question, or help with one thing. You do not need a clever line.\n"
+        "- **Show up a few times.** Most friendships grow from small repeated moments, not one big talk.\n"
+        "- **Listen and remember.** Ask about what they said last time. That shows you care.\n"
+        "- **Be kind and honest.** Say what you like, keep plans, and apologize when you mess up.\n"
+        "- **It takes both sides.** If someone is not friendly back, that says nothing bad about you; try someone else.\n\n"
+        "If you want to make friends online, pick a game or group you enjoy and play with the same people a few times. "
+        "Tell me where you want to make friends (school, a game, a new town) and I will make the steps fit."
+    )
+    return thinking, reply
+
+
+def _mentor_learn_answer(request: str, low: str) -> tuple[str, str] | None:
+    if not _MENTOR_ROBLOX_WORD_RE.search(low):
+        return None
+    wants_week = bool(_MENTOR_WEEK_RE.search(low))
+    wants_advice = bool(_MENTOR_ADVICE_RE.search(low))
+    wants_start = bool(_MENTOR_START_RE.search(low))
+    wants_learn = bool(_MENTOR_LEARN_WORD_RE.search(low))
+    if not (wants_week or wants_advice or wants_start or wants_learn):
+        return None
+    if re.search(r"\b(?:make|build|create)\s+(?:a|an|the|my)\b", low) and not wants_week and not wants_advice and not wants_start:
+        return None
+    if wants_week:
+        thinking = (
+            "You asked for a week plan to learn Roblox scripting. I will lay out seven days, each with one small goal you can finish in about an hour, and tell you how to check each day."
+        )
+        reply = (
+            "Here is a 7-day plan that fits about one hour a day:\n\n"
+            "- **Day 1, Studio tour.** Open a baseplate, add Parts, move and scale them, add a Script and a LocalScript, press Play and open View → Output.\n"
+            "- **Day 2, Luau basics.** Variables, `if` statements, `print` and one loop. Ask me \"what is a variable?\" when one is new.\n"
+            "- **Day 3, Properties and events.** Change a Part's `Color` and `Transparency` from a Script, then connect `Touched` for a kill brick or a coin pickup.\n"
+            "- **Day 4, Build one small feature.** A checkpoint or a sprint system. Ask me to explain any line you do not know.\n"
+            "- **Day 5, Server and client.** A LocalScript button that fires a RemoteEvent, and a server Script that gives coins after it checks the request.\n"
+            "- **Day 6, Saving.** A DataStore script with `pcall` that saves on `PlayerRemoving` and in `game:BindToClose`.\n"
+            "- **Day 7, Publish and polish.** Add a small GUI, publish the place, play with a friend, and fix the first thing that confused them.\n\n"
+            "Each day ends with a test in Play mode. If a red error shows up, paste it here and I will explain it. "
+            "Ask me for any day's script (for example \"make a sprint system\") and I will write it."
+        )
+        return thinking, reply
+    if wants_advice and not wants_learn:
+        thinking = (
+            "You asked for advice for a new Roblox developer. I will give the path I would follow and the mistakes that cost beginners the most time."
+        )
+        reply = (
+            "Here is the advice I would give a new Roblox developer:\n\n"
+            "1. **Start in Studio, not in your head.** Open a baseplate, add a Part, add a Script, press Play. Change one property and `print` it. You learn Studio by touching it.\n"
+            "2. **Learn a little Luau, then build.** Variables, `if`, loops, functions and tables are enough for your first game. Ask me \"what is a variable?\" when one is new.\n"
+            "3. **Copy the pattern, not the whole game.** Build small features: a kill brick, a coin pickup, a sprint system. Ask me to explain any line you do not understand.\n"
+            "4. **Learn server and client early.** Server Scripts own coins, saving and rewards. LocalScripts handle input and the HUD and ask the server with a RemoteEvent. Never trust the client with values.\n"
+            "5. **Debug with Output.** View → Output shows red errors. Paste the exact error line here and I will explain it in plain words.\n"
+            "6. **Read the official docs** at create.roblox.com/docs, and keep your first game small enough to finish.\n"
+            "7. **Save your work and publish early.** Publish a rough version to test, then update it. Play with a friend and fix what confused them.\n"
+            "8. **Do not skip saving.** Learn DataStore with `pcall` before your game has players, or they will lose progress.\n\n"
+            "Tell me what you want to build first and I will give you the exact steps and code."
+        )
+        return thinking, reply
+    if wants_start and not wants_learn:
+        thinking = (
+            "You asked where to start in Roblox. I will give a short first step and then the order that works, so you can build something real today."
+        )
+        reply = (
+            "Start with one small thing you can finish today: open Studio, add a Part, add a Script inside it, and print a message. Then follow this order:\n\n"
+            "1. **Studio basics.** Move and scale Parts, open the Output window, press Play.\n"
+            "2. **Luau basics.** Variables, `if` statements, loops, functions and tables.\n"
+            "3. **One-part scripts.** Change a property, print, and connect one event such as `Touched` or `Activated`.\n"
+            "4. **Server and client.** Server Scripts own the truth, LocalScripts handle input and the HUD and talk to the server with a RemoteEvent.\n"
+            "5. **Saving.** DataStore with `pcall` in a server Script.\n"
+            "6. **Publish one small game** and improve it from feedback.\n\n"
+            "Ask me for your first script (for example \"make a kill brick\" or \"make a coin pickup\") and I will write it and explain each part."
+        )
+        return thinking, reply
+    thinking = (
+        "You asked how to learn Roblox scripting. I will give a short path from Studio basics to saving data, with what to build first and how to debug it."
+    )
+    reply = (
+        "Learn Roblox by building small things in Studio, in this order:\n\n"
+        "1. **Tour Studio first.** Open a baseplate, move and scale Parts, add a Script and a LocalScript, press Play, and open View → Output.\n"
+        "2. **Luau basics.** Variables, `if` statements, loops, functions and tables. Ask me \"what is a variable?\" or \"what is a while loop?\" when one is new.\n"
+        "3. **One-part scripts.** Change a property, `print` a message, then connect one event such as `Touched` or `Activated`. Ask me for a kill brick, a coin pickup or a checkpoint and read the code I return.\n"
+        "4. **Server and client.** Server Scripts own the truth (coins, saving, rewards). LocalScripts in StarterPlayerScripts handle input and the HUD and talk to the server with a RemoteEvent.\n"
+        "5. **Saving and polish.** Save player data with DataStore in a server Script and wrap requests in `pcall`. Add a small GUI, then publish and share one small game.\n"
+        "6. **Debug with Output.** When a script breaks, paste the red error line here and I will explain it.\n\n"
+        "The fastest way to improve is one finished feature at a time. Tell me your first step (for example \"what is a variable?\" or \"make a kill brick\") and we will start. "
+        "Ask me for a week plan if you want a day-by-day schedule."
+    )
+    return thinking, reply
+
+
+def _mentor_perf_answer(request: str, low: str) -> tuple[str, str] | None:
+    if not _MENTOR_PERF_RE.search(low):
+        return None
+    if not re.search(r"\b(?:roblox|studio|game|script|player|part|place|experience|obby|tycoon|simulator)\b", low):
+        return None
+    if re.search(r"\b(?:physics\s*service|physicsservice)\b", low):
+        return None
+    thinking = (
+        "You asked how to fix lag or make a Roblox game faster. I will split it into what to measure first, the usual causes, "
+        "and a checklist with a small code example."
+    )
+    reply = (
+        "Lag usually comes from too many parts, too much work every frame, or too many effects. Work through this list in order:\n\n"
+        "1. **Measure first.** In Studio press F9 (or View → Stats) to watch frame time, and use the MicroProfiler (Ctrl+Alt+F6) to find the script or system that is slow. Do not guess.\n"
+        "2. **Cut work that runs every frame.** Move `while true do` loops to `task.wait(0.1)` or slower. Never put heavy code in `RenderStepped` or `Heartbeat` without a timer. Disconnect events you no longer need.\n"
+        "3. **Make static parts cheap.** Set `Anchored = true` on parts that never move, and set `CanCollide`, `CanTouch` and `CanQuery` to `false` on decorations that do not need them.\n"
+        "4. **Debounce events.** A part's `Touched` event fires many times per second. Use a per-character cooldown instead of running the handler every time:\n\n"
+        "```lua\n"
+        "local lastHit = {}\n"
+        "part.Touched:Connect(function(hit)\n"
+        "    local character = hit.Parent\n"
+        "    local humanoid = character and character:FindFirstChildOfClass(\"Humanoid\")\n"
+        "    if not humanoid then return end\n"
+        "    local now = os.clock()\n"
+        "    if lastHit[character] and now - lastHit[character] < 0.5 then return end\n"
+        "    lastHit[character] = now\n"
+        "    humanoid:TakeDamage(10)\n"
+        "end)\n"
+        "```\n\n"
+        "5. **Keep server loops light.** Save with one request per player, not on every change. Batch updates once per second with `task.wait(1)`, and do not fire remote events every frame.\n"
+        "6. **Help slower devices.** Lower particle counts and big textures, turn on `StreamingEnabled` for large worlds, and reuse parts instead of calling `Instance.new` every second.\n"
+        "7. **Too many parts?** Merge or delete static decorations and invisible parts, and keep moving physics objects few.\n\n"
+        "Most games gain the most from steps 1 to 3. Tell me what your game does and I will point to the usual suspects."
+    )
+    return thinking, reply
+
+
+def _mentor_design_answer(request: str, low: str) -> tuple[str, str] | None:
+    if not _MENTOR_DESIGN_RE.search(low):
+        return None
+    if re.search(r"\b(?:game\s*pass|developer\s+product|robux|sell|selling|price|pricing|money|paid|payout|monetiz\w*)\b", low):
+        return None
+    if not re.search(r"\b(?:game|roblox|obby|tycoon|simulator|gameplay|player|place|experience|fun|boring)\b", low):
+        return None
+    thinking = (
+        "You asked what makes a Roblox game fun or keeps players playing. I will explain the first minute, the core loop, "
+        "rewards, progression and the social parts, plus what to fix first."
+    )
+    reply = (
+        "Players stay when the first minute is clear and the next reward is close. Here is what matters most:\n\n"
+        "1. **A clear goal in the first 30 seconds.** A new player should know what to do without reading. Show the goal in one line, an arrow or a glowing object.\n"
+        "2. **Fast feedback.** Every click and hit should do something: a sound, a flash, a number popping up. Small instant rewards feel good.\n"
+        "3. **A core loop that repeats.** Do → earn → upgrade → do it faster or harder. Keep one round short (1 to 5 minutes) and give a reason to start the next one.\n"
+        "4. **Progression.** Upgrades, pets, levels, badges or a leaderboard. Show progress clearly so players feel stronger than yesterday.\n"
+        "5. **Play with friends.** Trading, teams, co-op bosses and leaderboards make sessions longer and bring new players back.\n"
+        "6. **Finish small and polish.** Pick an idea you can finish, publish it, and update it with new content often. A clear icon, a strong title and a good thumbnail help players click.\n"
+        "7. **Listen to feedback.** Watch where new players stop in the first two minutes, ask friends what confused them, and fix the first problem.\n"
+        "8. **Do not sell the win.** Sell cosmetics, boosts or convenience, not power that makes free players quit.\n\n"
+        "If you tell me your game's loop in one sentence, I will suggest the next feature to build."
+    )
+    return thinking, reply
+
+
+def _mentor_physics_answer(request: str, low: str) -> tuple[str, str] | None:
+    if re.search(r"\b(?:physics\s*service|physicsservice)\b", low):
+        return None
+    if not re.search(r"\b(?:physics|gravity|rapid\s+fall|parts?\s+fall|fall(?:s|ing)?\s+(?:down|over)|collisions?|collide|mass|buoyancy|network\s+ownership)\b", low):
+        return None
+    if not re.search(r"\b(?:roblox|studio|part|parts|character|humanoid|basepart|workspace|jump|game)\b", low):
+        return None
+    if _MENTOR_BUILD_ASK_RE.match(low) or re.search(r"\bhow\s+do\s+i\s+(?:use|get|make|build|create)\b", low):
+        return None
+    if not re.search(r"\b(?:how\s+does|how\s+do|what\s+is|what\s+are|why\s+do|explain|work)\b", low):
+        return None
+    thinking = (
+        "You asked how Roblox physics works. I will explain gravity and parts, joints and constraints, network ownership and how to keep physics cheap."
+    )
+    reply = (
+        "Roblox physics runs on the server in a fixed step (about 1/60 of a second), then copies the result to players. Here is how it fits together:\n\n"
+        "- **Parts are rigid bodies.** Every unanchored BasePart falls under `workspace.Gravity` (default 196.2 studs/s²), collides with parts whose `CanCollide` is true, and gets mass from its size and `Density`. Set `Anchored = true` to pin a part in place, and `Massless = true` to ignore its mass in an assembly.\n"
+        "- **Assemblies.** Parts joined by a `Weld`, `WeldConstraint` or `Motor6D` move as one body. A joint that gives way (`HingeConstraint`, `BallSocketConstraint`, `SpringConstraint`) turns it into a mechanism.\n"
+        "- **Constraints and movers** apply forces instead of setting position: `LinearVelocity` and `AngularVelocity` for movement, `VectorForce` for push, `AlignPosition` and `AlignOrientation` for springs, and hinge or spring constraints for joints and suspension.\n"
+        "- **Network ownership** decides whose machine simulates an unanchored part: a player's own character always, and nearby parts after `SetNetworkOwner`. That keeps movement smooth for the owner, but the server still owns DataStore, rewards and damage.\n"
+        "- **Collision shapes are simple.** Blocks are boxes, balls are spheres, and `MeshPart.CollisionFidelity` can be a box, hull or exact mesh. Exact meshes cost more, so use `Box` or `Hull` for simple shapes.\n"
+        "- **Performance:** fewer unanchored parts mean fewer physics steps. Anchor anything that does not move.\n\n"
+        "Ask me for a jump pad, a conveyor, a moving platform or a car, and I will write the working script."
+    )
+    return thinking, reply
+
+
+def roblox_mentor_answer(analysis: "Analysis") -> tuple[str, str] | None:
+    """Curated, honest answers for common Roblox guidance and everyday advice asks."""
+    request = (analysis.request or "").strip()
+    if not request or len(request) > 170:
+        return None
+    if analysis.intent not in ("general", "explain", "coding"):
+        return None
+    low = re.sub(r"\s+", " ", request.lower())
+    for handler in (
+        _mentor_motivation_answer,
+        _mentor_friends_answer,
+        _mentor_learn_answer,
+        _mentor_perf_answer,
+        _mentor_design_answer,
+        _mentor_physics_answer,
+    ):
+        result = handler(request, low)
+        if result is not None:
+            return result
+    return None
+
+
+# ---------------------------------------------------------------------------
+# Thinking problems: weekday shifts, speed and distance, simple syllogisms
+# ---------------------------------------------------------------------------
+
+_WEEKDAY_NAMES = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
+
+
+def _solve_weekday_shift(request: str) -> tuple[str, str] | None:
+    low = re.sub(r"\s+", " ", request.lower()).strip()
+    if not re.search(r"\b(?:day|days|weekday)\b", low):
+        return None
+    names = "|".join(name.lower() for name in _WEEKDAY_NAMES)
+    m = re.search(rf"\b(?:if\s+)?(?:today|it)\s+is\s+({names})\b[\s\S]{{0,50}}?\b(?:in|after)\s+(\d+)\s+days?\b", low)
+    if not m:
+        m = re.search(rf"\bin\s+(\d+)\s+days?\b[\s\S]{{0,40}}?\b(?:if\s+)?(?:today|it)\s+is\s+({names})\b", low)
+        if m:
+            days_text, day_text = m.group(1), m.group(2)
+        else:
+            return None
+    else:
+        day_text, days_text = m.group(1), m.group(2)
+    start = _WEEKDAY_NAMES.index(day_text.capitalize())
+    days = int(days_text)
+    if days < 0 or days > 10000:
+        return None
+    weeks, extra = divmod(days, 7)
+    end = _WEEKDAY_NAMES[(start + extra) % 7]
+    week_part = f"{weeks} week{'s' if weeks != 1 else ''}" + (f" and {extra} day{'s' if extra != 1 else ''}" if extra else "")
+    if extra:
+        count_line = f"Count {extra} day{'s' if extra != 1 else ''} forward from {day_text.capitalize()}: {end}."
+        check_line = f"Check: {end} minus {extra} day{'s' if extra != 1 else ''} lands back on {day_text.capitalize()}."
+    else:
+        count_line = "A whole number of weeks lands on the same weekday, so the day does not change."
+        check_line = f"Check: {days} is {weeks} × 7, a whole number of weeks."
+    thinking = (
+        f"You asked what day it is in {days} days. I will split {days} into whole weeks plus extra days, "
+        f"count forward from {day_text.capitalize()} and check the result."
+    )
+    reply = (
+        f"Every 7 days the weekday repeats, so only the remainder matters. {days} days = {week_part}. {count_line} {check_line}\n\n"
+        f"Answer: {end}."
+    )
+    return thinking, reply
+
+
+def _solve_travel_distance(request: str) -> tuple[str, str] | None:
+    low = re.sub(r"\s+", " ", request.lower()).strip()
+    if not re.search(r"\b(?:how\s+far|distance)\b", low):
+        return None
+    m = re.search(
+        r"\b(\d+(?:\.\d+)?)\s*(mph|miles?\s+(?:per|an|a)\s+hour|kilometers?\s+(?:per|an|a)\s+hour|kilometres?\s+(?:per|an|a)\s+hour|km\s*/\s*h|kmh|km\s+(?:per|an|a)\s+hour)\b",
+        low,
+    )
+    if not m:
+        return None
+    speed = float(m.group(1))
+    unit = "miles" if ("mile" in m.group(2) or m.group(2) == "mph") else "kilometers"
+    rest = low[m.end():]
+    hm = re.search(r"\b(\d+(?:\.\d+)?)\s*(?:hours?|hrs?)\b", rest)
+    mm = re.search(r"\b(\d+(?:\.\d+)?)\s*(?:minutes?|mins?)\b", rest)
+    hours = 0.0
+    parts: list[str] = []
+    if hm:
+        h = float(hm.group(1))
+        hours += h
+        parts.append(f"{_fmt_num(h)} hour{'s' if h != 1 else ''}")
+    if mm:
+        mins = float(mm.group(1))
+        hours += mins / 60.0
+        parts.append(f"{_fmt_num(mins)} minutes")
+    if not hm and not mm:
+        if re.search(r"\bhalf\s+(?:an\s+)?hour\b", rest):
+            hours += 0.5
+            parts.append("half an hour")
+        elif re.search(r"\b(?:an?|one)\s+hour\b", rest):
+            hours += 1.0
+            parts.append("1 hour")
+        else:
+            return None
+    if speed <= 0 or hours <= 0 or hours > 48:
+        return None
+    distance = speed * hours
+    dist_val = int(round(distance)) if abs(distance - round(distance)) < 1e-9 else round(distance, 2)
+    time_text = " + ".join(parts)
+    if len(parts) > 1:
+        mins_total = hours * 60.0
+        time_text = f"{time_text} = {_fmt_num(round(mins_total, 2))} minutes = {_fmt_num(round(hours, 4))} hours"
+    speed_unit = f"{unit} per hour"
+    check_hours = round(float(dist_val) / speed, 4)
+    thinking = (
+        "You asked how far it travels. I will convert the time to hours, multiply speed by time, and check the answer by dividing the distance back by the speed."
+    )
+    reply = (
+        f"Speed: {_fmt_num(speed)} {speed_unit}. Time: {time_text}.\n\n"
+        f"Distance = speed × time = {_fmt_num(speed)} × {_fmt_num(round(hours, 4))} = {_fmt_num(dist_val)} {unit}.\n\n"
+        f"Check: {_fmt_num(dist_val)} {unit} ÷ {_fmt_num(speed)} {speed_unit} = {_fmt_num(check_hours)} hours.\n\n"
+        f"Answer: {_fmt_num(dist_val)} {unit}."
+    )
+    return thinking, reply
+
+
+_SYLLOGISM_IRREGULAR = {"men": "man", "women": "woman", "people": "person", "children": "child", "mice": "mouse", "feet": "foot", "teeth": "tooth"}
+
+
+def _same_group(a: str, b: str) -> bool:
+    x, y = (a or "").strip(), (b or "").strip()
+    if not x or not y:
+        return False
+    if x == y:
+        return True
+    sx = _SYLLOGISM_IRREGULAR.get(x, x[:-1] if x.endswith("s") else x)
+    sy = _SYLLOGISM_IRREGULAR.get(y, y[:-1] if y.endswith("s") else y)
+    return sx == sy
+
+
+def _solve_syllogism(request: str) -> tuple[str, str] | None:
+    text = re.sub(r"\s+", " ", (request or "").strip().lower()).strip(" ?!.")
+    if len(text) > 240 or not re.search(r"\ball\s+[a-z]+\s+are\s+[a-z]+\b", text):
+        return None
+    all_m = re.search(r"\ball\s+([a-z]+)\s+are\s+([a-z]+)\b", text)
+    if not all_m:
+        return None
+    a, b = all_m.group(1), all_m.group(2)
+    if re.search(r"\b(?:does\s+it\s+follow|follow\s+that|conclude|therefore|is\s+it\s+true|is\s+it\s+valid|logically)\b", text):
+        some_m = re.search(r"\bsome\s+([a-z]+)\s+are\s+([a-z]+)\b", text)
+        asks = re.findall(r"\bsome\s+([a-z]+)\s+are\s+([a-z]+)\b", text)
+        if some_m and asks:
+            c, d = some_m.group(1), some_m.group(2)
+            qa, qb = asks[-1]
+            if _same_group(c, b) and _same_group(qa, a) and _same_group(qb, d):
+                thinking = (
+                    "You asked whether the conclusion follows from two statements. I will check which group the \"some\" statement describes "
+                    "and whether it must include any member of the first group."
+                )
+                reply = (
+                    f"It does not follow. \"All {a} are {b}\" and \"some {b} are {d}\" does not link {d} to {a}: "
+                    f"the {b} that are {d} may be other {b}, not {a}. "
+                    f"A sure conclusion needs a statement about some {a}, such as \"some {a} are {d}\".\n\nAnswer: No."
+                )
+                return thinking, reply
+            if _same_group(c, a) and _same_group(qa, b) and _same_group(qb, d):
+                thinking = (
+                    "You asked whether the conclusion follows. I will check whether the \"some\" group sits inside the \"all\" group, so the conclusion must hold."
+                )
+                reply = (
+                    f"Yes, it follows. \"Some {a} are {d}\" names {a} that are also {b} (because all {a} are {b}), "
+                    f"so at least one {b} is {d}, which means \"some {b} are {d}\".\n\nAnswer: Yes."
+                )
+                return thinking, reply
+            return None
+    inst_m = re.search(r"\b([a-z]+)\s+is\s+(?:a\s+|an\s+)?([a-z]+)\b", text)
+    if inst_m:
+        who, group = inst_m.group(1), inst_m.group(2)
+        if who not in (a, b) and _same_group(group, a) and re.search(rf"\bis\s+{re.escape(who)}\s+(?:a\s+|an\s+)?([a-z]+)\b", text):
+            q = re.search(rf"\bis\s+{re.escape(who)}\s+(?:a\s+|an\s+)?([a-z]+)\b", text)
+            if q and _same_group(q.group(1), b):
+                who_title = who[:1].upper() + who[1:]
+                thinking = (
+                    f"You asked whether {who_title} must be {b}. I will check that {who_title} belongs to the group in the \"all\" statement and use it to reach the conclusion."
+                )
+                reply = (
+                    f"Yes, it follows. All {a} are {b}, and {who_title} is one of the {a}, so {who_title} is {b}.\n\nAnswer: Yes."
+                )
+                return thinking, reply
+    return None
+
+
+def thinking_problem_answer(analysis: "Analysis") -> tuple[str, str] | None:
+    """Solved logic and number questions that need a reasoning step, not a lookup."""
+    request = (analysis.request or "").strip()
+    if not request or len(request) > 220:
+        return None
+    for solver in (_solve_weekday_shift, _solve_travel_distance, _solve_syllogism):
+        result = solver(request)
+        if result is not None:
+            return result
+    return None
+
+
+def _roblox_member_question_answer(analysis: "Analysis", kb: "KnowledgeBase") -> tuple[str, str] | None:
+    """Answer "what does X do?" style questions with the bundled Roblox API reference."""
+    request = (analysis.request or "").strip()
+    if not request or len(request) > 140:
+        return None
+    low = request.lower()
+    if not re.search(
+        r"\b(?:what\s+(?:does|do|is|are)\b[\s\S]{0,70}\b(?:do|does|used\s+for|for|mean|means|stand\s+for)\b|"
+        r"how\s+does\s+[\w.:]+\s+work\b|what\s+(?:is|are)\s+[\w.:]+\s+used\s+for\b)",
+        low,
+    ):
+        return None
+    if not (
+        re.search(r"[a-z][A-Z]", request)
+        or re.search(r"\b[A-Za-z_]\w*\s*[.:]\s*[A-Za-z_]\w*\b", request)
+        or re.search(r"\b(?:roblox|studio|luau|lua|part|script|event|class|instance|service|object|property|method|function|member)\b", low)
+    ):
+        return None
+    member = _roblox_api_qualified_member(analysis) or _roblox_api_member_for(analysis, analysis.resolved)
+    if member is None:
+        return None
+    return _roblox_api_answer(analysis, analysis.resolved, kb)
 
 
 # ---------------------------------------------------------------------------
@@ -13277,6 +13933,15 @@ def compose_answer(
     advice = _choice_advice_answer(analysis, kb)
     if advice is not None:
         return advice
+    mentor = roblox_mentor_answer(analysis)
+    if mentor is not None:
+        return mentor
+    member_answer = _roblox_member_question_answer(analysis, kb)
+    if member_answer is not None:
+        return member_answer
+    worked = thinking_problem_answer(analysis)
+    if worked is not None:
+        return worked
     if intent == "logic":
         solved = solve_logic_problem(analysis.request)
         if solved:

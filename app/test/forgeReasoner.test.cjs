@@ -1538,7 +1538,7 @@ test("package scripts bundle the reasoner, lesson memory and docs index", () => 
   assert.ok(extras.includes("resources/forge-search-index.json=>trainer/forge-search-index.json"), "docs index must be bundled");
   assert.ok(extras.includes("resources/forge-wordbook.json.gz=>trainer/forge-wordbook.json.gz"), "the local wordbook must be bundled");
   assert.ok(extras.includes("resources/forge-wordbook.LICENSE.txt=>trainer/forge-wordbook.LICENSE.txt"), "the wordbook license must be bundled");
-  assert.equal(pkg.version, "0.1.39");
+  assert.equal(pkg.version, "0.1.40");
   const checkSource = fs.readFileSync(path.join(__dirname, "..", "scripts", "check-teacher-pack.cjs"), "utf8");
   assert.match(checkSource, /ownModelReasoner/);
   assert.match(checkSource, /ownModelWordbook/);
@@ -2221,7 +2221,7 @@ test("Forge V1.0 answers bare topic asks, teacher gap lessons, debug help and ha
     ["what happens when a player joins a Roblox game?", /server/i, "a player join question must be answered plainly"],
   ]) {
     assert.match(topic[prompt].reply, want, why);
-    assert.match(topic[prompt].thinking, /clearly from what I know|compare the two side by side/i, `the plan must say how it will answer: ${prompt}`);
+    assert.match(topic[prompt].thinking, /clearly from what I know|compare the two side by side|what to measure first/i, `the plan must say how it will answer: ${prompt}`);
   }
   assert.doesNotMatch(topic["what is the difference between pairs and ipairs in Lua?"].reply, /```/, "a plain comparison must not carry code");
   const help = topic["what should I build next?"];
@@ -3083,4 +3083,119 @@ print(json.dumps(out))
   assert.doesNotMatch(data["are you qwen?"].reply, /not sure about/i);
   assert.match(data["how do I make a custom widget in Roblox?"].reply, /^I do not have a reliable script for "custom widget" yet/);
   assert.match(data["what is the best pizza topping?"].reply, /no single best answer/i);
+});
+
+test("Roblox mentor, API member answers and thinking solvers", (t) => {
+  const python = skipIfNoPython(t);
+  if (!python) return;
+  const script = `
+import json
+import forge_reasoner as fr
+
+prompts = [
+    "how do I make friends?",
+    "give me advice for a new Roblox developer",
+    "what is the best way to learn Luau?",
+    "what should I learn first in Roblox?",
+    "plan my week to learn Roblox scripting",
+    "how do I stay motivated while learning to code?",
+    "how do I get better at scripting?",
+    "how do I fix lag in my game?",
+    "how do I make my Roblox script not lag?",
+    "how do I optimize my Roblox game?",
+    "how does Roblox physics work?",
+    "what makes a Roblox game fun?",
+    "what does FindFirstChild do?",
+    "how does FireServer work?",
+    "what does RemoteEvent.FireServer do?",
+    "what does BasePart.Anchored do?",
+    "what is a RemoteEvent vs a RemoteFunction?",
+    "should I use DataStore or ProfileService?",
+    "if a train goes 60 miles per hour for 2 hours and 30 minutes how far does it go?",
+    "if today is Tuesday what day is it in 30 days?",
+    "what day is it in 10 days if today is Friday?",
+    "All cats are animals. Some animals are black. Does it follow that some cats are black?",
+    "All men are mortal. Socrates is a man. Is Socrates mortal?",
+    "why is my DataStore not saving?",
+    "how do I make a kill brick",
+]
+out = {}
+for prompt in prompts:
+    state = fr.parse_state_from_prompt(prompt)
+    prepared = fr.prepare(state)
+    thinking, reply = fr.compose_answer(state, prepared)
+    out[prompt] = {"thinking": thinking, "reply": reply}
+print(json.dumps(out))
+`;
+  const run = runPython(python, script);
+  assert.equal(run.status, 0, run.stderr || run.stdout);
+  const data = JSON.parse(run.stdout);
+  for (const [prompt, item] of Object.entries(data)) {
+    assert.ok(item.thinking.trim().length >= 20, `every answer shows its thinking: ${prompt}`);
+    assert.ok(item.reply.trim().length >= 20, `every answer has a real reply: ${prompt}`);
+    assert.doesNotMatch(item.thinking + item.reply, /I do not have a reliable|I am not sure about/i, `these asks must not fall back to a gap: ${prompt}`);
+  }
+  // Everyday advice is not turned into a script.
+  assert.match(data["how do I make friends?"].reply, /Join a group or activity/);
+  assert.doesNotMatch(data["how do I make friends?"].reply, /RemoteEvent|Script/);
+  // Roblox learning, advice and plans.
+  assert.match(data["give me advice for a new Roblox developer"].reply, /Start in Studio/);
+  assert.match(data["what is the best way to learn Luau?"].reply, /Learn Roblox by building small things/);
+  assert.match(data["what should I learn first in Roblox?"].reply, /Learn Roblox by building small things/);
+  assert.match(data["how do I get better at scripting?"].reply, /Learn Roblox by building small things/);
+  assert.match(data["plan my week to learn Roblox scripting"].reply, /7-day plan/);
+  assert.match(data["plan my week to learn Roblox scripting"].reply, /Day 7, Publish and polish/);
+  assert.match(data["how do I stay motivated while learning to code?"].reply, /Build small and finish often/);
+  // Performance, physics and game design.
+  for (const prompt of ["how do I fix lag in my game?", "how do I make my Roblox script not lag?", "how do I optimize my Roblox game?"]) {
+    assert.match(data[prompt].reply, /MicroProfiler/, `names the tool to measure: ${prompt}`);
+    assert.match(data[prompt].reply, /Touched/, `keeps the debounce example: ${prompt}`);
+    assert.match(data[prompt].reply, /task\.wait/, `keeps the task.wait advice: ${prompt}`);
+  }
+  assert.match(data["how does Roblox physics work?"].reply, /196\.2/);
+  assert.match(data["how does Roblox physics work?"].reply, /Network ownership/);
+  assert.match(data["what makes a Roblox game fun?"].reply, /first 30 seconds/i);
+  assert.match(data["what makes a Roblox game fun?"].reply, /core loop/i);
+  // API member answers come from the bundled reference, not from a generic reply.
+  const ffc = data["what does FindFirstChild do?"];
+  assert.match(ffc.reply, /\*\*`Instance:FindFirstChild`\*\* is a method on the \*\*Instance\*\* class/);
+  assert.match(ffc.reply, /object:FindFirstChild\("Name", true\)/);
+  const fire = data["what does RemoteEvent.FireServer do?"];
+  assert.match(fire.reply, /\*\*`RemoteEvent:FireServer`\*\* is a method/);
+  assert.match(fire.reply, /remoteEvent:FireServer\("data"\)/);
+  assert.match(data["how does FireServer work?"].reply, /RemoteEvent:FireServer/);
+  const anchored = data["what does BasePart.Anchored do?"];
+  assert.match(anchored.reply, /\*\*`BasePart:Anchored`\*\* is a property on the \*\*BasePart\*\* class/);
+  assert.match(anchored.reply, /basePart\.Anchored = value/);
+  // Comparisons read naturally and cover Roblox choices.
+  const remote = data["what is a RemoteEvent vs a RemoteFunction?"].reply;
+  assert.match(remote, /Here is how RemoteEvent and RemoteFunction differ\./);
+  assert.match(remote, /\*\*RemoteEvent:\*\*/);
+  assert.match(remote, /\*\*RemoteFunction:\*\*/);
+  assert.doesNotMatch(remote, /how what is a/);
+  const store = data["should I use DataStore or ProfileService?"].reply;
+  assert.match(store, /\*\*DataStore:\*\*/);
+  assert.match(store, /\*\*ProfileService:\*\*/);
+  assert.match(store, /pick \*\*ProfileService\*\*/);
+  // Thinking solvers show their steps and answer correctly.
+  const train = data["if a train goes 60 miles per hour for 2 hours and 30 minutes how far does it go?"];
+  assert.match(train.reply, /60 × 2\.5 = 150 miles/);
+  assert.match(train.reply, /Answer: 150 miles\./);
+  assert.match(train.thinking, /convert the time to hours/);
+  assert.match(data["if today is Tuesday what day is it in 30 days?"].reply, /Answer: Thursday\./);
+  assert.match(data["what day is it in 10 days if today is Friday?"].reply, /Answer: Monday\./);
+  const cats = data["All cats are animals. Some animals are black. Does it follow that some cats are black?"];
+  assert.match(cats.reply, /Answer: No\./);
+  assert.match(cats.reply, /may be other animals, not cats/);
+  const socrates = data["All men are mortal. Socrates is a man. Is Socrates mortal?"];
+  assert.match(socrates.reply, /Socrates is one of the men, so Socrates is mortal/);
+  assert.match(socrates.reply, /Answer: Yes\./);
+  // DataStore debugging asks for the real checklist.
+  const save = data["why is my DataStore not saving?"].reply;
+  assert.match(save, /DataStore calls work only in a server Script/);
+  assert.match(save, /PlayerRemoving/);
+  assert.match(save, /BindToClose/);
+  // A normal code ask keeps its working script.
+  assert.match(data["how do I make a kill brick"].reply, /Humanoid/);
+  assert.doesNotMatch(data["how do I make a kill brick"].reply, /MicroProfiler/);
 });

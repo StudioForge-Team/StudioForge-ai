@@ -94,7 +94,5 @@ app/src/relay.local.ts
 AGENTS.md
 app/benchmark-results/
 
-# Generated modeler evidence and site previews
+# Generated modeler evidence
 app/docs/modeler-evidence/
-app/site/_shot.html
-app/site/deploy-build/
