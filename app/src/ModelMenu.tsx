@@ -19,6 +19,7 @@ export function ModelMenu({
   onClose,
   onSelected,
   onThinking,
+  onUltracode,
 }: {
   settings: ModelSelectionSettings | null;
   settingsError: string | null;
@@ -26,6 +27,7 @@ export function ModelMenu({
   onClose: () => void;
   onSelected: () => Promise<void> | void;
   onThinking: (thinking: string) => Promise<void>;
+  onUltracode?: (active: boolean, minutes: number) => Promise<void> | void;
 }) {
   const [retrying, setRetrying] = useState(false);
   const loadingRef = useRef<HTMLDivElement>(null);
@@ -68,6 +70,8 @@ export function ModelMenu({
           modelName={settings.modelName}
           reasoning={settings.modelReasoning}
           thinking={settings.thinking}
+          ultracode={settings.ultracode}
+          ultracodeMinutes={settings.ultracodeMinutes}
           vision={settings.imageInput}
           contextWindow={settings.modelContext}
           availability={{
@@ -77,6 +81,7 @@ export function ModelMenu({
           onClose={onClose}
           onSelected={onSelected}
           onThinking={onThinking}
+          onUltracode={onUltracode}
         />
       ) : (
         <>

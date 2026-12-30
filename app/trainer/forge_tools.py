@@ -26,6 +26,18 @@ import forge_patterns as patterns
 import forge_reasoner as reasoner
 
 MAX_TOOL_STEPS = 4
+# Ultracode (Forge V1.0 at Ultra) keeps more steps in one turn: after a change that finished it
+# chains read-only checks of the change (script read-back, console, place state, viewport) and
+# may then fix what those checks find, still inside the user's deadline.
+ULTRACODE_MAX_TOOL_STEPS = 8
+_ULTRACODE_RE = re.compile(r"Forge\s+V1\.0\s+ultracode:\s*(on|wrap|reached)\b", re.I)
+_CHANGE_TOOLS = frozenset({
+    "multi_edit", "execute_luau", "build_ui", "insert_3d_model", "insert_asset", "rig_3d_model",
+})
+_ULTRACODE_CHECKS = ("script_read", "get_console_output", "get_studio_state", "screen_capture")
+_UNFINISHED_CHANGE_RE = re.compile(
+    r"\b(?:did not finish|did not complete|did not succeed|not connected|was not (?:changed|imported|applied))\b", re.I
+)
 
 # The repair, tool-result and preflight wrapper texts are owned by forge_reasoner.
 _WRAPPER_PREFIXES = reasoner.WRAPPER_PREFIXES
@@ -96,6 +108,17 @@ def _message_list(messages: Any) -> list[dict[str, Any]]:
     if not isinstance(messages, list):
         return []
     return [message for message in messages if isinstance(message, dict)]
+
+
+def _ultracode_mode(messages: list[dict[str, Any]]) -> str:
+    """The app's Ultracode phase from the system prompt: "on", "wrap", "reached" or ""."""
+    for message in messages:
+        if message.get("role") != "system":
+            continue
+        match = _ULTRACODE_RE.search(message_text(message.get("content")))
+        if match:
+            return match.group(1).lower()
+    return ""
 
 
 def _latest_user_index(messages: list[dict[str, Any]]) -> int:
@@ -1676,7 +1699,12 @@ def plan_tool_call(messages: Any, tools: Any) -> dict[str, Any] | None:
             break
     request = _clean(raw_latest)
     calls, results = _calls_and_results(messages, latest_index)
-    if len(calls) >= MAX_TOOL_STEPS:
+    ultracode = _ultracode_mode(messages)
+    # The app's deadline is final: at "reached" the engine plans no more tool calls so the turn
+    # ends with the real summary of what already ran.
+    if ultracode == "reached":
+        return None
+    if len(calls) >= (ULTRACODE_MAX_TOOL_STEPS if ultracode else MAX_TOOL_STEPS):
         return None
     last_is_tool = bool(messages) and messages[-1].get("role") == "tool"
 
@@ -1711,10 +1739,19 @@ def plan_tool_call(messages: Any, tools: Any) -> dict[str, Any] | None:
                             "with that exact file path and report the real import result."
                         ),
                     }
+        if ultracode in ("on", "wrap"):
+            planned = _plan_ultracode_followup(calls, results, offered, wrap=ultracode == "wrap")
+            if planned:
+                return planned
         return None
 
     if calls:
-        # A previous tool step already ran for this turn. Only the insert chain above may add another.
+        # A previous tool step already ran for this turn. Only the insert chain above and the
+        # Ultracode check chain may add another.
+        if ultracode in ("on", "wrap") and results:
+            planned = _plan_ultracode_followup(calls, results, offered, wrap=ultracode == "wrap")
+            if planned:
+                return planned
         return None
 
     def emit(name: str, plan: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -1787,6 +1824,66 @@ def plan_tool_call(messages: Any, tools: Any) -> dict[str, Any] | None:
                 "arguments": {"name": match.group(1)},
                 "thinking": f"You asked to load the {match.group(1)} skill. I will call load_skill and use its guidance.",
             }
+    return None
+
+
+def _plan_ultracode_followup(
+    calls: list[dict[str, Any]],
+    results: list[dict[str, Any]],
+    offered: dict[str, dict[str, Any]],
+    wrap: bool = False,
+) -> dict[str, Any] | None:
+    """Ultracode: check the change the turn just made with read-only Studio tools.
+
+    After a change that finished, the engine chains the checks a careful builder runs: read
+    the edited script back, read Studio's Output for errors, read the place state and take
+    one screenshot. Each check runs at most once per turn and only when the app offered it.
+    In the wrap phase (deadline near) it keeps to one quick check so the turn can stop clean.
+    """
+    changed = [call for call in calls if call.get("name") in _CHANGE_TOOLS]
+    if not changed:
+        return None
+    by_id = {str(result.get("id") or ""): str(result.get("content") or "") for result in results}
+    # Only a change that finished is checked; a failed or blocked write is reported as it is.
+    succeeded: list[dict[str, Any]] = []
+    for call in changed:
+        content = by_id.get(str(call.get("id") or ""))
+        if content is None or _looks_failed(content) or _UNFINISHED_CHANGE_RE.search(content[:240]):
+            continue
+        succeeded.append(call)
+    if not succeeded:
+        return None
+    # In the wrap phase (deadline near) only one quick check runs, then the turn can stop clean.
+    first_change = next(index for index, call in enumerate(calls) if call.get("name") in _CHANGE_TOOLS)
+    if wrap and any(call.get("name") in _ULTRACODE_CHECKS for call in calls[first_change + 1:]):
+        return None
+    plan: list[tuple[str, dict[str, Any], str]] = []
+    # The edited script read-back is the most direct check, so it comes first.
+    for call in reversed(succeeded):
+        if call.get("name") != "multi_edit":
+            continue
+        path = str((call.get("arguments") or {}).get("file_path") or "").strip()
+        already_read = any(
+            seen.get("name") == "script_read"
+            and str((seen.get("arguments") or {}).get("target_file") or "") == path
+            for seen in calls
+        )
+        if path and not already_read:
+            plan.append(("script_read", {"target_file": path, "should_read_entire_file": True}, f"read {path} back"))
+    plan.append(("get_console_output", {}, "read Studio's Output for errors"))
+    plan.append(("get_studio_state", {}, "read the place state"))
+    plan.append(("screen_capture", {"capture_id": "ForgeCapture"}, "take one screenshot"))
+    if wrap:
+        plan = plan[:1]
+    done = {str(call.get("name") or "") for call in calls}
+    for name, arguments, what in plan:
+        if name not in offered or name in done:
+            continue
+        thinking = (
+            f"The change finished. Ultracode checks the result now: I will call {name} to {what} "
+            "and report only what Studio returns."
+        )
+        return {"name": name, "arguments": arguments, "thinking": thinking}
     return None
 
 
@@ -2170,6 +2267,44 @@ def selftest() -> int:
     assert summary and "dragon.glb" in summary[1] and "not in the place yet" in summary[1]
     done = plan_tool_call(tool_step, tools)
     assert done is None
+
+    # Ultracode: after a change that finished, read-only checks chain once each; in the wrap
+    # phase only one quick check runs; at "reached" no more tool work is planned.
+    def uc_messages(phase: str, steps: list[tuple[str, str, dict[str, Any], str]]) -> list[dict[str, Any]]:
+        rows: list[dict[str, Any]] = [
+            {"role": "system", "content": f"Forge V1.0 reasoning level: ultra. Forge V1.0 ultracode: {phase}, 300 seconds left."},
+            {"role": "user", "content": "replace print(1) with print(2) in script Main"},
+        ]
+        for name, tool_id, arguments, content in steps:
+            rows.append({"role": "assistant", "content": "", "tool_calls": [{"id": tool_id, "type": "function", "function": {"name": name, "arguments": json.dumps(arguments)}}]})
+            rows.append({"role": "tool", "tool_call_id": tool_id, "content": content})
+        return rows
+
+    edit_args = {"file_path": "game.ServerScriptService.Main", "edits": [{"old_string": "print(1)", "new_string": "print(2)"}]}
+    uc_steps: list[tuple[str, str, dict[str, Any], str]] = [
+        ("multi_edit", "u1", edit_args, "Edited game.ServerScriptService.Main: 1 edit applied."),
+    ]
+    uc_chain: list[str] = []
+    for _ in range(8):
+        follow = plan_tool_call(uc_messages("on", uc_steps), tools)
+        if follow is None:
+            break
+        uc_chain.append(follow["name"])
+        uc_steps.append((follow["name"], f"u{len(uc_steps) + 1}", follow["arguments"], "Studio returned real data."))
+    assert uc_chain == ["script_read", "get_console_output", "get_studio_state", "screen_capture"], uc_chain
+    assert uc_steps[1][2] == {"target_file": "game.ServerScriptService.Main", "should_read_entire_file": True}, uc_steps[1]
+    assert uc_steps[4][2] == {"capture_id": "ForgeCapture"}, uc_steps[4]
+    assert plan_tool_call(uc_messages("on", uc_steps), tools) is None
+    assert plan_tool_call(uc_messages("reached", uc_steps), tools) is None
+    wrap_first = plan_tool_call(uc_messages("wrap", [uc_steps[0]]), tools)
+    assert wrap_first and wrap_first["name"] == "script_read", wrap_first
+    assert plan_tool_call(uc_messages("wrap", uc_steps[:2]), tools) is None
+    assert plan_tool_call(uc_messages("on", [("multi_edit", "u1", edit_args, "The tool did not finish: Studio is not connected")]), tools) is None
+    normal_step = uc_messages("on", [uc_steps[0]])
+    normal_step[0] = {"role": "system", "content": "Forge V1.0 reasoning level: high."}
+    assert plan_tool_call(normal_step, tools) is None
+    uc_summary = summarize_tool_results(uc_messages("on", uc_steps), "replace print(1) with print(2) in script Main")
+    assert uc_summary and "applied 1 targeted edit" in uc_summary[1] and "captured the Studio viewport" in uc_summary[1], uc_summary
     print("FORGE_TOOLS_SELFTEST_OK", len(seen))
     return 0
 

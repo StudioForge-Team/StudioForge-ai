@@ -52,7 +52,7 @@ test("Forge V1.0 is StudioForge's own student model on this PC, never Qwen", () 
     repeat_penalty: 1.05,
     max_tokens: 3_584,
   });
-  assert.deepEqual(FORGE_CHAT_REASONING.efforts, ["none", "minimal", "low", "medium", "high", "xhigh", "max"]);
+  assert.deepEqual(FORGE_CHAT_REASONING.efforts, ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]);
   assert.equal(FORGE_CHAT_REASONING.source, "model");
   assert.equal(FORGE_TRANSPORT.reasoning.efforts, undefined, "the local engine has no native effort ladder");
   assert.equal(isForgeProvider("forge"), true);
@@ -72,7 +72,7 @@ test("a saved Forge V1.0 selection resolves to the local engine route and keeps 
     model: "forge-ai-v1.0",
     modelName: "Forge V1.0",
     thinking: "high",
-    modelReasoning: { supported: true, efforts: ["none", "minimal", "low", "medium", "high", "xhigh", "max"], defaultEffort: "high", source: "model" },
+    modelReasoning: { supported: true, efforts: ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"], defaultEffort: "high", source: "model" },
     modelContext: 1_000_000,
     modelVision: true,
   };
@@ -303,7 +303,7 @@ test("the chat loop runs Forge V1.0 only on the local engine and gates every rou
     "provider tests pass the same route gate",
   );
   assert.match(main, /sampling: o\.sampling && forgeTurn \? FORGE_CHAT_SAMPLING : undefined/);
-  assert.match(main, /let requestConvo = forgeTurn \? withForgeThinking\(convo, forgeThinking\) : convo;/);
+  assert.match(main, /let requestConvo = forgeTurn \? withForgeThinking\(convo, forgeThinking, systemExtra\) : convo;/);
   assert.match(main, /reserveTokens: FORGE_CHAT_REPLY_RESERVE_TOKENS/);
   assert.match(main, /reserveTokens: forgeProfile \? FORGE_CHAT_REPLY_RESERVE_TOKENS : undefined/, "older-chat recall uses the Forge reply reserve");
   assert.match(

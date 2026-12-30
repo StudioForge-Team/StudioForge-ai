@@ -4,6 +4,9 @@ import { RECOMMENDED, infoFor } from "./modelInfo";
 import { modelLabel, prettyModel } from "./modelNames";
 import { thinkingView, type ReasoningCapability } from "./thinking";
 import { ThinkingControl } from "./ThinkingControl";
+import { UltracodeControl } from "./UltracodeControl";
+import { FORGE_CHAT_PROVIDER } from "./chat/forgeChatModel";
+import { clampUltracodeMinutes, ULTRACODE_DEFAULT_MINUTES } from "./chat/ultracodeModel";
 import { isLocalProvider } from "./chat/modelQuality";
 import { Icon } from "./icons";
 import {
@@ -34,6 +37,10 @@ export type ModelSelectionSettings = {
   modelName?: string;
   modelReasoning?: ReasoningCapability;
   thinking?: string;
+  /** Forge V1.0 at Ultra: keep working toward a deadline the user chose (Ultracode). */
+  ultracode?: boolean;
+  /** The custom Ultracode time in minutes (1..480). */
+  ultracodeMinutes?: number;
   imageInput?: boolean;
   /** The published input window for the active model, in tokens. */
   modelContext?: number;
@@ -132,6 +139,8 @@ type Props = {
   modelName?: string;
   reasoning?: ReasoningCapability;
   thinking?: string;
+  ultracode?: boolean;
+  ultracodeMinutes?: number;
   vision?: boolean;
   /** The active model's published input window, so a failed catalogue row still shows it. */
   contextWindow?: number;
@@ -143,6 +152,8 @@ type Props = {
   onSelected: () => Promise<void> | void;
   /** Save a thinking level without changing the selected model or closing the directory. */
   onThinking: (thinking: string) => Promise<void>;
+  /** Save Ultracode and its custom time without changing the selected model or closing. */
+  onUltracode?: (active: boolean, minutes: number) => Promise<void> | void;
   /** The full-page variant of the same directory, mounted by ModelMenu. */
   variant?: "popover" | "page";
 };
@@ -159,6 +170,8 @@ export function ModelDirectory({
   modelName,
   reasoning,
   thinking,
+  ultracode = false,
+  ultracodeMinutes = ULTRACODE_DEFAULT_MINUTES,
   vision,
   contextWindow,
   availability,
@@ -166,6 +179,7 @@ export function ModelDirectory({
   onManage,
   onSelected,
   onThinking,
+  onUltracode,
   variant = "popover",
 }: Props) {
   const [catalog, setCatalog] = useState<Record<string, ListedModel[]>>({});
@@ -429,6 +443,13 @@ export function ModelDirectory({
               disabled={!model}
               onSelect={onThinking}
             />
+            {providerId === FORGE_CHAT_PROVIDER && think.value === "ultra" && onUltracode && (
+              <UltracodeControl
+                active={ultracode === true}
+                minutes={clampUltracodeMinutes(ultracodeMinutes)}
+                onSave={onUltracode}
+              />
+            )}
           </div>
         )}
 

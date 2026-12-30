@@ -13,8 +13,8 @@ export const FORGE_CHAT_ENGINE_NAME = "StudioForge own model";
 /** Forge V1.0 exposes every effort plus Auto; the level is sent in Forge's own instructions. */
 export const FORGE_CHAT_REASONING = {
   supported: true,
-  efforts: ["none", "minimal", "low", "medium", "high", "xhigh", "max"],
+  efforts: ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"],
   defaultEffort: "high",
   source: "model" as const,
-  note: `Every level is available for ${FORGE_CHAT_NAME}. A higher level thinks longer, tries and tests more, and retries more fixes on this PC.`,
+  note: `Every level is available for ${FORGE_CHAT_NAME}. A higher level thinks longer, tries and tests more, and retries more fixes on this PC. Ultra is the top level, and Ultracode (optional, at Ultra) keeps working until a deadline you choose.`,
 };

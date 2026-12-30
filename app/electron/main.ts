@@ -55,6 +55,7 @@ import { AIHORDE_MODELS, listableModels, mapModels, modelAcceptsImages, OVH_MODE
 import { CHAT_VOICE, CODING_VOICE, FORGE_CHAT_NAME, FORGE_CHAT_PROVIDER, FORGE_CHAT_REPLY_RESERVE_TOKENS, FORGE_CHAT_SAMPLING, FORGE_CHAT_VOICE, FORGE_LOADING_NOTICE, FORGE_THINKING_NOTICE, FORGE_TRANSPORT, FORGE_WAITING_NOTICE, forgeBusyError, forgeWebLessonText, invalidCompletionMessage, isForgeProvider, isForgeUnseenReply, isInterruptedReplyError, LOGIC_VOICE, rejectedRequestMessage, replyThinkingForTurn, replyTimeoutMessage, resolveForgeChatSettings, resolveForgeEngineReply, startStallMessage, startWaitingNotice, withForgeThinking } from "./forgeChat";
 import { formatWebAnswer, searchWeb, wantsAutoWebSearch, wantsDirectWebSearch, webSearchQuery } from "./webSearch";
 import { resolveThinkingLevel } from "./thinkingPolicy";
+import { applyUltracodeSave, normalizeUltracodeMinutes, normalizeUltracodeSettings, ultracodeActive, ultracodeDeadline, ultracodeDirective, ultracodePhase, ultracodeReachedStatus, ultracodeStoppedNote, ultracodeWrapStatus, ultracodeWrapWindow } from "./ultracode";
 import { ensureLocalForgeEngine, ensureLocalTeacherEngine, localForgeEngineAvailable, readLocalForgeEngineKey, releaseLocalTeacherEngine, stopLocalForgeEngine, stopLocalTeacherEngine } from "./localForgeEngine";
 import { buildChatRequestBody } from "./chatRequest";
 import { CHAT_DEFAULTS_REVISION, freeDefaults, migrateChatProfile } from "./freeDefault";
@@ -166,7 +167,7 @@ function skillRequestAnchor(latestUserText: string): string {
   return `\n\n## Current request\n${clipped}\n\nApply the skill above to this request now. Do not restate the skill, do not treat its examples as a new task, and do not load it again.`;
 }
 
-function skillIndexPrompt(studioConnected = false): string {
+function skillIndexPrompt(studioConnected = false, allowQuestions = true): string {
   const s = readSettings();
   const custom = (s.customSkills ?? []).filter((c) => c.enabled);
   // Compact by design: this paragraph is paid on every single request, so it lists names and tags only.
@@ -180,7 +181,7 @@ function skillIndexPrompt(studioConnected = false): string {
     : "";
   const offPacks = (s.disabledPacks ?? []).filter((name) => findTrainingPack(name));
   const offLine = offPacks.length > 0 ? `\nOff in Skills, do not load or rely on: ${offPacks.join(", ")}.` : "";
-  return `You are ${ASSISTANT_NAME}, the coding assistant for a Roblox game open in Roblox Studio. Never name or describe the underlying model or provider.\n${studio}${mine}${packBlock}${offLine}\n\nSkill use: load the single most specific skill once, then apply it to the user's current request immediately. Do not load a skill just to inspect it, do not load several for one task, and do not repeat a skill already loaded in this turn. If a Reference block already appears above for this request, it is loaded; use it instead of loading the same pack again. A skill or Reference block is guidance; its examples and procedures do not replace the user's actual request.\n\nYou can call ask_user to ask one focused question with optional choices when you genuinely need a decision or information you cannot find with a tool. Ask instead of ending your reply with a question. Do not ask about choices you can make safely. Prefer native function calls; if native calls are unavailable, use the JSON envelope in the Tool protocol below. Text such as \`ask_user(...)\` or \`execute_luau{...}\` is not a tool call and does not run.\n\n${ROBLOX_RULES}\n\n${ROBLOX_GAME_FACTS}\n\n${studioConnected ? STUDIO_SYSTEM_PROMPT : "Roblox Studio is not connected, so you cannot read or change the place yet. Say so plainly if asked to."}`;
+  return `You are ${ASSISTANT_NAME}, the coding assistant for a Roblox game open in Roblox Studio. Never name or describe the underlying model or provider.\n${studio}${mine}${packBlock}${offLine}\n\nSkill use: load the single most specific skill once, then apply it to the user's current request immediately. Do not load a skill just to inspect it, do not load several for one task, and do not repeat a skill already loaded in this turn. If a Reference block already appears above for this request, it is loaded; use it instead of loading the same pack again. A skill or Reference block is guidance; its examples and procedures do not replace the user's actual request.\n\n${allowQuestions ? "You can call ask_user to ask one focused question with optional choices when you genuinely need a decision or information you cannot find with a tool. Ask instead of ending your reply with a question. Do not ask about choices you can make safely." : "Questions to the user are off in Ultracode: never ask the user a question and never wait for an answer. Choose the most reasonable default and keep going."} Prefer native function calls; if native calls are unavailable, use the JSON envelope in the Tool protocol below. Text such as \`ask_user(...)\` or \`execute_luau{...}\` is not a tool call and does not run.\n\n${ROBLOX_RULES}\n\n${ROBLOX_GAME_FACTS}\n\n${studioConnected ? STUDIO_SYSTEM_PROMPT : "Roblox Studio is not connected, so you cannot read or change the place yet. Say so plainly if asked to."}`;
 }
 
 // Windows groups taskbar buttons, notifications and the startup list by the process's
@@ -332,6 +333,10 @@ type Stored = {
   modelName?: string;
   providerId?: string;
   thinking?: string;
+  /** Forge V1.0 at Ultra: keep working toward a deadline the user chose (Ultracode). */
+  ultracode?: boolean;
+  /** The custom Ultracode time in minutes (1..480). */
+  ultracodeMinutes?: number;
   /** The selected model's published reasoning capability, saved with the selection. */
   modelReasoning?: ReasoningCapability;
   /** The provider's answer on whether the selected model accepts image input. */
@@ -389,6 +394,10 @@ function readSettings(): Stored {
   const chatMigration = migrateChatProfile(s, savedRevision);
   s = chatMigration.settings;
   if (chatMigration.changed) changed = true;
+  // Ultracode only stays on while Forge V1.0 is at Ultra; the custom time stays inside 1..480.
+  const ultracodeSettings = normalizeUltracodeSettings(s);
+  s = ultracodeSettings.settings;
+  if (ultracodeSettings.changed) changed = true;
   // Older installs could point at a paid or key-required provider. Move them to the free default
   // instead of leaving a dead key-based selection behind.
   if (!s.providerId || !isFreeProvider(s.providerId)) {
@@ -614,6 +623,8 @@ ipcMain.handle("settings:get", () => {
     modelName: s.modelName ?? "",
     providerId: s.providerId ?? "kilo",
     thinking: s.thinking ?? "medium",
+    ultracode: s.ultracode === true,
+    ultracodeMinutes: normalizeUltracodeMinutes(s.ultracodeMinutes),
     modelReasoning: s.modelReasoning,
     modelVision: s.modelVision,
     // A saved selection made before windows were recorded still gets its known window.
@@ -717,6 +728,8 @@ ipcMain.handle(
     // One policy decides whether the saved level still fits; a missing or invalid level starts
     // at the strongest level the new model publishes. A deliberate lower choice is kept.
     s.thinking = resolveThinkingLevel({ thinking: s.thinking, modelReasoning: input.reasoning }).thinking;
+    // Ultracode belongs to Forge V1.0 at Ultra; any other selection switches it off.
+    if (s.ultracode && !ultracodeActive({ providerId: s.providerId, thinking: s.thinking, ultracode: s.ultracode })) s.ultracode = false;
     // A deliberate pick replaces the old default, so the one-time migration notice is no longer
     // useful and must not describe a model the reader just moved away from.
     delete s.chatDefaultNotice;
@@ -725,7 +738,7 @@ ipcMain.handle(
   },
 );
 
-ipcMain.handle("settings:save", (_e, input: { baseUrl: string; model: string; thinking?: string }) => {
+ipcMain.handle("settings:save", (_e, input: { baseUrl: string; model: string; thinking?: string; ultracode?: boolean; ultracodeMinutes?: number }) => {
   const s = readSettings();
   const baseUrl = fixedProviderUrl(s.providerId);
   if (!baseUrl || cleanBaseUrl(input?.baseUrl) !== baseUrl) {
@@ -733,9 +746,10 @@ ipcMain.handle("settings:save", (_e, input: { baseUrl: string; model: string; th
   }
   s.baseUrl = baseUrl;
   s.model = typeof input?.model === "string" ? input.model.trim() : s.model;
-  if (input.thinking && /^[a-z]{2,16}$/.test(input.thinking)) s.thinking = input.thinking;
-  writeSettings(s);
-  return { ok: true };
+  // Ultracode is saved on Forge V1.0 at Ultra only; leaving Ultra switches it off.
+  const saved = applyUltracodeSave(s, input ?? {});
+  writeSettings(saved.settings);
+  return { ok: true, ultracode: saved.settings.ultracode === true, ultracodeMinutes: normalizeUltracodeMinutes(saved.settings.ultracodeMinutes) };
 });
 
 /** Custom skills: list all (for Settings), save one (create or edit), or delete one. */
@@ -1616,6 +1630,14 @@ ipcMain.handle("chat:send", async (e, messages: Array<{ role: string; content: s
   // fixes, logic and plans keep the full chosen reasoning quality.
   const turnThinking = replyThinkingForTurn(s, latestRequest);
   if (turnThinking && turnThinking !== s.thinking) s = { ...s, thinking: turnThinking };
+  // Ultracode: Forge V1.0 at Ultra, switched on by the user, with a custom deadline in minutes.
+  // Small talk drops to the instant level above, so a greeting never starts Ultracode.
+  const ultracodeTurn = ultracodeActive(s);
+  if (ultracodeTurn) {
+    // Ultracode asks no questions, so the question tool is not offered in that mode.
+    for (let i = defs.length - 1; i >= 0; i--) if (defs[i].function.name === "ask_user") defs.splice(i, 1);
+    available.delete("ask_user");
+  }
   // Forge V1.0 chat memory: "remember that ...", "my name is ...", "forget ..." and "X means ...".
   // The app saves the fact on this PC at once, teaches it to every later chat and confirms.
   // Other models keep their own chat flow; this saved memory belongs to Forge V1.0 only.
@@ -1751,7 +1773,7 @@ ipcMain.handle("chat:send", async (e, messages: Array<{ role: string; content: s
   const insertGuidance = !planMode && studioTarget
     ? "\n\nMesh import tool: insert_3d_model takes a saved .glb path and rebuilds it inside the open place as one real MeshPart in Workspace.GeneratedMeshes, from the model's own triangles and colours. Nothing is uploaded and no asset id or 3D Importer is involved. Use it after generate_3d_model, or for any .glb the user points at; it needs Edit mode. Before placing it, inspect the place (get_studio_state, inspect_instance or screen_capture) and decide the model's size, base point and facing direction from the surrounding ground, walkways, spawn and nearby props. Pass size, position [x, y, z] (bottom-centre, not centre) and rotation so it lands in a clear, reachable, intentional spot. Do not rely on the default grid when the user wants it in their game; use it only for a quick preview. Then verify the model exists and is clear of walls and other objects. It is a Studio write and follows the approval setting."
     : "";
-  const systemCoreHead = `${skillIndexPrompt(Boolean(studioTarget))}${localToolInstructions(defs, false)}${open ? `\n\n[Studio now] ${open}` : ""}${uiGuidance ? `\n\n${uiGuidance}` : ""}${trainingGuidance ? `\n\n${trainingGuidance}` : ""}${deviceGuidance ? `\n\n${deviceGuidance}` : ""}${aiMeshGuidance}${rigGuidance}${insertGuidance}${imageGuidance}${soundGuidance}${uiBuildGuidance}${planModeGuidance(requestedMode)}${buildGuidance(requestedMode)}`;
+  const systemCoreHead = `${skillIndexPrompt(Boolean(studioTarget), !ultracodeTurn)}${localToolInstructions(defs, false)}${open ? `\n\n[Studio now] ${open}` : ""}${uiGuidance ? `\n\n${uiGuidance}` : ""}${trainingGuidance ? `\n\n${trainingGuidance}` : ""}${deviceGuidance ? `\n\n${deviceGuidance}` : ""}${aiMeshGuidance}${rigGuidance}${insertGuidance}${imageGuidance}${soundGuidance}${uiBuildGuidance}${planModeGuidance(requestedMode)}${buildGuidance(requestedMode)}`;
   const systemTail = `\n\n${identity}${chatVoice}${depth}${contextPolicy}`;
   // Forge V1.0 recalls its local lessons and older-chat memory; other models keep the core prompt.
   const { systemHead, memoryGuidance } = buildForgePromptBlocks({
@@ -1842,6 +1864,13 @@ ipcMain.handle("chat:send", async (e, messages: Array<{ role: string; content: s
   // A long chat is compacted before the request when the model publishes a window.
   let contextCompacted = false;
   const MAX_REPLY_CONTINUATIONS = 4;
+  // Ultracode deadline: work rounds run until this moment, then the turn stops at a clean point.
+  const ultracodeStartedAt = Date.now();
+  const ultracodeMinutes = ultracodeTurn ? normalizeUltracodeMinutes(s.ultracodeMinutes) : 0;
+  const ultracodeTotalMs = ultracodeMinutes * 60_000;
+  const ultracodeDeadlineAt = ultracodeTurn ? ultracodeDeadline(ultracodeStartedAt, ultracodeMinutes) : 0;
+  const ultracodeWrapMs = ultracodeTurn ? ultracodeWrapWindow(ultracodeTotalMs) : 0;
+  let ultracodeWrapNoted = false;
   controller.signal.addEventListener("abort", () => {
     if (currentWrite) writeRecovery.recordFailure(currentWrite.name, currentWrite.summary, currentWrite.args);
   }, { once: true });
@@ -1849,6 +1878,22 @@ ipcMain.handle("chat:send", async (e, messages: Array<{ role: string; content: s
     for (let round = 0; round < LOOP_LIMITS.rounds; round++) {
       if (controller.signal.aborted) throw new Error("Stopped by the user.");
       if (studioTarget) bridge.assertTarget(studioTarget);
+      // Ultracode: near the deadline the turn wraps up; at the deadline it stops starting new
+      // work and keeps only the final round, so the turn ends at a clean stopping point.
+      let ultracodeLastRound = false;
+      let roundExtra = "";
+      if (ultracodeTurn) {
+        const now = Date.now();
+        const phase = ultracodePhase(ultracodeDeadlineAt, now, ultracodeWrapMs);
+        roundExtra = ultracodeDirective(ultracodeDeadlineAt, now, ultracodeWrapMs);
+        if (phase === "wrap" && !ultracodeWrapNoted) {
+          ultracodeWrapNoted = true;
+          send({ type: "status", message: ultracodeWrapStatus(ultracodeDeadlineAt, now) });
+        } else if (phase === "reached") {
+          ultracodeLastRound = true;
+          send({ type: "status", message: ultracodeReachedStatus(ultracodeMinutes) });
+        }
+      }
       // Clear old tool output and older back-and-forth before the provider can reject the size.
       // This keeps every user request and only drops them when the window is truly full.
       const forgeTurn = isForgeProvider(s.providerId);
@@ -1866,7 +1911,7 @@ ipcMain.handle("chat:send", async (e, messages: Array<{ role: string; content: s
       const before = loop.progress;
       let result: StreamedRound;
       try {
-        result = await streamRoundWithRetry(s, key, convo, controller.signal, send, toolNames, defs);
+        result = await streamRoundWithRetry(s, key, convo, controller.signal, send, toolNames, defs, roundExtra);
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         if (err instanceof ProviderBusyError && !controller.signal.aborted) {
@@ -1905,7 +1950,7 @@ ipcMain.handle("chat:send", async (e, messages: Array<{ role: string; content: s
             // The quiet route may have a smaller window than the busy one; fit before trying it.
             fitConversation(convo, fallback.contextWindow, { extraTokens: toolTokenCost });
             try {
-              answered = await streamRoundWithRetry(s, key, convo, controller.signal, send, toolNames, defs);
+              answered = await streamRoundWithRetry(s, key, convo, controller.signal, send, toolNames, defs, roundExtra);
             } catch (nextErr) {
               if (!(nextErr instanceof ProviderBusyError)) throw nextErr;
               markModelBusy(fallback.providerId, fallback.model, nextErr.retrySeconds);
@@ -1929,7 +1974,7 @@ ipcMain.handle("chat:send", async (e, messages: Array<{ role: string; content: s
             send({ type: "status", message: "Compacting older chat to fit this model's context window…" });
             send({ type: "retract" });
             try {
-              recovered = await streamRoundWithRetry(s, key, convo, controller.signal, send, toolNames, defs);
+              recovered = await streamRoundWithRetry(s, key, convo, controller.signal, send, toolNames, defs, roundExtra);
             } catch (retryErr) {
               const retryMessage = retryErr instanceof Error ? retryErr.message : String(retryErr);
               if (!isContextOverflow(retryMessage)) throw retryErr;
@@ -1940,7 +1985,7 @@ ipcMain.handle("chat:send", async (e, messages: Array<{ role: string; content: s
             send({ type: "status", message: "Shortening older chat context to fit this model…" });
             send({ type: "retract" });
             try {
-              recovered = await streamRoundWithRetry(s, key, convo, controller.signal, send, toolNames, defs);
+              recovered = await streamRoundWithRetry(s, key, convo, controller.signal, send, toolNames, defs, roundExtra);
             } catch (retryErr) {
               const retryMessage = retryErr instanceof Error ? retryErr.message : String(retryErr);
               if (!isContextOverflow(retryMessage)) throw retryErr;
@@ -1970,7 +2015,7 @@ ipcMain.handle("chat:send", async (e, messages: Array<{ role: string; content: s
             modelContext: publishedContextWindow(fallback.providerId, fallback.model),
           };
                       key = freeKeyFor(fallback.providerId) ?? keylessToken(fallback.providerId) ?? "";
-            result = await streamRoundWithRetry(s, key, convo, controller.signal, send, toolNames, defs);
+            result = await streamRoundWithRetry(s, key, convo, controller.signal, send, toolNames, defs, roundExtra);
         }
       }
       // Forge V1.0 owns the reply. A missing engine name is accepted because it is not proof of a
@@ -1979,7 +2024,7 @@ ipcMain.handle("chat:send", async (e, messages: Array<{ role: string; content: s
       if (forgeTurn && isForgeProvider(s.providerId)) {
         result = await resolveForgeEngineReply(
           result,
-          () => streamRoundWithRetry(s, key, convo, controller.signal, send, toolNames, defs),
+          () => streamRoundWithRetry(s, key, convo, controller.signal, send, toolNames, defs, roundExtra),
           async () => {
             send({ type: "discard" });
             send({ type: "status", message: "Forge V1.0's local engine changed models — retrying once…" });
@@ -2031,6 +2076,12 @@ ipcMain.handle("chat:send", async (e, messages: Array<{ role: string; content: s
           assistantText = repaired.cleaned || null;
         }
       }
+      if (ultracodeLastRound) {
+        // The Ultracode deadline is final: no new work starts, tool calls are ignored, and the turn ends here.
+        if (!result.text.trim() || !assistantText) { send({ type: "retract" }); send({ type: "delta", text: ultracodeStoppedNote(ultracodeMinutes) }); }
+        send({ type: "done" });
+        return;
+      }
       if (calls.length === 0) {
         // Defensive: a provider may report a completed round with no visible content. Never end
         // the turn silently after the reasoning pane was the only thing that updated.
@@ -2048,7 +2099,7 @@ ipcMain.handle("chat:send", async (e, messages: Array<{ role: string; content: s
           });
           return;
         }
-        if (result.truncated && continuations < MAX_REPLY_CONTINUATIONS && result.text.trim()) {
+        if (result.truncated && !ultracodeLastRound && continuations < MAX_REPLY_CONTINUATIONS && result.text.trim()) {
           convo.push({ role: "assistant", content: result.text });
           convo.push({ role: "user", content: continuationPrompt(wroteThisTurn) });
           continuations++;
@@ -2153,12 +2204,12 @@ ipcMain.handle("chat:send", async (e, messages: Array<{ role: string; content: s
             writeWarningShown = true;
           }
         }
-        if (studioBuildRequest && !changedThisTurn && !generatedAssetThisTurn && !declinedThisTurn && loop.failedCalls === 0 && workNudges < workNudgeLimit) {
+        if (studioBuildRequest && !changedThisTurn && !generatedAssetThisTurn && !declinedThisTurn && loop.failedCalls === 0 && workNudges < workNudgeLimit && !ultracodeLastRound) {
           // The user asked for a game or a change, the turn is about to end, and nothing was written.
           // Describing steps now is how a build turns into a paragraph that does not exist.
           workNudges++;
           convo.push({ role: "assistant", content: result.text });
-          convo.push({ role: "user", content: missingWorkPrompt(gameBuildRequest) });
+          convo.push({ role: "user", content: missingWorkPrompt(gameBuildRequest) + (ultracodeTurn ? " Ultracode is on: do not ask the user any question; choose the best default and build it now." : "") });
           send({ type: "retract" });
           send({
             type: "status",
@@ -2184,7 +2235,7 @@ ipcMain.handle("chat:send", async (e, messages: Array<{ role: string; content: s
             context: forgeConversationContext,
             codeExpected: !wroteThisTurn && !changedThisTurn && !generatedAssetThisTurn && !declinedThisTurn && loop.failedCalls === 0,
           });
-          if (shouldRepairChatReply(replyCheck, replyRepairRounds)) {
+          if (!ultracodeLastRound && shouldRepairChatReply(replyCheck, replyRepairRounds)) {
             replyRepairRounds += 1;
             convo.push({ role: "assistant", content: assistantText });
             convo.push({ role: "user", content: forgeChatReplyRepairPrompt(replyCheck) });
@@ -2379,6 +2430,16 @@ ipcMain.handle("chat:send", async (e, messages: Array<{ role: string; content: s
           continue;
         }
         if (name === "ask_user") {
+          if (ultracodeTurn) {
+            // Ultracode never waits on the user: the model must decide and continue on its own.
+            send({ type: "tool", id, name, label: "Asking you a question", status: "failed", detail: "Ultracode is on — questions are off, so it decides itself.", at: Date.now() });
+            convo.push({
+              role: "tool",
+              tool_call_id: id,
+              content: "Ultracode is on: questions to the user are off. Choose the most reasonable option yourself, say what you chose, and continue the work.",
+            });
+            continue;
+          }
           const question = String(args.question ?? "").trim().slice(0, 800);
           const options = normalizeQuestionOptions(args.options);
           if (!question) {
@@ -2983,6 +3044,7 @@ async function streamRound(
   send: (payload: object) => void,
   allowedTools?: Set<string>,
   toolDefs?: Array<Record<string, unknown>>,
+  systemExtra = "",
 ) : Promise<{
   text: string;
   reasoning: string;
@@ -3019,7 +3081,7 @@ async function streamRound(
     // The schemas travel beside the messages, so the fit budget must leave room for them.
     const toolTokenCost = estimateJsonTokens(toolDefs ?? []);
     // Forge's level is part of its own prompt; the local engine has no native effort ladder.
-    let requestConvo = forgeTurn ? withForgeThinking(convo, forgeThinking) : convo;
+    let requestConvo = forgeTurn ? withForgeThinking(convo, forgeThinking, systemExtra) : convo;
     if (forgeTurn) {
       // Forge keeps the full 5M chat locally. The local engine accepts 16K per request, so compact
       // a copy for this request and keep the original messages intact for the next round.
@@ -3100,7 +3162,7 @@ async function streamRound(
             } catch {
               copy = JSON.parse(JSON.stringify(convo)) as Array<Record<string, unknown>>;
             }
-            requestConvo = withForgeThinking(copy, forgeThinking);
+            requestConvo = withForgeThinking(copy, forgeThinking, systemExtra);
             fitConversation(requestConvo, fitWindow, {
               extraTokens: toolTokenCost,
               reserveTokens: FORGE_CHAT_REPLY_RESERVE_TOKENS,
@@ -3290,9 +3352,10 @@ async function streamRoundWithRetry(
   send: (payload: object) => void,
   allowedTools: Set<string>,
   toolDefs: Array<Record<string, unknown>>,
+  systemExtra = "",
 ): Promise<StreamedRound> {
   try {
-    return await streamRoundWithRetryOnce(s, key, convo, signal, send, allowedTools, toolDefs);
+    return await streamRoundWithRetryOnce(s, key, convo, signal, send, allowedTools, toolDefs, systemExtra);
   } catch (err) {
     if (signal.aborted) throw err;
     // A busy model or a provider that never started has no partial reply to replace. Retrying
@@ -3327,7 +3390,7 @@ async function streamRoundWithRetry(
       signal.addEventListener("abort", () => { clearTimeout(timer); resolve(); }, { once: true });
     });
     if (signal.aborted) throw err;
-    return streamRoundWithRetryOnce(s, key, convo, signal, send, allowedTools, toolDefs);
+    return streamRoundWithRetryOnce(s, key, convo, signal, send, allowedTools, toolDefs, systemExtra);
   }
 }
 
@@ -3340,6 +3403,7 @@ async function streamRoundWithRetryOnce(
   send: (payload: object) => void,
   allowedTools: Set<string>,
   toolDefs: Array<Record<string, unknown>>,
+  systemExtra = "",
 ): Promise<StreamedRound> {
   // The app owns tool parsing. A malformed native/header response gets one plain correction; native
   // calls are still preferred, with the local JSON envelope as the fallback for incompatible models.
@@ -3350,7 +3414,7 @@ async function streamRoundWithRetryOnce(
   let nativeToolsEnabled = true;
   for (let attempt = 0; ; attempt++) {
     try {
-      const result = await streamRound(s, key, attemptConvo, signal, send, allowedTools, nativeToolsEnabled ? toolDefs : []);
+      const result = await streamRound(s, key, attemptConvo, signal, send, allowedTools, nativeToolsEnabled ? toolDefs : [], systemExtra);
       return requireVisibleReply(result);
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);

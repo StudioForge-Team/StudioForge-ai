@@ -31,6 +31,7 @@ const LABELS: Record<string, string> = {
   high: "High",
   xhigh: "Extra high",
   max: "Max",
+  ultra: "Ultra",
 };
 
 export function levelLabel(value: string): string {

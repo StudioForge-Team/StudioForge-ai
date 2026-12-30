@@ -119,7 +119,7 @@ export type ChatProfileSettings = {
   chatDefaultNotice?: boolean;
 };
 
-const FORGE_THINKING_LEVELS = new Set(["none", "minimal", "low", "medium", "high", "xhigh", "max", "auto"]);
+const FORGE_THINKING_LEVELS = new Set(["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "auto"]);
 
 /**
  * The one chat-profile migration and repair step used by readSettings. It moves retired local

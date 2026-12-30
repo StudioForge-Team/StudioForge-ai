@@ -71,7 +71,7 @@ for (const width of [1100, 1300, 1600]) {
 }
 // End-to-end chat flows use the scripted transport in harness.tsx. They run once at the real
 // workspace width instead of multiplying the visual matrix.
-for (const flow of ["send", "stop", "error", "history", "switch", "notice", "forge"]) {
+for (const flow of ["send", "stop", "error", "history", "switch", "notice", "forge", "ultracode"]) {
   scenarios.push({
     name: `flow-${flow}`,
     width: 1600,
@@ -97,6 +97,17 @@ for (const theme of ["dark", "light", "classic"]) {
     flow: "models",
   });
 }
+// Ultracode is checked in the light theme too, so its card and switch are proven on both surfaces.
+scenarios.push({
+  name: "flow-ultracode-light",
+  width: 1600,
+  height: 900,
+  state: "flow",
+  theme: "light",
+  appearance: "light",
+  themeId: THEME_IDS.light,
+  flow: "ultracode",
+});
 const onlyScenario = process.env.CHAT_SCENARIO?.trim();
 if (onlyScenario) {
   const match = scenarios.filter((scenario) => scenario.name === onlyScenario);
@@ -746,6 +757,95 @@ async function runFlow(win, scenario, checks) {
     return { probe: restored, checks };
   }
 
+  if (scenario.flow === "ultracode") {
+    // Ultracode appears only at Forge V1.0's Ultra level, saves its custom time, and clears
+    // from the composer as soon as Forge leaves Ultra.
+    const slideThinking = async (value) => {
+      await page(win, `(() => {
+        const input = document.querySelector('.model-picker .picker-thinking input[type="range"]');
+        if (!input) return false;
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+        setter?.call(input, '${value}');
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        input.dispatchEvent(new Event('change', { bubbles: true }));
+        input.dispatchEvent(new PointerEvent('pointerup', { bubbles: true }));
+        return true;
+      })()`);
+    };
+    await openPicker();
+    const initial = await page(win, `(() => {
+      const box = document.querySelector('.model-picker .ultracode');
+      const sw = box?.querySelector('[role="switch"]');
+      const rect = box?.getBoundingClientRect();
+      return {
+        exists: Boolean(box),
+        checked: sw?.getAttribute('aria-checked') ?? '',
+        label: sw?.getAttribute('aria-label') ?? '',
+        text: box?.textContent ?? '',
+        presets: [...(box?.querySelectorAll('.ultracode-preset') ?? [])].map((el) => el.textContent ?? ''),
+        activePreset: box?.querySelector('.ultracode-preset.on')?.textContent ?? '',
+        input: box?.querySelector('.ultracode-input')?.value ?? '',
+        boxWidth: rect ? Math.round(rect.width) : 0,
+        boxHeight: rect ? Math.round(rect.height) : 0,
+        composer: document.querySelector('.picker-wrap .pill.select')?.textContent ?? '',
+        composerLabel: document.querySelector('.picker-wrap .pill.select')?.getAttribute('aria-label') ?? '',
+        level: document.querySelector('.model-picker .picker-thinking .think-slider-value')?.textContent ?? '',
+      };
+    })()`);
+    assert(checks, initial.exists && initial.checked === "true" && initial.label === "Ultracode", `the Ultra level shows the Ultracode switch, on (${initial.checked})`);
+    assert(checks, initial.level.includes("Ultra"), `the slider shows the saved Ultra level (${initial.level})`);
+    assert(checks, initial.text.includes("Ultracode") && initial.text.includes("Asks no questions") && initial.text.includes("good stopping point"), "the control explains the deadline and that it asks no questions");
+    assert(checks, initial.presets.join("|") === "15 min|30 min|1 h|2 h", `the presets cover 15, 30, 60 and 120 minutes (${initial.presets.join("|")})`);
+    assert(checks, initial.activePreset === "" && initial.input === "45", `a custom 45-minute time shows in the field (${initial.input})`);
+    assert(checks, initial.boxWidth >= 240 && initial.boxHeight >= 60, `the Ultracode card fills the picker column (${initial.boxWidth}x${initial.boxHeight})`);
+    assert(checks, initial.composer.includes("Ultracode · 45 min"), `the composer names the active Ultracode time (${initial.composer})`);
+    assert(checks, initial.composerLabel.includes("Ultracode on for 45 min"), `the composer control names Ultracode for screen readers (${initial.composerLabel})`);
+    assert(checks, await page(win, "getComputedStyle(document.querySelector('.model-picker .ultracode'), '::before').content === 'none'"), "the Ultracode card draws no stray pseudo content");
+    await settle(win);
+    await capture(win, `${scenario.name}-on`);
+
+    // A preset saves at once and the composer badge follows.
+    await page(win, `[...document.querySelectorAll('.model-picker .ultracode-preset')].find((el) => el.textContent?.trim() === '1 h')?.click()`);
+    await waitFor(win, "document.querySelector('.model-picker .ultracode-preset.on')?.textContent?.trim() === '1 h'", "the 1 h preset");
+    await waitFor(win, "document.querySelector('.picker-wrap .pill.select')?.textContent?.includes('Ultracode · 1 h')", "the composer badge at 1 h");
+
+    // A custom time saves on Enter and is clamped to 1..480 minutes.
+    await page(win, setInput(".model-picker .ultracode-input", "17"));
+    await page(win, "document.querySelector('.model-picker .ultracode-input')?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))");
+    await waitFor(win, "document.querySelector('.picker-wrap .pill.select')?.textContent?.includes('Ultracode · 17 min')", "the composer badge at the custom 17 min");
+    await page(win, setInput(".model-picker .ultracode-input", "999"));
+    await page(win, "document.querySelector('.model-picker .ultracode-input')?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))");
+    await waitFor(win, "document.querySelector('.model-picker .ultracode-input')?.value === '480'", "the custom time clamped to 480");
+    await waitFor(win, "document.querySelector('.picker-wrap .pill.select')?.textContent?.includes('Ultracode · 8 h')", "the composer badge at 480 minutes");
+    const saved = await page(win, "window.__chatHarness?.ultracodeSaves ?? []");
+    assert(checks, JSON.stringify(saved.slice(-3)) === JSON.stringify([{ ultracode: true, ultracodeMinutes: 60 }, { ultracode: true, ultracodeMinutes: 17 }, { ultracode: true, ultracodeMinutes: 480 }]), `Ultracode saves the preset, the custom time and the clamped time (${JSON.stringify(saved.slice(-3))})`);
+
+    // Switching it off hides the time options and clears the composer badge.
+    await page(win, "document.querySelector('.model-picker .ultracode-switch')?.click()");
+    await waitFor(win, "document.querySelector('.model-picker .ultracode-switch')?.getAttribute('aria-checked') === 'false'", "Ultracode off");
+    await waitFor(win, "!/Ultracode/.test(document.querySelector('.picker-wrap .pill.select')?.textContent ?? '')", "the composer badge to clear when Ultracode is off");
+    assert(checks, await page(win, "!document.querySelector('.model-picker .ultracode-input')"), "the time options hide when Ultracode is off");
+    await page(win, "document.querySelector('.model-picker .ultracode-switch')?.click()");
+    await waitFor(win, "document.querySelector('.model-picker .ultracode-switch')?.getAttribute('aria-checked') === 'true'", "Ultracode on again");
+    await waitFor(win, "document.querySelector('.model-picker .ultracode-input')?.value === '480'", "the custom time is kept across off and on");
+
+    // Leaving Ultra hides the control and switches Ultracode off; returning keeps the time.
+    await slideThinking(86);
+    await waitFor(win, "!document.querySelector('.model-picker .ultracode')", "the Ultracode control to hide below Ultra");
+    await waitFor(win, "document.querySelector('.model-picker .picker-thinking .think-slider-value')?.textContent?.includes('Max')", "the slider at Max");
+    await waitFor(win, "!/Ultracode/.test(document.querySelector('.picker-wrap .pill.select')?.textContent ?? '')", "the composer badge to clear below Ultra");
+    await slideThinking(100);
+    await waitFor(win, "document.querySelector('.model-picker .ultracode-switch')?.getAttribute('aria-checked') === 'false'", "Ultracode to come back off after leaving Ultra");
+    assert(checks, await page(win, "!document.querySelector('.model-picker .ultracode-input')"), "Ultracode off at Ultra hides the time options again");
+    await page(win, "document.querySelector('.model-picker .ultracode-switch')?.click()");
+    await waitFor(win, "document.querySelector('.model-picker .ultracode-switch')?.getAttribute('aria-checked') === 'true'", "Ultracode on again at Ultra");
+    await waitFor(win, "document.querySelector('.model-picker .ultracode-input')?.value === '480'", "the custom time to survive leaving Ultra");
+    await waitFor(win, "document.querySelector('.picker-wrap .pill.select')?.textContent?.includes('Ultracode · 8 h')", "the composer badge to return at 480 minutes");
+    await settle(win);
+    await capture(win, `${scenario.name}-back`);
+    return { probe: await page(win, PROBE), checks };
+  }
+
   if (scenario.flow === "stop") {
     await sendPrompt("Slow stream please");
     await waitFor(win, "document.querySelector('.thread')?.getAttribute('aria-busy') === 'true'", "the streaming state");
@@ -900,9 +1000,9 @@ async function runFlow(win, scenario, checks) {
     await waitFor(win, "window.__chatHarness?.thinkingSaves?.includes('none')", "the picker thinking level to save Off");
     await waitFor(win, "document.querySelector('.model-picker .picker-thinking .think-slider-value')?.textContent?.includes('Off')", "the picker slider to show Off");
     await slideThinking(100);
-    await waitFor(win, "window.__chatHarness?.thinkingSaves?.includes('max')", "the picker thinking level to save Max");
-    await waitFor(win, "document.querySelector('.model-picker .picker-thinking .think-slider-value')?.textContent?.includes('Max')", "the picker slider to show Max");
-    await waitFor(win, "document.querySelector('.model-picker .picker-thinking input[type=\"range\"]')?.getAttribute('aria-valuetext')?.includes('Max')", "the picker slider's accessible value");
+    await waitFor(win, "window.__chatHarness?.thinkingSaves?.includes('ultra')", "the picker thinking level to save Ultra");
+    await waitFor(win, "document.querySelector('.model-picker .picker-thinking .think-slider-value')?.textContent?.includes('Ultra')", "the picker slider to show Ultra");
+    await waitFor(win, "document.querySelector('.model-picker .picker-thinking input[type=\"range\"]')?.getAttribute('aria-valuetext')?.includes('Ultra')", "the picker slider's accessible value");
     await sleep(350);
     // A thinking save reloads settings and rebuilds the same list. Hover must still not scroll it.
     const hoverAfterThinking = await hoverScrollProbe();
@@ -930,7 +1030,7 @@ async function runFlow(win, scenario, checks) {
     })()`);
     assert(checks, thumbPositions && thumbPositions.low < thumbPositions.middle && thumbPositions.middle < thumbPositions.high, `the custom thumb moves continuously (${thumbPositions?.low} / ${thumbPositions?.middle} / ${thumbPositions?.high})`);
     assert(checks, thumbPositions && Math.abs(thumbPositions.middle - (thumbPositions.low + thumbPositions.high) / 2) < 2, `the custom thumb reaches the midpoint (${thumbPositions?.middle})`);
-    assert(checks, thumbPositions?.middleLabel.includes("Medium"), `the midpoint snaps to the nearest published level (${thumbPositions?.middleLabel})`);
+    assert(checks, thumbPositions?.middleLabel.includes("High"), `the midpoint snaps to the nearest published level (${thumbPositions?.middleLabel})`);
 
     // The active model leads the Powerful section; one arrow-down selects the next strongest row.
     await page(win, `(() => {

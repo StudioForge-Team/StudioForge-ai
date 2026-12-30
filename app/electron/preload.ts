@@ -158,7 +158,7 @@ const api = {
   },
   settings: {
     get: () => ipcRenderer.invoke("settings:get"),
-    save: (input: { baseUrl: string; model: string; thinking?: string }) => ipcRenderer.invoke("settings:save", input),
+    save: (input: { baseUrl: string; model: string; thinking?: string; ultracode?: boolean; ultracodeMinutes?: number }) => ipcRenderer.invoke("settings:save", input),
     setDisplayName: (input: { displayName: string }) =>
       ipcRenderer.invoke("settings:setDisplayName", input) as Promise<{ ok: boolean; displayName: string; message?: string }>,
     setGuard: (input: { askBeforeEdits: boolean }) =>

@@ -732,10 +732,17 @@ def parse_chat_memory(system_text: str) -> list[str]:
 # The app adds "Forge V1.0 reasoning level: <level>. <guidance>" to the system prompt.
 # The local engine reads it so the chosen level changes real work on this PC.
 REASONING_LEVEL_RE = re.compile(
-    r"Forge\s+V1\.0\s+reasoning\s+level:\s*(none|minimal|low|medium|high|xhigh|max)\b", re.I
+    r"Forge\s+V1\.0\s+reasoning\s+level:\s*(none|minimal|low|medium|high|xhigh|max|ultra)\b", re.I
 )
 _QUICK_REASONING_LEVELS = frozenset({"none", "minimal", "low"})
-_DEEP_REASONING_LEVELS = frozenset({"high", "xhigh", "max"})
+_DEEP_REASONING_LEVELS = frozenset({"high", "xhigh", "max", "ultra"})
+
+# The app adds "Forge V1.0 ultracode: on|wrap|reached, N seconds left." at the Ultra level when
+# the user switched on Ultracode. The engine reads it to hold its thinking inside the user's
+# deadline; the app's chat loop enforces the deadline and the no-questions rule itself.
+ULTRACODE_RE = re.compile(
+    r"Forge\s+V1\.0\s+ultracode:\s*(on|wrap|reached)\b(?:,\s*(\d+)\s+seconds?\s+left)?", re.I
+)
 
 
 @dataclass
@@ -751,6 +758,9 @@ class ChatState:
     chat_memory: list[str] = field(default_factory=list)
     studio_now: str = ""
     reasoning_level: str = ""
+    # Ultracode phase from the app: "on", "wrap" (deadline near), "reached" or "" (off).
+    ultracode_phase: str = ""
+    ultracode_seconds_left: float = 0.0
 
 
 def parse_state(messages: Iterable[dict[str, Any]] | None) -> ChatState:
@@ -796,6 +806,11 @@ def parse_state(messages: Iterable[dict[str, Any]] | None) -> ChatState:
     studio_now = studio_match.group(1).strip() if studio_match else ""
     level_match = REASONING_LEVEL_RE.search(system_text)
     reasoning_level = level_match.group(1).lower() if level_match else ""
+    ultracode_match = ULTRACODE_RE.search(system_text)
+    ultracode_phase = ultracode_match.group(1).lower() if ultracode_match else ""
+    ultracode_seconds_left = (
+        float(ultracode_match.group(2)) if ultracode_match and ultracode_match.group(2) else 0.0
+    )
     return ChatState(
         request=request,
         system_text=system_text,
@@ -808,6 +823,8 @@ def parse_state(messages: Iterable[dict[str, Any]] | None) -> ChatState:
         chat_memory=chat_memory,
         studio_now=studio_now,
         reasoning_level=reasoning_level,
+        ultracode_phase=ultracode_phase,
+        ultracode_seconds_left=ultracode_seconds_left,
     )
 
 
@@ -11712,8 +11729,8 @@ def thinking_depth(level: str) -> str:
     """Map the app's reasoning level to real local work depth.
 
     quick: explain and general questions answer from stored knowledge with no draft.
-    normal: the default single draft. deep (high, xhigh, max): extra checking passes, more
-    draft attempts when a draft fails, and a long step-by-step plan streamed before
+    normal: the default single draft. deep (high, xhigh, max, ultra): extra checking passes,
+    more draft attempts when a draft fails, and a long step-by-step plan streamed before
     the answer (see thinking_effort and build_deep_thinking).
     """
     value = (level or "").strip().lower()
@@ -11734,6 +11751,7 @@ _THINKING_EFFORT: dict[str, dict[str, float | int]] = {
     "high": {"draft_attempts": 3, "detail": 1, "test_attempts": 3, "target_seconds": 30.0},
     "xhigh": {"draft_attempts": 4, "detail": 2, "test_attempts": 4, "target_seconds": 60.0},
     "max": {"draft_attempts": 5, "detail": 2, "test_attempts": 5, "target_seconds": 120.0},
+    "ultra": {"draft_attempts": 6, "detail": 2, "test_attempts": 6, "target_seconds": 150.0},
 }
 
 
@@ -11785,6 +11803,25 @@ def thinking_wait_applies(state: "ChatState", prepared: dict[str, Any]) -> bool:
     return True
 
 
+def thinking_target_seconds(state: "ChatState", prepared: dict[str, Any]) -> float:
+    """The paced thinking time for one reply, held inside an active Ultracode deadline.
+
+    Ultracode is switched on only on Forge V1.0 at the Ultra level. The app sends the time
+    left before the user's deadline ("on", "wrap") or that the deadline is reached. Near the
+    deadline the engine shortens its plan stream; once the deadline is reached it skips the
+    wait, so a reply never runs far past the time the user chose.
+    """
+    if not thinking_wait_applies(state, prepared):
+        return 0.0
+    base = float(thinking_effort(state.reasoning_level).get("target_seconds") or 0.0)
+    if base <= 0.0 or not state.ultracode_phase:
+        return base
+    if state.ultracode_phase == "reached":
+        return 0.0
+    reserve = 15.0 if state.ultracode_phase == "wrap" else 10.0
+    return max(0.0, min(base, state.ultracode_seconds_left - reserve))
+
+
 def deep_thinking_applies(state: "ChatState", prepared: dict[str, Any]) -> bool:
     """True when this request gets the long multi-pass deep plan.
 
@@ -11802,7 +11839,7 @@ def deep_stream_pieces(
     elapsed: float = 0.0,
     *,
     # 0.02 s per 12-character piece keeps every level on its target (medium 8 s, high 30 s,
-    # xhigh 60 s, max 120 s) even when the plan is long or the real work already took a few
+    # xhigh 60 s, max 120 s, ultra 150 s) even when the plan is long or the real work already took a few
     # seconds. A larger minimum dropped to no waits and skipped the target entirely.
     min_delay: float = 0.02,
     max_delay: float = 1.2,
@@ -13646,6 +13683,49 @@ def selftest() -> int:
             f"everyday answer: {everyday_ask}",
             wanted in everyday_reply.lower() and "iodine" not in everyday_reply.lower() and "genghis" not in everyday_reply.lower() and bool(_everyday_thinking.strip()),
         ))
+
+    # Ultracode: Ultra is the top deep level, and the app's deadline line caps the thinking wait.
+    _ultra_effort = thinking_effort("ultra")
+    checks.append((
+        "ultra is the top deep level",
+        thinking_depth("ultra") == "deep" and _ultra_effort["draft_attempts"] == 6
+        and _ultra_effort["test_attempts"] == 6 and _ultra_effort["target_seconds"] == 150.0,
+    ))
+    _uc_state = parse_state([
+        {"role": "system", "content": "Forge V1.0 reasoning level: ultra. Forge V1.0 ultracode: on, 600 seconds left. Keep working."},
+        {"role": "user", "content": "make a health bar"},
+    ])
+    checks.append((
+        "ultracode line is parsed",
+        _uc_state.reasoning_level == "ultra" and _uc_state.ultracode_phase == "on" and _uc_state.ultracode_seconds_left == 600.0,
+    ))
+    _uc_reached = parse_state([
+        {"role": "system", "content": "Forge V1.0 ultracode: reached. The Ultracode deadline (14:30) is here."},
+        {"role": "user", "content": "hi"},
+    ])
+    checks.append((
+        "reached ultracode parses without a time",
+        _uc_reached.ultracode_phase == "reached" and _uc_reached.ultracode_seconds_left == 0.0,
+    ))
+
+    class _CodingAsk:
+        intent = "coding"
+        request = "make a health bar"
+
+    _uc_prepared = {"thinking_depth": "deep", "analysis": _CodingAsk()}
+    _uc_full = thinking_target_seconds(_uc_state, _uc_prepared)
+    _uc_state.ultracode_seconds_left = 30.0
+    _uc_near = thinking_target_seconds(_uc_state, _uc_prepared)
+    _uc_state.ultracode_phase, _uc_state.ultracode_seconds_left = "wrap", 40.0
+    _uc_wrap = thinking_target_seconds(_uc_state, _uc_prepared)
+    _uc_state.ultracode_phase = "reached"
+    _uc_reached_target = thinking_target_seconds(_uc_state, _uc_prepared)
+    _uc_state.ultracode_phase = ""
+    _uc_off = thinking_target_seconds(_uc_state, _uc_prepared)
+    checks.append((
+        "ultracode holds the thinking target inside the deadline",
+        (_uc_full, _uc_near, _uc_wrap, _uc_reached_target, _uc_off) == (150.0, 20.0, 25.0, 0.0, 150.0),
+    ))
 
     failed = [name for name, ok in checks if not ok]
     if failed:

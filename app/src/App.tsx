@@ -4,6 +4,7 @@ import { TrainingCard } from "./TrainingCard";
 import { ModelDirectory, modelIpcMessage, type ModelSelectionSettings } from "./ModelDirectory";
 import { prettyModel } from "./modelNames";
 import { thinkingSummary, thinkingView } from "./thinking";
+import { ultracodeTimeLabel } from "./chat/ultracodeModel";
 import { CHAT_MODES, type ChatMode } from "../electron/modes";
 import { isLocalProvider } from "./chat/modelQuality";
 import { FORGE_CHAT_PROVIDER } from "./chat/forgeChatModel";
@@ -1846,6 +1847,13 @@ export function App() {
     await reload();
   };
 
+  /** Ultracode lives on Forge V1.0 at Ultra only; the main process switches it off elsewhere. */
+  const changeUltracode = async (ultracode: boolean, ultracodeMinutes: number) => {
+    if (!settings) return;
+    await sf.settings.save({ baseUrl: settings.baseUrl, model: settings.model, ultracode, ultracodeMinutes });
+    await reload();
+  };
+
   const resetChat = (persistCurrent: boolean) => {
     if (persistCurrent) persistActiveChat();
     rememberDraft();
@@ -2540,6 +2548,8 @@ export function App() {
   // Forge V1.0 is StudioForge's own model on this PC. A live reply keeps its thinking and steps
   // open after it ends, so the reader always sees what it did. Saved turns stay folded.
   const forgeSelected = settings?.providerId === FORGE_CHAT_PROVIDER;
+  // The composer names the active Ultracode time so the deadline is visible before sending.
+  const ultracodeOn = forgeSelected && settings?.thinking === "ultra" && settings?.ultracode === true;
 
   /** Attach a pasted or dropped image, with a clear reason when it cannot be used. */
   const attachChatFile = async (file: File) => {
@@ -2878,6 +2888,7 @@ export function App() {
               onClose={closeModels}
               onSelected={reload}
               onThinking={changeThinking}
+              onUltracode={changeUltracode}
             />
           </>
         )}
@@ -3859,7 +3870,7 @@ export function App() {
                         aria-haspopup="dialog"
                         aria-expanded={showPicker}
                         aria-label={settings?.model
-                          ? `Choose model, currently ${modelLabel}${showThinking ? `, thinking level ${thinkingLabel}` : ""}`
+                          ? `Choose model, currently ${modelLabel}${showThinking ? `, thinking level ${thinkingLabel}` : ""}${ultracodeOn ? `, Ultracode on for ${ultracodeTimeLabel(settings?.ultracodeMinutes ?? 30)}` : ""}`
                           : "Choose model"}
                       >
                         <span className="model-pill-name">{settings?.model ? modelLabel : "Choose a model"}</span>
@@ -3872,6 +3883,15 @@ export function App() {
                             </span>
                           </>
                         )}
+                        {ultracodeOn && (
+                          <>
+                            <span className="model-pill-divider" aria-hidden="true" />
+                            <span className="model-pill-ultracode">
+                              <Icon name="flame" size={11} />
+                              <span>Ultracode · {ultracodeTimeLabel(settings?.ultracodeMinutes ?? 30)}</span>
+                            </span>
+                          </>
+                        )}
                         <Icon name="chevron-down" size={12} />
                       </button>
                       {showPicker && settings && (
@@ -3881,6 +3901,8 @@ export function App() {
                           modelName={settings.modelName}
                           reasoning={settings.modelReasoning}
                           thinking={settings.thinking}
+                          ultracode={settings.ultracode}
+                          ultracodeMinutes={settings.ultracodeMinutes}
                           vision={settings.imageInput}
                           contextWindow={settings.modelContext}
                           availability={{
@@ -3891,6 +3913,7 @@ export function App() {
                           onManage={() => openModels()}
                           onSelected={reload}
                           onThinking={changeThinking}
+                          onUltracode={changeUltracode}
                         />
                       )}
                     </div>

@@ -40,7 +40,7 @@ _model_info: dict[str, object] = {}
 DEFAULT_PORT = 11435
 DEFAULT_MAX_NEW = 420
 MAX_NEW_CAP = 720
-# At high, xhigh and max the student gets one steadier second try when its first coding
+# At high, xhigh, max and ultra the student gets one steadier second try when its first coding
 # draft fails the checks. A failed draft is otherwise dropped, so this cannot hurt a good one.
 DEEP_RETRY_TEMPERATURE = 0.35
 MAX_BODY_BYTES = 16 * 1024 * 1024
@@ -458,7 +458,8 @@ def live_thinking(state: "reasoner.ChatState", prepared: dict) -> str:
     if prepared.get("thinking_depth") == "deep" and prepared.get("needs_draft"):
         deep = " If no stored lesson answers, I will check the draft and try a steadier second draft if it fails the checks."
     if reasoner.thinking_wait_applies(state, prepared):
-        seconds = int(round(float(reasoner.thinking_effort(state.reasoning_level).get("target_seconds") or 0.0)))
+        # Ultracode holds this time inside the user's deadline (see thinking_target_seconds).
+        seconds = int(round(reasoner.thinking_target_seconds(state, prepared)))
         if seconds > 0:
             if reasoner.deep_thinking_applies(state, prepared):
                 deep += (
@@ -789,8 +790,7 @@ class StudentHandler(BaseHTTPRequestHandler):
             # The live line is already sent; the final plan follows it as the rest of one thought.
             thought = f"{live}\n\n{thinking}" if live and thinking else (live or thinking or "")
             rest = thought[len(live):]
-            effort = reasoner.thinking_effort(state.reasoning_level)
-            target = float(effort.get("target_seconds") or 0.0) if reasoner.thinking_wait_applies(state, prepared) else 0.0
+            target = reasoner.thinking_target_seconds(state, prepared)
             if target > 0.0:
                 # Deep levels show the long plan in reading-size pieces over the target time;
                 # the checks are already done before the first piece of the answer is sent.

@@ -30,13 +30,16 @@ const image = `data:image/svg+xml,${encodeURIComponent(
   `<svg xmlns="http://www.w3.org/2000/svg" width="640" height="400"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#ff8a4c"/><stop offset="1" stop-color="#ff2e6e"/></linearGradient></defs><rect width="640" height="400" fill="#0b1020"/><path d="M0 310 C90 210 150 360 240 260 S390 210 640 290 V400 H0Z" fill="url(#g)" opacity=".9"/><circle cx="480" cy="110" r="54" fill="#ffcf70" opacity=".9"/><text x="32" y="70" fill="#f8fbff" font-family="system-ui" font-size="28" font-weight="700">Lava Cavern</text><text x="32" y="104" fill="#aab8d8" font-family="system-ui" font-size="15">harness reference frame</text></svg>`,
 )}`;
 
-const isModelFlow = state === "flow" && (flow === "models" || flow === "forge");
+const isModelFlow = state === "flow" && (flow === "models" || flow === "forge" || flow === "ultracode");
+const isUltracodeFlow = state === "flow" && flow === "ultracode";
 const settings = {
   baseUrl: isModelFlow ? FORGE_CHAT_BASE_URL : "https://openrouter.ai/api/v1",
   model: isModelFlow ? FORGE_CHAT_MODEL : "anthropic/claude-sonnet-4",
   modelName: isModelFlow ? FORGE_CHAT_NAME : "Claude Sonnet 4",
   providerId: isModelFlow ? FORGE_CHAT_PROVIDER : "openrouter",
-  thinking: isModelFlow ? "max" : "high",
+  thinking: isUltracodeFlow ? "ultra" : isModelFlow ? "max" : "high",
+  ultracode: isUltracodeFlow,
+  ultracodeMinutes: isUltracodeFlow ? 45 : 30,
   modelContext: isModelFlow ? FORGE_CHAT_REQUEST_CONTEXT : 1_048_576,
   modelReasoning: isModelFlow
     ? FORGE_CHAT_REASONING
@@ -225,6 +228,7 @@ const chatStops: string[] = [];
 const failedProviders = new Set<string>();
 const settingsSelects: Array<{ providerId?: string; baseUrl?: string; model?: string; name?: string; vision?: boolean; context?: number; reasoning?: HarnessReasoning }> = [];
 const thinkingSaves: string[] = [];
+const ultracodeSaves: Array<{ ultracode: boolean; ultracodeMinutes: number }> = [];
 const chatRequests = new Map<string, { cancelled: boolean }>();
 const flowMode = state === "flow";
 let failedOnce = false;
@@ -256,6 +260,7 @@ let failNextSettingsGet = false;
   stops: chatStops,
   selects: settingsSelects,
   thinkingSaves,
+  ultracodeSaves,
   listeners: chatListeners,
   failProvider: (providerId: string, failed = true) => {
     if (failed) failedProviders.add(providerId);
@@ -295,12 +300,21 @@ const api = {
       // IPC hands the renderer a fresh copy; do the same so React sees each settings update.
       return { ...settings, modelReasoning: { ...settings.modelReasoning } };
     },
-    save: async (input: { thinking?: string; [key: string]: unknown } = {}) => {
+    save: async (input: { thinking?: string; ultracode?: boolean; ultracodeMinutes?: number; [key: string]: unknown } = {}) => {
       if (input.thinking) {
         settings.thinking = input.thinking;
         thinkingSaves.push(input.thinking);
+        // Leaving Ultra switches Ultracode off, exactly as the main process does.
+        if (!(settings.providerId === FORGE_CHAT_PROVIDER && settings.thinking === "ultra")) settings.ultracode = false;
       }
-      return { ok: true };
+      if (typeof input.ultracode === "boolean") settings.ultracode = settings.providerId === FORGE_CHAT_PROVIDER && settings.thinking === "ultra" && input.ultracode;
+      if (typeof input.ultracodeMinutes === "number" && Number.isFinite(input.ultracodeMinutes)) {
+        settings.ultracodeMinutes = Math.min(480, Math.max(1, Math.round(input.ultracodeMinutes)));
+      }
+      if ("ultracode" in input || "ultracodeMinutes" in input || input.thinking) {
+        ultracodeSaves.push({ ultracode: settings.ultracode, ultracodeMinutes: settings.ultracodeMinutes });
+      }
+      return { ok: true, ultracode: settings.ultracode, ultracodeMinutes: settings.ultracodeMinutes };
     },
     setDisplayName: async () => ({ ok: true, displayName: "Harness" }),
     setGuard: async (input: { askBeforeEdits?: boolean } = {}) => ({ ok: true, askBeforeEdits: input.askBeforeEdits === true }),
@@ -325,6 +339,7 @@ const api = {
         settings.modelContext = input.context ?? 0;
         settings.modelReasoning = (input.reasoning ?? { supported: false }) as typeof settings.modelReasoning;
       }
+      if (!(settings.providerId === FORGE_CHAT_PROVIDER && settings.thinking === "ultra")) settings.ultracode = false;
       return { ok: true };
     },
   },

@@ -32,10 +32,10 @@ export const FORGE_CHAT_SAMPLING = {
 
 export const FORGE_CHAT_REASONING: ReasoningCapability = {
   supported: true,
-  efforts: ["none", "minimal", "low", "medium", "high", "xhigh", "max"],
+  efforts: ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"],
   defaultEffort: "high",
   source: "model",
-  note: `Every level is available for ${FORGE_CHAT_NAME}. A higher level thinks longer, tries and tests more, and retries more fixes on this PC.`,
+  note: `Every level is available for ${FORGE_CHAT_NAME}. A higher level thinks longer, tries and tests more, and retries more fixes on this PC. Ultra is the top level, and Ultracode (optional, at Ultra) keeps working until a deadline you choose.`,
 };
 
 /**
@@ -294,25 +294,30 @@ export function forgeThinkingDirective(level: string | undefined): string {
     high: "Think longer: plan carefully, try the steps, run focused tests, and fix what fails before reporting.",
     xhigh: "Think much longer: explore alternatives, try them, test each important change, and retry fixes until the checks pass.",
     max: "Use maximum care and take the time you need: plan, try several approaches, test every important change with a tool, retry fixes until they pass, and review for regressions before reporting.",
+    ultra: "Use the highest care and take the time you need: plan carefully, try several approaches, test every important change with a tool, retry fixes until they pass, review for regressions, and do not stop at the first working version while a clearly better one is close.",
   };
   const text = guidance[value];
   return text ? `\n\nForge V1.0 reasoning level: ${value}. ${text}` : "";
 }
 
-/** Add Forge's level to the system prompt without changing the saved conversation. */
+/**
+ * Add Forge's level to the system prompt without changing the saved conversation. An optional
+ * extra directive (the Ultracode deadline rules) rides directly after it on every round.
+ */
 export function withForgeThinking(
   messages: Array<Record<string, unknown>>,
   level: string | undefined,
+  extra = "",
 ): Array<Record<string, unknown>> {
-  const directive = forgeThinkingDirective(level);
-  if (!directive) return messages;
+  const text = `${forgeThinkingDirective(level)}${extra}`;
+  if (!text) return messages;
   if (messages[0]?.role === "system") {
     return [
-      { ...messages[0], content: `${String(messages[0].content ?? "")}${directive}` },
+      { ...messages[0], content: `${String(messages[0].content ?? "")}${text}` },
       ...messages.slice(1),
     ];
   }
-  return [{ role: "system", content: directive }, ...messages];
+  return [{ role: "system", content: text.replace(/^\n+/, "") }, ...messages];
 }
 
 export type TurnThinkingSettings = {

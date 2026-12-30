@@ -102,7 +102,7 @@ test("the fresh-install default is Forge V1.0 with every thinking level on the l
   assert.equal(FREE_DEFAULT.modelReasoning.supported, true, "Forge V1.0 exposes thinking levels");
   assert.deepEqual(
     FREE_DEFAULT.modelReasoning.efforts,
-    ["none", "minimal", "low", "medium", "high", "xhigh", "max"],
+    ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"],
     "Forge V1.0 exposes every level",
   );
   assert.equal(FREE_DEFAULT.modelReasoning.source, "model");
@@ -138,7 +138,7 @@ test("saved local, old Forge and prior automatic Kilo settings migrate once to t
     model: "forge-ai-v1.0",
     modelName: "Forge V1.0",
     thinking: "max",
-    modelReasoning: { supported: true, efforts: ["none", "minimal", "low", "medium", "high", "xhigh", "max"], source: "model" },
+    modelReasoning: { supported: true, efforts: ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"], source: "model" },
     modelContext: 16_384,
     chatDefaultsRevision: 2,
   };
@@ -149,7 +149,7 @@ test("saved local, old Forge and prior automatic Kilo settings migrate once to t
   assert.equal(migratedForge.settings.model, "forge-ai-v1.0");
   assert.equal(migratedForge.settings.modelName, "Forge V1.0");
   assert.equal(migratedForge.settings.thinking, "max", "a saved Forge thinking level is kept");
-  assert.deepEqual(migratedForge.settings.modelReasoning.efforts, ["none", "minimal", "low", "medium", "high", "xhigh", "max"]);
+  assert.deepEqual(migratedForge.settings.modelReasoning.efforts, ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]);
   assert.equal(migratedForge.settings.modelContext, 16_384);
   assert.equal(migratedForge.settings.modelVision, false);
   assert.equal(migratedForge.settings.chatDefaultNotice, true);
@@ -191,7 +191,7 @@ test("saved local, old Forge and prior automatic Kilo settings migrate once to t
   assert.equal(localForge.settings.baseUrl, "http://127.0.0.1:11435/v1");
   assert.equal(localForge.settings.modelContext, 16_384);
   assert.equal(localForge.settings.modelVision, false);
-  assert.deepEqual(localForge.settings.modelReasoning.efforts, ["none", "minimal", "low", "medium", "high", "xhigh", "max"]);
+  assert.deepEqual(localForge.settings.modelReasoning.efforts, ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]);
   assert.equal(localForge.settings.thinking, "high", "the reader's chosen level is kept");
   assert.equal(localForge.settings.chatDefaultNotice, true);
 
@@ -214,7 +214,7 @@ test("saved local, old Forge and prior automatic Kilo settings migrate once to t
   assert.equal(staleContext.changed, true, "a stale remote-era window on a revision-5 Forge profile is repaired");
   assert.equal(staleContext.settings.modelContext, 16_384);
   assert.equal(staleContext.settings.modelVision, false);
-  assert.deepEqual(staleContext.settings.modelReasoning.efforts, ["none", "minimal", "low", "medium", "high", "xhigh", "max"]);
+  assert.deepEqual(staleContext.settings.modelReasoning.efforts, ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]);
 
   const deliberateKilo = migrateChatProfile({ providerId: "kilo", model: "meta/muse-ember-1.1:free", chatDefaultsRevision: 5 }, 5);
   assert.equal(deliberateKilo.changed, false, "a current non-default remote pick is kept");
