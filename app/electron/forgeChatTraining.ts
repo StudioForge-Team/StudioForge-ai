@@ -347,7 +347,7 @@ function lessonCodeIssue(text: string): string {
 }
 
 /** The old "not in my local reference" line is not a lesson. A bug stored it as a chat lesson before the small-talk fix. */
-const OLD_FALLBACK_LESSON = /I am built for Roblox and Luau help, simple logic problems, and questions about our chat|I do not keep a local reference entry|I do not have a local lesson or Roblox\/Lua reference entry/i;
+const OLD_FALLBACK_LESSON = /I am built for Roblox and Luau help, simple logic problems, and questions about our chat|I do not keep a local reference entry|I do not have a local lesson or Roblox\/Lua reference entry|I am not sure about .+ from what I know offline|I do not have a reliable answer about|I do not have a reliable script for|I do not have a complete working script/i;
 
 /** Drop lessons that hold prompt echo, a broken code block, a placeholder comment or a review error. */
 function lessonIsUsable(record: ForgeChatRecord): boolean {

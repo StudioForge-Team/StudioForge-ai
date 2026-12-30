@@ -228,7 +228,7 @@ def answer_for(
         thinking, reply = str(thinking or "").strip(), str(reply or "").strip()
     if not thinking:
         # Forge V1.0 always shows what it is doing: every reply carries a short plan line.
-        thinking = f'You asked: "{_clip_request(text)}". I checked my local lessons and docs on this PC and will answer from what I know.'
+        thinking = f'You asked: "{_clip_request(text)}". I will think it through and answer on this PC.'
     if not reply:
         return thinking, "Tell me what you want to build, explain or solve."
     return thinking, reply
@@ -445,18 +445,18 @@ def live_thinking(state: "reasoner.ChatState", prepared: dict) -> str:
         else:
             work = "I am checking this as casual talk, not a task, so I can answer briefly…"
     elif intent == "writing":
-        work = "I am writing this in chat with my local writing planner on this PC, building the text around your topic…"
+        work = "I am writing this in chat on this PC, building the text around your topic…"
     elif intent == "coding" and not prepared.get("needs_draft"):
-        work = "I am checking my stored Roblox rules lessons on this PC, so I can answer from the right lesson…"
+        work = "I am working through the Roblox code for this on this PC…"
     elif not prepared.get("needs_draft"):
-        work = "I am checking my stored lessons on this PC, so I can answer from the right lesson…"
+        work = "I am working out the answer on this PC…"
     elif intent == "explain":
-        work = "I am checking my local lessons and docs on this PC with StudioForge's own model…"
+        work = "I am thinking it through on this PC with StudioForge's own model…"
     else:
-        work = "I am checking my local lessons and drafting the answer on this PC with StudioForge's own model…"
+        work = "I am working out the answer on this PC with StudioForge's own model…"
     deep = ""
     if prepared.get("thinking_depth") == "deep" and prepared.get("needs_draft"):
-        deep = " If no stored lesson answers, I will check the draft and try a steadier second draft if it fails the checks."
+        deep = " I will check the first draft and try a steadier second draft if it fails my checks."
     if reasoner.thinking_wait_applies(state, prepared):
         # Ultracode holds this time inside the user's deadline (see thinking_target_seconds).
         seconds = int(round(reasoner.thinking_target_seconds(state, prepared)))

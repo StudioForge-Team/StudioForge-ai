@@ -195,6 +195,11 @@ export function replyTimeoutMessage(providerId: unknown): string {
 export function isForgeUnseenReply(text: string | null | undefined): boolean {
   const value = text ?? "";
   return (
+    /I am not sure about "[^"]+" from what I know offline/i.test(value) ||
+    /I do not have a reliable answer about "[^"]+" yet/i.test(value) ||
+    /I do not have a reliable script for "[^"]+" yet/i.test(value) ||
+    /I do not have a reliable script for the [^"]+ part yet/i.test(value) ||
+    /I do not have a complete working script for this part yet/i.test(value) ||
     /I am built for Roblox and Luau help, simple logic problems, and questions about our chat, so I do not keep a local reference entry for/i.test(value) ||
     /I do not have a local lesson or Roblox\/Lua reference entry about/i.test(value) ||
     /I do not have a local lesson or reference entry for/i.test(value) ||

@@ -1,10 +1,10 @@
-# StudioForge 0.1.38 keyless builds (no owner keys, no relay). Windows builds are 0.1.38; macOS builds remain 0.1.30 and are unsigned.
-0052d994e050a9982032c04916166535d06652740d2bab1c9bbd9105f4e08a52 *StudioForge.Installer.exe
-26170b351afa579627633d7b2d113373e73caf39d4747e00f580d59cbc1be5b4 *StudioForge-0.1.38-win-x64-portable.zip
-4b079f79ecafe8bdf20241775974f2ba6eddb3dcbe3fbefec0a5af674ceb7a8e *StudioForge-0.1.38-windows-app.zip
+# StudioForge 0.1.39 keyless builds (no owner keys, no relay). Windows builds are 0.1.39; macOS builds remain 0.1.30 and are unsigned.
+1e337c4e5b9fea6f826dd9e09226a11ef903710163626b9dfbe3baaf68c21019 *StudioForge.Installer.exe
+01f7dd39ecb16f69e37c05a8865e095ff522f971f8a9d078590f7930a38b976b *StudioForge-0.1.39-win-x64-portable.zip
+756c7b1bff841f7883e1de6a9087531e4aa553005f6edeab51517efeb57ba486 *StudioForge-0.1.39-windows-app.zip
 21c22fdb69ee9501fd4e721892d7cb662ce06a13b7a5417e7391b3b88b5afb67 *StudioForge-0.1.30-arm64.dmg
 77474d8181d8f4a767a180177c8c1548de80971bb17f193846bbea2ee6b59476 *StudioForge-0.1.30-arm64.zip
 9c6b5b125ed2ccdd31b045c2e0d50566c4034245c5b9fa31a2b0e23ab160c68e *StudioForge-0.1.30-x64.dmg
 2cf8df6cc8560bdd5754ee1c5fa0be3290d91fa64544c51aece12490164718d1 *StudioForge-0.1.30-x64.zip
-92fd7be9c72ca7192b670c096c2c73465c66c4e23c8b37be75d596fc990c0499 *latest.yml
+390b3eccf2f11f17086bf7131587ab26971d39dcc3d600c2196430e5fb482f5d *latest.yml
 309bdfa04e7e6d7826bd41c7f94807ca84850df7251958c24aa940dbcacff281 *latest-mac.yml

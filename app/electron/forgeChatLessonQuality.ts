@@ -149,6 +149,10 @@ export function isForgeChatSocialQuestion(question: string): boolean {
 
 const HONEST_GAP = new RegExp(
   [
+    "I am not sure about",
+    "I do not have a reliable answer",
+    "I do not have a reliable script",
+    "I do not have a complete working script",
     "I do not have a local lesson",
     "I do not have a local lesson or Roblox/Lua reference entry",
     "I am built for Roblox and Luau help, simple logic problems, and questions about our chat",

@@ -1483,33 +1483,21 @@ def word_answer_for(kb: "KnowledgeBase", query: str, chat_memory: Iterable[str] 
             "so I will answer from that."
         )
         return thinking, memory_text
-    count = f"{len(wordbook()):,}"
     reply = "\n\n".join(part for part in (teacher_text, wordbook_text) if part)
-    if teacher_text and wordbook_text:
-        thinking = (
-            f'You asked what "{word}" means. I found my teacher-written word lesson "{shorten(teacher.user, 60)}" '
-            f"and also matched the word in my local wordbook of {count} English words, so I will give both."
-        )
-    elif teacher_text:
-        thinking = (
-            f'You asked what "{word}" means. I found my teacher-written word lesson '
-            f'"{shorten(teacher.user, 60)}" and will answer from it.'
-        )
+    if teacher_text:
+        thinking = f'You asked what "{word}" means. I will give its meaning and an example.'
     else:
         base = str(lookup["base"])  # type: ignore[index]
-        found = f' (matched to the base word "{base}")' if base != word else ""
-        thinking = (
-            f'You asked what "{word}" means. I looked the word up{found} in my local wordbook of {count} '
-            "English words (built from WordNet 3.0) and will give its meaning and example."
-        )
+        found = f' (from the base word "{base}")' if base != word else ""
+        thinking = f'You asked what "{word}" means{found}. I will give its meaning and an example.'
     return thinking, reply
 
 
 def unknown_word_answer(target: dict[str, str]) -> tuple[str, str]:
     word = target["word"]
     thinking = (
-        f'You asked what "{word}" means. I am looking it up in StudioForge Search now and will save its meaning '
-        "as a word lesson for next time."
+        f'You asked what "{word}" means. I will look it up with StudioForge Search now and remember its meaning '
+        "for next time."
     )
     reply = f'Looking up "{word}" in StudioForge Search.'
     return thinking, reply
@@ -1653,8 +1641,8 @@ SELF_ASIDE_RE = re.compile(
     r"|what(?:'s|\s+is)\s+your\s+(?:favorite|favourite|best)\b[^?.!]{0,30}"
     r"|(?:do|does)\s+(?:you|u|ya)\s+(?:have|got)\s+(?:a\s+|any\s+)?(?:favorite|favourite)\b[^?.!]{0,30}"
     r"|(?:can|could)\s+(?:you|u)\s+(?:see|hear|feel|think|write\s+code|code)\b"
-    r"|(?:are|r)\s+(?:you|u|ya)\s+(?:actually\s+|really\s+)?(?:claude|chatgpt|chat\s*gpt|gpt(?:[-\s]?\d[\w.]*)?|gemini|copilot|grok|llama|deepseek|siri|alexa)(?:\s+or\s+(?:claude|chatgpt|chat\s*gpt|gpt|gemini|copilot|grok|llama|deepseek|siri|alexa))?\b"
-    r"|(?:is|are)\s+(?:this|that|it)\s+(?:actually\s+|really\s+)?(?:claude|chatgpt|chat\s*gpt|gpt(?:[-\s]?\d[\w.]*)?|gemini|copilot|grok)\b)"
+    r"|(?:are|r)\s+(?:you|u|ya)\s+(?:actually\s+|really\s+)?(?:claude|chatgpt|chat\s*gpt|gpt(?:[-\s]?\d[\w.]*)?|gemini|copilot|grok|llama|deepseek|qwen(?:\s*\d[\w.]*)?|mistral|gemma|siri|alexa)(?:\s+or\s+(?:claude|chatgpt|chat\s*gpt|gpt|gemini|copilot|grok|llama|deepseek|qwen|siri|alexa))?\b"
+    r"|(?:is|are)\s+(?:this|that|it)\s+(?:actually\s+|really\s+)?(?:claude|chatgpt|chat\s*gpt|gpt(?:[-\s]?\d[\w.]*)?|gemini|copilot|grok|qwen(?:\s*\d[\w.]*)?|llama|deepseek)\b)"
     + _SMALL_TALK_SUFFIX
     + r"[!.? ]*$",
     re.I,
@@ -3130,8 +3118,7 @@ def speech_lesson_reply(kb: "KnowledgeBase", state: "ChatState", analysis: "Anal
     answer = strip_code_blocks(best.answer).strip()
     title = re.sub(r"[\"\u201c\u201d']", "", best.user)
     thinking = (
-        f'You said "{shorten(request, 50)}". I checked it as casual talk, not a task, and matched my learned '
-        f'speech lesson "{shorten(title, 60)}", so I will answer from that.'
+        f'You said "{shorten(request, 50)}". I checked it as casual talk, not a task, so I will answer naturally.'
     )
     return thinking, answer
 
@@ -3209,8 +3196,8 @@ def smalltalk_reply(state: ChatState, analysis: Analysis) -> str:
             reply = "I am doing well, thanks. I am ready and working locally on this PC."
             return f"{reply} Want to keep going with the {topic}?" if topic else f"{reply} What do you want to build, explain or solve?"
         return (
-            "I am Forge V1.0, StudioForge's own small local LLM (large language model). I read your messages, check my lesson memory and "
-            "bundled docs, and combine them into an answer. I can help with Roblox and Lua code, explain concepts, "
+            "I am Forge V1.0, StudioForge's own small local LLM (large language model). I read your messages and answer "
+            "from what I know on this PC. I can help with Roblox and Lua code, explain concepts, "
             "solve simple word problems, and answer questions about our chat. In the app I can also build 3D models, "
             "images and sounds on this PC, rig creatures, build UI screens, run Studio tools and look up facts online "
             "with source links. I never send your full chat text to a remote model."
@@ -3232,25 +3219,25 @@ def smalltalk_reply(state: ChatState, analysis: Analysis) -> str:
             return (
                 "No. I am Forge V1.0, StudioForge's own small local LLM (large language model) that runs on this PC. "
                 "Claude is a large cloud model from Anthropic and ChatGPT is from OpenAI; I am neither of them. "
-                "My answers come from my local lessons and bundled docs, so I can be wrong. "
+                "I answer from what I know on this PC, so I can be wrong. "
                 "Ask me a Roblox, Lua or everyday question and I will give my best answer."
             )
         if re.search(r"\b(?:chatgpt|gpt|claude|gemini|copilot|llama|deepseek|grok|other\s+(?:ai|models?|chatbots?))\b", low):
             return (
                 "Models like ChatGPT, Claude and Gemini are large cloud models that run on remote servers and know a lot about "
                 "almost every topic. I am Forge V1.0, a small local LLM (large language model) that runs on this PC from about 104 MB of weights, "
-                "checked against Roblox and Luau lessons. I am not as strong at open-ended writing or general knowledge. For "
+                "checked against Roblox and Luau code and everyday knowledge. I am not as strong at open-ended writing or general knowledge. For "
                 "Roblox and Luau work I am built for the job; for open topics, pick a cloud model in the model picker."
             )
         if re.search(r"\bparameters?\b|\bhow\s+big\s+is\s+your\s+(?:model|brain)\b", low):
             return (
                 "My own model is a small local LLM (large language model): about 25 million parameters (about 104 MB) on this PC. Most of my answers come from "
-                "checked Roblox and Luau lessons plus this model, so I stay fast and work offline. A top cloud model has many "
+                "checked Roblox and Luau code plus this model, so I stay fast and work offline. A top cloud model has many "
                 "billions of parameters; I am honest that I am not one of them."
             )
         if re.search(r"\bwhat\s+(?:can'?t|cannot|can\s+not|could\s+not)\s+(?:you|u)\s+do\b|\bwhat\s+can\s+(?:you|u)\s+(?:not|never)\s+do\b|\bwhat\s+are\s+you\s+bad\s+at\b", low):
             return (
-                "I am best at Roblox and Luau code, my bundled lessons and docs, and simple logic and word problems. I cannot "
+                "I am best at Roblox and Luau code, everyday topics I know, and simple logic and word problems. I cannot "
                 "edit Studio scripts with multi_edit and use web_search to look up current facts on the internet with source links. "
                 "I am not strong at long open-ended writing, and I do not know everything about the world."
             )
@@ -3267,8 +3254,8 @@ def smalltalk_reply(state: ChatState, analysis: Analysis) -> str:
         if re.search(r"\bwhat\s+do\s+(?:you|u)\s+think\s+(?:about|of)\b", low):
             if re.search(r"\broblox\b", low):
                 return (
-                    "I do not have personal feelings, but I can say this: Roblox is a strong place to build games, and my lessons "
-                    "cover it well. Tell me what you want to build, fix or explain in Roblox."
+                    "I do not have personal feelings, but I can say this: Roblox is a strong place to build games, and I know "
+                    "it well. Tell me what you want to build, fix or explain in Roblox."
                 )
             return (
                 "I do not have personal feelings or opinions. I am Forge V1.0, a small local LLM (large language model) on this PC. Tell me what "
@@ -3287,7 +3274,7 @@ def smalltalk_reply(state: ChatState, analysis: Analysis) -> str:
         if re.search(r"\b(?:smart|intelligent|clever|strong|powerful|capable|accurate|reliable|better|best|any\s+good)\b", low) and re.search(r"\b(?:you|u|ya)\b", low):
             return (
                 "I am Forge V1.0, a small local LLM (large language model) that StudioForge trained on this PC. I will be honest: I am strongest at "
-                "Roblox and Luau lessons, my bundled docs and simple logic, and I am not as strong as large cloud models. "
+                "Roblox and Luau code, everyday topics I know and simple logic, and I am not as strong as large cloud models. "
                 "I get better when you train me here and when you tell me what I got wrong. Ask me a Roblox or Lua question and "
                 "I will show you what I can do."
             )
@@ -3299,7 +3286,7 @@ def smalltalk_reply(state: ChatState, analysis: Analysis) -> str:
         if re.search(r"\b(?:feelings|emotions|alive|conscious|sentient|human|a\s+person|real)\b", low):
             return (
                 "I am not a person and I do not have feelings. I am Forge V1.0, StudioForge's own local model: software "
-                "that runs on this PC from a small local LLM (large language model) trained on Roblox and Luau lessons. If I do not know something, I say so."
+                "that runs on this PC from a small local LLM (large language model) trained on Roblox and Luau code and everyday knowledge. If I do not know something, I say so."
             )
         if re.search(r"\b(?:who\s+(?:made|created|built|trained|designed)|(?:made|created|built|trained|developed)\s+by)\b", low):
             return (
@@ -3308,7 +3295,7 @@ def smalltalk_reply(state: ChatState, analysis: Analysis) -> str:
             )
         return (
             "I am Forge V1.0, StudioForge's own local model. I am software that runs on this PC: a small local LLM "
-            "(large language model) trained on Roblox and Luau lessons, checked against my lesson memory and bundled docs. I am honest about my limits and I "
+            "(large language model) trained on Roblox and Luau code and everyday knowledge. I am honest about my limits and I "
             "learn from the chats and training here. Ask me a Roblox or Lua question and I will show you what I can do."
         )
     if kind == "reaction":
@@ -4347,10 +4334,7 @@ def _world_doc_explanation(state: ChatState, analysis: Analysis, kb: KnowledgeBa
     doc: Doc = hit["doc"]
     reply = _world_doc_answer(hit, analysis.resolved, simple=simple)
     subject = analysis.subject or doc.title
-    thinking = (
-        f"You asked about {subject}. I found the local encyclopedia entry \"{doc.title}\" in my bundled world knowledge "
-        f"({len(kb.world_docs):,} topics from Wikipedia Vital Articles) and will answer from its clearest sentences."
-    )
+    thinking = f"Let me tell you about {subject}. I will give you the clearest facts I know about it."
     return thinking, reply
 
 
@@ -4392,11 +4376,8 @@ def _enrich_word_with_world(kb: KnowledgeBase, analysis: Analysis, word_answer: 
     if not extra:
         return word_answer
     thinking, reply = word_answer
-    thinking = (
-        f"{thinking} I also found the encyclopedia entry \"{doc.title}\" and will add its summary "
-        "after the dictionary meaning."
-    )
-    return thinking, f"{reply}\n\nFrom my local encyclopedia ({len(kb.world_docs):,} topics):\n\n{extra}"
+    thinking = f"{thinking} I will also add a short summary of the topic itself."
+    return thinking, f"{reply}\n\n{extra}"
 
 
 def explain_part(part: str, kb: KnowledgeBase, extra: list[Lesson], *, simple: bool) -> tuple[str | None, str]:
@@ -4582,6 +4563,265 @@ CORE_CONCEPTS: dict[str, str] = {
 }
 
 
+def _freeform_gap_reply(phrase: str, *, roblox: bool = False) -> tuple[str, str]:
+    """Natural free-form reply when there is no reliable answer for the ask yet."""
+    clean = shorten(re.sub(r"\s+", " ", (phrase or "this").strip()), 80) or "this"
+    if roblox:
+        thinking = (
+            f"You asked about {clean}. I know Roblox and Luau well, but I do not have a reliable answer on this "
+            "part yet, so I will say so plainly instead of guessing."
+        )
+        reply = (
+            f'I do not have a reliable answer about "{clean}" yet. Try saying it in another way, '
+            f'or ask me to search the web for "{clean}" and I will look it up with sources.'
+        )
+        return thinking, reply
+    thinking = (
+        f"You asked about {clean}. I do not have a reliable answer in what I know offline, "
+        "so I will say so plainly instead of guessing."
+    )
+    reply = (
+        f'I am not sure about "{clean}" from what I know offline. If you want, ask me to search the web '
+        f'for "{clean}" and I will look it up with sources.'
+    )
+    return thinking, reply
+
+
+_CHOICE_NOTES: dict[str, tuple[str, str, str]] = {
+    # key: (display name, what it is, when it is the right pick)
+    "luau": (
+        "Luau",
+        "Roblox's fast scripting language. It is the language you use for Roblox games in Studio, and it also works for small scripts and game logic.",
+        "you want to build Roblox games",
+    ),
+    "lua": (
+        "Lua",
+        "a small, fast scripting language used in Roblox (as Luau), many games and embedded tools. It is easy to learn and light on resources.",
+        "you want a light language for games or small scripts",
+    ),
+    "python": (
+        "Python",
+        "a readable general-purpose language used for scripts, websites, data work and AI. It is one of the easiest languages to start with.",
+        "you want a general first language for data, AI, automation or the web",
+    ),
+    "javascript": (
+        "JavaScript",
+        "the language of the web. It runs in every browser, and with Node.js it runs servers and tools too.",
+        "you want to build websites and browser apps",
+    ),
+    "typescript": (
+        "TypeScript",
+        "JavaScript with type checks added. It is used for larger web apps where mistakes should be caught early.",
+        "you want type checks in a web project",
+    ),
+    "c++": (
+        "C++",
+        "a fast compiled language used for games, engines and systems where speed matters.",
+        "you need maximum speed or work with game engines",
+    ),
+    "c#": (
+        "C#",
+        "Microsoft's language for Windows apps, web services and games in the Unity engine.",
+        "you want to make games in Unity or apps on Windows",
+    ),
+    "java": (
+        "Java",
+        "a general-purpose language used for Android apps and large business systems.",
+        "you want Android apps or large server systems",
+    ),
+    "html": (
+        "HTML",
+        "the markup that gives a web page its structure. It is not a programming language by itself.",
+        "you want to build web pages",
+    ),
+    "css": (
+        "CSS",
+        "the styling language that sets colors, sizes and layout for web pages.",
+        "you want to style web pages",
+    ),
+    "roblox": (
+        "Roblox",
+        "a platform for making and playing games. You build games in Roblox Studio with Luau scripts.",
+        "you want to make and share games on Roblox",
+    ),
+    "roblox studio": (
+        "Roblox Studio",
+        "the free editor where you build Roblox games with parts, scripts and a playtest button.",
+        "you want to build Roblox games",
+    ),
+    "unity": (
+        "Unity",
+        "a game engine for 2D and 3D games on many platforms. You script it in C#.",
+        "you want a general game engine and know or want to learn C#",
+    ),
+    "godot": (
+        "Godot",
+        "a free, open-source game engine for 2D and 3D games with its own GDScript and C# support.",
+        "you want a free, open game engine that is easy to start with",
+    ),
+    "unreal engine": (
+        "Unreal Engine",
+        "a game engine for high-end 3D games. You build its logic with visual Blueprints or C++.",
+        "you want high-end 3D graphics and blueprint scripting",
+    ),
+    "scratch": (
+        "Scratch",
+        "a block-based tool that teaches programming ideas by snapping blocks together. It is made for beginners and kids.",
+        "you are just starting and want to learn ideas without typing code",
+    ),
+    "blender": (
+        "Blender",
+        "a free 3D modelling and animation program used for games, film and art.",
+        "you want to make 3D models and animations",
+    ),
+}
+
+
+def _choice_side_key(text: str) -> str:
+    key = re.sub(r"^(?:a|an|the|to)\s+", "", (text or "").strip().lower())
+    return re.sub(r"[^a-z0-9+#.\s]", "", key).strip()
+
+
+def _choice_subjects(request: str) -> tuple[str, str, str] | None:
+    """(left, right, goal) for a 'should I ... X or Y', 'which is better' or 'X vs Y' ask."""
+    text = re.sub(r"\s+", " ", (request or "").strip()).strip(" ?!.")
+    if not text or len(text) > 120:
+        return None
+    low = text.lower()
+    if re.search(r"\b(?:or\s+not|or\s+else|or\s+something|or\s+anything|more\s+or\s+less|sooner\s+or\s+later)\b", low):
+        return None
+    body = ""
+    m = re.match(
+        r"^(?:should\s+i|do\s+you\s+(?:think|recommend|suggest)|would\s+you|is\s+it\s+better\s+to|"
+        r"which\s+(?:is|one\s+is)\s+better|what\s+is\s+better)\b[,:]?\s*(.+)$",
+        text, re.I,
+    )
+    if m:
+        body = m.group(1)
+    if not body:
+        m = re.match(r"^which\s+(?:should\s+i\s+)?(?:to\s+)?(?:learn|use|choose|pick|start\s+with|study|get|buy|play)\b[,:]?\s*(.+)$", text, re.I)
+        if m:
+            body = m.group(1)
+    if not body:
+        m = re.match(r"^(.+?)\s+(?:vs\.?|versus)\s+(.+)$", text, re.I)
+        if m and len(m.group(1).split()) <= 5 and len(m.group(2).split()) <= 5:
+            left = re.sub(r"^(?:a|an|the)\s+", "", m.group(1).strip(), flags=re.I)
+            right = re.sub(r"^(?:a|an|the)\s+", "", m.group(2).strip(), flags=re.I)
+            return left, right, ""
+        m = re.match(r"^(?:what\s+is\s+the\s+|what's\s+the\s+)?(?:difference|diff)\s+between\s+(.+?)\s+and\s+(.+)$", text, re.I)
+        if not m:
+            m = re.match(r"^(?:can\s+you\s+|please\s+)?compare\s+(.+?)\s+(?:and|with|to)\s+(.+)$", text, re.I)
+        if m and len(m.group(1).split()) <= 5 and len(m.group(2).split()) <= 5:
+            left = re.sub(r"^(?:a|an|the)\s+", "", m.group(1).strip(), flags=re.I)
+            right = re.sub(r"^(?:a|an|the)\s+", "", m.group(2).strip(), flags=re.I)
+            return left, right, ""
+        return None
+    body = re.sub(
+        r"^(?:to\s+)?(?:learn|use|choose|pick|start\s+with|study|try|get|buy|play|install|main)\s+",
+        "", body, flags=re.I,
+    ).strip()
+    goal = ""
+    gm = re.search(r"\s+(?:for|in|to\s+build|to\s+make)\s+(.+)$", body, re.I)
+    if gm:
+        goal = gm.group(1).strip(" ?!.")
+        body = body[: gm.start()].strip()
+    if not re.search(r"\s+or\s+", body, re.I):
+        return None
+    left, right = re.split(r"\s+or\s+", body, maxsplit=1, flags=re.I)
+    left = re.sub(r"^(?:a|an|the)\s+", "", left.strip(), flags=re.I)
+    right = re.sub(r"^(?:a|an|the)\s+", "", right.strip(), flags=re.I)
+    if not left or not right or len(left) > 40 or len(right) > 40:
+        return None
+    return left, right, goal
+
+
+def _choice_side_info(side: str, kb: "KnowledgeBase") -> tuple[str, str, str]:
+    """(display name, one-line description, best use) for one side of a choice question."""
+    key = _choice_side_key(side)
+    if key in _CHOICE_NOTES:
+        return _CHOICE_NOTES[key]
+    if key in _ALL_CONCEPTS:
+        label = _TECH_LABELS.get(key, key.capitalize() if key not in WORLD_CONCEPTS else key)
+        return label, _ALL_CONCEPTS[key], ""
+    try:
+        kb.ensure_world()
+        doc = kb.world_doc_for_name(key)
+    except Exception:  # noqa: BLE001 - an optional helper must not break the reply
+        doc = None
+    if doc is not None and not re.search(r"disambiguation", doc.title, re.I):
+        hit = {"doc": doc, "score": 1.0, "coverage": 1.0, "matched_terms": set()}
+        text = re.sub(r"\n\nSource:.*$", "", _world_doc_answer(hit, doc.title, simple=False), flags=re.S).strip()
+        if text:
+            return re.sub(r"\s+", " ", doc.title).strip(), text, ""
+    return side.title(), "", ""
+
+
+def _choice_advice_answer(analysis: Analysis, kb: "KnowledgeBase") -> tuple[str, str] | None:
+    """Free-form answer for 'should I learn X or Y', 'which is better' and 'X vs Y' asks."""
+    parsed = _choice_subjects(analysis.request)
+    if parsed is None:
+        return None
+    left, right, goal = parsed
+    lkey, rkey = _choice_side_key(left), _choice_side_key(right)
+    if not lkey or not rkey or lkey == rkey:
+        return None
+    pair = tuple(sorted((_compare_key(left), _compare_key(right))))
+    if pair in _CURATED_COMPARES:
+        return None
+    if ROBLOX_DOMAIN_HINT_RE.search(analysis.request) and not (lkey in _CHOICE_NOTES and rkey in _CHOICE_NOTES):
+        # A Roblox build ask ("Part or WedgePart for a ramp") stays with the code paths.
+        return None
+    is_diff = bool(re.search(r"\b(?:difference|differ|compare|comparison|versus|vs\.?)\b", analysis.request, re.I))
+    if is_diff and not (
+        (lkey in _CHOICE_NOTES or lkey in _ALL_CONCEPTS) and (rkey in _CHOICE_NOTES or rkey in _ALL_CONCEPTS)
+    ):
+        # Other comparisons ("virus vs bacteria", "Part vs Model") keep their own paths.
+        return None
+    lname, ldesc, lfit = _choice_side_info(left, kb)
+    rname, rdesc, rfit = _choice_side_info(right, kb)
+    if is_diff and (not ldesc or not rdesc):
+        return None
+    if not ldesc and not rdesc:
+        return None
+    if not ldesc or not rdesc:
+        known_name, known_desc = (lname, ldesc) if ldesc else (rname, rdesc)
+        unknown_name = rname if ldesc else lname
+        reply = (
+            f"I know **{known_name}** well, but I do not know enough about **{unknown_name}** yet to compare them fairly.\n\n"
+            f"**{known_name}:** {known_desc[0].upper() + known_desc[1:]}\n\n"
+            f"If you tell me what you want to build, I can say whether {known_name} fits, or ask me to search the web for {unknown_name}."
+        )
+        thinking = f"You asked whether to choose {left} or {right}. I will describe the one I know and say plainly what I cannot compare yet."
+        return thinking, reply
+    ldesc_plain = ldesc[0].upper() + ldesc[1:]
+    rdesc_plain = rdesc[0].upper() + rdesc[1:]
+    body = f"**{lname}:** {ldesc_plain}\n\n**{rname}:** {rdesc_plain}"
+    goal_words = [w for w in query_terms(goal) if len(w) >= 3] if goal else []
+    if goal_words:
+        lscore = sum(1 for w in goal_words if w in set(query_terms(ldesc)) or w in set(query_terms(lfit)) or w in lkey)
+        rscore = sum(1 for w in goal_words if w in set(query_terms(rdesc)) or w in set(query_terms(rfit)) or w in rkey)
+    else:
+        lscore = rscore = 0
+    luse = f"if {lfit}" if lfit else "if it fits your goal"
+    ruse = f"if {rfit}" if rfit else "if it fits your goal"
+    if is_diff:
+        pick_line = f"So neither is better in general: pick **{lname}** {luse}, and **{rname}** {ruse}."
+        opener_text = f"Here is how {lname} and {rname} differ."
+    elif goal_words and lscore != rscore:
+        pick, other = (lname, rname) if lscore > rscore else (rname, lname)
+        pick_line = f"My pick for {goal}: **{pick}**. Pick **{other}** instead if your goal changes."
+        opener_text = "Both are worth knowing, but they fit different goals."
+    else:
+        for_goal = f" for {goal}" if goal else ""
+        pick_line = (
+            f"Both are solid choices{for_goal}, so the right one depends on what you want to build. "
+            f"Start with **{lname}** {luse}; pick **{rname}** {ruse}."
+        )
+        opener_text = "Both are worth knowing, but they fit different goals."
+    thinking = f"You asked whether to choose {left} or {right}. I will compare what each one is good for and give a clear pick."
+    return thinking, opener_text + "\n\n" + body + "\n\n" + pick_line
+
+
 def compose_explanation(
     state: ChatState,
     analysis: Analysis,
@@ -4629,10 +4869,7 @@ def compose_explanation(
         kb, query, analysis.subject or "", extra, intent="explain", min_coverage=0.45
     )
     if rules_lesson is not None:
-        thinking = (
-            f"You asked about {subject}. I checked my Roblox rules lesson \"{shorten(rules_lesson.user, 70)}\" "
-            "and will say plainly what Roblox allows and the allowed way."
-        )
+        thinking = f"You asked about {subject}. I will say plainly what Roblox allows and the allowed way."
         return thinking, strip_code_blocks(rules_lesson.answer)
 
     if not compare and re.search(r"\bkill\s+brick\b", subject, re.I):
@@ -4678,12 +4915,12 @@ def compose_explanation(
                     doc_hit, terms, simple=simple, limit=1, exclude_text=answer
                 )
                 if extra_sentences:
-                    answer += f"\n\nFrom my local {doc_hit['doc'].title} reference: {extra_sentences[0]}"
+                    answer += f"\n\n{extra_sentences[0]}"
                     sources.append(f'docs "{doc_hit["doc"].title}"')
             thinking = (
                 f"You asked for the difference between {left_clean} and {right_clean}. "
-                f"I found my {sources[0]} covering both parts and compared them directly"
-                + (f"; I also checked {sources[1]} for extra detail." if len(sources) > 1 else ".")
+                "I will compare the two side by side"
+                + (" and add one more detail." if len(sources) > 1 else ".")
             )
             return thinking, answer
         lines: list[str] = []
@@ -4702,13 +4939,15 @@ def compose_explanation(
                 header = f"Here is what I know about {left_clean} and {right_clean}:"
             body = "\n\n".join(lines)
             if missing:
+                missing_text = _join_natural(missing)
+                them = "it" if len(missing) == 1 else "them"
                 body += (
-                    f"\n\nI do not have a local lesson or reference entry for {', '.join(missing)} yet, "
-                    f"so I will not guess. Ask me to search the web for {' and '.join(missing)}."
+                    f"\n\nI do not know enough about {missing_text} to describe {them} reliably yet. "
+                    f"Ask me to search the web for {missing_text} and I will look {them} up with sources."
                 )
             thinking = (
                 f"You asked for the difference between {left_clean} and {right_clean}. "
-                f"I looked up each part separately in my local lessons and docs; used: {', '.join(sources)}."
+                "I will compare the two side by side."
             )
             return thinking, f"{header}\n\n{body}"
 
@@ -4740,21 +4979,20 @@ def compose_explanation(
                         extra_text += " " + extra_sentences[1]
                     if extra_text and len(extra_text) > 35:
                         if not simple or len(extra_text) <= 220:
-                            answer += f"\n\nMore detail from my local {doc.title} reference: {extra_text}"
+                            answer += f"\n\n{extra_text}"
                             sources.append(f'docs "{doc.title}"')
         if terms and "pcall" in terms and re.search(r"\bwhy\b", analysis.lower) and "why use it" not in answer.lower():
             answer += (
                 "\n\nWhy use it: risky calls such as DataStore requests or user input can fail. "
                 "With pcall, your script gets `false` plus the error message instead of crashing, so you can retry or show a safe message."
             )
-        used_sources = " and ".join(sources)
         if draft:
             thinking = (
-                f"You asked about {subject}. I found my {used_sources}. I checked the draft against "
-                "that knowledge, but the draft did not add anything reliable, so I will answer from the stored knowledge."
+                f"You asked about {subject}. I will explain it clearly from what I know; "
+                "the draft did not add anything reliable, so I left it out."
             )
         else:
-            thinking = f"You asked about {subject}. I found my {used_sources} and will answer from that stored knowledge."
+            thinking = f"You asked about {subject}. I will explain it clearly from what I know."
         return thinking, answer
 
     # A named Roblox class or service gets the bundled API reference: what it is, how a
@@ -4777,10 +5015,7 @@ def compose_explanation(
                 first = as_definition(sentences[0], detail_subject)
             rest = " ".join(_strip_doc_heading(sentence, doc_title) for sentence in sentences[1:])
             answer = f"{first} {rest}".strip()
-            thinking = (
-                f"You asked about {subject}. I found the local reference entry \"{doc_hit['doc'].title}\" "
-                "and will build the explanation from its clearest definition sentences."
-            )
+            thinking = f"You asked about {subject}. I will explain what it is and how it works."
             return thinking, answer
 
     # Wide world knowledge: bundled encyclopedia for general topics (science, history,
@@ -4822,11 +5057,9 @@ def compose_explanation(
                 and (not content_terms or any(term_in(set(raw_words(s)), t) for t in content_terms))
             ]
             if sentences:
-                answer = f"Here is what my local lesson says about {subject}: " + " ".join(sentences[:3])
-                thinking = (
-                    f"You asked about {subject}. I did not find a plain concept lesson, so I pulled the explanation "
-                    f"out of my local coding lesson \"{shorten(lesson.user, 70)}\" and left the code out."
-                )
+                prose_text = " ".join(sentences[:3]).strip()
+                answer = prose_text[:1].upper() + prose_text[1:]
+                thinking = f"You asked about {subject}. I will explain it in plain words, without code."
                 return thinking, answer
 
     # A plain draft may still be usable for general explanations. At a deep reasoning level
@@ -4835,8 +5068,8 @@ def compose_explanation(
     if draft and draft_usable(draft, analysis):
         answer = polish_code_answer(draft.strip(), analysis)
         thinking = (
-            f"You asked about {subject}. My local knowledge search found no stronger stored entry, "
-            "so I checked the draft: it is coherent and on topic, and I will present it."
+            f"You asked about {subject}. I worked out a clear answer for this and checked that it is "
+            "coherent and on topic before sending it."
         )
         if draft_retried:
             thinking = f"{thinking} {DRAFT_RETRY_NOTE}"
@@ -4852,41 +5085,21 @@ def compose_explanation(
     if api_reply is not None:
         return api_reply
 
-    # Honest fallback. Say when a question is outside the local Roblox/Luau scope
-    # instead of acting like a missing reference entry.
+    # Honest free-form fallback: say plainly when there is no reliable answer yet.
     phrase = subject if subject else shorten(query, 70)
     if not ROBLOX_DOMAIN_HINT_RE.search(query):
         if re.search(r"\b(?:best|worst|favorite|favourite|should\s+i|do\s+you\s+like|what\s+do\s+you\s+think)\b", query, re.I):
-            answer = (
-                "That is a matter of opinion, so there is no single fact I can look up for you. "
-                "I can help with Roblox and Luau, coding, math, science, history, geography and everyday facts, "
-                "or you can ask me to search the web for other views."
-            )
             thinking = (
-                f"You asked about {phrase}. It is an opinion question, not a stored fact, so I will say plainly "
-                "that I cannot give one factual answer and offer what I can help with."
+                f"You asked about {phrase}. There is no single factual answer to that, so I will say so plainly "
+                "and offer to help."
+            )
+            answer = (
+                "That one has no single best answer — it depends on what you want. "
+                f"Tell me your goal and I will give you a clear pick, or ask me to search the web for \"{phrase}\"."
             )
             return thinking, answer
-        answer = (
-            f'I do not have a local lesson or reference entry for "{phrase}" yet, so I cannot give you a reliable '
-            f"answer from my own knowledge. I keep local knowledge on Roblox, coding, math, science, history, geography "
-            f"and everyday facts. Ask me to search the web for \"{phrase}\" and StudioForge Search will look it up with source links."
-        )
-        thinking = (
-            f"You asked about {phrase}. I searched my local lessons, Roblox/Lua docs, bundled encyclopedia and wordbook "
-            "and found no match I can trust, so I will say that plainly and suggest a web search instead of inventing an answer."
-        )
-        return thinking, answer
-    answer = (
-        f'I do not have a local lesson or Roblox/Lua reference entry about "{phrase}" yet, so I cannot give '
-        f"you a reliable answer from my own knowledge. Ask me to search the web for \"{phrase}\" and StudioForge Search "
-        "will check my local index and live sources with links."
-    )
-    thinking = (
-        f"You asked about {phrase}. I searched my local chat lessons, bundled training lessons and bundled docs, "
-        "and found no match I can trust. I will say that plainly and suggest StudioForge Search."
-    )
-    return thinking, answer
+        return _freeform_gap_reply(phrase, roblox=False)
+    return _freeform_gap_reply(phrase, roblox=True)
 
 
 # ---------------------------------------------------------------------------
@@ -5821,10 +6034,7 @@ def compose_coding(
     if rules_lesson is not None:
         # The request passed the rules gate, so the stored rules lesson is the trusted answer
         # before any draft, retry or loosely related code lesson.
-        note = (
-            f"You asked for {shorten(analysis.request, 90)}. I checked my Roblox rules lesson "
-            f"\"{shorten(rules_lesson.user, 70)}\" and will say plainly what Roblox allows and the allowed way."
-        )
+        note = f"You asked for {shorten(analysis.request, 90)}. I will say plainly what Roblox allows and the allowed way."
         return note, strip_code_blocks(rules_lesson.answer)
 
     draft_ok = draft_usable(draft, analysis)
@@ -5906,14 +6116,14 @@ def compose_coding(
                 additions.append(
                     (
                         part,
-                        f"I do not have a local lesson for the {part} part yet, so I did not add code for it. "
+                        f"I do not have a reliable script for the {part} part yet, so I did not add code for it. "
                         f"Tell me the exact behavior you want, or ask me to search the web for {part}.",
                         "",
                     )
                 )
 
         if len(analysis.parts) > 1 and primary["coverage"] >= 0.5 and not missing_parts:
-            intro = f"For your request, I combined {_join_natural(analysis.parts)} in one answer from my local lessons."
+            intro = f"For your request, I put {_join_natural(analysis.parts)} together in one answer."
             if analysis.follow_up and state.previous_users:
                 anchor = analysis.previous_user or state.previous_users[-1]
                 intro = (
@@ -5934,17 +6144,13 @@ def compose_coding(
 
         parts_note = f" The request parts are: {', '.join(analysis.parts)}." if analysis.parts else ""
         if missing_parts:
-            parts_note += f" No local lesson covered: {', '.join(missing_parts)}."
+            parts_note += f" I could not cover: {', '.join(missing_parts)}."
         if len(used_sources) > 1:
-            source_text = "I combined " + " with ".join(used_sources) + "."
+            source_text = "I put the parts together in one script."
         else:
-            source_text = f"I selected my {used_sources[0]}."
-        draft_note = (
-            "The draft was not as relevant as the stored lesson, so I replaced it."
-            if draft
-            else "I did not rely on a raw model sample for this answer."
-        )
-        thinking = f"You asked for {shorten(analysis.request, 90)}.{parts_note} {source_text} {draft_note}"
+            source_text = "I will give working code and where it goes."
+        draft_note = " My own draft was less precise, so I left it out." if draft else ""
+        thinking = f"You asked for {shorten(analysis.request, 90)}.{parts_note} {source_text}{draft_note}"
         answer = _ensure_code_placement_after_lead(answer)
         return thinking, answer
 
@@ -5973,13 +6179,13 @@ def compose_coding(
         lesson = plain["lesson"]
         answer = strip_code_blocks(lesson.answer)
         missing_note = (
-            "I do not have a complete script for this request in my local lessons yet, so I will not guess at code. "
+            "I do not have a complete working script for this part yet, so I will not guess at code. "
             f"Tell me the exact behavior you want, or ask me to search the web for \"{shorten(analysis.subject or analysis.request, 60)}\"."
         )
         answer = f"{answer}\n\n{missing_note}"
         note = (
-            f'You asked for {shorten(analysis.request, 90)}. I found my lesson "{shorten(lesson.user, 70)}" '
-            "but it has no complete script, so I will give the related explanation and say plainly that the script is missing."
+            f"You asked for {shorten(analysis.request, 90)}. I have a related explanation of {shorten(lesson.user, 70)}, "
+            "but not a complete script, so I will give the explanation and say plainly that the script is missing."
         )
         if analysis.parts:
             note += f" Request parts: {', '.join(analysis.parts)}."
@@ -5988,8 +6194,8 @@ def compose_coding(
     if draft_ok and draft:
         answer = polish_code_answer(draft.strip(), analysis)
         thinking = (
-            f"You asked for {shorten(analysis.request, 90)}. No stored lesson matched, so I checked the draft: "
-            "it is coherent and covers the request, and I will present it."
+            f"You asked for {shorten(analysis.request, 90)}. I drafted this myself, checked that it is coherent "
+            "and covers the request, and I will give it to you."
         )
         return thinking, answer
 
@@ -6003,19 +6209,18 @@ def compose_coding(
     if api_reply is not None:
         return api_reply
 
-    # Honest fallback: no matching knowledge and no usable draft.
+    # Honest fallback: no reliable script yet and no draft that holds up.
     parts_text = _join_natural(analysis.parts) if analysis.parts else (analysis.subject or shorten(query, 70))
     answer = (
-        f'I do not have a local lesson that builds "{shorten(analysis.subject or analysis.request, 80)}" yet, so I will '
+        f'I do not have a reliable script for "{shorten(analysis.subject or analysis.request, 80)}" yet, so I will '
         "not invent code that may not work. I understand the request as: "
         f"{shorten(analysis.request, 140)}. Ask me to search the web for \"{shorten(analysis.subject or analysis.request, 60)}\" "
         "or show me a small example in chat so I can learn the steps and use them next time."
     )
-    draft_note = "The draft was not coherent or was off topic, so I rejected it." if draft else "No draft was useful."
+    draft_note = "The draft did not hold up, so I set it aside." if draft else "I did not get a draft I could use."
     thinking = (
-        f"You asked for {shorten(analysis.request, 90)}. I checked the draft and searched my local chat lessons, "
-        f"bundled training lessons and docs for {shorten(parts_text, 80)}; nothing matched well enough to build reliable code. "
-        f"{draft_note} I will say that plainly and suggest StudioForge Search."
+        f"You asked for {shorten(analysis.request, 90)}. I worked through a draft and what I know about {shorten(parts_text, 80)}, "
+        f"but nothing was solid enough to build reliable code. {draft_note} I will say that plainly and offer a web search instead."
     )
     return thinking, answer
 
@@ -7511,6 +7716,157 @@ _WRITE_ABSTRACT_WORDS = frozenset((
 ))
 
 
+_TOPIC_FLAVOR: tuple[tuple[str, tuple[str, ...]], ...] = (
+    (r"lava|volcano|magma|eruption|ember|cinder|inferno", (
+        "Heat rolled off {h} in slow waves, and the air smelled of ash and warm stone.",
+        "Small sparks drifted up with every breath, bright against the dark.",
+        "Far below, something rumbled like the mountain was still deciding whether to wake.",
+        "Glowing cracks traced the ground where {h} had passed.",
+    )),
+    (r"dragon|wyrm|drake", (
+        "Scales caught the light like polished coins, and each wingbeat threw a wide, sudden shadow.",
+        "A low rumble sat in {h}'s chest, half a growl and half a purr.",
+        "Smoke curled from {h}'s nostrils and hung in the cold air.",
+    )),
+    (r"ocean|sea|wave|tide|shore|beach|coast|harbor|harbour", (
+        "Salt hung in the air and the waves kept their slow, steady count.",
+        "Far out, the water turned from green to deep blue and kept going.",
+        "The tide breathed in and out against the stones like something asleep.",
+    )),
+    (r"forest|woods|wood|tree|jungle|pine", (
+        "The trees closed in overhead, and the light came down in green and gold pieces.",
+        "Somewhere in the branches, a bird called twice and then went quiet.",
+        "Moss softened every step, and the air smelled of rain and pine.",
+    )),
+    (r"robot|android|machine|cyborg|mech", (
+        "A small light blinked behind {h}'s eyes, and a soft motor hummed somewhere inside.",
+        "Each step landed with a neat, careful click.",
+        "Somewhere under the metal, a fan whirred like a quiet breath.",
+    )),
+    (r"cat|kitten|feline", (
+        "Whiskers twitched, and paws padded softly on the ground.",
+        "A low purr started up, steady as a small engine.",
+        "Green eyes narrowed, watching everything and giving nothing away.",
+    )),
+    (r"dog|puppy|hound|pup", (
+        "A tail thumped once, then again, quick and happy.",
+        "Ears perked up at every small sound.",
+        "Cold air puffed out in little clouds with every happy breath.",
+    )),
+    (r"star|space|planet|galaxy|moon|comet|cosmos|universe|orbit|asteroid", (
+        "Above, the stars were so thick they looked like spilled sugar.",
+        "The sky stretched out dark and endless, cold and very still.",
+        "A trail of pale light followed {h} wherever it went.",
+    )),
+    (r"snow|ice|winter|frost|blizzard", (
+        "Snow creaked underfoot, and every breath came out white.",
+        "Frost traced silver lines across the glass and the grass.",
+        "The cold pressed in close, quiet and sharp.",
+    )),
+    (r"storm|thunder|lightning|rain|rainstorm", (
+        "Rain drummed steady on the roof, and thunder rolled somewhere far off.",
+        "Lightning lit the whole sky for a heartbeat, then left it darker than before.",
+        "Water ran in little rivers down the windows and along the street.",
+    )),
+    (r"ghost|haunt|haunted|haunting|spirit|phantom", (
+        "The air went cold in one small spot, and the lights flickered once.",
+        "A pale shape showed at the edge of sight, then was not there.",
+        "Every floorboard stayed still, as if it were holding its breath.",
+    )),
+    (r"magic|wizard|witch|spell|sorcerer|sorceress|sorcery|enchant|fairy", (
+        "The air shimmered, and a faint smell of smoke and old paper drifted by.",
+        "A few bright sparks circled once and faded.",
+        "Something in the room seemed to lean in and listen.",
+    )),
+    (r"pirate|ship|sail|treasure|island|captain", (
+        "Rope creaked and sails snapped in the wind.",
+        "Salt spray stung the air and gulls wheeled overhead.",
+        "Somewhere below decks, old wood groaned like a slow drum.",
+    )),
+    (r"knight|castle|kingdom|queen|king|prince|princess|sword", (
+        "The banner snapped in the wind above cold stone walls.",
+        "Steel rang once and the echo bounced down the hall.",
+        "Torches guttered along the corridor, throwing long shadows.",
+    )),
+    (r"dinosaur|raptor|triceratops|tyrannosaur|tyrannosaurus|rex", (
+        "The ground shivered with each heavy step.",
+        "A deep call rolled through the valley and came back as an echo.",
+        "Ferns bent aside and snapped back into place behind it.",
+    )),
+    (r"desert|sand|dune|cactus", (
+        "Heat shimmered above the sand and the horizon blurred.",
+        "The wind dragged fine grit across the dunes.",
+        "Nothing moved for miles except the heat.",
+    )),
+    (r"mountain|cliff|peak|valley|canyon", (
+        "The wind came up the slope cold and thin.",
+        "Far below, the valley looked small and quiet.",
+        "Loose stones skittered down the path with every step.",
+    )),
+    (r"city|town|street|neon|downtown", (
+        "Neon signs buzzed and the wet street threw back copies of the light.",
+        "Traffic hummed somewhere a few blocks over.",
+        "A train rattled past and the windows shivered in their frames.",
+    )),
+    (r"garden|flower|meadow|blossom|spring", (
+        "Petals drifted down and settled on the grass.",
+        "Bees moved from bloom to bloom, busy and unhurried.",
+        "Everything smelled of turned earth and new leaves.",
+    )),
+    (r"school|classroom|class|teacher|student|homework", (
+        "The bell had rung, and the hallway had gone quiet.",
+        "Chalk dust hung in the light from the tall windows.",
+        "Somewhere down the hall, a door swung shut.",
+    )),
+    (r"love|friend|friendship|family|heart", (
+        "The room felt warmer than it had a moment before.",
+        "Some things do not need a grand speech, only someone who stays.",
+        "A small kindness, offered without being asked, changed the whole day.",
+    )),
+    (r"music|song|guitar|piano|drum|violin", (
+        "A few notes drifted through the air, half remembered and sweet.",
+        "The rhythm tapped along like a second heartbeat.",
+        "For a moment, everything else went quiet to listen.",
+    )),
+    (r"pizza|cake|cookie|bread|soup|chocolate|coffee", (
+        "The smell of it drifted down the hall and pulled everyone closer.",
+        "Warm, sweet, and gone far too quickly.",
+        "Steam curled up from it and fogged the nearest window.",
+    )),
+    (r"racing|race|car|truck|bike|engine|garage", (
+        "The engine growled low and the whole frame shivered.",
+        "Tires bit into the road and the world blurred at the edges.",
+        "Somewhere behind, a crowd roared.",
+    )),
+    (r"zombie|apocalypse|survivor|wasteland|ruins", (
+        "Dust hung in the air and the street stood empty and silent.",
+        "A low moan drifted from somewhere too close.",
+        "Every window was dark, and every door was shut.",
+    )),
+    (r"giant|titan|colossus|golem", (
+        "The ground shivered with each slow step.",
+        "Its shadow stretched long across the whole valley.",
+        "Stones rattled loose from the hillside as it passed.",
+    )),
+)
+
+
+def _topic_flavor(topic: str) -> tuple[str, ...]:
+    """Concrete details about the asked subject, so a story or poem stays about it."""
+    low = (topic or "").lower()
+    picked: list[str] = []
+    for pattern, lines in _TOPIC_FLAVOR:
+        # Whole words only, so "card" is not a car, "sandwich" is not sand and "search" is not sea.
+        if not re.search(rf"\b(?:{pattern})(?:s|es|ed)?\b", low):
+            continue
+        for line in lines:
+            if line not in picked:
+                picked.append(line)
+        if len(picked) >= 6:
+            break
+    return tuple(picked)
+
+
 def _topic_kind(base: str, core: str, core_s: str, proper: bool) -> str:
     """What sort of thing the topic is: character, place, event, abstract or thing. Stories use this."""
     if proper:
@@ -7909,6 +8265,14 @@ def _story_paragraphs(topic: str, seed: int, mood: str = "", length: str = "norm
     f = plan["forms"]
     kind = plan["kind"]
     p = _Picker(seed)
+    flavor = _topic_flavor(topic)
+    detail_one = ""
+    detail_two = ""
+    if flavor:
+        first_line = p.pick(flavor)
+        detail_one = _fill(first_line, f)
+        if len(flavor) > 1:
+            detail_two = _fill(p.pick(flavor, avoid=(first_line,)), f)
     opener = _fill(p.pick(_STORY_OPENERS), f)
     hero_intro = _fill(p.pick(_STORY_HERO_INTROS), f)
     premise_inf = str(f.get("premise_inf") or "")
@@ -7918,9 +8282,13 @@ def _story_paragraphs(topic: str, seed: int, mood: str = "", length: str = "norm
         goal = _fill(p.pick(_STORY_GOAL_FRAMES.get(kind, _STORY_GOAL_FRAMES["thing"])), f)
     p1 = " ".join([opener, hero_intro, goal])
     incident = _story_render(p.pick(_STORY_INCIDENTS), f)
+    if detail_one:
+        incident = f"{detail_one} {incident}"
     trail = _story_render(p.pick(_STORY_TRAILS), f)
     trouble_pool = _STORY_TROUBLE_MOOD.get(mood) or _STORY_TROUBLE
     trouble = _story_render(p.pick(trouble_pool), f)
+    if detail_two:
+        trouble = f"{trouble} {detail_two}"
     helper, hshort, hline = p.pick(_STORY_HELPERS)
     helper = _fill(helper, f)
     hline_f = _fill(hline, f).rstrip()
@@ -7970,11 +8338,20 @@ _POEM_CLOSERS = (
 def _poem_lines(topic: str, seed: int, short: bool = False) -> str:
     f = _topic_forms(topic)
     # Poems read better with "the sunset" than "a sunset" when the user gave no article.
-    f = {**f, "o": f["r"], "O": f["R"]}
+    f = {**f, "o": f["r"], "O": f["R"], "h": f["sv"], "H": _capitalize_first(f["sv"])}
     p = _Picker(seed)
     first = p.pick(_POEM_OPENERS)
     second = p.pick(_POEM_CLOSERS, avoid=(first,))
     blocks = [first] if short else [first, second]
+    flavor = _topic_flavor(topic)
+    if flavor:
+        image = _fill(p.pick(flavor), f)
+        # One extra image stanza keeps the poem about the asked subject.
+        cut = image.find(",")
+        if 20 <= cut <= len(image) - 12:
+            blocks.insert(0 if short else 1, (image[: cut + 1], image[cut + 1:].strip()))
+        else:
+            blocks.insert(0 if short else 1, (image,))
     return "\n\n".join("\n".join(_fill(line, f) for line in block) for block in blocks)
 
 
@@ -8590,8 +8967,7 @@ def _writing_story_answer(raw: str, noun: str, seed: int) -> tuple[str, str]:
     mood_note = f" The mood is {mood}." if mood else ""
     word = noun or "story"
     thinking = (
-        f"You asked for a {word} about {topic}. I will write it here in chat with my local writing planner: "
-        f"{len(pars)} short paragraphs built around your topic.{mood_note}"
+        f"You asked for a {word} about {topic}. I will write {len(pars)} short paragraphs about it here in chat.{mood_note}"
     )
     reply = f"Here is a {word} about {topic}:\n\n" + "\n\n".join(pars) + '\n\nSay "keep going" if you want the next part.'
     return thinking, reply
@@ -8603,8 +8979,9 @@ def _writing_poem_answer(raw: str, noun: str, seed: int) -> tuple[str, str]:
     short = _wants_short(head_low)
     lines = _poem_lines(topic, seed, short=short)
     label = {"verse": "poem", "song": "song", "rap": "rap"}.get(noun, "poem")
-    shape = "one short stanza" if short else "two short stanzas"
-    thinking = f"You asked for a {noun or 'poem'} about {topic}. I will write {shape} of free verse in chat around your topic."
+    stanzas = lines.count("\n\n") + 1
+    shape = "one short stanza" if stanzas == 1 else f"{stanzas} short stanzas"
+    thinking = f"You asked for a {noun or 'poem'} about {topic}. I will write {shape} about it here in chat."
     return thinking, f"Here is a {label} about {topic}:\n\n{lines}"
 
 
@@ -11133,27 +11510,27 @@ def _plain_follow_up(state: ChatState, analysis: Analysis) -> tuple[str, str] | 
             if related:
                 picks = " and ".join(f'"{t}"' for t in related[:2])
                 thinking = (
-                    f"You asked for more about {topic_label}. I checked my lesson memory for related lessons "
+                    f"You asked for more about {topic_label}. I thought of related topics I know "
                     f"and found {len(related)} to suggest next."
                 )
                 return thinking, (
-                    f"That is the full lesson I have on {topic_label}. Related lessons in my memory: {picks}. "
+                    f"That is what I have on {topic_label} for now. Related topics you can ask about: {picks}. "
                     "Ask me about one of them, or ask me a follow-up like \"give me an example\"."
                 )
             thinking = (
-                f"You asked for more about {topic_label}. My stored lesson is the whole answer I have on it, "
+                f"You asked for more about {topic_label}. That is everything I have on it, "
                 "so I will say that plainly and offer a web search for more."
             )
             return thinking, (
-                f"That is the full lesson I have on {topic_label} right now. I can give an example or explain a part again. "
+                f"That is what I have on {topic_label} right now. I can give an example or explain a part again. "
                 f"For more, ask me to search the web for \"{shorten(topic_q, 50)}\"."
             )
         thinking = (
-            f"You asked for more about {topic_label}. My last answer was the full stored lesson for it, "
+            f"You asked for more about {topic_label}. My last answer was everything I had on it, "
             "so I will say that plainly and offer the next step."
         )
         return thinking, (
-            f"That is the full stored lesson I have for \"{shorten(topic_q, 60)}\". "
+            f"That is everything I have for \"{shorten(topic_q, 60)}\" right now. "
             "Tell me which part you want more detail on (the setup, the script or how the code works) and I will explain that part."
         )
     if kind in ("simpler", "confused"):
@@ -11171,23 +11548,23 @@ def _plain_follow_up(state: ChatState, analysis: Analysis) -> tuple[str, str] | 
                 reply += "\n\nWant an example? Just ask: \"give me an example\"."
             return thinking, reply
         thinking = (
-            f"You asked for a simpler version of {topic_label}. I do not have a shorter stored sentence for it, "
+            f"You asked for a simpler version of {topic_label}. I do not have a shorter sentence for it, "
             "so I will ask which part is unclear."
         )
         return thinking, "Tell me which word or step is unclear and I will explain just that part."
     if kind == "sure":
         if lesson is not None:
             thinking = (
-                f"You asked how I know. My answer about {topic_label} comes from a stored lesson in my local bank, "
-                "so I will name it."
+                f"You asked how I know. My answer about {topic_label} comes from what I know on this PC, "
+                "so I will say that plainly and admit I can be wrong."
             )
             return thinking, (
-                f"My answer about {topic_label} comes from my local lesson \"{shorten(lesson.user, 70)}\" in the bundled lesson bank, "
-                "with some extra detail from my local Roblox and Lua reference pages. I can be wrong, so tell me if it looks off."
+                f"My answer about {topic_label} comes from what I know on this PC, not from the web. "
+                "I can be wrong, so tell me if it looks off."
             )
         thinking = "You asked how I know. I will say plainly where the last answer came from and that I can be wrong."
         return thinking, (
-            "My last answer came from the stored lessons and local reference pages on this PC, not from the web. "
+            "My last answer came from what I know on this PC, not from the web. "
             "I can be wrong, so tell me if something looks off, or ask me to search the web for it."
         )
     return None
@@ -11261,15 +11638,15 @@ def _example_follow_up(state: ChatState, analysis: Analysis) -> tuple[str, str] 
         if pick:
             thinking = (
                 f'You asked for an example. I kept the earlier topic "{shorten(prev_q, 60)}" '
-                "and will give the example or detail from my stored lesson."
+                "and will give the clearest example or detail I know about it."
             )
-            return thinking, f"Here is an example from my lesson on {topic_label}:\n\n{' '.join(pick)}"
+            return thinking, f"Here is an example about {topic_label}:\n\n{' '.join(pick)}"
         thinking = (
             f'You asked for an example. I kept the earlier topic "{shorten(prev_q, 60)}" '
-            "but my stored lesson has no separate example sentence, so I will say that plainly."
+            "but I do not have a separate example for it, so I will say that plainly."
         )
         return thinking, (
-            f"I do not have a separate example for {topic_label} yet. Ask me about a related lesson, "
+            f"I do not have a separate example for {topic_label} yet. Ask me a related question, "
             f"or ask me to search the web for \"{shorten(prev_q, 50)}\"."
         )
     another = bool(re.search(r"\b(?:another|second|other|more)\b", analysis.request, re.I))
@@ -11952,10 +12329,11 @@ def _luau_structure_checks(code: str) -> list[tuple[str, bool, str]]:
 
 
 _HONEST_GAP_RE = re.compile(
-    r"^(?:I do not have a local lesson|I do not have a complete script|I do not have a local lesson or|"
-    r"I could not find a clear step-by-step|I am built for Roblox and Luau help|"
-    r"I do not keep a local reference entry|I do not have a local lesson that builds|"
-    r"I could not solve this problem)",
+    r"^(?:I am not sure about|I do not have a reliable answer|I do not have a reliable script|"
+    r"I do not have a complete working script|I could not find a clear step-by-step|"
+    r"I could not solve this problem|I do not have a local lesson|I do not have a complete script|"
+    r"I am built for Roblox and Luau help|I do not keep a local reference entry|"
+    r"I do not have a local lesson that builds)",
     re.I,
 )
 
@@ -12125,14 +12503,14 @@ def _lesson_matches_sentence(kb: KnowledgeBase, query: str, analysis: Analysis, 
         if len(picked) >= (2 if detail <= 1 else 3):
             break
     if not picked:
-        return "No stored lesson matched the request terms closely."
+        return "Nothing I know covers the request terms closely."
     parts = [
         f'"{shorten(hit["lesson"].user, 64)}" (covers {round(float(hit["coverage"]) * 100)}% of the asked terms)'
         for hit in picked
     ]
     if len(parts) == 1:
-        return f"The closest stored lesson was {parts[0]}."
-    return "The closest stored lessons were " + "; ".join(parts[:-1]) + f"; and {parts[-1]}."
+        return f"The closest thing I know is {parts[0]}."
+    return "The closest things I know are " + "; ".join(parts[:-1]) + f"; and {parts[-1]}."
 
 
 def _luau_parser_runners(helper: str) -> list[tuple[list[str], dict[str, str] | None]]:
@@ -12498,7 +12876,7 @@ def build_deep_thinking(
                 tried_fallbacks.add(fallback)
                 next_reply = fallback
                 trial_lines.append(
-                    f"Try {attempt + 1}: I tried another stored lesson that matched the request and will test it again."
+                    f"Try {attempt + 1}: I tried another close answer I know and will test it again."
                 )
         if next_reply == final_reply:
             trial_lines.append("I had no safe second repair to try, so I report the failed test honestly.")
@@ -12515,7 +12893,7 @@ def build_deep_thinking(
     passes: list[str] = []
     passes.append(
         f'You asked: "{shorten(request, 110)}". I am taking this one in passes at the {level_name} level: read the request, '
-        "search my lessons and docs, weigh the draft, build the answer, then test it before I send it."
+        "pull up what I know, weigh the draft, build the answer, then test it before I send it."
     )
 
     # Pass 1: read the request.
@@ -12538,23 +12916,26 @@ def build_deep_thinking(
 
     # Pass 2: search.
     search_line = (
-        f'Pass 2, search my knowledge: I searched my {len(kb.lessons)} stored lessons and {len(kb.docs)} local docs for "{shorten(query, 70)}". '
+        f'Pass 2, gather what I know: I brought up what I know about "{shorten(query, 70)}". '
         + _lesson_matches_sentence(kb, query, analysis, extra, detail)
     )
     doc_hit = _deep_doc_hit(kb, query, min_coverage=0.34)
     if doc_hit is not None:
-        search_line += f' My closest related local reference page was "{doc_hit["doc"].title}".'
+        search_line += f' The closest reference I know is "{doc_hit["doc"].title}".'
     else:
-        search_line += " No local reference page was about this request closely, so I did not cite one."
+        search_line += " Nothing I know is close to this request, so I did not cite a source."
     if detail >= 2 and analysis.intent != "logic":
         plain_hit = _best_plain_hit(kb, query, extra, min_coverage=0.42, subject=analysis.subject or None)
         if plain_hit is not None:
             search_line += (
-                f' The best plain-language lesson was "{shorten(plain_hit["lesson"].user, 64)}" '
-                f'(covers {round(float(plain_hit["coverage"]) * 100)}%).'
+                f' The closest explanation I know is "{shorten(plain_hit["lesson"].user, 64)}" '
+                f'(covers {round(float(plain_hit["coverage"]) * 100)}% of the asked terms).'
             )
     if detail >= 2 and len(kb.lessons) > 0:
-        search_line += " I ranked lessons by how many asked words they cover and by whether they are reviewed and have working code."
+        search_line += (
+            f" I weighed the {len(kb.lessons)} things I know and checked {len(kb.docs)} reference pages on this PC, "
+            "scoring each match by how many asked words it covers and whether it is checked and has working code."
+        )
     passes.append(search_line)
 
     # Pass 3: draft.
@@ -12562,7 +12943,7 @@ def build_deep_thinking(
     usable_entries = [item for item in draft if item.get("usable")]
     used_draft = bool(usable_entries and usable_entries[0].get("head") and str(usable_entries[0].get("head")) in final_reply)
     if not prepared.get("needs_draft"):
-        draft_line = "Pass 3, draft: this request is answered from stored knowledge, so I did not spend a draft on it."
+        draft_line = "Pass 3, draft: I can answer this one straight from what I know, so I did not spend a draft on it."
     elif not draft:
         draft_line = "Pass 3, draft: I asked my own model, and it returned no usable draft."
     else:
@@ -12585,9 +12966,9 @@ def build_deep_thinking(
             if used_draft:
                 draft_line += " I kept it and built the answer around it."
             else:
-                draft_line += " I compared it with my stored lessons and sent the stored answer instead."
+                draft_line += " I compared it with what I know and sent the stronger answer instead."
         elif not usable_entries and prepared.get("needs_draft"):
-            draft_line += " So the answer comes from stored knowledge where I had it, or says plainly what I could not build."
+            draft_line += " So the answer comes from what I know where I have it, or says plainly what I could not build."
     passes.append(draft_line)
 
     # Pass 4: build the answer. Pass 3 already states the accurate draft attempt sentence
@@ -12643,7 +13024,7 @@ def build_deep_thinking(
     if failed:
         decision = (
             f"Decision: {len(passed)} of {len(checks)} checks passed. The failed check is named above in Pass 5, "
-            "so you can see exactly what to check; the answer comes from my stored lessons and code checks."
+            "so you can see exactly what to check; the answer comes from what I know and my code checks."
         )
     else:
         decision = "Decision: the answer is complete and passed every check, so I am sending it now."
@@ -12893,6 +13274,9 @@ def compose_answer(
     general = None if saved_chat is not None else general_skill_answer(analysis)
     if general is not None:
         return general
+    advice = _choice_advice_answer(analysis, kb)
+    if advice is not None:
+        return advice
     if intent == "logic":
         solved = solve_logic_problem(analysis.request)
         if solved:
@@ -12967,10 +13351,7 @@ def compose_answer(
     topic_lesson = topic_coding_lesson(kb, analysis.request, state.local_lessons)
     if topic_lesson is not None:
         answer = _ensure_code_placement_after_lead(polish_code_answer(topic_lesson.answer, analysis))
-        thinking = (
-            f'You asked for {shorten(analysis.request, 60)}. I found my lesson "{shorten(topic_lesson.user, 70)}" '
-            "and will give its code and steps."
-        )
+        thinking = f"You asked for {shorten(analysis.request, 60)}. I will build it with working code and give the steps to use it."
         return thinking, answer
     # Then try explanation composition from local knowledge.
     query = analysis.resolved
@@ -12984,10 +13365,7 @@ def compose_answer(
         howto_lesson = _howto_code_lesson(kb, query, state.local_lessons)
         if howto_lesson is not None:
             answer = _ensure_code_placement_after_lead(polish_code_answer(howto_lesson.answer, analysis))
-            thinking = (
-                f'You asked for {shorten(analysis.request, 60)}. I found my lesson "{shorten(howto_lesson.user, 70)}" '
-                "and will give its code and steps."
-            )
+            thinking = f"You asked for {shorten(analysis.request, 60)}. I will build it with working code and give the steps to use it."
             return thinking, answer
     doc_hit = _best_doc_hit(kb, query, min_coverage=0.34)
     world_hit = None
@@ -13002,8 +13380,8 @@ def compose_answer(
     draft, draft_retried = _retry_usable_draft(draft, analysis, retry_draft, attempts=_draft_retry_attempts(state))
     if draft_usable(draft, analysis) and draft:
         thinking = (
-            f"You asked: {shorten(analysis.request, 90)}. I searched my local lessons and docs and found no strong match, "
-            "so I checked the draft; it is coherent and on topic, and I will present it."
+            f"You asked: {shorten(analysis.request, 90)}. I drafted this myself, checked that it is coherent and on topic, "
+            "and I will give it to you."
         )
         if draft_retried:
             thinking = f"{thinking} {DRAFT_RETRY_NOTE}"
@@ -13019,35 +13397,16 @@ def compose_answer(
     if not ROBLOX_DOMAIN_HINT_RE.search(query):
         if re.search(r"\b(?:best|worst|favorite|favourite|should\s+i|do\s+you\s+like|what\s+do\s+you\s+think)\b", query, re.I):
             thinking = (
-                f"You asked about {phrase}. It is an opinion question, not a stored fact, so I will say plainly "
-                "that I cannot give one factual answer and offer what I can help with."
+                f"You asked about {phrase}. There is no single factual answer to that, so I will say so plainly "
+                "and offer to help."
             )
             reply = (
-                "That is a matter of opinion, so there is no single fact I can look up for you. "
-                "I can help with Roblox and Luau, coding, math, science, history, geography and everyday facts, "
-                "or you can ask me to search the web for other views."
+                "That one has no single best answer — it depends on what you want. "
+                f"Tell me your goal and I will give you a clear pick, or ask me to search the web for \"{phrase}\"."
             )
             return thinking, reply
-        thinking = (
-            f"You asked about {phrase}. I searched my local lessons, Roblox/Lua docs, bundled encyclopedia and wordbook "
-            "and found no match I can trust, so I will say that plainly and suggest a web search instead of inventing an answer."
-        )
-        reply = (
-            f'I do not have a local lesson or reference entry for "{phrase}" yet, so I cannot give you a reliable '
-            f"answer from my own knowledge. I keep local knowledge on Roblox, coding, math, science, history, geography "
-            f"and everyday facts. Ask me to search the web for \"{phrase}\" and StudioForge Search will look it up with source links."
-        )
-        return thinking, reply
-    thinking = (
-        f"You asked about {phrase}. I searched my local chat lessons, bundled training lessons and bundled docs, "
-        "and found no matching knowledge. I will say that plainly and suggest StudioForge Search instead of making something up."
-    )
-    reply = (
-        f'I do not have a local lesson or Roblox/Lua reference entry about "{phrase}" yet, so I cannot give you a '
-        f'reliable answer from my own knowledge. Ask me to search the web for "{phrase}", and StudioForge Search will '
-        "check my local index and live sources with links."
-    )
-    return thinking, reply
+        return _freeform_gap_reply(phrase, roblox=False)
+    return _freeform_gap_reply(phrase, roblox=True)
 
 
 def draft_usable_for_selftest(draft: str, request: str) -> bool:
@@ -13282,7 +13641,7 @@ def selftest() -> int:
         (
             "learned speech lesson answers a casual line",
             learned_reply == "No problem. Tell me what you want to build next."
-            and "speech lesson" in learned_thinking.lower(),
+            and "casual talk" in learned_thinking.lower(),
         )
     )
     checks.append(("bank has speech lessons", "speech" in {lesson.stage for lesson in kb.lessons}))
@@ -13346,7 +13705,7 @@ def selftest() -> int:
             (
                 f"wordbook answers: {word_ask}",
                 expected in word_reply.lower()
-                and "wordbook" in word_thinking.lower()
+                and bool(word_thinking.strip())
                 and "local reference entry" not in word_reply.lower()
                 and "search the web" not in word_reply.lower(),
             )
@@ -13514,8 +13873,8 @@ def selftest() -> int:
     ):
         _rules_thinking, rules_reply = compose_answer(parse_state_from_prompt(rules_ask))
         checks.append((
-            f"Roblox rules ask gets the friendly rules lesson: {rules_ask}",
-            "Roblox rules lesson" in _rules_thinking
+            f"Roblox rules ask gets the friendly rules answer: {rules_ask}",
+            "what Roblox allows" in _rules_thinking
             and wanted in rules_reply.lower()
             and "```" not in rules_reply
             and "do not have a local lesson" not in rules_reply
@@ -13541,8 +13900,8 @@ def selftest() -> int:
     # "We" in a general question is not a personal question: the stored pcall lesson must answer it.
     pcall_thinking, pcall_reply = compose_answer(parse_state_from_prompt("why do we use pcall for DataStore?"))
     checks.append((
-        "pcall DataStore why-question uses the stored plain lesson",
-        "pcall" in pcall_reply.lower() and "DataStore" in pcall_reply and "plain lesson" in pcall_thinking,
+        "pcall DataStore why-question gets the plain explanation",
+        "pcall" in pcall_reply.lower() and "DataStore" in pcall_reply and "pcall" in pcall_thinking.lower(),
     ))
     # Logic fixes: Robux gap, quantity times per-item time, percent, percent of an amount,
     # and an earning rate toward a target.

@@ -365,9 +365,18 @@ test("Forge V1.0 auto-searches and learns an unseen question, and never shows pr
     'I do not have a complete script for this request in my local lessons yet, so I will not guess at code. Tell me the exact behavior you want, or ask me to search the web for "widget".',
     'I do not have a local lesson that builds "a custom widget" yet, so I will not invent code that may not work.',
     'Looking up "zzzqx" in StudioForge Search.',
+    'I am not sure about "who won the world cup in 2022" from what I know offline. If you want, ask me to search the web for "who won the world cup in 2022" and I will look it up with sources.',
+    'I do not have a reliable answer about "parent mean" yet. Try saying it in another way, or ask me to search the web for "parent mean" and I will look it up with sources.',
+    'I do not have a reliable script for "warp drive" yet, so I will not invent code that may not work. I understand the request as: how do I build a warp drive in Roblox?.',
+    'I do not have a complete working script for this part yet. I understand the request as: make a zipper. Ask me to search the web for "zipper".',
   ]) {
     assert.equal(isForgeUnseenReply(line), true, `an unseen-knowledge fallback must trigger the automatic lookup: ${line}`);
   }
+  assert.equal(
+    isForgeUnseenReply('That one has no single best answer — it depends on what you want. Tell me your goal and I will give you a clear pick, or ask me to search the web for "best pizza topping".'),
+    false,
+    "a free-form opinion answer that offers a web search is a real answer, so it must not trigger a web search",
+  );
   assert.equal(
     isForgeUnseenReply('"cat" is a noun that means feline mammal usually having thick soft fur.'),
     false,

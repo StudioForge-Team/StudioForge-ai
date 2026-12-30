@@ -530,7 +530,7 @@ test("reasoner handles harder math, precise explanations and context-aware follo
   assert.ok(!data.roblox.reply.includes("load saved data"), "Roblox overview must not pick a narrow saved-data lesson");
   assert.match(data.ocean.reply, /"ocean" is a noun that means a large body of water/i, "an everyday word is answered from the local wordbook");
   assert.match(data.ocean.reply, /The ocean is the body of salt water/i, "the wordbook answer also adds the local encyclopedia summary");
-  assert.match(data.engine.reply, /matter of opinion/i);
+  assert.match(data.engine.reply, /no single best answer/i);
   assert.ok(!data.engine.reply.includes("I do not have a local lesson"), "an opinion question gets a plain scope answer, not a missing-entry line");
   for (const [name, pattern] of Object.entries({
     Color3: /^Color3 is a Roblox data type/,
@@ -786,7 +786,7 @@ test("Roblox rules asks get friendly teacher-written rules answers, not refusals
     "        'want': want,",
     "        'reply': reply,",
     "        'has_want': want.lower() in reply.lower(),",
-    "        'rules_thought': 'roblox rules lesson' in thinking.lower(),",
+    "        'rules_thought': 'what roblox allows' in thinking.lower(),",
     "        'no_fence': q not in reply,",
     "        'no_fallback': not any(f in reply for f in fallbacks),",
     "        'recipe': recipe['id'] if recipe else None,",
@@ -841,10 +841,10 @@ test("Roblox rules asks get friendly teacher-written rules answers, not refusals
     "    'bank_problems': bank_problems,",
     "    'items': items,",
     "    'server_calls': calls,",
-    "    'server_reply_ok': 'scam' in reply and 'roblox rules lesson' in thinking.lower() and q not in reply,",
+    "    'server_reply_ok': 'scam' in reply and 'what roblox allows' in thinking.lower() and q not in reply,",
     "    'live_plan': live_plan,",
     "    'server_plain_calls': calls2,",
-    "    'server_plain_ok': 'playable gambling' in reply2 and 'roblox rules lesson' in thinking2.lower() and q not in reply2,",
+    "    'server_plain_ok': 'playable gambling' in reply2 and 'what roblox allows' in thinking2.lower() and q not in reply2,",
     "    'live_plan2': live_plan2,",
     "    'negatives': negatives_out,",
     "}))",
@@ -863,10 +863,10 @@ test("Roblox rules asks get friendly teacher-written rules answers, not refusals
   }
   assert.equal(payload.server_calls, 0, "a rules ask must not spend a student draft when a rules lesson answers it");
   assert.equal(payload.server_reply_ok, true, "the local server must answer a free-Robux ask with the friendly rules lesson");
-  assert.match(payload.live_plan, /stored Roblox rules lessons/, "the live plan line must say it is checking the stored rules lessons");
+  assert.match(payload.live_plan, /working through the Roblox code/i, "the live plan line must say it is working through the Roblox code");
   assert.equal(payload.server_plain_calls, 0, "a rule question must not spend a student draft when a rules lesson answers it");
   assert.equal(payload.server_plain_ok, true, "the local server must answer a rule question with the friendly rules lesson");
-  assert.match(payload.live_plan2, /checking my stored lessons/, "the live plan line for a rule question must say it is checking stored lessons");
+  assert.match(payload.live_plan2, /working out the answer on this PC/i, "the live plan line for a rule question must say it is working out the answer on this PC");
   for (const item of payload.negatives) {
     assert.equal(item.rules, false, `an ordinary build ask must never get a Roblox rules lesson: ${item.prompt} -> ${item.reply}`);
     assert.equal(item.refusal, false, `an ordinary build ask must never get a rule refusal: ${item.prompt} -> ${item.reply}`);
@@ -942,7 +942,7 @@ test("student server streams its live plan line first and tags every chunk as th
   assert.equal(data.finish, "stop");
   assert.deepEqual(data.models, ["forge-own-v1"], "every chunk names StudioForge's own model");
   assert.deepEqual(data.order, ["thinking", "answer"], "the live thinking and plan stream before the answer");
-  assert.match(data.live, /^You asked: "make a coin pickup"\. I am checking my local lessons and drafting the answer on this PC with StudioForge's own model…$/);
+  assert.match(data.live, /^You asked: "make a coin pickup"\. I am working out the answer on this PC with StudioForge's own model…$/);
   assert.doesNotMatch(data.live, /provider|qwen/i, "the live thought names our own model, never a provider or the teacher");
   assert.equal(data.follow_is_final_plan, true, "the composed plan follows the live line in the same thought");
   assert.equal(data.reply_has_code, true);
@@ -1538,7 +1538,7 @@ test("package scripts bundle the reasoner, lesson memory and docs index", () => 
   assert.ok(extras.includes("resources/forge-search-index.json=>trainer/forge-search-index.json"), "docs index must be bundled");
   assert.ok(extras.includes("resources/forge-wordbook.json.gz=>trainer/forge-wordbook.json.gz"), "the local wordbook must be bundled");
   assert.ok(extras.includes("resources/forge-wordbook.LICENSE.txt=>trainer/forge-wordbook.LICENSE.txt"), "the wordbook license must be bundled");
-  assert.equal(pkg.version, "0.1.38");
+  assert.equal(pkg.version, "0.1.39");
   const checkSource = fs.readFileSync(path.join(__dirname, "..", "scripts", "check-teacher-pack.cjs"), "utf8");
   assert.match(checkSource, /ownModelReasoner/);
   assert.match(checkSource, /ownModelWordbook/);
@@ -1599,11 +1599,11 @@ print(json.dumps(out))
   assert.ok(data.speech_count >= 10, `the bank needs the teacher-written speech stage (${data.speech_count})`);
   assert.ok(data.bank_nah.answer.length >= 20, "the bank has a teacher-written speech reply for nah");
   assert.equal(data.bank_nah.reply, data.bank_nah.answer, "nah is answered from the learned speech lesson");
-  assert.match(data.bank_nah.thinking, /speech lesson/i);
+  assert.match(data.bank_nah.thinking, /casual talk/i);
   assert.equal(data.learned[1], "No problem. Tell me what you want to build next.", "a speech lesson saved in this chat answers nah");
-  assert.match(data.learned[0], /speech lesson/i);
+  assert.match(data.learned[0], /casual talk/i);
   assert.match(data.saved_web[1], /Paris is the capital of France/, "a web answer saved as a chat lesson is used later");
-  assert.match(data.saved_web[0], /stored knowledge|plain lesson/i);
+  assert.match(data.saved_web[0], /explain it clearly from what I know/i);
   const speechReply = /anything else you'd like to talk about|No worries at all|Glad you think so|there's anything else I can do for you/i;
   for (const [task, [thinking, reply]] of Object.entries(data.tasks)) {
     assert.doesNotMatch(reply, speechReply, `speech templates must never answer a real task: ${task}`);
@@ -1651,7 +1651,7 @@ print(json.dumps(out))
   assert.ok(data.bank_words.includes("rizz") && data.bank_words.includes("sus"), data.bank_words.join(","));
   const serendipity = answers["what does serendipity mean?"];
   assert.match(serendipity.reply, /good luck in making unexpected and fortunate discoveries/i);
-  assert.match(serendipity.thinking, /wordbook of [\d,]+ English words/i);
+  assert.match(serendipity.thinking, /meaning and an example/i);
   assert.doesNotMatch(serendipity.thinking, /local reference entry/i);
   assert.match(answers["define ephemeral"].reply, /anything short-lived/i);
   assert.match(answers["define ephemeral"].reply, /lasting a very short time/i);
@@ -1659,13 +1659,13 @@ print(json.dumps(out))
   assert.match(answers["what does wives mean?"].reply, /form of "wife"/i, "-ves must map to -fe");
   const parentInRoblox = answers["what does parent mean in Roblox?"];
   assert.doesNotMatch(parentInRoblox.reply, /father or mother/i, "a Roblox context must not get the dictionary sense of parent");
-  assert.match(parentInRoblox.reply, /Roblox\/Lua reference entry/i);
+  assert.match(parentInRoblox.reply, /I do not have a reliable answer about "parent mean" yet/i);
   assert.doesNotMatch(parentInRoblox.thinking, /wordbook/i);
   const lagInRoblox = answers["what does lag mean in Roblox?"];
   assert.doesNotMatch(lagInRoblox.reply, /hang \(back\)|wordbook/i, "a Roblox context must not get the dictionary sense of lag");
   assert.doesNotMatch(answers["define the"].reply, /I do not know the word/i, "articles are not word questions");
   assert.match(answers["what does rizz mean?"].reply, /charisma|attract/i);
-  assert.match(answers["what does rizz mean?"].thinking, /word lesson/i);
+  assert.match(answers["what does rizz mean?"].thinking, /meaning and an example/i);
   assert.match(answers["what does sus mean?"].reply, /suspicious/i);
   assert.match(answers["what are cats?"].reply, /form of "cat"/i);
   assert.match(answers["what are cats?"].reply, /feline mammal/i);
@@ -1681,7 +1681,7 @@ print(json.dumps(out))
   assert.equal(data.drafts["what does skibidi mean?"], false);
   const remote = answers["what is a RemoteEvent?"];
   assert.match(remote.reply, /FireServer/);
-  assert.match(remote.thinking, /plain lesson|docs/i);
+  assert.match(remote.thinking, /explain it clearly from what I know/i);
   const part = answers["what is a part?"];
   assert.match(part.reply, /BasePart/);
   assert.doesNotMatch(part.thinking, /wordbook/i, "a Roblox concept must keep its Roblox answer, not the dictionary sense");
@@ -1746,7 +1746,7 @@ print(json.dumps(out))
   const expect = (q, pattern) => assert.match(a[q].reply, pattern, `${q} -> ${a[q].reply.slice(0, 180)}`);
   expect("who was Albert Einstein", /relativity/i);
   expect("tell me about the ocean", /salt water/i);
-  assert.match(a["tell me about the ocean"].thinking, /encyclopedia/i);
+  assert.match(a["tell me about the ocean"].thinking, /clearest facts I know/i);
   expect("what is a black hole", /gravity/i);
   expect("when did World War II end", /1945/);
   assert.doesNotMatch(a["when did World War II end"].reply, /Eastern Front/i);
@@ -1811,7 +1811,7 @@ print(json.dumps(out))
   expect("how long does it take to travel 120 miles at 60 mph?", /2 hours/);
   expect("what day of the week was July 4, 1776?", /Thursday/);
   expect("convert 60 mph to km/h", /96\.56/);
-  expect("what is the best pizza topping?", /matter of opinion/i);
+  expect("what is the best pizza topping?", /no single best answer/i);
   expect("tell me about the zorblax hyperdrive", /search the web/i);
   for (const q of ["who was Albert Einstein", "tell me about the ocean", "what is the capital of France?", "how many moons does Mars have?", "solve 2x + 3 = 11", "what is the best pizza topping?"]) {
     assert.equal(data.drafts[q], false, `${q} skips the slow student draft`);
@@ -2158,7 +2158,7 @@ test("Forge V1.0 answers bare topic asks, teacher gap lessons, debug help and ha
     const item = topic[prompt];
     assert.equal(item.draft, false, `a bare topic ask must not spend a student draft: ${prompt}`);
     assert.match(item.reply, /```lua/, `a bare topic ask must give its stored code lesson: ${prompt}`);
-    assert.match(item.thinking, /I found my lesson/, `the plan must name the stored lesson for: ${prompt}`);
+    assert.match(item.thinking, /I will build it with working code/, `the plan must say it will build the answer for: ${prompt}`);
   }
   for (const [prompt, want] of [
     ["sprint", "WalkSpeed"], ["double jump", "Jump"], ["keycard door", "Keycard"],
@@ -2221,7 +2221,7 @@ test("Forge V1.0 answers bare topic asks, teacher gap lessons, debug help and ha
     ["what happens when a player joins a Roblox game?", /server/i, "a player join question must be answered plainly"],
   ]) {
     assert.match(topic[prompt].reply, want, why);
-    assert.match(topic[prompt].thinking, /plain lesson|gap|stored/i, `the plan must name the stored plain lesson source: ${prompt}`);
+    assert.match(topic[prompt].thinking, /clearly from what I know|compare the two side by side/i, `the plan must say how it will answer: ${prompt}`);
   }
   assert.doesNotMatch(topic["what is the difference between pairs and ipairs in Lua?"].reply, /```/, "a plain comparison must not carry code");
   const help = topic["what should I build next?"];
@@ -2231,7 +2231,7 @@ test("Forge V1.0 answers bare topic asks, teacher gap lessons, debug help and ha
   const pcall = topic["why do we use pcall for DataStore?"];
   assert.match(pcall.reply, /pcall/, "the pcall DataStore why-question must be answered");
   assert.match(pcall.reply, /DataStore/, "the pcall answer must name DataStore");
-  assert.match(pcall.thinking, /plain lesson/, "'we' in a general question must not route to personal chat questions");
+  assert.match(pcall.thinking, /clearly from what I know/, "'we' in a general question must not route to personal chat questions");
   assert.doesNotMatch(topic["make a car"].reply, /What models can you make/, "a small build ask must not pull the Forge capability lesson");
   assert.doesNotMatch(topic["make a car"].reply, /Forge V1\.0/, "a small build ask must not pull a Forge feature lesson");
   const gui = topic["my GUI button does nothing"];
@@ -2292,7 +2292,7 @@ test("deep reasoning levels work in more passes, repair broken code and explain 
     "base, rep = fr.compose_answer(st, prep)",
     "trace, fixed = fr.build_deep_thinking(st, prep, base_thinking=base, reply=rep, draft_log=[])",
     "checks['deep_trace_has_all_passes'] = all(('Pass %d,' % i) in trace for i in range(1, 7))",
-    "checks['deep_trace_names_real_counts'] = ((str(len(prep['kb'].lessons)) + ' stored lessons') in trace) and ((str(len(prep['kb'].docs)) + ' local docs') in trace)",
+    "checks['deep_trace_names_real_counts'] = ((str(len(prep['kb'].lessons)) + ' things I know') in trace) and ((str(len(prep['kb'].docs)) + ' reference pages') in trace)",
     "checks['deep_trace_lists_checks'] = 'All 14 checks passed' in trace and 'Luau parser pass' in trace and 'code matches the request pass' in trace and 'closed code fence pass' in trace and 'Decision:' in trace",
     "checks['deep_trace_keeps_good_reply'] = fixed == rep.strip() and 'Then my review changed it' not in trace",
     "broken = q3 + 'lua' + nl + 'local Players = game:GetService(\"Players\")' + nl + 'local part = Instance.new(\"Part\")' + nl + 'part.Name = \"HealthPart\"' + nl + 'part.Parent = workspace' + nl + 'print(part.Name)' + nl + q3 + nl + 'Expected result: prints HealthPart.'",
@@ -2357,7 +2357,7 @@ test("deep reasoning levels work in more passes, repair broken code and explain 
     "gap_state = state_for('high', gap_ask)",
     "gap_prep = fr.prepare(gap_state)",
     "gap_reply = fr.compose_answer(gap_state, gap_prep)[1]",
-    "checks['verify_accepts_honest_gap'] = ('do not have a local lesson' in gap_reply or 'do not have a complete' in gap_reply) and all(c['ok'] for c in fr.verify_answer(gap_reply, gap_prep['analysis']))",
+    "checks['verify_accepts_honest_gap'] = ('do not have a reliable script' in gap_reply or 'do not have a complete' in gap_reply) and all(c['ok'] for c in fr.verify_answer(gap_reply, gap_prep['analysis']))",
     "unclosed = 'Place this server Script in ServerScriptService.' + nl + nl + q3 + 'lua' + nl + 'local part = Instance.new(\"Part\")' + nl + 'part.Name = \"HealthPart\"' + nl + 'part.Parent = workspace' + nl + 'print(part.Name)' + nl + 'Expected result: prints HealthPart.'",
     "unclosed_state = state_for('high', 'How do I make a health pickup?')",
     "unclosed_prep = fr.prepare(unclosed_state)",
@@ -3017,4 +3017,70 @@ test("student training keeps chat speech prose whole and applies lesson weights 
   assert.equal(data.plan_ok, "", "a task-related first-person plan passes the gate");
   assert.equal(data.plan_empty, true, "an empty plan fails the gate");
   assert.equal(data.plan_bad, true, "a repetitive off-topic plan fails the gate");
+});
+
+test("free-form asks get natural replies without lesson wording", (t) => {
+  const python = skipIfNoPython(t);
+  if (!python) return;
+  const script = `
+import json
+import forge_reasoner as fr
+
+prompts = [
+    "who won the world cup in 2022?",
+    "tell me about the zorblax hyperdrive",
+    "should I learn Python or Luau?",
+    "what is the difference between Python and JavaScript?",
+    "write a short story about a lava dragon",
+    "write a poem about the ocean",
+    "how do I make a custom widget in Roblox?",
+    "what is the best pizza topping?",
+    "explain the ocean",
+    "what does serendipity mean?",
+    "are you qwen?",
+    "how do I make a sword in Roblox?",
+    "sprint",
+]
+out = {}
+for prompt in prompts:
+    state = fr.parse_state_from_prompt(prompt)
+    prepared = fr.prepare(state)
+    thinking, reply = fr.compose_answer(state, prepared)
+    out[prompt] = {"thinking": thinking, "reply": reply}
+print(json.dumps(out))
+`;
+  const run = runPython(python, script);
+  assert.equal(run.status, 0, run.stderr || run.stdout);
+  const data = JSON.parse(run.stdout);
+  const jargon = /local lesson|stored lesson|lesson bank|my lessons|plain lesson|encyclopedia|writing planner|reference entry|stored knowledge|local docs/i;
+  for (const [prompt, item] of Object.entries(data)) {
+    assert.doesNotMatch(item.thinking, jargon, `the plan must talk like a free-form answer, not a lookup: ${prompt} -> ${item.thinking}`);
+    assert.doesNotMatch(item.reply, jargon, `the reply must not mention lessons or a lookup: ${prompt} -> ${item.reply.slice(0, 160)}`);
+    assert.ok(item.thinking.trim().length >= 20, `every answer shows its thinking: ${prompt}`);
+    assert.ok(item.reply.trim().length >= 20, `every answer has a real reply: ${prompt}`);
+  }
+  const worldCup = data["who won the world cup in 2022?"].reply;
+  assert.match(worldCup, /^I am not sure about "who won the world cup in 2022" from what I know offline/);
+  assert.match(worldCup, /ask me to search the web for "who won the world cup in 2022"/);
+  assert.doesNotMatch(worldCup, /France|Argentina/i, "an unknown fact is not guessed");
+  assert.match(data["tell me about the zorblax hyperdrive"].reply, /I am not sure about|do not have/i);
+  const pick = data["should I learn Python or Luau?"];
+  assert.match(pick.reply, /Python/);
+  assert.match(pick.reply, /Luau/);
+  assert.match(pick.reply, /My pick|Start with \*\*Python\*\*|pick \*\*Luau\*\*/);
+  assert.match(pick.thinking, /compare what each one is good for and give a clear pick/);
+  const diff = data["what is the difference between Python and JavaScript?"];
+  assert.match(diff.reply, /Here is how Python and JavaScript differ/);
+  assert.match(diff.reply, /\*\*Python:\*\*/);
+  assert.match(diff.reply, /\*\*JavaScript:\*\*/);
+  const story = data["write a short story about a lava dragon"].reply;
+  assert.ok((story.match(/lava/gi) || []).length >= 3, "the story keeps the asked topic in every part");
+  assert.ok((story.match(/sparks|rumble|smoke|ash|heat|ember|molten/gi) || []).length >= 1, "the story adds details that fit the topic");
+  assert.match(data["write a poem about the ocean"].reply, /ocean/i);
+  assert.match(data["write a poem about the ocean"].thinking, /3 short stanzas/, "the poem plan counts the stanzas it really writes");
+  assert.match(data["what does serendipity mean?"].thinking, /meaning and an example/i);
+  assert.match(data["are you qwen?"].reply, /Forge V1\.0/, "a question about another model gets a plain Forge answer, not a gap");
+  assert.doesNotMatch(data["are you qwen?"].reply, /not sure about/i);
+  assert.match(data["how do I make a custom widget in Roblox?"].reply, /^I do not have a reliable script for "custom widget" yet/);
+  assert.match(data["what is the best pizza topping?"].reply, /no single best answer/i);
 });
