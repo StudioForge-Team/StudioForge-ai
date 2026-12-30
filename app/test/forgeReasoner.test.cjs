@@ -3146,6 +3146,20 @@ prompts = [
     "what is the capital of France?",
     "what is a black hole?",
     "why do we use pcall for DataStore?",
+    "how do I use CFrame.Angles?",
+    "how do I make a part spin using CFrame.Angles?",
+    "how do I spawn a part with CFrame.new in Roblox?",
+    "fix my script: part.CFrame = CFrame.new(0,5,0)",
+    "what is Magnitude in astronomy?",
+    "how do I study math?",
+    "what is the best way to learn guitar?",
+    "what is a kill brick?",
+    "what is Roblox Studio?",
+    "what is the difference between affect and effect?",
+    "what is a synonym for happy",
+    "who founded Microsoft",
+    "what is the longest river in Africa?",
+    "what is the GDP of Japan?",
 ]
 out = {}
 for prompt in prompts:
@@ -3256,6 +3270,11 @@ print(json.dumps(out))
   assert.doesNotMatch(study.reply, /no single best answer/i, "study advice must not use the no-single-answer template");
   assert.match(study.thinking, /best way to study/i);
   assert.doesNotMatch(study.thinking, /best answer|opinion|lesson|reference/i);
+  const guitar = data["what is the best way to learn guitar?"];
+  assert.match(guitar.reply, /learning guitar/, "best way to learn a skill gets skill advice");
+  assert.doesNotMatch(guitar.reply, /Five study tips/, "a skill ask is not the school study answer");
+  assert.match(guitar.thinking, /best way to learn guitar/, "the thinking names the skill");
+  assert.match(data["how do I study math?"].reply, /Five study tips/, "studying math keeps the study tips");
   const math = data["how do I get better at math?"];
   assert.match(math.reply, /Getting better at math/, "getting better at math must get study advice, not a Roblox lesson");
   assert.match(math.reply, /mistake/i);
@@ -3294,6 +3313,21 @@ print(json.dumps(out))
   const useMagnitude = data["how do I use Magnitude"];
   assert.match(useMagnitude.reply, /Vector3\.Magnitude/, "a bare Magnitude ask must get the Vector3 property, not an astronomy page");
   assert.doesNotMatch(useMagnitude.reply, /astronomy|Wikipedia/i);
+  assert.match(data["how do I use CFrame.Angles?"].reply, /\*\*`CFrame\.Angles`\*\* is a constructor/);
+  // A datatype member inside a script request keeps the script answer.
+  const spinAngles = data["how do I make a part spin using CFrame.Angles?"];
+  assert.match(spinAngles.reply, /Heartbeat/, "a spin script that uses CFrame.Angles keeps its script");
+  assert.doesNotMatch(spinAngles.reply, /is a constructor on the/, "a script request is not a member card");
+  const spawnNew = data["how do I spawn a part with CFrame.new in Roblox?"];
+  assert.match(spawnNew.reply, /CFrame\.new/, "a spawn request shows the code that uses CFrame.new");
+  assert.doesNotMatch(spawnNew.reply, /is a constructor on the/, "a spawn request is not a member card");
+  const fixScript = data["fix my script: part.CFrame = CFrame.new(0,5,0)"];
+  assert.match(fixScript.reply, /Output window/, "a script fix ask gets the debug checklist");
+  assert.doesNotMatch(fixScript.reply, /is a constructor on the/, "a script fix ask is not a member card");
+  // A bare Magnitude in an astronomy question is not the Vector3 property.
+  const astronomy = data["what is Magnitude in astronomy?"];
+  assert.match(astronomy.reply, /magnitude is a measure of the brightness/i);
+  assert.doesNotMatch(astronomy.thinking + astronomy.reply, /Vector3|datatype/, "astronomy keeps its own meaning");
   // Class-level datatype asks and member asks on classes keep their old paths.
   assert.match(data["what is a CFrame"].reply, /position and orientation|position and a rotation/i);
   assert.doesNotMatch(data["what is a CFrame"].reply, /is a method on the/, "a class ask is not a member ask");
@@ -3307,9 +3341,25 @@ print(json.dumps(out))
   assert.match(apples.reply, /Answer: \$10\.50\./);
   assert.match(apples.thinking, /price of one/);
   // Thinking lines talk about the topic, with no plumbing words.
-  for (const prompt of ["what is the capital of France?", "what is a black hole?", "why do we use pcall for DataStore?", "how do I use PostAsync", "what does CFrame.new do?"]) {
-    assert.doesNotMatch(data[prompt].thinking, /bundled|built-in|reference|facts \(|lesson|wordbook|planner/i, `thinking must stay free-form: ${prompt}`);
+  for (const prompt of [
+    "what is the capital of France?", "what is a black hole?", "why do we use pcall for DataStore?", "how do I use PostAsync",
+    "what does CFrame.new do?", "what is the difference between affect and effect?", "what is a kill brick?", "what is Roblox Studio?",
+    "what is a synonym for happy", "who founded Microsoft", "what is the longest river in Africa?", "what is the GDP of Japan?",
+    "what is the best way to learn guitar?",
+  ]) {
+    assert.doesNotMatch(
+      data[prompt].thinking,
+      /bundled|built-in|curated|facts table|world facts|narrow lesson|local lesson|reference|facts \(|lesson|wordbook|planner/i,
+      `thinking must stay free-form: ${prompt}`,
+    );
   }
+  assert.match(data["what is the difference between affect and effect?"].thinking, /difference between affect and effect/);
+  assert.match(data["what is a kill brick?"].thinking, /plain words/);
+  assert.match(data["what is Roblox Studio?"].thinking, /short, clear definition/);
+  assert.match(data["what is a synonym for happy"].reply, /"glad"/);
+  assert.match(data["who founded Microsoft"].reply, /Bill Gates/);
+  assert.match(data["what is the longest river in Africa?"].reply, /Nile/);
+  assert.match(data["what is the GDP of Japan?"].reply, /\$4 trillion/);
   assert.match(data["what is the capital of France?"].thinking, /explain it clearly from what I know/i);
   assert.match(data["what is the capital of France?"].reply, /Paris/);
   assert.match(data["why do we use pcall for DataStore?"].thinking, /pcall/);

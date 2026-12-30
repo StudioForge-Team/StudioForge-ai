@@ -4917,8 +4917,7 @@ def compose_explanation(
         r"^(?:what\s+is|what's|what\s+are|explain|describe|define|tell\s+me\s+about)\b", analysis.lower
     ):
         thinking = (
-            f"You asked about {subject}. This is core platform knowledge, so I will give a short definition "
-            "from my built-in Roblox and Luau knowledge instead of pulling a narrow lesson."
+            f"You asked about {subject}. I know Roblox and Luau well, so I will give a short, clear definition."
         )
         return thinking, CORE_CONCEPTS[core_key]
 
@@ -4931,8 +4930,8 @@ def compose_explanation(
 
     if not compare and re.search(r"\bkill\s+brick\b", subject, re.I):
         thinking = (
-            "You asked what a kill brick is. I combined my local kill-part lesson with my Roblox docs on Parts "
-            "and Touched to explain the behavior without dumping a whole script."
+            "You asked what a kill brick is. I will explain in plain words how a part kills a player on touch, "
+            "with a short example and not a long script."
         )
         return thinking, _kill_brick_explanation()
 
@@ -4952,8 +4951,8 @@ def compose_explanation(
         curated_compare = _CURATED_COMPARES.get(pair_key)
         if curated_compare is not None:
             thinking = (
-                f"You asked for the difference between {left} and {right}. I found this word pair in my curated "
-                "usage facts, so I will give the rule and an example for each word."
+                f"You asked for the difference between {left} and {right}. I will give the rule and an example "
+                "for each word."
             )
             return thinking, curated_compare
         left_clean = re.sub(r"^(?:a|an|the)\s+", "", left, flags=re.I).strip()
@@ -5100,8 +5099,8 @@ def compose_explanation(
         low_subject = subject.lower()
         if "kill" in low_subject and "brick" in low_subject:
             thinking = (
-                "You asked what a kill brick is. I combined my local kill-part lesson with my Roblox docs on Parts "
-                "and Touched to explain the behavior without dumping a whole script."
+                "You asked what a kill brick is. I will explain in plain words how a part kills a player on touch, "
+                "with a short example and not a long script."
             )
             return thinking, _kill_brick_explanation()
         prose = lesson_prose(lesson)
@@ -5632,6 +5631,39 @@ _ROBLOX_DATATYPE_MEMBERS: dict[str, list[dict[str, Any]]] = {
 }
 
 _DATATYPE_BARE_ALLOW = {"magnitude", "getcomponents"}
+_DATATYPE_ROBLOX_CONTEXT_RE = re.compile(
+    r"\b(?:roblox|studio|luau|lua|part|vector|vector3|cframe|gui|frame|script|object|instance|class|datatype)\b", re.I
+)
+_DATATYPE_FOREIGN_HINT_RE = re.compile(
+    r"\b(?:astronomy|astronomical|stellar|stars?|apparent|absolute|earthquakes?|seismic|seismology|richter|"
+    r"geology|chemistry|biology|economics|finance|history|geography|music)\b",
+    re.I,
+)
+_DATATYPE_REFERENCE_RE = re.compile(
+    r"^(?:what(?:'s|\s+is|\s+are|\s+was|\s+does|\s+do)\b|whats\b|"
+    r"explain\b|define\b|describe\b|tell\s+me\s+(?:about|what)\b|"
+    r"how\s+(?:do|can|should|would)\s+(?:i|you|we)\s+(?:use|get|set|read|check|change|call)\b|"
+    r"how\s+to\s+use\b|how\s+does\b|"
+    r"why\s+(?:do|does|should)\s+(?:i|you|we)\s+use\b|"
+    r"when\s+(?:do|should)\s+(?:i|you|we)\s+use\b|"
+    r"where\s+(?:is|are)\b|what\s+(?:properties|methods|members|functions|events)\b|list\b)",
+    re.I,
+)
+_DATATYPE_TASK_RE = re.compile(
+    r"\b(?:my|our)\s+(?:script|code|game)\b|\b(?:fix|debug|repair)\b|\bnot\s+working\b|"
+    r"\bdoesn'?t\s+work\b|\bcrash\w*|\berror\b",
+    re.I,
+)
+
+
+def _roblox_datatype_reference_ask(analysis: "Analysis") -> bool:
+    """True when the user asks what a datatype member is or how to use it, not for a whole script."""
+    low = re.sub(r"\s+", " ", (analysis.request or "").strip()).lower()
+    if not low or len(low) > 140:
+        return False
+    if _DATATYPE_TASK_RE.search(low):
+        return False
+    return bool(_DATATYPE_REFERENCE_RE.match(low))
 
 
 def _roblox_datatype_member_for(analysis: "Analysis") -> tuple[str, dict[str, Any]] | None:
@@ -5645,15 +5677,17 @@ def _roblox_datatype_member_for(analysis: "Analysis") -> tuple[str, dict[str, An
         for member in _ROBLOX_DATATYPE_MEMBERS[dt]:
             if str(member["name"]).lower() == match.group(2).lower():
                 return dt, member
+    has_roblox_context = bool(_DATATYPE_ROBLOX_CONTEXT_RE.search(text))
+    foreign_hint = bool(_DATATYPE_FOREIGN_HINT_RE.search(text))
     best: tuple[int, str, dict[str, Any]] | None = None
     for match in re.finditer(r"[A-Za-z_][A-Za-z0-9_]*", text):
         token = match.group(0)
         low_token = token.lower()
         if len(token) < 4 or not (any(ch.isupper() for ch in token[1:]) or low_token in _DATATYPE_BARE_ALLOW):
             continue
-        if low_token in _DATATYPE_BARE_ALLOW and token[0].islower() and not re.search(
-            r"\b(?:roblox|studio|luau|lua|part|vector|vector3|cframe|gui|frame|script|object|instance|class|datatype)\b", text, re.I
-        ):
+        if not has_roblox_context and (foreign_hint or (low_token in _DATATYPE_BARE_ALLOW and token[0].islower())):
+            # A bare name such as "Magnitude" in an astronomy, earthquake or other
+            # non-Roblox question is not the Vector3 property.
             continue
         hits = [(dt, m) for dt, members in _ROBLOX_DATATYPE_MEMBERS.items() for m in members if str(m["name"]).lower() == low_token]
         if not hits:
@@ -6015,9 +6049,10 @@ def _roblox_api_example_args(params: list[Any]) -> str:
 
 
 def _roblox_api_answer(analysis: "Analysis", query: str, kb: "KnowledgeBase | None" = None) -> tuple[str, str] | None:
-    datatype_hit = _roblox_datatype_member_for(analysis)
-    if datatype_hit is not None:
-        return _roblox_datatype_answer(*datatype_hit)
+    if _roblox_datatype_reference_ask(analysis):
+        datatype_hit = _roblox_datatype_member_for(analysis)
+        if datatype_hit is not None:
+            return _roblox_datatype_answer(*datatype_hit)
     api = _roblox_api()
     explicit = _roblox_api_qualified_member(analysis)
     focus: dict[str, Any] | None = None
@@ -6634,7 +6669,7 @@ def compose_coding(
                 )
 
         if len(analysis.parts) > 1 and primary["coverage"] >= 0.5 and not missing_parts:
-            intro = f"For your request, I put {_join_natural(analysis.parts)} together in one answer."
+            intro = f"I combined {_join_natural(analysis.parts)} in one answer."
             if analysis.follow_up and state.previous_users:
                 anchor = analysis.previous_user or state.previous_users[-1]
                 intro = (
@@ -6653,7 +6688,7 @@ def compose_coding(
                 blocks.append(f"### {part[:1].upper() + part[1:]}\n{extra_answer}")
             answer = answer + "\n\n" + "\n\n".join(blocks)
 
-        parts_note = f" The request parts are: {', '.join(analysis.parts)}." if analysis.parts else ""
+        parts_note = f" I will cover: {', '.join(analysis.parts)}." if analysis.parts else ""
         if missing_parts:
             parts_note += f" I could not cover: {', '.join(missing_parts)}."
         if len(used_sources) > 1:
@@ -7287,9 +7322,11 @@ def _roblox_member_question_answer(analysis: "Analysis", kb: "KnowledgeBase") ->
     if not request or len(request) > 140:
         return None
     low = request.lower()
-    datatype_hit = _roblox_datatype_member_for(analysis)
-    if datatype_hit is not None:
-        return _roblox_datatype_answer(*datatype_hit)
+    datatype_reference = _roblox_datatype_reference_ask(analysis)
+    if datatype_reference:
+        datatype_hit = _roblox_datatype_member_for(analysis)
+        if datatype_hit is not None:
+            return _roblox_datatype_answer(*datatype_hit)
     if not re.search(
         r"\b(?:what\s+(?:does|do|is|are)\b[\s\S]{0,70}\b(?:do|does|used\s+for|for|mean|means|stand\s+for)\b|"
         r"how\s+does\s+[\w.:]+\s+work\b|what\s+(?:is|are)\s+[\w.:]+\s+used\s+for\b)",
@@ -7302,9 +7339,10 @@ def _roblox_member_question_answer(analysis: "Analysis", kb: "KnowledgeBase") ->
         or re.search(r"\b(?:roblox|studio|luau|lua|part|script|event|class|instance|service|object|property|method|function|member)\b", low)
     ):
         return None
-    datatype_hit = _roblox_datatype_member_for(analysis)
-    if datatype_hit is not None:
-        return _roblox_datatype_answer(*datatype_hit)
+    if datatype_reference:
+        datatype_hit = _roblox_datatype_member_for(analysis)
+        if datatype_hit is not None:
+            return _roblox_datatype_answer(*datatype_hit)
     member = _roblox_api_qualified_member(analysis) or _roblox_api_member_for(analysis, analysis.resolved)
     if member is None:
         return None
@@ -10565,12 +10603,29 @@ def _fun_advice_answer(analysis: Analysis) -> tuple[str, str] | None:
             "Ask me to walk through any topic you are stuck on, such as fractions, equations or a word problem, and I will do it step by step."
         )
         return thinking, reply
+    skill_m = re.match(
+        r"^(?:what(?:'s|\s+is)\s+the\s+best\s+way\s+to\s+|how\s+(?:do|can|should)\s+i\s+)(?:learn|study|practice|practise|get\s+better\s+at|improve\s+at)\s+(.+?)\s*[?.!]*$",
+        raw,
+        re.I,
+    )
+    skill_topic = ""
+    if (
+        skill_m
+        and no_roblox
+        and not re.search(r"\b(?:study|studying|maths?|test|exam|code|coding|programming|python|javascript|roblox|luau|lua|script\w*|building|studio)\b", low)
+    ):
+        cand = re.sub(r"^(?:a|an|the)\s+", "", skill_m.group(1).strip(), flags=re.I)
+        if 1 <= len(cand.split()) <= 5 and cand.lower() not in {
+            "faster", "better", "quickly", "more", "it", "this", "that", "effectively", "efficiently", "things", "information",
+        }:
+            skill_topic = cand
     if (
         re.search(
             r"\b(?:study\s+tips?|tips?\s+(?:for|on)\s+studying|how\s+(?:do|can|should)\s+i\s+(?:study|focus|concentrate|stay\s+focused|memorize|memorise|remember\s+more|learn\s+faster|learn\s+better|revise)|how\s+to\s+(?:study|focus|concentrate|memorize|memorise|learn\s+faster)|what(?:'s|\s+is)\s+the\s+best\s+way\s+to\s+(?:study|focus|concentrate|learn|revise|memorize|memorise|remember\s+(?:things|information))|best\s+way\s+to\s+(?:study|focus|revise))\b",
             low,
         )
         and no_roblox
+        and not skill_topic
     ):
         tips = "\n".join(f"{i}. {tip}" for i, tip in enumerate(_STUDY_TIPS, 1))
         thinking = (
@@ -10594,24 +10649,19 @@ def _fun_advice_answer(analysis: Analysis) -> tuple[str, str] | None:
         raw,
         re.I,
     )
-    if (
-        skill_m
-        and no_roblox
-        and not re.search(r"\b(?:study|studying|maths?|test|exam|code|coding|programming|python|javascript|roblox|luau|lua|script\w*|building|studio)\b", low)
-    ):
-        topic = re.sub(r"^(?:a|an|the|to)\s+", "", skill_m.group(1).strip(), flags=re.I)
-        if 1 <= len(topic.split()) <= 5 and topic.lower() not in {"faster", "better", "quickly", "more", "it", "this", "that"}:
-            thinking = f"You asked the best way to learn {topic}. I will give five practice habits that work for almost any skill."
-            reply = (
-                f"Here is the short version for learning {topic}:\n\n"
-                "1. **Practice a little every day.** 20 focused minutes daily beats one long weekend session.\n"
-                "2. **Work at the edge of your ability.** Pick something you can almost do, then do it slowly and correctly.\n"
-                "3. **Get feedback fast.** Check your result, record yourself, or ask someone better to point out one fix.\n"
-                "4. **Break it into small drills.** Pick one weak piece and repeat just that piece ten times.\n"
-                "5. **Teach it back.** Explain the idea in your own words, or write three sentences about it from memory.\n\n"
-                f"Tell me what part of {topic} you find hardest and I will break it into steps."
-            )
-            return thinking, reply
+    if skill_topic:
+        topic = skill_topic
+        thinking = f"You asked the best way to learn {topic}. I will give five practice habits that work for almost any skill."
+        reply = (
+            f"Here is the short version for learning {topic}:\n\n"
+            "1. **Practice a little every day.** 20 focused minutes daily beats one long weekend session.\n"
+            "2. **Work at the edge of your ability.** Pick something you can almost do, then do it slowly and correctly.\n"
+            "3. **Get feedback fast.** Check your result, record yourself, or ask someone better to point out one fix.\n"
+            "4. **Break it into small drills.** Pick one weak piece and repeat just that piece ten times.\n"
+            "5. **Teach it back.** Explain the idea in your own words, or write three sentences about it from memory.\n\n"
+            f"Tell me what you find hardest and I will break it into steps."
+        )
+        return thinking, reply
     if re.search(r"\b(?:how\s+(?:do|can|should)\s+i\s+(?:learn|start\s+learning|get\s+into)\s+(?:to\s+)?(?:code|coding|programming|program|make\s+games|game\s+dev(?:elopment)?)|how\s+to\s+(?:learn\s+to\s+)?(?:code|program)|where\s+(?:do|should)\s+i\s+start\s+(?:with\s+)?(?:coding|programming|learning\s+to\s+code)|i\s+(?:want|wanna|would\s+like)\s+to\s+learn\s+(?:to\s+)?(?:code|programming|coding)|teach\s+me\s+(?:to\s+)?(?:code|programming|python|javascript))\b", low):
         reply = (
             "Here is a path that works for coding:\n\n"
@@ -11250,7 +11300,7 @@ def _founder_fact(low: str) -> tuple[str, str] | None:
         if entry is not None:
             reply, label = entry
             return (
-                f"You asked about {label}. I found this in my curated world facts and will give the accepted answer.",
+                f"You asked about {label}. I will give the accepted answer.",
                 reply,
             )
     return None
@@ -11525,7 +11575,7 @@ def _grammar_answer(low: str) -> tuple[str, str] | None:
         if rest:
             reply = f'A synonym for "{word}" is {listed}. Other synonyms are {rest}.'
         return (
-            f'You asked for a synonym of "{word}". I found it in my curated common-word synonym list.',
+            f'You asked for a synonym of "{word}". I will give the most common synonyms.',
             reply,
         )
     m = re.match(r"^(?:what\s+is|what's)\s+(?:a\s+|an\s+|the\s+)?antonym\s+(?:for|of)\s+" + quoted + r"\s*[?.!]*$", text)
@@ -11544,7 +11594,7 @@ def _grammar_answer(low: str) -> tuple[str, str] | None:
         if rest:
             reply = f'An antonym for "{word}" is {listed}. Other antonyms are {rest}.'
         return (
-            f'You asked for an antonym of "{word}". I found it in my curated common-word antonym list.',
+            f'You asked for an antonym of "{word}". I will give the most common antonyms.',
             reply,
         )
     return None
@@ -11595,7 +11645,7 @@ def _regional_curated_fact(low: str) -> tuple[str, str] | None:
         reply = _CONTINENT_RIVERS.get(region)
         if reply:
             return (
-                f"You asked for the longest river in {region.title()}. I found the regional answer in my curated world facts.",
+                f"You asked for the longest river in {region.title()}. I will name it and give its length.",
                 reply,
             )
     m = re.search(r"\b(?:tallest|highest)\s+(?:mountain|peak)\s+in\s+(?:the\s+)?([a-z][a-z .'-]*?)\s*[?.!]*$", low)
@@ -11604,7 +11654,7 @@ def _regional_curated_fact(low: str) -> tuple[str, str] | None:
         reply = _CONTINENT_MOUNTAINS.get(region)
         if reply:
             return (
-                f"You asked for the highest mountain in {region.title()}. I found the regional answer in my curated world facts.",
+                f"You asked for the highest mountain in {region.title()}. I will name it and give its height.",
                 reply,
             )
     m = re.search(r"\b(?:largest|biggest)\s+country(?:\s+by\s+area)?\s+in\s+(?:the\s+)?([a-z][a-z .'-]*?)\s*[?.!]*$", low)
@@ -11613,7 +11663,7 @@ def _regional_curated_fact(low: str) -> tuple[str, str] | None:
         reply = _CONTINENT_COUNTRIES.get(region)
         if reply:
             return (
-                f"You asked for the largest country in {region.title()}. I found the regional answer in my curated world facts.",
+                f"You asked for the largest country in {region.title()}. I will name it and explain the area ranking.",
                 reply,
             )
     return None
@@ -11646,7 +11696,7 @@ def _gdp_fact(low: str) -> tuple[str, str] | None:
         "GDP measures the total market value of goods and services produced in a country in a year."
     )
     return (
-        f"You asked for the GDP of {name}. I found its value in my curated world facts and will give the estimate and what GDP means.",
+        f"You asked for the GDP of {name}. I will give the estimate and explain what GDP means.",
         reply,
     )
 
@@ -11657,7 +11707,7 @@ def _curated_world_fact(low: str) -> tuple[str, str] | None:
     for pattern, reply, label in _EXTRA_CURATED_FACTS:
         if re.search(pattern, low):
             return (
-                f"You asked about {label}. I found this in my curated world facts and will give the accepted answer.",
+                f"You asked about {label}. I will give the accepted answer.",
                 reply,
             )
     if _REGIONAL_ASK_RE.search(low):
@@ -11666,7 +11716,7 @@ def _curated_world_fact(low: str) -> tuple[str, str] | None:
     for pattern, reply, label in _CURATED_FACTS:
         if re.search(pattern, low):
             return (
-                f"You asked about {label}. I found this in my curated world facts and will give the accepted answer.",
+                f"You asked about {label}. I will give the accepted answer.",
                 reply,
             )
     return None
