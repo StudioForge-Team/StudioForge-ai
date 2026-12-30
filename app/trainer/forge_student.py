@@ -31,8 +31,10 @@ reasoning text, then the code, logic answer or plain explanation as the visible 
 
 The default CLI shape is small enough for a CPU; a full round on the Lua course takes
 a few minutes on a normal desktop CPU. train_student.py uses a small local LLM fresh-run
-shape (512 wide, 8 layers, about 25M parameters). To train a different shape by hand, give
---save a path other than the bundled trainer/forge-student.pt.
+shape (512 wide, 8 layers, about 25M parameters); train_student.py --model-size large
+starts a bigger fresh model (768 wide, 12 layers, hidden 2048, about 86M parameters).
+To train a different shape by hand, give --save a path other than the bundled
+trainer/forge-student.pt.
 
 Training can also run on a GPU. --device auto picks CUDA, DirectML (AMD and Intel GPUs
 on Windows), XPU or MPS when the installed PyTorch has one, and uses the CPU otherwise.

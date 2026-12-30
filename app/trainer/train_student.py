@@ -16,7 +16,9 @@ requires a thinking step: the student writes a short plan first, then the code, 
 the app shows the plan as the reply's reasoning. After it passes, the trainer keeps
 adding lessons and continues training from our own checkpoint. A compact model, word
 tokens, and length-bucketed batches make a full round finish quickly on a normal CPU.
-The larger context window keeps a complete game lesson together.
+The larger context window keeps a complete game lesson together. A fresh run can start a
+bigger model with --model-size large (768 wide, 12 layers, about 86M parameters instead
+of about 25M); a resumed checkpoint keeps its own size.
 
 Training runs on a GPU when this PC has a Python with CUDA or torch-directml (AMD and
 Intel GPUs on Windows): train_student.py finds that Python through SF_GPU_PYTHON or
@@ -58,11 +60,16 @@ CONTEXT = 1536
 TARGET_MODEL = "forge-own-v1"
 # A new student is a small local LLM (512 wide, 8 layers, about 25M parameters), not the
 # first tiny seed, so it can hold the whole course and plan before each answer. A resumed
-# checkpoint keeps its own sizes.
+# checkpoint keeps its own sizes. --model-size large starts a bigger fresh model
+# (768 wide, 12 layers, hidden 2048, about 86M parameters).
 MODEL_DIM = 512
 MODEL_LAYERS = 8
 MODEL_HEADS = 8
 MODEL_HIDDEN = 1280
+MODEL_SIZES: dict[str, tuple[int, int, int, int]] = {
+    "standard": (MODEL_DIM, MODEL_LAYERS, MODEL_HEADS, MODEL_HIDDEN),
+    "large": (768, 12, 12, 2048),
+}
 
 
 def run(command: list[str]) -> int:
@@ -152,6 +159,12 @@ def main() -> int:
         default="auto",
         help="training device; auto uses a GPU Python only when the GPU beat the CPU in a one-time speed check; cuda/directml/xpu/mps force that GPU; cpu forces the CPU",
     )
+    parser.add_argument(
+        "--model-size",
+        choices=tuple(MODEL_SIZES),
+        default=None,
+        help="size of a new student: standard is 512 wide, 8 layers, about 25M parameters; large is 768 wide, 12 layers, about 86M parameters. Applies to a fresh run (first run or --reset); a resumed checkpoint keeps its own size. Default comes from SF_MODEL_SIZE or standard",
+    )
     parser.add_argument("--checkpoint", default="", help="checkpoint path; default is the user data folder")
     parser.add_argument("--lessons", default="", help="AI lesson file; default is the user data folder")
     parser.add_argument("--reset", action="store_true", help="delete the old checkpoint and start from random weights")
@@ -166,6 +179,10 @@ def main() -> int:
         parser.error("--steps must be greater than zero")
     if args.workers <= 0:
         parser.error("--workers must be greater than zero")
+    model_size = args.model_size or (os.environ.get("SF_MODEL_SIZE") or "standard").strip().lower()
+    if model_size not in MODEL_SIZES:
+        parser.error(f"model size must be one of: {', '.join(MODEL_SIZES)} (check SF_MODEL_SIZE)")
+    model_dim, model_layers, model_heads, model_hidden = MODEL_SIZES[model_size]
 
     if args.device != "cpu" and not os.environ.get("STUDIOFORGE_GPU_LAUNCHED"):
         # The bundled runtime is CPU-only. When another Python on this PC can train on the
@@ -255,7 +272,14 @@ def main() -> int:
         "teacher": args.teacher,
         "thinking": "plan then answer",
         "trains_only": TARGET_MODEL,
-        "model": {"dim": MODEL_DIM, "layers": MODEL_LAYERS, "heads": MODEL_HEADS, "hidden": MODEL_HIDDEN},
+        "model_size": model_size,
+        "model": {
+            "dim": model_dim if fresh_start else "checkpoint",
+            "layers": model_layers if fresh_start else "checkpoint",
+            "heads": model_heads if fresh_start else "checkpoint",
+            "hidden": model_hidden if fresh_start else "checkpoint",
+        },
+        "fresh_model": {"dim": model_dim, "layers": model_layers, "heads": model_heads, "hidden": model_hidden},
     }), flush=True)
 
     passed = False
@@ -308,10 +332,10 @@ def main() -> int:
             if fresh_start:
                 command += [
                     "--reset", "--dropout", "0.0",
-                    "--dim", str(MODEL_DIM),
-                    "--layers", str(MODEL_LAYERS),
-                    "--heads", str(MODEL_HEADS),
-                    "--hidden", str(MODEL_HIDDEN),
+                    "--dim", str(model_dim),
+                    "--layers", str(model_layers),
+                    "--heads", str(model_heads),
+                    "--hidden", str(model_hidden),
                     "--lr", "6e-4",
                     "--warmup", "80",
                 ]

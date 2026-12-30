@@ -5045,11 +5045,11 @@ def compose_explanation(
             )
         if draft:
             thinking = (
-                f"You asked about {subject}. I will explain it clearly from what I know; "
+                f"{_explain_plan_line(analysis, subject)[:-1]}; "
                 "the draft did not add anything reliable, so I left it out."
             )
         else:
-            thinking = f"You asked about {subject}. I will explain it clearly from what I know."
+            thinking = _explain_plan_line(analysis, subject)
         return thinking, answer
 
     # A named Roblox class or service gets the bundled API reference: what it is, how a
@@ -5072,7 +5072,7 @@ def compose_explanation(
                 first = as_definition(sentences[0], detail_subject)
             rest = " ".join(_strip_doc_heading(sentence, doc_title) for sentence in sentences[1:])
             answer = f"{first} {rest}".strip()
-            thinking = f"You asked about {subject}. I will explain what it is and how it works."
+            thinking = _explain_plan_line(analysis, subject)
             return thinking, answer
 
     # Wide world knowledge: bundled encyclopedia for general topics (science, history,
@@ -5485,6 +5485,320 @@ _ROBLOX_API_SHORT = {
 }
 
 
+# ---------------------------------------------------------------------------
+# Roblox datatype members: the API dump lists classes only, so the common
+# datatypes get their own small reviewed reference (CFrame, Vector3, Color3 ...).
+# ---------------------------------------------------------------------------
+
+_DATATYPE_VARS = {
+    "CFrame": "cf",
+    "Vector3": "vec",
+    "Vector2": "vec",
+    "Color3": "color",
+    "UDim2": "size",
+    "UDim": "u",
+    "TweenInfo": "info",
+    "NumberRange": "range",
+    "BrickColor": "brick",
+    "Ray": "ray",
+    "Rect": "rect",
+}
+
+_ROBLOX_DATATYPE_MEMBERS: dict[str, list[dict[str, Any]]] = {
+    "CFrame": [
+        {"name": "new", "kind": "Function", "static": True, "params": ["x: number", "y: number", "z: number"], "returns": "CFrame",
+         "summary": "Makes a CFrame at a position with no rotation. It also takes a Vector3 position, or 12 numbers for a full position and rotation matrix."},
+        {"name": "Angles", "kind": "Function", "static": True, "params": ["rx: number", "ry: number", "rz: number"], "returns": "CFrame",
+         "summary": "Makes a CFrame that only rotates, in radians. Wrap degrees in `math.rad(90)`."},
+        {"name": "fromEulerAnglesXYZ", "kind": "Function", "static": True, "params": ["rx: number", "ry: number", "rz: number"], "returns": "CFrame",
+         "summary": "Makes a rotation-only CFrame from X, Y and Z angles in radians."},
+        {"name": "lookAt", "kind": "Function", "static": True, "params": ["at: Vector3", "lookAt: Vector3", "up: Vector3"], "returns": "CFrame",
+         "summary": "Makes a CFrame at one point that faces a second point, with an optional up direction."},
+        {"name": "GetComponents", "kind": "Function", "params": [], "returns": "Tuple",
+         "summary": "Returns the 12 numbers of the CFrame: X, Y, Z, then the nine rotation matrix values R00, R01, R02, R10, R11, R12, R20, R21, R22."},
+        {"name": "ToWorldSpace", "kind": "Function", "params": ["cf: CFrame"], "returns": "CFrame",
+         "summary": "Moves a CFrame by another CFrame measured in this CFrame's local space, both position and rotation."},
+        {"name": "ToObjectSpace", "kind": "Function", "params": ["cf: CFrame"], "returns": "CFrame",
+         "summary": "Converts a CFrame from world space into this CFrame's local space."},
+        {"name": "PointToWorldSpace", "kind": "Function", "params": ["v3: Vector3"], "returns": "Vector3",
+         "summary": "Converts a point from this CFrame's local space into world space."},
+        {"name": "Lerp", "kind": "Function", "params": ["goal: CFrame", "alpha: number"], "returns": "CFrame",
+         "summary": "Blends from this CFrame toward a goal CFrame. An alpha of 0 keeps this one and 1 gives the goal."},
+        {"name": "Inverse", "kind": "Function", "params": [], "returns": "CFrame",
+         "summary": "Returns the opposite CFrame, so `cf * cf:Inverse()` is the identity CFrame."},
+        {"name": "Position", "kind": "Property", "type": "Vector3", "tags": ["ReadOnly"],
+         "summary": "The CFrame's 3D position. Read it to get where the object is."},
+        {"name": "Rotation", "kind": "Property", "type": "CFrame", "tags": ["ReadOnly"],
+         "summary": "A rotation-only CFrame with the same orientation as this CFrame and a position of (0, 0, 0)."},
+        {"name": "LookVector", "kind": "Property", "type": "Vector3", "tags": ["ReadOnly"],
+         "summary": "The direction the CFrame faces (its negative Z axis) as a unit vector. Useful for moving forward."},
+        {"name": "RightVector", "kind": "Property", "type": "Vector3", "tags": ["ReadOnly"],
+         "summary": "The CFrame's right direction (its X axis) as a unit vector."},
+        {"name": "UpVector", "kind": "Property", "type": "Vector3", "tags": ["ReadOnly"],
+         "summary": "The CFrame's up direction (its Y axis) as a unit vector."},
+    ],
+    "Vector3": [
+        {"name": "new", "kind": "Function", "static": True, "params": ["x: number", "y: number", "z: number"], "returns": "Vector3",
+         "summary": "Makes a Vector3 from X, Y and Z numbers. One number repeats that value on all three axes."},
+        {"name": "Dot", "kind": "Function", "params": ["other: Vector3"], "returns": "number",
+         "summary": "Returns the dot product: 0 when the vectors are perpendicular, 1 when they point the same way and -1 when they point opposite. Use it to compare directions."},
+        {"name": "Cross", "kind": "Function", "params": ["other: Vector3"], "returns": "Vector3",
+         "summary": "Returns a vector perpendicular to both vectors. It is often used to build one axis from two others."},
+        {"name": "Lerp", "kind": "Function", "params": ["goal: Vector3", "alpha: number"], "returns": "Vector3",
+         "summary": "Blends from this vector toward a goal vector. An alpha of 0 keeps this one and 1 gives the goal."},
+        {"name": "FuzzyEq", "kind": "Function", "params": ["other: Vector3", "epsilon: number"], "returns": "bool",
+         "summary": "Returns true when two vectors are almost equal, within the epsilon tolerance. Use it instead of `==` for calculated vectors."},
+        {"name": "Magnitude", "kind": "Property", "type": "number", "tags": ["ReadOnly"],
+         "summary": "The length of the vector. Use it for a distance between two points: `(a - b).Magnitude`."},
+        {"name": "Unit", "kind": "Property", "type": "Vector3", "tags": ["ReadOnly"],
+         "summary": "A vector pointing the same way with a length of 1. Multiply it by a speed to move along that direction."},
+        {"name": "X", "kind": "Property", "type": "number", "summary": "The X component of the vector."},
+        {"name": "Y", "kind": "Property", "type": "number", "summary": "The Y component of the vector."},
+        {"name": "Z", "kind": "Property", "type": "number", "summary": "The Z component of the vector."},
+    ],
+    "Vector2": [
+        {"name": "new", "kind": "Function", "static": True, "params": ["x: number", "y: number"], "returns": "Vector2", "summary": "Makes a Vector2 from X and Y numbers."},
+        {"name": "Dot", "kind": "Function", "params": ["other: Vector2"], "returns": "number", "summary": "Returns the dot product of two 2D vectors."},
+        {"name": "Magnitude", "kind": "Property", "type": "number", "tags": ["ReadOnly"], "summary": "The length of the 2D vector."},
+        {"name": "Unit", "kind": "Property", "type": "Vector2", "tags": ["ReadOnly"], "summary": "A 2D vector pointing the same way with a length of 1."},
+    ],
+    "Color3": [
+        {"name": "new", "kind": "Function", "static": True, "params": ["r: number", "g: number", "b: number"], "returns": "Color3",
+         "summary": "Makes a color from red, green and blue values between 0 and 1. One number gives a gray."},
+        {"name": "fromRGB", "kind": "Function", "static": True, "params": ["r: number", "g: number", "b: number"], "returns": "Color3",
+         "summary": "Makes a color from red, green and blue values between 0 and 255, the way color pickers show them.",
+         "example": "local color = Color3.fromRGB(128, 0, 255)"},
+        {"name": "fromHSV", "kind": "Function", "static": True, "params": ["hue: number", "saturation: number", "value: number"], "returns": "Color3",
+         "summary": "Makes a color from hue (0 to 360 degrees), saturation (0 to 1) and value or brightness (0 to 1)."},
+        {"name": "fromHex", "kind": "Function", "static": True, "params": ["hex: string"], "returns": "Color3",
+         "summary": "Makes a color from a hex string such as `\"#FF8800\"` or `\"FF8800\"`."},
+        {"name": "ToHSV", "kind": "Function", "params": [], "returns": "Tuple",
+         "summary": "Returns the hue, saturation and value of the color as three numbers."},
+        {"name": "Lerp", "kind": "Function", "params": ["goal: Color3", "alpha: number"], "returns": "Color3",
+         "summary": "Blends from this color toward a goal color. An alpha of 0 keeps this color and 1 gives the goal."},
+        {"name": "R", "kind": "Property", "type": "number", "summary": "The red value from 0 to 1."},
+        {"name": "G", "kind": "Property", "type": "number", "summary": "The green value from 0 to 1."},
+        {"name": "B", "kind": "Property", "type": "number", "summary": "The blue value from 0 to 1."},
+    ],
+    "UDim2": [
+        {"name": "new", "kind": "Function", "static": True, "params": ["xScale: number", "xOffset: number", "yScale: number", "yOffset: number"], "returns": "UDim2",
+         "summary": "Makes a UDim2 size or position from a scale part (a fraction of the parent) and an offset part (pixels)."},
+        {"name": "fromScale", "kind": "Function", "static": True, "params": ["xScale: number", "yScale: number"], "returns": "UDim2",
+         "summary": "Makes a UDim2 from scale values only, so it resizes with its parent. `UDim2.fromScale(0.5, 0.5)` is half the parent's width and height."},
+        {"name": "fromOffset", "kind": "Function", "static": True, "params": ["xOffset: number", "yOffset: number"], "returns": "UDim2",
+         "summary": "Makes a UDim2 from pixel offsets only, so its size or position does not change with the parent."},
+        {"name": "X", "kind": "Property", "type": "UDim", "summary": "The horizontal part, made of `X.Scale` and `X.Offset`."},
+        {"name": "Y", "kind": "Property", "type": "UDim", "summary": "The vertical part, made of `Y.Scale` and `Y.Offset`."},
+    ],
+    "UDim": [
+        {"name": "new", "kind": "Function", "static": True, "params": ["scale: number", "offset: number"], "returns": "UDim",
+         "summary": "Makes a UDim from a scale value and an offset in pixels."},
+        {"name": "Scale", "kind": "Property", "type": "number", "summary": "The fraction of the parent's size."},
+        {"name": "Offset", "kind": "Property", "type": "number", "summary": "The fixed size in pixels."},
+    ],
+    "TweenInfo": [
+        {"name": "new", "kind": "Function", "static": True, "params": ["time: number", "easingStyle: EasingStyle", "easingDirection: EasingDirection", "repeatCount: number", "reverses: bool", "delayTime: number"], "returns": "TweenInfo",
+         "summary": "Makes a TweenInfo that describes how a tween runs: its length in seconds, easing style and direction, repeat count, whether it reverses, and delay time. Every argument has a default, so you can pass only the time. The fields cannot be changed after it is made."},
+        {"name": "Time", "kind": "Property", "type": "number", "tags": ["ReadOnly"], "summary": "The length of the tween in seconds."},
+        {"name": "EasingStyle", "kind": "Property", "type": "EasingStyle", "tags": ["ReadOnly"], "summary": "How the tween speeds up and slows down."},
+        {"name": "EasingDirection", "kind": "Property", "type": "EasingDirection", "tags": ["ReadOnly"], "summary": "Whether the easing plays forward, backward or both ways."},
+        {"name": "RepeatCount", "kind": "Property", "type": "number", "tags": ["ReadOnly"], "summary": "How many times the tween repeats. Use -1 for forever."},
+        {"name": "Reverses", "kind": "Property", "type": "bool", "tags": ["ReadOnly"], "summary": "True when the tween plays backward after it reaches the end."},
+        {"name": "DelayTime", "kind": "Property", "type": "number", "tags": ["ReadOnly"], "summary": "How long to wait before the tween starts, in seconds."},
+    ],
+    "NumberRange": [
+        {"name": "new", "kind": "Function", "static": True, "params": ["min: number", "max: number"], "returns": "NumberRange",
+         "summary": "Makes a NumberRange from a minimum and a maximum. One number sets both to the same value."},
+        {"name": "Min", "kind": "Property", "type": "number", "tags": ["ReadOnly"], "summary": "The smallest value in the range."},
+        {"name": "Max", "kind": "Property", "type": "number", "tags": ["ReadOnly"], "summary": "The largest value in the range."},
+    ],
+    "BrickColor": [
+        {"name": "new", "kind": "Function", "static": True, "params": ["name: string"], "returns": "BrickColor",
+         "summary": "Makes a BrickColor from its name or number, such as `BrickColor.new(\"Bright red\")`."},
+        {"name": "random", "kind": "Function", "static": True, "params": [], "returns": "BrickColor", "summary": "Returns a random BrickColor from the standard palette."},
+        {"name": "Color", "kind": "Property", "type": "Color3", "tags": ["ReadOnly"], "summary": "The Color3 value of this brick color."},
+    ],
+    "Ray": [
+        {"name": "new", "kind": "Function", "static": True, "params": ["origin: Vector3", "direction: Vector3"], "returns": "Ray",
+         "summary": "Makes a ray from an origin point and a direction. For raycasts in a place, use `workspace:Raycast(origin, direction)` instead."},
+        {"name": "Origin", "kind": "Property", "type": "Vector3", "tags": ["ReadOnly"], "summary": "Where the ray starts."},
+        {"name": "Direction", "kind": "Property", "type": "Vector3", "tags": ["ReadOnly"], "summary": "The direction the ray points. It is not normalized automatically."},
+        {"name": "ClosestPoint", "kind": "Function", "params": ["point: Vector3"], "returns": "Vector3", "summary": "Returns the point on the ray that is closest to the given point."},
+    ],
+    "Rect": [
+        {"name": "new", "kind": "Function", "static": True, "params": ["minX: number", "minY: number", "maxX: number", "maxY: number"], "returns": "Rect",
+         "summary": "Makes a Rect from its four edge values. It also accepts two Vector2 corner points."},
+    ],
+}
+
+_DATATYPE_BARE_ALLOW = {"magnitude", "getcomponents"}
+
+
+def _roblox_datatype_member_for(analysis: "Analysis") -> tuple[str, dict[str, Any]] | None:
+    """(datatype, member) for an explicit "CFrame.new" or "Vector3:Dot", or a distinctive bare member name."""
+    text = f"{analysis.request} {analysis.resolved}"
+    by_low = {name.lower(): name for name in _ROBLOX_DATATYPE_MEMBERS}
+    for match in re.finditer(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*[.:]\s*([A-Za-z_][A-Za-z0-9_]*)\b", text):
+        dt = by_low.get(match.group(1).lower())
+        if not dt:
+            continue
+        for member in _ROBLOX_DATATYPE_MEMBERS[dt]:
+            if str(member["name"]).lower() == match.group(2).lower():
+                return dt, member
+    best: tuple[int, str, dict[str, Any]] | None = None
+    for match in re.finditer(r"[A-Za-z_][A-Za-z0-9_]*", text):
+        token = match.group(0)
+        low_token = token.lower()
+        if len(token) < 4 or not (any(ch.isupper() for ch in token[1:]) or low_token in _DATATYPE_BARE_ALLOW):
+            continue
+        if low_token in _DATATYPE_BARE_ALLOW and token[0].islower() and not re.search(
+            r"\b(?:roblox|studio|luau|lua|part|vector|vector3|cframe|gui|frame|script|object|instance|class|datatype)\b", text, re.I
+        ):
+            continue
+        hits = [(dt, m) for dt, members in _ROBLOX_DATATYPE_MEMBERS.items() for m in members if str(m["name"]).lower() == low_token]
+        if not hits:
+            continue
+        owners = sorted({dt for dt, _m in hits})
+        picked = next((dt for dt, _m in hits if re.search(rf"\b{re.escape(dt)}\b", text, re.I)), None)
+        if picked is None:
+            if len(owners) != 1:
+                # "Magnitude" alone is a Vector3 property first (Vector2 has one too).
+                if "Vector3" in owners:
+                    picked = "Vector3"
+                else:
+                    continue
+            else:
+                picked = owners[0]
+        member = next(m for dt, m in hits if dt == picked)
+        if best is None or len(token) > best[0]:
+            best = (len(token), picked, member)
+    if best is None:
+        return None
+    return best[1], best[2]
+
+
+def _roblox_datatype_answer(dt: str, member: dict[str, Any]) -> tuple[str, str]:
+    """Member-first answer for a Roblox datatype member: signature, what it does and a small example."""
+    kind = str(member.get("kind") or "Function")
+    member_name = str(member.get("name") or "")
+    static = bool(member.get("static"))
+    tags = [str(t) for t in (member.get("tags") or [])]
+    params = [str(p) for p in (member.get("params") or []) if p]
+    returns = str(member.get("returns") or "").strip()
+    var = _DATATYPE_VARS.get(dt, dt[:1].lower() + dt[1:])
+    if kind == "Property":
+        read_only = "read-only " if "ReadOnly" in tags else ""
+        lines = [f"**`{dt}.{member_name}`** is a {read_only}property on the **{dt}** datatype."]
+        lines.append(f"- **Type:** `{str(member.get('type') or 'any')}`")
+        sym = f"{dt}.{member_name}"
+    elif static:
+        lines = [f"**`{dt}.{member_name}`** is a constructor on the **{dt}** datatype. Call it with a dot, not a colon."]
+        if params:
+            lines.append("- **Parameters:** " + ", ".join(f"`{p}`" for p in params))
+        if returns:
+            lines.append(f"- **Returns:** `{returns}`")
+        sym = f"{dt}.{member_name}"
+    else:
+        lines = [f"**`{dt}:{member_name}`** is a method on the **{dt}** datatype."]
+        if params:
+            lines.append("- **Parameters:** " + ", ".join(f"`{p}`" for p in params))
+        if returns and returns != "null":
+            lines.append(f"- **Returns:** `{returns}`")
+        sym = f"{dt}.{member_name}"
+    blocks = ["\n".join(lines)]
+    summary = str(member.get("summary") or "").strip()
+    if summary:
+        blocks.append(summary)
+    if member.get("example"):
+        example = str(member["example"])
+    elif kind == "Property":
+        example = f"local value = {var}.{member_name}" if "ReadOnly" in tags else f"{var}.{member_name} = value"
+    elif kind == "Function":
+        if static:
+            call = f"{dt}.{member_name}({_roblox_api_example_args(params)})"
+        else:
+            call = f"{var}:{member_name}({_roblox_api_example_args(params)})"
+        example = f"local result = {call}" if (returns and returns != "null") else call
+    else:
+        example = f"{var}:{member_name}()"
+    blocks.append("Example:\n\n```lua\n" + example + "\n```")
+    others = [m for m in _ROBLOX_DATATYPE_MEMBERS.get(dt, []) if m is not member]
+    if others:
+        blocks.append(f"Other members of {dt}: " + ", ".join(_roblox_api_member_text(m) for m in others[:5]))
+    blocks.append("Ask me how to use it in a script, and I will show the steps.")
+    thinking = (
+        f"You asked about {sym}. I know the {dt} datatype well, so I will explain it clearly from what I know: "
+        "its signature, what it does and a small example."
+    )
+    return thinking, "\n\n".join(blocks)
+
+
+def _explain_plan_line(analysis: "Analysis", subject: str) -> str:
+    """A natural plan line that fits the shape of the question (why, how, who, what)."""
+    low = re.sub(r"\s+", " ", (analysis.request or "").strip()).lower()
+    asked = re.sub(r"[?!.]+$", "", re.sub(r"\s+", " ", (analysis.request or "").strip())).strip()
+    prefix = f'You asked "{asked}". ' if 0 < len(asked) <= 70 else f"You asked about {subject}. "
+    if re.match(r"^(?:why|how\s+come)\b", low):
+        return prefix + "I will explain the reason clearly from what I know."
+    if re.match(r"^how\b", low):
+        return prefix + "I will walk through how it works, step by step, and explain it clearly from what I know."
+    if re.match(r"^(?:who|whose|whom)\b", low):
+        return prefix + "I will give the key facts about them and explain it clearly from what I know."
+    if re.match(r"^(?:when|where)\b", low):
+        return prefix + "I will give the direct fact and the context around it, from what I know."
+    return f"You asked about {subject}. I will explain it clearly from what I know."
+
+
+def _money_text(value: float) -> str:
+    if abs(value - round(value)) < 1e-9:
+        return f"${int(round(value))}"
+    if abs(value * 100 - round(value * 100)) < 1e-6:
+        return f"${value:.2f}"
+    return f"${value:.4f}".rstrip("0").rstrip(".")
+
+
+def _solve_unit_rate(request: str) -> tuple[str, str] | None:
+    """If N items cost $P, how much do M items cost? Shows the unit price and a check."""
+    low = re.sub(r"\s+", " ", (request or "").strip().lower()).strip(" ?!.")
+    if len(low) > 160 or not re.search(r"\b(?:how\s+much|cost|costs|price)\b", low):
+        return None
+    m = re.search(
+        r"\b(?:if\s+)?(\d+(?:\.\d+)?)\s+([a-z][a-z ]{1,24}?)\s+(?:costs?|are|is|were|sell\s+for|priced?\s+at)\s+\$?(\d+(?:\.\d+)?)\b",
+        low,
+    )
+    if not m:
+        return None
+    n = float(m.group(1))
+    item = m.group(2).strip()
+    price = float(m.group(3))
+    tail = low[m.end():]
+    want = re.search(r"\b(?:how\s+much\s+(?:do|does|would|will|are|is)\s+|what\s+(?:do|does|would|will)\s+|cost\s+of\s+|price\s+of\s+|for\s+)(\d+(?:\.\d+)?)\b", tail)
+    if not want:
+        want = re.search(r"\b(\d+(?:\.\d+)?)\s+(?:of\s+them\s+)?(?:cost|are|is|would\s+cost|will\s+cost)\b", tail)
+    if not want:
+        return None
+    k = float(want.group(1))
+    if n <= 0 or k <= 0 or price <= 0 or n > 100000 or k > 100000:
+        return None
+    unit = price / n
+    total = unit * k
+    price_s = _money_text(price)
+    unit_s = _money_text(round(unit, 4))
+    total_s = _money_text(round(total, 4))
+    check = total / k
+    thinking = (
+        f"You asked for the cost of {_fmt_num(k)} {item} when {_fmt_num(n)} cost {price_s}. "
+        "I will find the price of one first, multiply by the amount you want, and check by dividing back."
+    )
+    reply = (
+        f"First find the price of one: {price_s} ÷ {_fmt_num(n)} = {unit_s} each.\n\n"
+        f"Then multiply by {_fmt_num(k)}: {_fmt_num(k)} × {unit_s} = {total_s}.\n\n"
+        f"Check: {total_s} ÷ {_fmt_num(k)} = {_money_text(round(check, 4))} each, which matches.\n\n"
+        f"Answer: {total_s}."
+    )
+    return thinking, reply
+
+
 def _roblox_api() -> dict[str, Any]:
     global _ROBLOX_API_CACHE, _ROBLOX_API_TRIED
     if _ROBLOX_API_TRIED:
@@ -5684,7 +5998,7 @@ def _roblox_api_example_args(params: list[Any]) -> str:
         elif "color3" in typ:
             out.append("Color3.new(1, 1, 1)")
         elif "vector3" in typ:
-            out.append("Vector3.new(0, 0, 0)")
+            out.append("Vector3.new(0, 1, 0)")
         elif "vector2" in typ:
             out.append("Vector2.new(0, 0)")
         elif "cframe" in typ:
@@ -5701,6 +6015,9 @@ def _roblox_api_example_args(params: list[Any]) -> str:
 
 
 def _roblox_api_answer(analysis: "Analysis", query: str, kb: "KnowledgeBase | None" = None) -> tuple[str, str] | None:
+    datatype_hit = _roblox_datatype_member_for(analysis)
+    if datatype_hit is not None:
+        return _roblox_datatype_answer(*datatype_hit)
     api = _roblox_api()
     explicit = _roblox_api_qualified_member(analysis)
     focus: dict[str, Any] | None = None
@@ -5777,8 +6094,8 @@ def _roblox_api_answer(analysis: "Analysis", query: str, kb: "KnowledgeBase | No
             blocks.append(f"Other members of {name}: " + ", ".join(_roblox_api_member_text(m) for m in others[:5]))
         blocks.append("Ask me how to use it in a script, and I will show the steps.")
         thinking = (
-            f"You asked about {name}:{member_name}. I found it in my bundled Roblox API reference and will give its signature, "
-            "what kind of member it is, and a small example."
+            f"You asked about {name}:{member_name}. I know the Roblox API well, so I will explain it clearly from what I know: "
+            "its signature, what kind of member it is, and a small example."
         )
         return thinking, "\n\n".join(blocks)
     if service:
@@ -5828,8 +6145,8 @@ def _roblox_api_answer(analysis: "Analysis", query: str, kb: "KnowledgeBase | No
     else:
         blocks.append("Ask me how to use it in a script, and I will show the steps.")
     thinking = (
-        f"You asked about {name}. I found it in my bundled Roblox API reference and will give what it is, "
-        "how a script gets it, and its key members."
+        f"You asked about {name}. I know the Roblox API well, so I will explain it clearly from what I know: "
+        "what it is, how a script gets it, and its key members."
     )
     return thinking, "\n\n".join(blocks)
 
@@ -6957,7 +7274,7 @@ def thinking_problem_answer(analysis: "Analysis") -> tuple[str, str] | None:
     request = (analysis.request or "").strip()
     if not request or len(request) > 220:
         return None
-    for solver in (_solve_weekday_shift, _solve_travel_distance, _solve_syllogism):
+    for solver in (_solve_weekday_shift, _solve_travel_distance, _solve_unit_rate, _solve_syllogism):
         result = solver(request)
         if result is not None:
             return result
@@ -6970,6 +7287,9 @@ def _roblox_member_question_answer(analysis: "Analysis", kb: "KnowledgeBase") ->
     if not request or len(request) > 140:
         return None
     low = request.lower()
+    datatype_hit = _roblox_datatype_member_for(analysis)
+    if datatype_hit is not None:
+        return _roblox_datatype_answer(*datatype_hit)
     if not re.search(
         r"\b(?:what\s+(?:does|do|is|are)\b[\s\S]{0,70}\b(?:do|does|used\s+for|for|mean|means|stand\s+for)\b|"
         r"how\s+does\s+[\w.:]+\s+work\b|what\s+(?:is|are)\s+[\w.:]+\s+used\s+for\b)",
@@ -6982,6 +7302,9 @@ def _roblox_member_question_answer(analysis: "Analysis", kb: "KnowledgeBase") ->
         or re.search(r"\b(?:roblox|studio|luau|lua|part|script|event|class|instance|service|object|property|method|function|member)\b", low)
     ):
         return None
+    datatype_hit = _roblox_datatype_member_for(analysis)
+    if datatype_hit is not None:
+        return _roblox_datatype_answer(*datatype_hit)
     member = _roblox_api_qualified_member(analysis) or _roblox_api_member_for(analysis, analysis.resolved)
     if member is None:
         return None
@@ -8125,8 +8448,8 @@ def _tech_concept_answer(analysis: Analysis) -> tuple[str, str] | None:
         if key in _TECH_OVERLAP_KEYS and not _PROGRAMMING_MARKER_RE.search(request):
             return None
     label = _TECH_LABELS.get(key, key.capitalize() if key not in WORLD_CONCEPTS else key)
-    kind = "general programming knowledge" if key in TECH_CONCEPTS else "general knowledge"
-    thinking = f"You asked about {label}. This is {kind}, not a Roblox build ask, so I will answer from my built-in general knowledge."
+    source = "programming basics" if key in TECH_CONCEPTS else "general knowledge"
+    thinking = f"You asked about {label}. I know this from {source}, so I will explain it clearly from what I know."
     return thinking, _ALL_CONCEPTS[key]
 
 
@@ -10221,12 +10544,74 @@ def _fun_advice_answer(analysis: Analysis) -> tuple[str, str] | None:
         return "You asked for a secret. I will share one practical game design tip in a playful way.", "Here is a game dev secret: the best Roblox games are fun in the first 30 seconds. Test your game with a friend and watch where they go first."
     if re.search(r"\b(?:say\s+something\s+nice|give\s+me\s+a\s+compliment|compliment\s+me|say\s+a\s+compliment|cheer\s+me\s+up)\b", low):
         return "You asked me to say something nice. I will give a short honest compliment and offer the next step.", "You are here building things and asking good questions. That is how every good developer starts. What should we build next?"
+    no_roblox = not re.search(r"\b(?:roblox|studio|lua|luau|script\w*|code|coding|camera|player|game|gui|part)\b", low)
+    subject_m = re.search(
+        r"\b(?:maths?|mathematics|algebra|geometry|calculus|science|physics|chemistry|biology|english|reading|writing|history|geography|spelling|vocabulary)\b",
+        low,
+    )
+    if no_roblox and subject_m and re.search(
+        r"\b(?:get\s+(?:better|good)\s+at|improve\s+(?:at|in)|do\s+better\s+(?:at|in)|better\s+at|study\s+for|revise\s+for|prepare\s+for|cram\s+for|pass\s+(?:my|a|the|an)?\s*(?:test|exam|class))\s+(?:my\s+|a\s+|the\s+|an\s+)?(?:maths?|mathematics|algebra|geometry|calculus|science|physics|chemistry|biology|english|reading|writing|history|geography|spelling|vocabulary)\b",
+        low,
+    ):
+        subject = subject_m.group(0)
+        thinking = f"You asked how to get better at {subject}. I will give five practice habits that raise grades fastest."
+        reply = (
+            f"Getting better at {subject} comes from practice and fixing mistakes, not from re-reading notes:\n\n"
+            "1. **Practice the weak part first.** Find the topic that costs you the most marks and spend half your time there.\n"
+            "2. **Do problems, don't just read.** Work one example with the answer open, then one without it, then check.\n"
+            "3. **Write down each mistake in your own words.** \"I forgot to flip the sign\" teaches more than the correct answer.\n"
+            "4. **Use spaced review.** 15 minutes the next day and again a week later beats one long cram.\n"
+            "5. **Test yourself before a test.** Close the notes and redo a few questions from memory, then check.\n\n"
+            "Ask me to walk through any topic you are stuck on, such as fractions, equations or a word problem, and I will do it step by step."
+        )
+        return thinking, reply
     if (
-        re.search(r"\b(?:study\s+tips?|tips?\s+(?:for|on)\s+studying|how\s+(?:do|can|should)\s+i\s+(?:study|focus\s+(?:better|more)|stay\s+focused|memorize|remember\s+more|learn\s+faster)|how\s+to\s+(?:study|focus\s+(?:better|more)|memorize))\b", low)
-        and not re.search(r"\b(?:roblox|studio|lua|luau|script\w*|code|coding|camera|player|game|gui|part)\b", low)
+        re.search(
+            r"\b(?:study\s+tips?|tips?\s+(?:for|on)\s+studying|how\s+(?:do|can|should)\s+i\s+(?:study|focus|concentrate|stay\s+focused|memorize|memorise|remember\s+more|learn\s+faster|learn\s+better|revise)|how\s+to\s+(?:study|focus|concentrate|memorize|memorise|learn\s+faster)|what(?:'s|\s+is)\s+the\s+best\s+way\s+to\s+(?:study|focus|concentrate|learn|revise|memorize|memorise|remember\s+(?:things|information))|best\s+way\s+to\s+(?:study|focus|revise))\b",
+            low,
+        )
+        and no_roblox
     ):
         tips = "\n".join(f"{i}. {tip}" for i, tip in enumerate(_STUDY_TIPS, 1))
-        return "You asked for study tips. I will give five short tips that work for coding and school.", f"Five study tips that work:\n\n{tips}"
+        thinking = (
+            "You asked for the best way to study." if "best way" in low else "You asked how to study, focus or learn faster."
+        ) + " I will give five short habits that work for school and for coding."
+        return thinking, f"Five study tips that work:\n\n{tips}"
+    if re.search(r"\b(?:stop|quit|beat|avoid|overcome|end)\s+procrastinat\w*|\bprocrastinat(?:e|ing|ion)\b|\bkeep\s+putting\s+(?:things|stuff|it)\s+off\b", low) and no_roblox:
+        thinking = "You asked how to stop procrastinating. I will give five steps that make starting easy."
+        reply = (
+            "Procrastination usually means a task feels too big, too vague or too boring to start. Try this:\n\n"
+            "1. **Name the very next action.** Not \"do homework\" but \"open the page and read the first question\".\n"
+            "2. **Make it two minutes.** Promise yourself only two minutes of work. Starting is the hard part; you can stop after two.\n"
+            "3. **Remove one distraction.** Put the phone in another room or turn off notifications before you start.\n"
+            "4. **Use a 25-minute timer.** Work for 25 minutes, then take a 5-minute break. Four rounds is a solid study block.\n"
+            "5. **Restart fast after a slip.** One missed day does not undo the habit. Start the next timer and go again.\n\n"
+            "Tell me what you keep putting off and I will break the first step down for you."
+        )
+        return thinking, reply
+    skill_m = re.match(
+        r"^(?:what(?:'s|\s+is)\s+the\s+best\s+way\s+to\s+|how\s+(?:do|can|should)\s+i\s+)(?:learn|study|practice|practise|get\s+better\s+at|improve\s+at)\s+(.+?)\s*[?.!]*$",
+        raw,
+        re.I,
+    )
+    if (
+        skill_m
+        and no_roblox
+        and not re.search(r"\b(?:study|studying|maths?|test|exam|code|coding|programming|python|javascript|roblox|luau|lua|script\w*|building|studio)\b", low)
+    ):
+        topic = re.sub(r"^(?:a|an|the|to)\s+", "", skill_m.group(1).strip(), flags=re.I)
+        if 1 <= len(topic.split()) <= 5 and topic.lower() not in {"faster", "better", "quickly", "more", "it", "this", "that"}:
+            thinking = f"You asked the best way to learn {topic}. I will give five practice habits that work for almost any skill."
+            reply = (
+                f"Here is the short version for learning {topic}:\n\n"
+                "1. **Practice a little every day.** 20 focused minutes daily beats one long weekend session.\n"
+                "2. **Work at the edge of your ability.** Pick something you can almost do, then do it slowly and correctly.\n"
+                "3. **Get feedback fast.** Check your result, record yourself, or ask someone better to point out one fix.\n"
+                "4. **Break it into small drills.** Pick one weak piece and repeat just that piece ten times.\n"
+                "5. **Teach it back.** Explain the idea in your own words, or write three sentences about it from memory.\n\n"
+                f"Tell me what part of {topic} you find hardest and I will break it into steps."
+            )
+            return thinking, reply
     if re.search(r"\b(?:how\s+(?:do|can|should)\s+i\s+(?:learn|start\s+learning|get\s+into)\s+(?:to\s+)?(?:code|coding|programming|program|make\s+games|game\s+dev(?:elopment)?)|how\s+to\s+(?:learn\s+to\s+)?(?:code|program)|where\s+(?:do|should)\s+i\s+start\s+(?:with\s+)?(?:coding|programming|learning\s+to\s+code)|i\s+(?:want|wanna|would\s+like)\s+to\s+learn\s+(?:to\s+)?(?:code|programming|coding)|teach\s+me\s+(?:to\s+)?(?:code|programming|python|javascript))\b", low):
         reply = (
             "Here is a path that works for coding:\n\n"
@@ -10366,8 +10751,7 @@ def _country_fact_answer(query: str) -> tuple[str, str] | None:
         ):
             lines.append(f"{name} is in {region}.")
     thinking = (
-        f"You asked about {name}. I found it in my bundled country facts (250 countries) and will give the "
-        "requested value with its source year where it applies."
+        f"You asked about {name}. I know its capital, region and key facts, so I will explain it clearly from what I know."
     )
     return thinking, " ".join(lines)
 
@@ -10475,8 +10859,8 @@ def _element_fact_answer(raw: str) -> tuple[str, str] | None:
     if not lines:
         return None
     thinking = (
-        f"You asked about the chemical element {name}. I found {symbol} ({el.get('number')}) in my bundled "
-        "periodic-table facts (118 elements) and will give the requested value."
+        f"You asked about the chemical element {name}. I know {symbol} ({el.get('number')}) from the periodic table, "
+        "so I will explain it clearly from what I know."
     )
     return thinking, " ".join(lines)
 
@@ -10567,8 +10951,7 @@ def _planet_fact_answer(raw: str) -> tuple[str, str] | None:
         return None
     subject = str(planet.get("name")) if planet else ("the Sun" if re.search(r"\bsun\b", low) else "the planets")
     thinking = (
-        f"You asked about {subject}. I found it in my bundled planet and Sun facts (9 bodies) and will give "
-        "the requested value."
+        f"You asked about {subject}. I know the Sun and planets well, so I will explain it clearly from what I know."
     )
     return thinking, " ".join(part for part in out if part)
 

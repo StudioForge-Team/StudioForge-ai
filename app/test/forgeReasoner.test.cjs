@@ -1538,7 +1538,7 @@ test("package scripts bundle the reasoner, lesson memory and docs index", () => 
   assert.ok(extras.includes("resources/forge-search-index.json=>trainer/forge-search-index.json"), "docs index must be bundled");
   assert.ok(extras.includes("resources/forge-wordbook.json.gz=>trainer/forge-wordbook.json.gz"), "the local wordbook must be bundled");
   assert.ok(extras.includes("resources/forge-wordbook.LICENSE.txt=>trainer/forge-wordbook.LICENSE.txt"), "the wordbook license must be bundled");
-  assert.equal(pkg.version, "0.1.40");
+  assert.equal(pkg.version, "0.1.41");
   const checkSource = fs.readFileSync(path.join(__dirname, "..", "scripts", "check-teacher-pack.cjs"), "utf8");
   assert.match(checkSource, /ownModelReasoner/);
   assert.match(checkSource, /ownModelWordbook/);
@@ -3128,6 +3128,24 @@ prompts = [
     "All cats are animals. Some cats are black. Does it follow that some animals are black?",
     "what day is it in 3 days if today is Monday?",
     "if today is Tuesday what day is it in 14 days?",
+    "what is the best way to study?",
+    "how do I get better at math?",
+    "how do I stop procrastinating?",
+    "what does CFrame:GetComponents do",
+    "what does CFrame.new do?",
+    "what does Vector3:Dot do",
+    "what does Color3.fromHSV do?",
+    "what does UDim2.fromScale do?",
+    "what does TweenInfo.new do?",
+    "what does Vector3.Magnitude mean?",
+    "how do I use Magnitude",
+    "what is a CFrame",
+    "how do I use PostAsync",
+    "what is a RemoteEvent?",
+    "if 3 apples cost $4.50 how much do 7 cost",
+    "what is the capital of France?",
+    "what is a black hole?",
+    "why do we use pcall for DataStore?",
 ]
 out = {}
 for prompt in prompts:
@@ -3232,4 +3250,68 @@ print(json.dumps(out))
   assert.match(threeDays, /Answer: Thursday\./);
   assert.doesNotMatch(threeDays, /0 weeks/);
   assert.match(data["if today is Tuesday what day is it in 14 days?"].reply, /Answer: Tuesday\./);
+  // Free-form advice: study, school subjects and procrastination get real answers, not a template.
+  const study = data["what is the best way to study?"];
+  assert.match(study.reply, /Five study tips that work/, "the best way to study must get study tips");
+  assert.doesNotMatch(study.reply, /no single best answer/i, "study advice must not use the no-single-answer template");
+  assert.match(study.thinking, /best way to study/i);
+  assert.doesNotMatch(study.thinking, /best answer|opinion|lesson|reference/i);
+  const math = data["how do I get better at math?"];
+  assert.match(math.reply, /Getting better at math/, "getting better at math must get study advice, not a Roblox lesson");
+  assert.match(math.reply, /mistake/i);
+  assert.doesNotMatch(math.reply, /PivotTo|CFrame/, "math advice must not return a Roblox scripting lesson");
+  const procrastinate = data["how do I stop procrastinating?"];
+  assert.match(procrastinate.reply, /two minutes/i);
+  assert.match(procrastinate.thinking, /procrastinat/i);
+  // Roblox datatype members answer with signature, description and a small example.
+  const components = data["what does CFrame:GetComponents do"];
+  assert.match(components.reply, /\*\*`CFrame:GetComponents`\*\* is a method on the \*\*CFrame\*\* datatype/);
+  assert.match(components.reply, /12 numbers of the CFrame/);
+  assert.match(components.reply, /cf:GetComponents\(\)/);
+  assert.match(components.thinking, /CFrame datatype/);
+  const cfn = data["what does CFrame.new do?"];
+  assert.match(cfn.reply, /\*\*`CFrame.new`\*\* is a constructor on the \*\*CFrame\*\* datatype/);
+  assert.match(cfn.reply, /CFrame\.new\(1, 1, 1\)/);
+  const dot = data["what does Vector3:Dot do"];
+  assert.match(dot.reply, /\*\*`Vector3:Dot`\*\* is a method on the \*\*Vector3\*\* datatype/);
+  assert.match(dot.reply, /dot product/);
+  assert.match(dot.reply, /vec:Dot\(Vector3\.new\(0, 1, 0\)\)/);
+  assert.doesNotMatch(dot.reply, /Wikipedia/, "a datatype method must not fall back to an encyclopedia page");
+  const hsv = data["what does Color3.fromHSV do?"];
+  assert.match(hsv.reply, /\*\*`Color3.fromHSV`\*\* is a constructor on the \*\*Color3\*\* datatype/);
+  assert.match(hsv.reply, /hue/i);
+  assert.match(hsv.reply, /Color3\.fromHSV\(1, 1, 1\)/);
+  const scale = data["what does UDim2.fromScale do?"];
+  assert.match(scale.reply, /\*\*`UDim2.fromScale`\*\* is a constructor on the \*\*UDim2\*\* datatype/);
+  assert.match(scale.reply, /UDim2\.fromScale\(1, 1\)/);
+  const tweenInfo = data["what does TweenInfo.new do?"];
+  assert.match(tweenInfo.reply, /\*\*`TweenInfo.new`\*\* is a constructor on the \*\*TweenInfo\*\* datatype/);
+  assert.match(tweenInfo.reply, /TweenInfo\.new\(1, Enum\.EasingStyle\.Quad, Enum\.EasingDirection\.Out\)/);
+  assert.doesNotMatch(tweenInfo.reply, /A TweenInfo\.new is a data type/, "TweenInfo.new must not use the awkward class wording");
+  const magnitude = data["what does Vector3.Magnitude mean?"];
+  assert.match(magnitude.reply, /\*\*`Vector3\.Magnitude`\*\* is a read-only property on the \*\*Vector3\*\* datatype/);
+  assert.match(magnitude.reply, /local value = vec\.Magnitude/);
+  const useMagnitude = data["how do I use Magnitude"];
+  assert.match(useMagnitude.reply, /Vector3\.Magnitude/, "a bare Magnitude ask must get the Vector3 property, not an astronomy page");
+  assert.doesNotMatch(useMagnitude.reply, /astronomy|Wikipedia/i);
+  // Class-level datatype asks and member asks on classes keep their old paths.
+  assert.match(data["what is a CFrame"].reply, /position and orientation|position and a rotation/i);
+  assert.doesNotMatch(data["what is a CFrame"].reply, /is a method on the/, "a class ask is not a member ask");
+  assert.match(data["how do I use PostAsync"].reply, /\*\*HttpService\*\* is a Roblox service/);
+  assert.match(data["what is a RemoteEvent?"].reply, /sends a message between the server and a client/);
+  assert.match(data["what is a RemoteEvent?"].thinking, /explain it clearly from what I know/i);
+  // Proportion word problem shows the unit price, the multiply and a check.
+  const apples = data["if 3 apples cost $4.50 how much do 7 cost"];
+  assert.match(apples.reply, /\$4\.50 ÷ 3 = \$1\.50 each/);
+  assert.match(apples.reply, /7 × \$1\.50 = \$10\.50/);
+  assert.match(apples.reply, /Answer: \$10\.50\./);
+  assert.match(apples.thinking, /price of one/);
+  // Thinking lines talk about the topic, with no plumbing words.
+  for (const prompt of ["what is the capital of France?", "what is a black hole?", "why do we use pcall for DataStore?", "how do I use PostAsync", "what does CFrame.new do?"]) {
+    assert.doesNotMatch(data[prompt].thinking, /bundled|built-in|reference|facts \(|lesson|wordbook|planner/i, `thinking must stay free-form: ${prompt}`);
+  }
+  assert.match(data["what is the capital of France?"].thinking, /explain it clearly from what I know/i);
+  assert.match(data["what is the capital of France?"].reply, /Paris/);
+  assert.match(data["why do we use pcall for DataStore?"].thinking, /pcall/);
+  assert.match(data["how do I use Magnitude"].thinking, /Vector3\.Magnitude/);
 });
