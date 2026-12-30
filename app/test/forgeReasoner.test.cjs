@@ -3118,6 +3118,16 @@ prompts = [
     "All men are mortal. Socrates is a man. Is Socrates mortal?",
     "why is my DataStore not saving?",
     "how do I make a kill brick",
+    "how do I improve my Roblox game",
+    "tips for making my Roblox game better",
+    "how do I improve my Roblox game performance?",
+    "how do I improve my Roblox game design?",
+    "how do I get better at building",
+    "what does TweenService:Create do?",
+    "what does DataStore:GetAsync do?",
+    "All cats are animals. Some cats are black. Does it follow that some animals are black?",
+    "what day is it in 3 days if today is Monday?",
+    "if today is Tuesday what day is it in 14 days?",
 ]
 out = {}
 for prompt in prompts:
@@ -3198,4 +3208,28 @@ print(json.dumps(out))
   // A normal code ask keeps its working script.
   assert.match(data["how do I make a kill brick"].reply, /Humanoid/);
   assert.doesNotMatch(data["how do I make a kill brick"].reply, /MicroProfiler/);
+  // Game-improvement asks get game-design or performance advice, not the beginner learning path.
+  for (const prompt of ["how do I improve my Roblox game", "tips for making my Roblox game better", "how do I improve my Roblox game design?"]) {
+    assert.match(data[prompt].reply, /first 30 seconds/i, `improving a game gets game-design advice: ${prompt}`);
+    assert.doesNotMatch(data[prompt].reply, /Learn Roblox by building small things/, `a game ask is not the beginner path: ${prompt}`);
+  }
+  assert.match(data["how do I improve my Roblox game performance?"].reply, /MicroProfiler/);
+  const building = data["how do I get better at building"].reply;
+  assert.match(building, /You get better at building in Roblox/);
+  assert.match(building, /Blockout before detail/);
+  assert.match(building, /Anchored = true/);
+  // Example arguments fit the parameter type instead of nil, nil, nil.
+  const tween = data["what does TweenService:Create do?"].reply;
+  assert.match(tween, /tweenService:Create\(part, TweenInfo\.new\(1\), \{\}\)/);
+  assert.doesNotMatch(tween, /nil, nil/);
+  assert.match(data["what does DataStore:GetAsync do?"].reply, /dataStore:GetAsync\("Key", nil\)/);
+  // Syllogisms in both directions, with correct plural wording.
+  const validSome = data["All cats are animals. Some cats are black. Does it follow that some animals are black?"];
+  assert.match(validSome.reply, /Yes, it follows\./);
+  assert.match(validSome.reply, /some animals are black\./);
+  assert.doesNotMatch(validSome.reply, /at least one animals/);
+  const threeDays = data["what day is it in 3 days if today is Monday?"].reply;
+  assert.match(threeDays, /Answer: Thursday\./);
+  assert.doesNotMatch(threeDays, /0 weeks/);
+  assert.match(data["if today is Tuesday what day is it in 14 days?"].reply, /Answer: Tuesday\./);
 });

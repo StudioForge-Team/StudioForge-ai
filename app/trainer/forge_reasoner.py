@@ -5651,24 +5651,50 @@ def _roblox_api_qualified_member(analysis: "Analysis") -> tuple[str, dict[str, A
 
 
 def _roblox_api_example_args(params: list[Any]) -> str:
+    """Type-aware placeholder arguments so examples look like real calls, not nil, nil, nil."""
     out: list[str] = []
     for raw in params[:3]:
         low = str(raw).lower()
-        if "string" in low:
-            if any(word in low for word in ("key", "url", "id")):
-                out.append('"Key"')
-            elif "name" in low:
-                out.append('"Name"')
-            else:
-                out.append('"Text"')
-        elif "tuple" in low:
+        name = low.split(":", 1)[0].strip()
+        typ = low.split(":", 1)[1].strip() if ":" in low else low
+        if "url" in name:
+            out.append('"https://example.com"')
+        elif "scope" in name and "string" in typ:
+            out.append("nil")
+        elif "key" in name:
+            out.append('"Key"')
+        elif "string" in typ:
+            out.append('"Name"' if "name" in name else ('"Key"' if "id" in name else '"Text"'))
+        elif "tuple" in typ:
             out.append('"data"')
-        elif "bool" in low:
+        elif "bool" in typ:
             out.append("true")
-        elif any(word in low for word in ("int", "float", "double", "number")):
+        elif "numberrange" in typ:
+            out.append("NumberRange.new(1)")
+        elif any(word in typ for word in ("int", "float", "double", "number")):
             out.append("1")
-        elif "function" in low:
+        elif "function" in typ:
             out.append("function() end")
+        elif "player" in typ:
+            out.append("player")
+        elif "tweeninfo" in typ:
+            out.append("TweenInfo.new(1)")
+        elif any(word in typ for word in ("dictionary", "table", "map", "array")):
+            out.append("{}")
+        elif "color3" in typ:
+            out.append("Color3.new(1, 1, 1)")
+        elif "vector3" in typ:
+            out.append("Vector3.new(0, 0, 0)")
+        elif "vector2" in typ:
+            out.append("Vector2.new(0, 0)")
+        elif "cframe" in typ:
+            out.append("CFrame.new()")
+        elif "easingstyle" in typ:
+            out.append("Enum.EasingStyle.Quad")
+        elif "easingdirection" in typ:
+            out.append("Enum.EasingDirection.Out")
+        elif any(word in typ for word in ("instance", "model", "basepart", "part", "guiobject", "screengui", "frame", "object")):
+            out.append("part")
         else:
             out.append("nil")
     return ", ".join(out)
@@ -6437,12 +6463,13 @@ def _finalize_coding_thinking(thinking: str, review_note: str) -> str:
 # ---------------------------------------------------------------------------
 
 _MENTOR_LEARN_WORD_RE = re.compile(
-    r"\b(?:learn(?:ing)?|study(?:ing)?|get\s+(?:good|better)\s+at|improve\s+(?:at|my|your)\b|"
+    r"\b(?:learn(?:ing)?|study(?:ing)?|get\s+(?:good|better)\s+at|"
+    r"improve\s+(?:at|my|your)?\s*(?:skills?|ability|scripting|luau|lua|code|coding|building|script)\b|"
     r"become\s+(?:good|better)\s+at|master|teach\s+me|practice)\b",
     re.I,
 )
 _MENTOR_ROBLOX_WORD_RE = re.compile(
-    r"\b(?:roblox|studio|luau|lua|script(?:ing|s)?|game\s*dev\w*|obby|making\s+games?|game\s+on\s+roblox)\b",
+    r"\b(?:roblox|studio|luau|lua|script(?:ing|s)?|game\s*dev\w*|obby|making\s+games?|game\s+on\s+roblox|building|builder)\b",
     re.I,
 )
 _MENTOR_START_RE = re.compile(
@@ -6455,7 +6482,14 @@ _MENTOR_WEEK_RE = re.compile(
     r"\b(?:week|7[- ]day|seven[- ]day|schedule|routine|daily|day\s+plan|plan\s+my|plan\s+for|month|30[- ]day)\b",
     re.I,
 )
-_MENTOR_ADVICE_RE = re.compile(r"\b(?:advice|tips|mistakes|should\s+i\s+know|need\s+to\s+know|beginner|new\s+(?:to\s+)?(?:roblox|studio|game\s*dev\w*))\b", re.I)
+_MENTOR_ADVICE_RE = re.compile(
+    r"\b(?:advice\s+(?:for|to)\s+(?:a\s+|an\s+)?(?:new|beginner|starting|someone\s+new)|"
+    r"tips\s+(?:for|to\s+start)\s+(?:a\s+|an\s+)?(?:new|beginner|starting)|"
+    r"(?:new|beginner)\s+(?:roblox\s+|studio\s+)?(?:developer|dev|creator|scripter|builder)|"
+    r"beginner(?:'s)?\s+guide|mistakes\s+(?:that\s+)?(?:new|beginner)\s+(?:developers?|scripters?)\s+make|"
+    r"new\s+(?:to\s+)?(?:roblox|studio|game\s*dev\w*))\b",
+    re.I,
+)
 _MENTOR_MOTIVATION_RE = re.compile(
     r"\b(?:stay\s+motivated|keep\s+(?:myself\s+)?motivated|motivation|motivated|not\s+give\s+up|giving\s+up|feel\s+like\s+quitting|"
     r"quit(?:ting)?\s+learning|stay\s+focused|how\s+(?:do|can)\s+i\s+focus|procrastinat\w*|burn(?:ed|t)?\s*out|discouraged|"
@@ -6470,7 +6504,9 @@ _MENTOR_PERF_RE = re.compile(
 )
 _MENTOR_DESIGN_RE = re.compile(
     r"\b(?:fun|boring|players?\s+(?:leave|quit|stay|come\s+back|retention)|retention|keep\s+players|get(?:ting)?\s+(?:more\s+)?players|"
-    r"more\s+players|popular|grow\s+my\s+game|game\s+design|core\s+loop|gameplay\s+loop|onboarding|first\s+minute)\b",
+    r"more\s+players|popular|grow\s+my\s+game|game\s+design|core\s+loop|gameplay\s+loop|onboarding|first\s+minute|"
+    r"improve\s+(?:my|our|the|a)\s+(?:roblox\s+)?game|make\s+(?:my|our|the)\s+(?:roblox\s+)?game\s+better|make\s+a\s+(?:better|good)\s+(?:roblox\s+)?game|"
+    r"making\s+(?:my|our|the)\s+(?:roblox\s+)?game\s+better)\b",
     re.I,
 )
 _MENTOR_BUILD_ASK_RE = re.compile(r"^how\s+(?:do|can|should)\s+i\s+(?:make|build|create|write|script|code|get)\b", re.I)
@@ -6539,6 +6575,29 @@ def _mentor_learn_answer(request: str, low: str) -> tuple[str, str] | None:
         return None
     if re.search(r"\b(?:make|build|create)\s+(?:a|an|the|my)\b", low) and not wants_week and not wants_advice and not wants_start:
         return None
+    # "How do I improve my Roblox game?" is about the game, not about learning skills.
+    if (
+        not wants_week
+        and re.search(r"\b(?:my|our|this|the)\s+(?:roblox\s+)?(?:game|obby|place|experience|project|tycoon|simulator|ui|gui|script|code)\b", low)
+        and re.search(r"\b(?:improve|improving|better|make|making|fix|fixing|optimize|optimise|polish|design|faster|lag)\b", low)
+    ):
+        return None
+    if re.search(r"\b(?:building|builder|build)\b", low) and not re.search(r"\b(?:script(?:ing)?|luau|lua|cod(?:e|ing)|programming)\b", low):
+        thinking = (
+            "You asked how to get better at building in Roblox. I will give the order that improves builds fastest: Studio tools, blockout, detail, lighting, organizing and feedback."
+        )
+        reply = (
+            "You get better at building in Roblox by finishing small builds in this order:\n\n"
+            "1. **Learn the Studio tools first.** Select, move, scale and rotate with the toolbar shortcuts, snap to studs, and use the Explorer and Properties panels. Copy a Part with Ctrl+D and group builds into Models.\n"
+            "2. **Blockout before detail.** Build the shape in plain gray Parts first. A player is about 5 studs tall and jumps a few studs, so keep doorways about 6-7 studs tall and walkways wide enough to move comfortably.\n"
+            "3. **Add detail in layers.** Change colors and Materials, then add trims, lights, signs and props. Use the Terrain Editor for ground and hills, and the Toolbox or Creator Store for free props (check that an asset is allowed before you publish it).\n"
+            "4. **Fix lighting and atmosphere.** Lighting changes how a build looks more than extra parts: set `Lighting.Technology` to Future on desktop, add an `Atmosphere`, and use `PointLight` or `SpotLight` for lamps. Test on a phone too.\n"
+            "5. **Keep it organized.** Use Folders and Models, name every important part, and set `Anchored = true` on anything that should not fall.\n"
+            "6. **Copy good builds to learn.** Rebuild a small piece of a build you like (a shop front, a bridge, a lobby) and ask yourself why it looks good: scale, contrast, lighting or repetition.\n"
+            "7. **Publish and get feedback.** Share one finished small build, ask a friend what looks off, and fix the first thing they say.\n\n"
+            "Once your build feels solid, ask me for a small script for it, such as a door, a moving platform or a checkpoint."
+        )
+        return thinking, reply
     if wants_week:
         thinking = (
             "You asked for a week plan to learn Roblox scripting. I will lay out seven days, each with one small goal you can finish in about an hour, and tell you how to check each day."
@@ -6650,7 +6709,7 @@ def _mentor_design_answer(request: str, low: str) -> tuple[str, str] | None:
     if not re.search(r"\b(?:game|roblox|obby|tycoon|simulator|gameplay|player|place|experience|fun|boring)\b", low):
         return None
     thinking = (
-        "You asked what makes a Roblox game fun or keeps players playing. I will explain the first minute, the core loop, "
+        "You asked how to make a Roblox game better or keep players playing. I will explain the first minute, the core loop, "
         "rewards, progression and the social parts, plus what to fix first."
     )
     reply = (
@@ -6703,12 +6762,13 @@ def roblox_mentor_answer(analysis: "Analysis") -> tuple[str, str] | None:
     if analysis.intent not in ("general", "explain", "coding"):
         return None
     low = re.sub(r"\s+", " ", request.lower())
+    # Order matters: performance and design asks ("improve my game performance") come before learning.
     for handler in (
         _mentor_motivation_answer,
         _mentor_friends_answer,
-        _mentor_learn_answer,
         _mentor_perf_answer,
         _mentor_design_answer,
+        _mentor_learn_answer,
         _mentor_physics_answer,
     ):
         result = handler(request, low)
@@ -6744,21 +6804,29 @@ def _solve_weekday_shift(request: str) -> tuple[str, str] | None:
         return None
     weeks, extra = divmod(days, 7)
     end = _WEEKDAY_NAMES[(start + extra) % 7]
-    week_part = f"{weeks} week{'s' if weeks != 1 else ''}" + (f" and {extra} day{'s' if extra != 1 else ''}" if extra else "")
+    if weeks and extra:
+        week_part = f"{weeks} week{'s' if weeks != 1 else ''} and {extra} day{'s' if extra != 1 else ''}"
+    elif weeks:
+        week_part = f"{weeks} week{'s' if weeks != 1 else ''}"
+    elif extra:
+        week_part = f"{extra} day{'s' if extra != 1 else ''}"
+    else:
+        week_part = "0 days"
     if extra:
         count_line = f"Count {extra} day{'s' if extra != 1 else ''} forward from {day_text.capitalize()}: {end}."
         check_line = f"Check: {end} minus {extra} day{'s' if extra != 1 else ''} lands back on {day_text.capitalize()}."
     else:
         count_line = "A whole number of weeks lands on the same weekday, so the day does not change."
         check_line = f"Check: {days} is {weeks} × 7, a whole number of weeks."
+    if weeks:
+        split_line = f"Every 7 days the weekday repeats, so only the remainder matters. {days} days = {week_part}."
+    else:
+        split_line = f"Every 7 days the weekday repeats, and {days} days is less than a week."
     thinking = (
         f"You asked what day it is in {days} days. I will split {days} into whole weeks plus extra days, "
         f"count forward from {day_text.capitalize()} and check the result."
     )
-    reply = (
-        f"Every 7 days the weekday repeats, so only the remainder matters. {days} days = {week_part}. {count_line} {check_line}\n\n"
-        f"Answer: {end}."
-    )
+    reply = f"{split_line} {count_line} {check_line}\n\nAnswer: {end}."
     return thinking, reply
 
 
@@ -6862,8 +6930,8 @@ def _solve_syllogism(request: str) -> tuple[str, str] | None:
                     "You asked whether the conclusion follows. I will check whether the \"some\" group sits inside the \"all\" group, so the conclusion must hold."
                 )
                 reply = (
-                    f"Yes, it follows. \"Some {a} are {d}\" names {a} that are also {b} (because all {a} are {b}), "
-                    f"so at least one {b} is {d}, which means \"some {b} are {d}\".\n\nAnswer: Yes."
+                    f"Yes, it follows. Some {a} are {d}, and all {a} are {b}, "
+                    f"so those {a} are also {b} that are {d}; that means some {b} are {d}.\n\nAnswer: Yes."
                 )
                 return thinking, reply
             return None
