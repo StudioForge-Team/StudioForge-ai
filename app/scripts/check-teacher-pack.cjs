@@ -15,6 +15,7 @@ const reasonerTools = path.join(resources, "trainer", "forge_tools.py");
 const reasonerLessons = path.join(resources, "trainer", "forge-lessons.json");
 const reasonerDocs = path.join(resources, "trainer", "forge-search-index.json");
 const reasonerRobloxApi = path.join(resources, "trainer", "forge-roblox-api.json.gz");
+const reasonerRobloxDatatypes = path.join(resources, "trainer", "forge-roblox-datatypes.json.gz");
 const reasonerWordbook = path.join(resources, "trainer", "forge-wordbook.json.gz");
 const reasonerWordbookLicense = path.join(resources, "trainer", "forge-wordbook.LICENSE.txt");
 const reasonerWorldKnowledge = path.join(resources, "trainer", "forge-world-knowledge.json.gz");
@@ -130,6 +131,15 @@ const checks = {
     studentServerText.includes("from forge_student import") &&
     studentServerText.includes("forge_student_server.py") &&
     size(studentCheckpoint) > 500_000,
+  chatGpuInference:
+    studentServerText.includes("def _use_device") &&
+    studentServerText.includes("def _drop_to_cpu") &&
+    studentServerText.includes('"--device"') &&
+    gpuRuntimeText.includes("def benchmark_chat_gpu") &&
+    gpuRuntimeText.includes("gpu-chat-benchmark.json") &&
+    asarText.includes("--benchmark-chat") &&
+    asarText.includes("gpu-chat-benchmark.json") &&
+    asarText.includes("studentThreads"),
   ownModelReasoner:
     reasonerText.includes("def parse_state") &&
     reasonerText.includes("def parse_local_lessons") &&
@@ -148,7 +158,9 @@ const checks = {
     size(reasonerLessons) > 100_000 &&
     size(reasonerDocs) > 500_000 &&
     reasonerText.includes("forge-roblox-api.json.gz") &&
-    size(reasonerRobloxApi) > 20_000,
+    size(reasonerRobloxApi) > 20_000 &&
+    reasonerText.includes("forge-roblox-datatypes.json.gz") &&
+    size(reasonerRobloxDatatypes) > 10_000,
   ownModelWorldKnowledge:
     reasonerText.includes("forge-world-knowledge.json.gz") &&
     reasonerText.includes("forge-world-facts.json.gz") &&
@@ -279,7 +291,7 @@ const checks = {
     size(studentCheckpoint) > 5_000_000,
   webSearch:
     asarText.includes("StudioForge Search") &&
-    asarText.includes("StudioForge Search results for") &&
+    asarText.includes("deepSearchQueries") &&
     asarText.includes("StudioForge Search Index") &&
     asarText.includes("forge-search-index.json") &&
     asarText.includes("searchWeb") &&

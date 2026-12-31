@@ -151,7 +151,8 @@ test("reasoner reads full messages, combines knowledge, and rejects an off-topic
 
   assert.equal(data.greet.intent, "smalltalk");
   assert.match(data.greet.thinking, /not a task/i, "a greeting shows its short plan instead of an empty thought");
-  assert.match(data.greet.reply, /coin pickup/i);
+  assert.match(data.greet.reply, /^My own model did not write a reply to "hello" this time\. Try again\.$/, "a greeting with no own-model reply says so plainly");
+  assert.doesNotMatch(data.greet.reply, /coin pickup/i, "a greeting must not replay the earlier topic from a stock line");
 
   assert.match(data.system_lesson.reply, /LocalScript/);
   assert.match(data.system_lesson.reply, /collects stars/);
@@ -532,17 +533,18 @@ test("reasoner handles harder math, precise explanations and context-aware follo
   assert.match(data.ocean.reply, /The ocean is the body of salt water/i, "the wordbook answer also adds the local encyclopedia summary");
   assert.match(data.engine.reply, /no single best answer/i);
   assert.ok(!data.engine.reply.includes("I do not have a local lesson"), "an opinion question gets a plain scope answer, not a missing-entry line");
+  // Class and datatype concepts come from the bundled docs and API indexes, not a hand-written table.
   for (const [name, pattern] of Object.entries({
-    Color3: /^Color3 is a Roblox data type/,
-    TweenInfo: /^TweenInfo is a Roblox data type/,
-    DataStore: /^A DataStore is a server-side storage object/,
-    ClickDetector: /^ClickDetector is a Roblox object/,
-    Model: /^A Model is a Roblox container/,
+    Color3: /\*\*Color3\*\* is a Roblox datatype\. A color value comprised of red, green, and blue/i,
+    TweenInfo: /\*\*TweenInfo\*\* is a Roblox datatype\. Stores parameters for Tweens/i,
+    DataStore: /^A DataStore is a GlobalDataStore that also supports versioning/,
+    ClickDetector: /^A ClickDetector is an object that provides user input/,
+    Model: /^Models are container objects/,
     BasePart: /^BasePart is the abstract base class/,
     Sound: /^Sound is a Roblox object/,
-    Weld: /^A Weld is a Roblox joint/,
-    Motor6D: /^A Motor6D is a Roblox joint/,
-    BodyVelocity: /^BodyVelocity is a legacy Roblox BodyMover/,
+    Weld: /^A Weld holds two BaseParts together in a fixed relative position/,
+    Motor6D: /^A Motor6D creates an animatable joint/,
+    BodyVelocity: /^A BodyVelocity applies a force to maintain a constant velocity/,
   })) {
     assert.match(data.concepts[name].reply, pattern, `concept answer for ${name}`);
     assert.ok(!data.concepts[name].reply.includes("I am built for Roblox"), `${name} must not be treated as out of scope`);
@@ -587,8 +589,9 @@ test("reasoner handles harder math, precise explanations and context-aware follo
   assert.ok(data.leaderboard_follow.reply.includes('FindFirstChild(\"leaderstats\")'), "follow-up leaderboard must reuse an existing leaderstats folder");
 
   assert.match(data.help.reply, /make a sprint system/);
-  assert.match(data.joke.reply, /checkpoint on the way|light attracts bugs|Good thing I used pcall/);
+  assert.match(data.joke.reply, /^My own model did not write a reply to "tell me a joke" this time\. Try again\.$/, "a joke request gets no stock joke reply");
   assert.ok(!data.joke.reply.includes("I do not have a local lesson"));
+  assert.doesNotMatch(data.joke.reply, /checkpoint on the way|light attracts bugs|Good thing I used pcall/);
 
   const reviewCases = [
     ["broken_fix", "fix it", "Use a server Script in ServerScriptService with DataStoreService and task.wait.", true],
@@ -618,12 +621,12 @@ test("student server parses full messages and always sends a plan line, even for
     "think, reply = server.answer_for('What is the difference between a Script and a LocalScript in Roblox?', 420, 0.0, 1.05)",
     "checks['prose_answer'] = '```' not in reply and 'Script' in reply and 'LocalScript' in reply and bool(think.strip())",
     "think, reply = server.answer_for('hi', 420, 0.0, 1.05)",
-    "checks['small_talk_shows_plan'] = len(think.strip()) >= 20 and 'not a task' in think.lower() and bool(reply.strip())",
+    "checks['small_talk_without_model_is_honest'] = 'not a task' in think.lower() and reply == 'My own model did not write a reply to \"hi\" this time. Try again.'",
     "think, reply = server.answer_for('Can you search the web?', 420, 0.0, 1.05)",
-    "checks['capability_shows_plan'] = len(think.strip()) >= 20 and 'Yes' in reply",
+    "checks['capability_without_model_is_honest'] = 'not a task' in think.lower() and reply == 'My own model did not write a reply to \"Can you search the web?\" this time. Try again.'",
     "think, reply = server.answer_for('nah', 420, 0.0, 1.05)",
     "low = reply.lower()",
-    "checks['casual_nah_natural'] = len(think.strip()) >= 20 and bool(reply.strip()) and 'reference entry' not in low and 'search the web' not in low and 'built for roblox' not in low and 'local lesson' not in low",
+    "checks['casual_nah_without_model_is_honest'] = 'not a task' in think.lower() and reply == 'My own model did not write a reply to \"nah\" this time. Try again.' and 'search the web' not in low",
     "state = server.reasoner.parse_state_from_prompt('hi')",
     "prep = server.reasoner.prepare(state)",
     "line = server.live_thinking(state, prep)",
@@ -703,6 +706,8 @@ test("the app's reasoning level drives real checking in the local engine", (t) =
     "calls, thinking, reply = run('medium', novel, ['I will think.', good])",
     "checks['normal_does_not_retry'] = calls == [0.7] and 'ZIPPER_TEST' not in reply and 'first draft' not in thinking",
     "checks['pattern_request_does_not_retry'] = run('max', 'make a coin pickup', [good, good])[0] == [0.7]",
+    "calls, thinking, reply = run('max', 'hi', ['Hi! How can I help you today?'], 0.7)",
+    "checks['casual_talk_uses_greedy_own_model'] = calls == [0.0] and reply == 'Hi! How can I help you today?' and thinking == 'I will plan the answer.'",
     "calls, thinking, reply = run('max', novel, ['I will think.'], 0.0)",
     "checks['greedy_deep_request_skips_retry'] = calls == [0.0] and 'first draft' not in thinking",
     "good_plain = 'A zipper widget is a custom Roblox tool made of two parts that slide together along a track, driven by a server Script.'",
@@ -1141,7 +1146,7 @@ test("student server answers JSON-mode requests with a scripts list and ignores 
   assert.equal(data.tools_wrapper, true, "the preflight-review wrapper is a wrapper in the tool bridge");
 });
 
-test("casual check-ins get a small-talk reply, not a missing-reference line", (t) => {
+test("casual check-ins come from real sources, with no stock small-talk reply", (t) => {
   const python = skipIfNoPython(t);
   if (!python) return;
   const checkins = [
@@ -1160,10 +1165,12 @@ test("casual check-ins get a small-talk reply, not a missing-reference line", (t
   ];
   const greetings = ["hey what's up", "what up", "wassup", "what's new?", "what's good", "long time no see", "morning", "what's happening?"];
   const identities = ["what are you up to?"];
-  const prompts = [...checkins, ...greetings, ...identities];
+  const acks = ["bet", "bet!"];
+  const prompts = [...checkins, ...greetings, ...identities, ...acks];
   const encoded = Buffer.from(JSON.stringify(prompts), "utf8").toString("base64");
   const script = [
     "import base64, json",
+    "from types import SimpleNamespace",
     "import forge_reasoner as fr",
     "import forge_student_server as server",
     `prompts = json.loads(base64.b64decode('${encoded}').decode('utf-8'))`,
@@ -1172,13 +1179,30 @@ test("casual check-ins get a small-talk reply, not a missing-reference line", (t
     "    state = fr.parse_state_from_prompt(prompt)",
     "    prepared = fr.prepare(state)",
     "    thinking, reply = fr.compose_answer(state, prepared)",
-    "    out[prompt] = {'intent': prepared['analysis'].intent, 'thinking': thinking, 'reply': reply}",
+    "    out[prompt] = {'intent': prepared['analysis'].intent, 'thinking': thinking, 'reply': reply, 'needs_draft': prepared.get('needs_draft')}",
     "state2 = fr.parse_state([{'role': 'user', 'content': 'make a coin pickup'}, {'role': 'assistant', 'content': 'Use a Touched handler.'}, {'role': 'user', 'content': 'how you doin'}])",
     "prep2 = fr.prepare(state2)",
     "think2, reply2 = fr.compose_answer(state2, prep2)",
     "out['with_topic'] = {'intent': prep2['analysis'].intent, 'thinking': think2, 'reply': reply2}",
-    "s_think, s_reply = server.answer_for('how you doin', 420, 0.0, 1.05)",
-    "out['server'] = {'thinking': s_think, 'reply': s_reply}",
+    "class FakeTok:",
+    "    def encode_prompt(self, text):",
+    "        return [1, 2, 3]",
+    "class FakeModel:",
+    "    def __init__(self, plan, reply):",
+    "        self.tokenizer = FakeTok()",
+    "        self.plan = plan",
+    "        self.reply = reply",
+    "        self.calls = []",
+    "    def generate_thought(self, prompt, max_new=160, temperature=0.8, repetition_penalty=1.0):",
+    "        self.calls.append(temperature)",
+    "        return self.plan, self.reply",
+    "real_model, real_config = server._model, server._config",
+    "server._config = SimpleNamespace(context=1536)",
+    "server._model = FakeModel('I will greet the user warmly and ask what we are building today.', 'Hey! I am doing well, thanks for asking. What are we building today?')",
+    "s_think, s_reply = server.answer_for('how you doin', 420, 0.7, 1.05)",
+    "s_temps = list(server._model.calls)",
+    "server._model, server._config = real_model, real_config",
+    "out['server'] = {'thinking': s_think, 'reply': s_reply, 'temps': s_temps}",
     "out['task_after_checkin'] = fr.detect_smalltalk_kind('how are you doing? add a shop')",
     "out['task_after_checkin2'] = fr.detect_smalltalk_kind('hello how you doin? make a coin pickup')",
     "bad_system = \"Guide.\\n\\n## Forge V1.0 local lessons\\n### Voice: Chat Greeting (Chat lesson)\\nQuestion: hello how you doin?\\n\\nAnswer: I am built for Roblox and Luau help, simple logic problems, and questions about our chat, so I do not keep a local reference entry for 'how you doin'. Ask me to search the web for 'how you doin' and StudioForge Search will look it up with source links.\\n\"",
@@ -1194,29 +1218,27 @@ test("casual check-ins get a small-talk reply, not a missing-reference line", (t
   for (const prompt of prompts) {
     const entry = data[prompt];
     assert.equal(entry.intent, "smalltalk", prompt);
+    assert.equal(entry.needs_draft, true, `${prompt} must always ask the own model for casual talk`);
     assert.ok(entry.thinking.trim().length >= 20, `${prompt} must show what Forge is doing with a short plan`);
     assert.match(entry.thinking, /not a task/i, `${prompt} thinking must say it was checked as talk, not a task`);
     assert.doesNotMatch(entry.thinking, /local reference entry|built for Roblox/i, prompt);
-    assert.match(entry.reply, /doing well|^(?:good )?morning!|^Hey!|^I am Forge V1\.0/i, prompt);
-    assert.doesNotMatch(entry.reply, /local reference entry|search the web|built for Roblox/i, prompt);
+    assert.match(entry.reply, /^My own model did not write a reply to "[^"]+" this time\. Try again\.$/, `${prompt} has no own-model reply here, so it must say so plainly`);
+    assert.doesNotMatch(entry.reply, /doing well|^Hey!|^Good morning!|^I am Forge V1\.0|local reference entry|search the web|built for Roblox/i, prompt);
   }
-  for (const prompt of checkins) assert.match(data[prompt].reply, /doing well/i, prompt);
-  for (const prompt of greetings) assert.doesNotMatch(data[prompt].reply, /doing well/i, prompt);
-  assert.match(data["hey what's up"].reply, /^Hey!/i);
-  assert.match(data["morning"].reply, /^Good morning!/i);
-  assert.ok(data.server.thinking.trim().length >= 20, "the server path must show its plan for a check-in");
-  assert.match(data.server.thinking, /not a task/i);
-  assert.match(data.server.reply, /doing well/i, "the server path must answer how you doin correctly");
+  assert.deepEqual(data.server.temps, [0.0], "casual talk asks the own model at greedy temperature");
+  assert.equal(data.server.thinking, "I will greet the user warmly and ask what we are building today.", "the server shows the own model's plan");
+  assert.equal(data.server.reply, "Hey! I am doing well, thanks for asking. What are we building today?", "the server sends the own model's reply as it is");
   assert.doesNotMatch(data.server.reply, /local reference entry|search the web/i);
   assert.equal(data.with_topic.intent, "smalltalk");
-  assert.match(data.with_topic.reply, /coin pickup/i, "a check-in keeps the earlier topic");
+  assert.match(data.with_topic.reply, /^My own model did not write a reply to "how you doin" this time\./, "a check-in with an earlier topic gets no stock topic line");
+  assert.doesNotMatch(data.with_topic.reply, /coin pickup/i);
   assert.equal(data.task_after_checkin, null, "a check-in followed by a task is not small talk");
   assert.equal(data.task_after_checkin2, null, "a greeting and check-in followed by a task is not small talk");
   assert.equal(data.stale.lessons, 0, "a local lesson made from the old missing-reference line is ignored");
   assert.equal(data.stale.intent, "smalltalk");
   assert.ok(data.stale.thinking.trim().length >= 20, "a stale-lesson check-in still shows its plan");
-  assert.match(data.stale.reply, /doing well/i);
-  assert.doesNotMatch(data.stale.reply, /local reference entry|search the web|built for Roblox/i);
+  assert.match(data.stale.reply, /^My own model did not write a reply to "hello how you doin\? what can you do\?" this time\./);
+  assert.doesNotMatch(data.stale.reply, /doing well|local reference entry|search the web|built for Roblox/i);
 });
 
 test("small-talk matchers agree between the reasoner and the chat teacher", (t) => {
@@ -1374,7 +1396,7 @@ test("app feature questions explain the real StudioForge tools and workflows", (
   ].join("\n");
   const guarded = JSON.parse(runPython(python, guardScript).stdout);
   assert.match(guarded["how do I make a GUI button that opens a shop?"], /```lua/, "Roblox GUI scripting keeps its code answer");
-  assert.match(guarded["what is a Model?"], /^A Model is /, "Roblox concept questions are not treated as app model questions");
+  assert.match(guarded["what is a Model?"], /^(?:A Model is |Models are )/, "Roblox concept questions are not treated as app model questions");
   assert.doesNotMatch(guarded["how do I make a 3D model with Blender?"], /generate_3d_model/, "third-party 3D tools are not answered with the app's model maker");
   assert.doesNotMatch(guarded["how do I make my own model?"], /Train model/, "an own model question without training words is not a training answer");
   assert.match(guarded["how do I make a sound play on click?"], /```lua/, "sound on click keeps its scripting answer");
@@ -1538,13 +1560,14 @@ test("package scripts bundle the reasoner, lesson memory and docs index", () => 
   assert.ok(extras.includes("resources/forge-search-index.json=>trainer/forge-search-index.json"), "docs index must be bundled");
   assert.ok(extras.includes("resources/forge-wordbook.json.gz=>trainer/forge-wordbook.json.gz"), "the local wordbook must be bundled");
   assert.ok(extras.includes("resources/forge-wordbook.LICENSE.txt=>trainer/forge-wordbook.LICENSE.txt"), "the wordbook license must be bundled");
-  assert.equal(pkg.version, "0.1.41");
+  assert.ok(extras.includes("resources/forge-roblox-datatypes.json.gz=>trainer/forge-roblox-datatypes.json.gz"), "the real Roblox datatype index must be bundled");
+  assert.equal(pkg.version, "0.1.42");
   const checkSource = fs.readFileSync(path.join(__dirname, "..", "scripts", "check-teacher-pack.cjs"), "utf8");
   assert.match(checkSource, /ownModelReasoner/);
   assert.match(checkSource, /ownModelWordbook/);
 });
 
-test("casual speech gets a natural reply with visible thinking and learned speech lessons", (t) => {
+test("casual speech comes only from the own model, with visible thinking and no lesson shortcut", (t) => {
   const python = skipIfNoPython(t);
   if (!python) return;
   const script = `
@@ -1581,6 +1604,13 @@ for task in ["what is fair in a game", "how do I reply to a player who says no t
     out["tasks"][task] = list(fr.compose_answer(fr.parse_state_from_prompt(task)))
 stale_ack_system = NL.join(["## Forge V1.0 local lessons", "### Voice: ok (Chat lesson)", "Question: ok", "", "Answer: Good. What should we do next with the coin pickup?", ""])
 out["stale_ack"] = list(fr.compose_answer(fr.parse_state([{"role": "system", "content": stale_ack_system}, {"role": "user", "content": "ok"}])))
+greet_state = fr.parse_state_from_prompt("hey there")
+greet_prep = fr.prepare(greet_state)
+out["draft"] = {
+    "good": list(fr.compose_smalltalk(greet_state, greet_prep["analysis"], "Hi! How can I help you today?", "I will greet the user warmly and ask what we are building today.")),
+    "junk": list(fr.compose_smalltalk(greet_state, greet_prep["analysis"], "A 1 is an it that numeric a message if the table.", "I will write it.")),
+    "code": list(fr.compose_smalltalk(greet_state, greet_prep["analysis"], "Here you go! local part = Instance.new('Part')", "")),
+}
 print(json.dumps(out))
 `;
   const run = runPython(python, script);
@@ -1598,10 +1628,9 @@ print(json.dumps(out))
   assert.equal(data.words.nah.kind, "ack");
   assert.ok(data.speech_count >= 10, `the bank needs the teacher-written speech stage (${data.speech_count})`);
   assert.ok(data.bank_nah.answer.length >= 20, "the bank has a teacher-written speech reply for nah");
-  assert.equal(data.bank_nah.reply, data.bank_nah.answer, "nah is answered from the learned speech lesson");
-  assert.match(data.bank_nah.thinking, /casual talk/i);
-  assert.equal(data.learned[1], "No problem. Tell me what you want to build next.", "a speech lesson saved in this chat answers nah");
-  assert.match(data.learned[0], /casual talk/i);
+  assert.equal(data.bank_nah.reply, 'My own model did not write a reply to "nah" this time. Try again.', "a bank speech lesson never answers in place of the own model");
+  assert.equal(data.learned[1], 'My own model did not write a reply to "nah" this time. Try again.', "a speech lesson saved in this chat never answers in place of the own model");
+  assert.match(data.learned[0], /not a task/i);
   assert.match(data.saved_web[1], /Paris is the capital of France/, "a web answer saved as a chat lesson is used later");
   assert.match(data.saved_web[0], /explain it clearly from what I know/i);
   const speechReply = /anything else you'd like to talk about|No worries at all|Glad you think so|there's anything else I can do for you/i;
@@ -1610,6 +1639,16 @@ print(json.dumps(out))
     assert.doesNotMatch(thinking, /speech lesson/i, task);
   }
   assert.doesNotMatch(data.stale_ack[1], /coin pickup/i, "a saved ack that names an old topic is not replayed in a new chat");
+  for (const word of ["hi", "thanks"]) {
+    assert.match(data.words[word].reply, /^My own model did not write a reply to "/, `"${word}" has no own-model reply here, so it must say so plainly`);
+    assert.doesNotMatch(data.words[word].reply, /^Hey!|doing well/i, word);
+  }
+  assert.equal(data.draft.good[1], "Hi! How can I help you today?", "the own-model reply answers the greeting");
+  assert.equal(data.draft.good[0], "I will greet the user warmly and ask what we are building today.", "the own-model plan is the thinking");
+  assert.equal(data.draft.junk[1], "A 1 is an it that numeric a message if the table.", "the own-model reply goes to the chat as it is");
+  assert.equal(data.draft.junk[0], "I will write it.", "the own-model plan goes to the chat as it is");
+  assert.equal(data.draft.code[1], "Here you go! local part = Instance.new('Part')", "no quality gate rewrites the own-model reply");
+  assert.match(data.draft.code[0], /my own model wrote the reply/i, "a reply with no model plan gets a plain plan line");
 });
 
 test("word questions use the local wordbook and word lessons, and unknown words are honest", (t) => {
@@ -2744,11 +2783,11 @@ test("the local server retries a failed answer once from stored knowledge with n
     "prepared = fr.prepare(state)",
     "calls = []",
     "real = fr.compose_answer",
-    "def flaky(state, prepared=None, draft=None, retry_draft=None):",
+    "def flaky(state, prepared=None, draft=None, retry_draft=None, plan=None):",
     "    calls.append(bool((prepared or {}).get('needs_draft')))",
     "    if len(calls) == 1:",
     "        raise RuntimeError('simulated compose failure')",
-    "    return real(state, prepared, draft=draft, retry_draft=retry_draft)",
+    "    return real(state, prepared, draft=draft, retry_draft=retry_draft, plan=plan)",
     "fr.compose_answer = flaky",
     "thinking, reply = srv._answer_with_fallback('make a coin pickup', 200, 0.7, 1.05, state, prepared)",
     "print(json.dumps({'calls': calls, 'fence': '```lua' in reply, 'thinking': bool(thinking)}))",
@@ -2914,7 +2953,7 @@ print(json.dumps({"api": len(api), "docs": len(kb.docs), "lessons": len(kb.lesso
   assert.match(r("how do I use task.delay"), /task\.delay\(3, announceRound\)/);
   assert.match(r("how do I use Clone"), /:Clone\(\)/);
   assert.match(r("how do I use PivotTo"), /:PivotTo\(/);
-  assert.match(r("how do I use Color3.fromRGB"), /Color3\.fromRGB\(128, 0, 255\)/);
+  assert.match(r("how do I use Color3.fromRGB"), /Color3\.fromRGB\(0, 0, 0\)/);
   assert.match(r("how do I use string.gsub"), /string\.gsub\(text, "cats", "dogs"\)/);
   assert.match(r("how do I use table.unpack"), /table\.unpack\(values\)/);
   assert.match(r("how do I use setmetatable"), /getmetatable\(dog\)/);
@@ -2971,6 +3010,488 @@ print(json.dumps({"api": len(api), "docs": len(kb.docs), "lessons": len(kb.lesso
   assert.match(r("what is a metatable?"), /^Every value in Lua can have a metatable\./);
   assert.match(r("what is an obby"), /obby/i);
   assert.match(r("what is a client"), /client/i);
+});
+
+test("Forge V1.0 wraps Roblox meshes and builds structures with real lessons, not the Studio service", (t) => {
+  const python = skipIfNoPython(t);
+  if (!python) return;
+  const asks = [
+    "how do I wrap a mesh in Roblox Studio",
+    "how do I wrap a mesh",
+    "what is mesh wrapping in Roblox",
+    "how do I make a cage mesh for a shirt",
+    "how do I create a cage mesh in Roblox",
+    "how do I make a GUI in Roblox Studio",
+    "how do I make a mesh part in Roblox",
+    "how do I fix a WrapTarget that does not wrap",
+    "how do I combine parts into one mesh in Roblox",
+    "how do I convert a MeshPart with EditableMesh",
+    "how do I apply an EditableMesh to a MeshPart",
+    "how do I build a house in Roblox Studio",
+    "make a house",
+    "how do I build a bridge in Roblox",
+    "how do I build a tower in Roblox Studio",
+    "how do I build a castle in Roblox Studio",
+    "how do I build stairs in Roblox Studio",
+    "how do I build a fence",
+    "how do I build a tree in Roblox Studio",
+    "how do I make a table and chairs in Roblox Studio",
+    "how do I make my build look good in Roblox Studio",
+    "how do I use the Studio service",
+    "what is Roblox Studio?",
+    "how do I install Roblox Studio?",
+  ];
+  // Platform-only asks ("in Roblox Studio" with no topic the lessons name) must get the honest
+  // gap line, not the bridge lesson, the castle lesson, the math.floor lesson or the free answer.
+  // "how do I build a lobby in Roblox Studio" now has its own round-and-lobby lesson (checked below).
+  const gapAsks = ["how do I use Roblox Studio"];
+  const lobbyAsk = "how do I build a lobby in Roblox Studio";
+  const script = `
+import json
+import forge_reasoner as fr
+
+asks = ${JSON.stringify(asks.concat(gapAsks, [lobbyAsk]))}
+res = {}
+for q in asks:
+    st = fr.parse_state([{"role": "user", "content": q}])
+    prep = fr.prepare(st)
+    th, rep = fr.compose_answer(st, prep)
+    res[q] = {"reply": rep, "thinking": th}
+print(json.dumps(res))
+`;
+  const run = runPython(python, script);
+  assert.equal(run.status, 0, run.stderr || run.stdout);
+  const d = JSON.parse(run.stdout);
+  const r = (q) => {
+    assert.ok(d[q], `missing answer for ${q}`);
+    return d[q].reply;
+  };
+  // Every ask that names Studio gets the mesh or building lesson, never the Studio service card.
+  for (const q of asks) {
+    if (q === "how do I use the Studio service") continue;
+    assert.doesNotMatch(r(q), /\*\*Studio\*\* is a Roblox service/, `${q}: Studio service card hijacked the answer`);
+    assert.doesNotMatch(r(q), /I do not have a reliable script/, `${q}: fell back to the gap line`);
+  }
+  for (const q of asks.filter((item) => !/Studio service|what is Roblox Studio|install Roblox Studio|^what is mesh wrapping|look good/.test(item))) {
+    // (every other ask in the list names its topic and must return a reviewed Lua lesson)
+    assert.match(r(q), /```lua\n/, `${q}: the mesh or building lesson needs a runnable script`);
+    const check = reviewForgeChatReply(d[q].reply, { request: q, codeExpected: true });
+    assert.deepEqual(check.errors, [], `${q}: reply review errors: ${check.errors.join(" | ")}`);
+  }
+  // Mesh wrapping: cage wrapping, concepts, fix path and EditableMesh conversion.
+  assert.match(r("how do I wrap a mesh in Roblox Studio"), /WrapTarget/);
+  assert.match(r("how do I wrap a mesh in Roblox Studio"), /WrapDeformer/);
+  assert.match(r("how do I wrap a mesh in Roblox Studio"), /CageMeshContent/);
+  assert.match(r("how do I wrap a mesh in Roblox Studio"), /Stiffness/);
+  assert.match(r("how do I wrap a mesh"), /WrapTarget/);
+  assert.match(r("what is mesh wrapping in Roblox"), /WrapDeformer/);
+  assert.match(r("what is mesh wrapping in Roblox"), /EditableMesh/);
+  assert.match(r("how do I create a cage mesh in Roblox"), /WrapTarget/);
+  assert.match(r("how do I create a cage mesh in Roblox"), /WrapDeformer/);
+  assert.match(r("how do I make a mesh part in Roblox"), /AddVertex/);
+  assert.match(r("how do I make a mesh part in Roblox"), /CreateMeshPartAsync/);
+  // Platform words alone never pick a lesson: the GUI ask keeps its GUI lesson.
+  assert.match(r("how do I make a GUI in Roblox Studio"), /ScreenGui/);
+  assert.match(r("how do I make a GUI in Roblox Studio"), /UDim2/);
+  for (const q of gapAsks) {
+    assert.match(r(q), /I do not have a reliable script/, `${q}: expected the honest gap line`);
+    assert.doesNotMatch(
+      r(q),
+      /\*\*Studio\*\* is a Roblox service|RampRight|TowerTop|math\.floor|Studio is free/,
+      `${q}: a lesson matched only on "Roblox Studio"`,
+    );
+  }
+  // A lobby ask now reaches the round-and-lobby lesson, not the castle lesson or the Studio card.
+  assert.match(r(lobbyAsk), /LobbySpawn/);
+  assert.match(r(lobbyAsk), /INTERMISSION_TIME/);
+  assert.doesNotMatch(r(lobbyAsk), /TowerTop|\*\*Studio\*\* is a Roblox service/);
+  assert.match(r("how do I make a cage mesh for a shirt"), /WrapTarget/);
+  assert.match(r("how do I fix a WrapTarget that does not wrap"), /CreateEditableMeshAsync/);
+  assert.match(r("how do I fix a WrapTarget that does not wrap"), /Allow Mesh \/ Image APIs/);
+  assert.match(r("how do I combine parts into one mesh in Roblox"), /AddVertex/);
+  assert.match(r("how do I combine parts into one mesh in Roblox"), /AddFace/);
+  assert.match(r("how do I combine parts into one mesh in Roblox"), /CreateMeshPartAsync/);
+  assert.match(r("how do I convert a MeshPart with EditableMesh"), /CreateEditableMeshAsync/);
+  assert.match(r("how do I convert a MeshPart with EditableMesh"), /ApplyMesh/);
+  assert.match(r("how do I apply an EditableMesh to a MeshPart"), /ApplyMesh/);
+  // Building: house, bridge, tower, castle, stairs, fence, tree, furniture and build advice.
+  assert.match(r("how do I build a house in Roblox Studio"), /Instance\.new\("Model"\)/);
+  assert.match(r("how do I build a house in Roblox Studio"), /WallFrontLeft/);
+  assert.match(r("how do I build a house in Roblox Studio"), /Roof/);
+  assert.match(r("make a house"), /Door/);
+  assert.match(r("how do I build a bridge in Roblox"), /math\.atan2/);
+  assert.match(r("how do I build a bridge in Roblox"), /RampRight/);
+  assert.match(r("how do I build a bridge in Roblox"), /Rail/);
+  assert.match(r("how do I build a tower in Roblox Studio"), /MerlonFront/);
+  assert.match(r("how do I build a tower in Roblox Studio"), /TopFloor/);
+  assert.match(r("how do I build a castle in Roblox Studio"), /TowerTop/);
+  assert.match(r("how do I build a castle in Roblox Studio"), /Gate/);
+  assert.match(r("how do I build stairs in Roblox Studio"), /Handrail/);
+  assert.match(r("how do I build stairs in Roblox Studio"), /slopeAngle/);
+  assert.match(r("how do I build a fence"), /postCount/);
+  assert.match(r("how do I build a tree in Roblox Studio"), /Enum\.PartType\.Cylinder/);
+  assert.match(r("how do I build a tree in Roblox Studio"), /Enum\.PartType\.Ball/);
+  assert.match(r("how do I make a table and chairs in Roblox Studio"), /TableTop/);
+  assert.match(r("how do I make a table and chairs in Roblox Studio"), /ChairBack/);
+  assert.match(r("how do I make my build look good in Roblox Studio"), /z-fight/);
+  assert.match(r("how do I make my build look good in Roblox Studio"), /R15 character is about 5 studs tall/);
+  // The Studio service card still answers when the service itself is asked about.
+  assert.match(r("how do I use the Studio service"), /\*\*Studio\*\* is a Roblox service/);
+  assert.match(r("how do I use the Studio service"), /GetService\("Studio"\)/);
+  assert.match(r("what is Roblox Studio?"), /free app where you build Roblox games/);
+  assert.match(r("how do I install Roblox Studio?"), /roblox\.com\/download/);
+});
+
+test("Forge V1.0 answers scripting asks with runnable lessons, not gaps or off-topic answers", (t) => {
+  const python = skipIfNoPython(t);
+  if (!python) return;
+  const asks = [
+    "how do I freeze a player",
+    "how do I disable a player's character controls",
+    "how do I make a player list",
+    "how do I make a camera follow the player",
+    "how do I change the camera",
+    "how do I use attributes on a part",
+    "how do I use os.clock or tick",
+    "how do I make a bomb that explodes",
+    "how do I make a reroll system",
+    "how do I make a drop system for enemies",
+    "how do I make a zone that gives coins while you stand in it",
+    "how do I detect if a player is in a zone",
+    "how do I make a falling platform",
+    "how do I make a code lock door",
+    "how do I make a progress bar",
+    "how do I make a ragdoll",
+    "how do I make a round-based minigame",
+    "how do I make a lobby",
+    "how do I make a wave survival game",
+    "how do I make a scoreboard",
+    "how do I use task.spawn",
+    "how do I fix stack overflow",
+    "how do I fix a script that says unknown global",
+    "how do I fix HTTP 429 Too Many Requests",
+    "how do I make my code cleaner",
+    "how do I make my game lag less",
+    "my screen freezes",
+    "how do I make a door",
+    "how do I make a door that opens when touched",
+    "how do I freeze a part",
+    "how do I freeze a part in the air",
+    "how do I make a platform",
+    "how do I make a round timer that counts down and starts a round",
+  ];
+  const script = `
+import json
+import forge_reasoner as fr
+
+asks = ${JSON.stringify(asks)}
+res = {}
+for q in asks:
+    st = fr.parse_state([{"role": "user", "content": q}])
+    prep = fr.prepare(st)
+    th, rep = fr.compose_answer(st, prep)
+    res[q] = {"reply": rep, "thinking": th}
+print(json.dumps(res))
+`;
+  const run = runPython(python, script);
+  assert.equal(run.status, 0, run.stderr || run.stdout);
+  const d = JSON.parse(run.stdout);
+  const r = (q) => {
+    assert.ok(d[q], `missing answer for ${q}`);
+    return d[q].reply;
+  };
+  // Every scripting ask gets a real lesson or the lag checklist, never a gap line or the Studio card.
+  for (const q of asks) {
+    assert.doesNotMatch(r(q), /I do not have a reliable script|I am not sure about|I do not have a reliable answer/, `${q}: fell back to a gap line`);
+    assert.doesNotMatch(r(q), /\*\*Studio\*\* is a Roblox service/, `${q}: Studio service card hijacked the answer`);
+  }
+  for (const q of asks.filter((item) => !/cleaner|lag less|screen freezes/.test(item))) {
+    assert.match(r(q), /```lua\n/, `${q}: needs a runnable script`);
+    const check = reviewForgeChatReply(d[q].reply, { request: q, codeExpected: true });
+    assert.deepEqual(check.errors, [], `${q}: reply review errors: ${check.errors.join(" | ")}`);
+  }
+  // Freeze and controls: client PlayerModule plus the server WalkSpeed stop; never the lag checklist.
+  assert.match(r("how do I freeze a player"), /GetControls\(\)/);
+  assert.match(r("how do I freeze a player"), /WalkSpeed = 0/);
+  assert.doesNotMatch(r("how do I freeze a player"), /Lag usually comes/);
+  assert.match(r("how do I disable a player's character controls"), /controls:Disable\(\)/);
+  // Player list, camera and API how-tos.
+  assert.match(r("how do I make a player list"), /PlayerAdded/);
+  assert.match(r("how do I make a player list"), /PlayerRemoving/);
+  assert.match(r("how do I make a player list"), /ScreenGui/);
+  assert.doesNotMatch(r("how do I make a player list"), /not a valid member of Players/);
+  assert.match(r("how do I make a camera follow the player"), /RenderStepped/);
+  assert.match(r("how do I make a camera follow the player"), /Enum\.CameraType\.Scriptable/);
+  assert.doesNotMatch(r("how do I make a camera follow the player"), /shakes the camera/);
+  assert.match(r("how do I change the camera"), /CFrame\.lookAt/);
+  assert.doesNotMatch(r("how do I change the camera"), /shakes the camera/);
+  assert.match(r("how do I use attributes on a part"), /SetAttribute\("Locked", true\)/);
+  assert.match(r("how do I use attributes on a part"), /GetAttribute\("Locked"\)/);
+  assert.match(r("how do I use os.clock or tick"), /os\.clock\(\)/);
+  // Gameplay systems: bomb, reroll, drops, coin zone, falling platform, code lock, progress bar, ragdoll.
+  assert.match(r("how do I make a bomb that explodes"), /Instance\.new\("Explosion"\)/);
+  assert.match(r("how do I make a bomb that explodes"), /GetPartBoundsInRadius/);
+  assert.match(r("how do I make a bomb that explodes"), /TakeDamage/);
+  assert.match(r("how do I make a reroll system"), /NextNumber\(0, totalWeight\)/);
+  assert.match(r("how do I make a reroll system"), /REROLL_COST/);
+  assert.match(r("how do I make a drop system for enemies"), /humanoid\.Died/);
+  assert.match(r("how do I make a drop system for enemies"), /rng:NextNumber\(\)/);
+  assert.match(r("how do I make a drop system for enemies"), /debounce/);
+  assert.match(r("how do I make a zone that gives coins while you stand in it"), /GetPartBoundsInBox/);
+  assert.match(r("how do I make a zone that gives coins while you stand in it"), /OverlapParams\.new\(\)/);
+  assert.match(r("how do I detect if a player is in a zone"), /GetPartBoundsInBox/);
+  assert.match(r("how do I make a falling platform"), /platform\.Anchored = false/);
+  assert.match(r("how do I make a falling platform"), /startCFrame/);
+  assert.match(r("how do I make a code lock door"), /typeof\(entered\) ~= "string"/);
+  assert.match(r("how do I make a code lock door"), /FireServer\(box\.Text\)/);
+  assert.match(r("how do I make a code lock door"), /TweenService/);
+  assert.match(r("how do I make a progress bar"), /UDim2\.fromScale\(value, 1\)/);
+  assert.match(r("how do I make a progress bar"), /setProgress/);
+  assert.match(r("how do I make a ragdoll"), /PlatformStand = true/);
+  assert.match(r("how do I make a ragdoll"), /BreakJoints\(\)/);
+  // Round minigame with lobby, wave survival and scoreboard.
+  assert.match(r("how do I make a round-based minigame"), /INTERMISSION_TIME/);
+  assert.match(r("how do I make a round-based minigame"), /ROUND_TIME/);
+  assert.match(r("how do I make a round-based minigame"), /ArenaPads/);
+  assert.match(r("how do I make a lobby"), /LobbySpawn/);
+  assert.match(r("how do I make a wave survival game"), /EnemyTemplate/);
+  assert.match(r("how do I make a scoreboard"), /top 10/i);
+  // Luau and error help: task.spawn, stack overflow, unknown global, HTTP 429, cleaner code.
+  assert.match(r("how do I use task.spawn"), /task\.spawn\(countdown/);
+  assert.match(r("how do I use task.spawn"), /task\.defer/);
+  assert.match(r("how do I use task.spawn"), /coroutine\.wrap/);
+  assert.match(r("how do I use task.spawn"), /task\.cancel/);
+  assert.match(r("how do I fix stack overflow"), /if n <= 0 then/);
+  assert.match(r("how do I fix stack overflow"), /countDown\(n - 1\)/);
+  assert.match(r("how do I fix a script that says unknown global"), /Unknown global/);
+  assert.match(r("how do I fix a script that says unknown global"), /local function addCoins/);
+  assert.match(r("how do I fix HTTP 429 Too Many Requests"), /429/);
+  assert.match(r("how do I fix HTTP 429 Too Many Requests"), /GetAsync/);
+  assert.match(r("how do I fix HTTP 429 Too Many Requests"), /2 \^ attempt/);
+  assert.match(r("how do I make my code cleaner"), /ModuleScript/);
+  assert.doesNotMatch(r("how do I make my code cleaner"), /```lua/);
+  // Frame-rate asks still get the lag checklist.
+  assert.match(r("how do I make my game lag less"), /Lag usually comes/);
+  assert.match(r("my screen freezes"), /Lag usually comes/);
+  // Neighbour asks keep their own lesson: the new specific lessons must not steal generic asks.
+  assert.match(r("how do I make a door"), /ProximityPrompt/);
+  assert.match(r("how do I make a door"), /TweenService/);
+  assert.doesNotMatch(r("how do I make a door"), /CodeDoor|keypad|FireServer/i);
+  assert.match(r("how do I make a door that opens when touched"), /Touched/);
+  assert.doesNotMatch(r("how do I make a door that opens when touched"), /CodeDoor|keypad/i);
+  assert.match(r("how do I freeze a part"), /Anchored = true/);
+  assert.doesNotMatch(r("how do I freeze a part"), /GetControls|controls:Disable/);
+  assert.match(r("how do I freeze a part in the air"), /Anchored = true/);
+  assert.doesNotMatch(r("how do I freeze a part in the air"), /GetControls|controls:Disable/);
+  assert.match(r("how do I make a platform"), /TweenService:Create\(platform/);
+  assert.doesNotMatch(r("how do I make a platform"), /falling platform/i);
+  assert.match(r("how do I make a round timer that counts down and starts a round"), /round timer|counts down/i);
+  assert.doesNotMatch(r("how do I make a round timer that counts down and starts a round"), /math\.floor|math\.ceil/);
+});
+
+test("Forge V1.0 answers UI asks with runnable interface lessons, not gaps or off-topic answers", (t) => {
+  const python = skipIfNoPython(t);
+  if (!python) return;
+  const asks = [
+    "how do I make a coin counter GUI",
+    "how do I make a money display that updates",
+    "how do I make a text box where players type a name",
+    "how do I make tabs",
+    "how do I make a dropdown menu",
+    "how do I make a slider",
+    "how do I make a toggle switch",
+    "how do I make a checkbox",
+    "how do I make a tooltip",
+    "how do I make a tooltip GUI",
+    "how do I make a popup message",
+    "how do I make a notification",
+    "how do I make a GUI fade in",
+    "how do I make a button hover effect",
+    "how do I make a button click sound",
+    "how do I make a close button",
+    "how do I hide the backpack GUI",
+    "how do I hide the Roblox topbar",
+    "how do I show a player avatar in a GUI",
+    "how do I make a draggable GUI",
+    "how do I toggle a GUI with Tab",
+    "how do I make a hidden menu that opens with a key",
+    "how do I make a cooldown bar on a button",
+    "how do I disable a button while on cooldown",
+    "how do I make a rich text label",
+    "how do I use TextScaled",
+    "how do I make text fit a label",
+    "how do I make a scrolling frame",
+    "how do I make a scrolling list of items",
+    "how do I make a floating health bar above an NPC",
+    "how do I make a health bar above an enemy",
+    "how do I make a crosshair",
+    "how do I make a kill feed",
+    "how do I make a timer display",
+    "how do I use UIListLayout",
+    "how do I use UIGridLayout",
+    "how do I change a text label from a LocalScript",
+    "how do I use a ProximityPrompt for a shop",
+    "how do I make a phone-friendly UI",
+    "how do I make a gamepad-friendly UI",
+    "how do I make my GUI fit mobile",
+    "how do I make my GUI responsive",
+    "how do I make my GUI not overlap",
+    "how do I make my GUI fit every screen size in Roblox",
+  ];
+  const neighbours = [
+    "how do I make a health bar",
+    "how do I make a health bar GUI",
+    "how do I make a button",
+    "how do I make a GUI button in Roblox",
+    "how do I make a shop GUI",
+    "how do I make a text label update",
+    "how do I use a ProximityPrompt",
+    "how do I make a round timer that counts down and starts a round",
+    "how do I add a click sound to a button",
+    "how do I make a UI button click sound",
+    "generate a UI sound",
+    "generate a GUI sound",
+    "generate a button sound",
+    "generate a click sound",
+    "make a UI sound",
+  ];
+  const script = `
+import json
+import forge_reasoner as fr
+
+asks = ${JSON.stringify(asks.concat(neighbours))}
+res = {}
+for q in asks:
+    st = fr.parse_state([{"role": "user", "content": q}])
+    prep = fr.prepare(st)
+    th, rep = fr.compose_answer(st, prep)
+    res[q] = {"reply": rep, "thinking": th}
+print(json.dumps(res))
+`;
+  const run = runPython(python, script);
+  assert.equal(run.status, 0, run.stderr || run.stdout);
+  const d = JSON.parse(run.stdout);
+  const r = (q) => {
+    assert.ok(d[q], `missing answer for ${q}`);
+    return d[q].reply;
+  };
+  // Every UI ask gets a real lesson, never a gap line or the Studio card.
+  for (const q of asks) {
+    assert.doesNotMatch(r(q), /I do not have a reliable script|I am not sure about|I do not have a reliable answer/, `${q}: fell back to a gap line`);
+    assert.doesNotMatch(r(q), /\*\*Studio\*\* is a Roblox service/, `${q}: Studio service card hijacked the answer`);
+  }
+  // Every UI scripting ask gets a runnable script that passes the chat preflight review.
+  for (const q of asks.filter((item) => !/phone-friendly|gamepad-friendly/.test(item))) {
+    assert.match(r(q), /```lua\n/, `${q}: needs a runnable script`);
+    const check = reviewForgeChatReply(d[q].reply, { request: q, codeExpected: true });
+    assert.deepEqual(check.errors, [], `${q}: reply review errors: ${check.errors.join(" | ")}`);
+  }
+  // Coin counter, money display and text box.
+  assert.match(r("how do I make a coin counter GUI"), /leaderstats/);
+  assert.match(r("how do I make a coin counter GUI"), /GetPropertyChangedSignal\("Value"\)/);
+  assert.match(r("how do I make a money display that updates"), /GetPropertyChangedSignal\("Value"\)/);
+  assert.match(r("how do I make a text box where players type a name"), /TextBox/);
+  assert.match(r("how do I make a text box where players type a name"), /FireServer\(box\.Text\)/);
+  assert.match(r("how do I make a text box where players type a name"), /typeof\(typed\) ~= "string"/);
+  // Tabs, dropdown, slider and toggle controls.
+  assert.match(r("how do I make tabs"), /selectTab/);
+  assert.match(r("how do I make tabs"), /UIListLayout/);
+  assert.doesNotMatch(r("how do I make tabs"), /UIPageLayout/);
+  assert.match(r("how do I make a dropdown menu"), /selectOption/);
+  assert.match(r("how do I make a dropdown menu"), /AutomaticSize/);
+  assert.match(r("how do I make a slider"), /math\.clamp\(value, 0, 1\)/);
+  assert.match(r("how do I make a slider"), /InputChanged/);
+  assert.match(r("how do I make a toggle switch"), /setEnabled/);
+  assert.match(r("how do I make a checkbox"), /setEnabled/);
+  assert.match(r("how do I make a checkbox"), /Activated/);
+  // Tooltip, popup, notification and fade in.
+  assert.match(r("how do I make a tooltip"), /MouseEnter/);
+  assert.match(r("how do I make a tooltip"), /MouseLeave/);
+  assert.match(r("how do I make a tooltip"), /button\.AbsolutePosition\.X/);
+  assert.match(r("how do I make a tooltip GUI"), /tooltip\.Visible = true/);
+  assert.match(r("how do I make a popup message"), /showNotification/);
+  assert.match(r("how do I make a notification"), /SetCore\("SendNotification"/);
+  assert.match(r("how do I make a notification"), /hideToken/);
+  assert.match(r("how do I make a GUI fade in"), /BackgroundTransparency = 0/);
+  assert.match(r("how do I make a GUI fade in"), /TextTransparency = 0/);
+  // Hover and click sound fix: SoundService and Activated, never the generate_sound prompt.
+  assert.match(r("how do I make a button click sound"), /SoundService/);
+  assert.match(r("how do I make a button click sound"), /clickSound:Play\(\)/);
+  assert.match(r("how do I make a button hover effect"), /MouseEnter/);
+  assert.match(r("how do I make a button hover effect"), /UIScale/);
+  assert.doesNotMatch(r("how do I make a button click sound"), /Ask for the sound directly/);
+  assert.match(r("how do I add a click sound to a button"), /SoundService/);
+  assert.match(r("how do I make a UI button click sound"), /SoundService/);
+  // Sound asset asks still reach the generate_sound prompt, not a scripting lesson.
+  for (const q of ["generate a UI sound", "generate a GUI sound", "generate a button sound", "generate a click sound", "make a UI sound"]) {
+    assert.match(r(q), /generate_sound/, `${q}: should reach the generate_sound guidance`);
+    assert.doesNotMatch(r(q), /MouseEnter|SoundService|script\.Parent/, `${q}: asset ask must not get a scripting lesson`);
+  }
+  // Close button and core GUI hiding.
+  assert.match(r("how do I make a close button"), /window\.Visible = false/);
+  assert.match(r("how do I make a close button"), /closeButton\.Activated/);
+  assert.match(r("how do I hide the backpack GUI"), /SetCoreGuiEnabled\(Enum\.CoreGuiType\.Backpack, false\)/);
+  assert.match(r("how do I hide the Roblox topbar"), /TopbarEnabled/);
+  // Avatar ViewportFrame, draggable window, key toggle and cooldown button.
+  assert.match(r("how do I show a player avatar in a GUI"), /CreateHumanoidModelFromUserId/);
+  assert.match(r("how do I show a player avatar in a GUI"), /WorldModel/);
+  assert.match(r("how do I show a player avatar in a GUI"), /ViewportFrame/);
+  assert.match(r("how do I make a draggable GUI"), /dragStart/);
+  assert.match(r("how do I toggle a GUI with Tab"), /Enum\.KeyCode\.Tab/);
+  assert.match(r("how do I toggle a GUI with Tab"), /gameProcessedEvent/);
+  assert.match(r("how do I make a hidden menu that opens with a key"), /screenGui\.Enabled = not screenGui\.Enabled/);
+  assert.match(r("how do I make a cooldown bar on a button"), /onCooldown/);
+  assert.match(r("how do I disable a button while on cooldown"), /cooldownOverlay/);
+  assert.match(r("how do I disable a button while on cooldown"), /COOLDOWN = 5/);
+  // Rich text, TextScaled and scrolling list.
+  assert.match(r("how do I make a rich text label"), /RichText = true/);
+  assert.match(r("how do I make a rich text label"), /font color/);
+  assert.match(r("how do I use TextScaled"), /TextScaled = true/);
+  assert.match(r("how do I use TextScaled"), /UITextSizeConstraint/);
+  assert.match(r("how do I make text fit a label"), /MaxTextSize = 28/);
+  assert.match(r("how do I make a scrolling frame"), /ScrollingFrame/);
+  assert.match(r("how do I make a scrolling frame"), /AutomaticCanvasSize = Enum\.AutomaticSize\.Y/);
+  assert.match(r("how do I make a scrolling list of items"), /selectItem/);
+  // Floating NPC health bar is a BillboardGui lesson; the player HUD health bar stays on screen.
+  assert.match(r("how do I make a floating health bar above an NPC"), /BillboardGui/);
+  assert.match(r("how do I make a floating health bar above an NPC"), /HealthChanged/);
+  assert.match(r("how do I make a floating health bar above an NPC"), /StudsOffset/);
+  assert.match(r("how do I make a health bar above an enemy"), /BillboardGui/);
+  assert.match(r("how do I make a health bar"), /ScreenGui/);
+  assert.doesNotMatch(r("how do I make a health bar"), /BillboardGui/);
+  assert.doesNotMatch(r("how do I make a health bar GUI"), /BillboardGui/);
+  // Crosshair, kill feed, timer display and layout objects.
+  assert.match(r("how do I make a crosshair"), /AnchorPoint = Vector2\.new\(0\.5, 0\.5\)/);
+  assert.match(r("how do I make a kill feed"), /FireAllClients/);
+  assert.match(r("how do I make a kill feed"), /VerticalAlignment\.Bottom/);
+  assert.match(r("how do I make a timer display"), /%02d:%02d/);
+  assert.match(r("how do I make a timer display"), /GetAttributeChangedSignal\("RoundTime"\)/);
+  assert.match(r("how do I use UIListLayout"), /UIGridLayout/);
+  assert.match(r("how do I use UIGridLayout"), /CellSize = UDim2\.fromOffset\(120, 64\)/);
+  // TextLabel from a LocalScript and the shop ProximityPrompt.
+  assert.match(r("how do I change a text label from a LocalScript"), /WaitForChild\("StatusLabel"\)/);
+  assert.match(r("how do I change a text label from a LocalScript"), /FireClient/);
+  assert.match(r("how do I use a ProximityPrompt for a shop"), /OpenShop/);
+  assert.match(r("how do I use a ProximityPrompt for a shop"), /prompt\.Triggered/);
+  assert.doesNotMatch(r("how do I use a ProximityPrompt for a shop"), /door Part/i);
+  // Phone and gamepad advice is a checklist; GUI fit asks reach the responsive lesson.
+  assert.match(r("how do I make a phone-friendly UI"), /Activated/);
+  assert.match(r("how do I make a phone-friendly UI"), /44 to 48 pixels/);
+  assert.match(r("how do I make a gamepad-friendly UI"), /Activated/);
+  for (const q of ["how do I make my GUI fit mobile", "how do I make my GUI responsive", "how do I make my GUI not overlap", "how do I make my GUI fit every screen size in Roblox"]) {
+    assert.match(r(q), /UIAspectRatioConstraint/);
+  }
+  assert.match(r("how do I make my GUI not overlap"), /UIListLayout/);
+  assert.doesNotMatch(r("how do I make a floating health bar above an NPC"), /is a child of the NPC model/);
+  // Neighbour asks keep their own lessons: the new UI lessons must not steal generic asks.
+  assert.match(r("how do I make a button"), /ScreenGui/);
+  assert.doesNotMatch(r("how do I make a button"), /SoundService|MouseEnter/);
+  assert.doesNotMatch(r("how do I make a GUI button in Roblox"), /SoundService/);
+  assert.doesNotMatch(r("how do I make a shop GUI"), /ProximityPrompt/);
+  assert.match(r("how do I make a text label update"), /LocalScript/);
+  assert.doesNotMatch(r("how do I make a text label update"), /RichText/);
+  assert.match(r("how do I use a ProximityPrompt"), /ProximityPrompt/);
+  assert.match(r("how do I make a round timer that counts down and starts a round"), /round timer|counts down/i);
 });
 
 test("student training keeps chat speech prose whole and applies lesson weights to sampling", (t) => {
@@ -3079,8 +3600,7 @@ print(json.dumps(out))
   assert.match(data["write a poem about the ocean"].reply, /ocean/i);
   assert.match(data["write a poem about the ocean"].thinking, /3 short stanzas/, "the poem plan counts the stanzas it really writes");
   assert.match(data["what does serendipity mean?"].thinking, /meaning and an example/i);
-  assert.match(data["are you qwen?"].reply, /Forge V1\.0/, "a question about another model gets a plain Forge answer, not a gap");
-  assert.doesNotMatch(data["are you qwen?"].reply, /not sure about/i);
+  assert.match(data["are you qwen?"].reply, /^My own model did not write a reply to "are you qwen\?" this time\./, "an identity question has no feature-answer shortcut; the own model answers it in the app");
   assert.match(data["how do I make a custom widget in Roblox?"].reply, /^I do not have a reliable script for "custom widget" yet/);
   assert.match(data["what is the best pizza topping?"].reply, /no single best answer/i);
 });
@@ -3140,6 +3660,12 @@ prompts = [
     "what does Vector3.Magnitude mean?",
     "how do I use Magnitude",
     "what is a CFrame",
+    "what does Random:NextNumber do?",
+    "what does DateTime:ToLocalTime do?",
+    "what does Region3.new do?",
+    "what does Axes.new do?",
+    "what does RaycastResult.Instance mean?",
+    "what does Vector2:Dot do?",
     "how do I use PostAsync",
     "what is a RemoteEvent?",
     "if 3 apples cost $4.50 how much do 7 cost",
@@ -3208,7 +3734,7 @@ print(json.dumps(out))
   assert.match(data["how does FireServer work?"].reply, /RemoteEvent:FireServer/);
   const anchored = data["what does BasePart.Anchored do?"];
   assert.match(anchored.reply, /\*\*`BasePart:Anchored`\*\* is a property on the \*\*BasePart\*\* class/);
-  assert.match(anchored.reply, /basePart\.Anchored = value/);
+  assert.match(anchored.reply, /basePart\.Anchored = true/, "a bool property example uses a real bool value, not a placeholder");
   // Comparisons read naturally and cover Roblox choices.
   const remote = data["what is a RemoteEvent vs a RemoteFunction?"].reply;
   assert.match(remote, /Here is how RemoteEvent and RemoteFunction differ\./);
@@ -3283,18 +3809,21 @@ print(json.dumps(out))
   assert.match(procrastinate.reply, /two minutes/i);
   assert.match(procrastinate.thinking, /procrastinat/i);
   // Roblox datatype members answer with signature, description and a small example.
+  // The cards come from the bundled Roblox Creator Docs datatype index (real docs text).
   const components = data["what does CFrame:GetComponents do"];
   assert.match(components.reply, /\*\*`CFrame:GetComponents`\*\* is a method on the \*\*CFrame\*\* datatype/);
-  assert.match(components.reply, /12 numbers of the CFrame/);
+  assert.match(components.reply, /position of the CFrame/);
+  assert.match(components.reply, /rotation matrix/);
   assert.match(components.reply, /cf:GetComponents\(\)/);
   assert.match(components.thinking, /CFrame datatype/);
   const cfn = data["what does CFrame.new do?"];
   assert.match(cfn.reply, /\*\*`CFrame.new`\*\* is a constructor on the \*\*CFrame\*\* datatype/);
-  assert.match(cfn.reply, /CFrame\.new\(1, 1, 1\)/);
+  assert.match(cfn.reply, /CFrame\.new\(Vector3\.new\(0, 1, 0\)\)/);
+  assert.match(cfn.reply, /Call forms:/, "CFrame.new names its documented overloads");
   const dot = data["what does Vector3:Dot do"];
   assert.match(dot.reply, /\*\*`Vector3:Dot`\*\* is a method on the \*\*Vector3\*\* datatype/);
   assert.match(dot.reply, /dot product/);
-  assert.match(dot.reply, /vec:Dot\(Vector3\.new\(0, 1, 0\)\)/);
+  assert.match(dot.reply, /vector3:Dot\(Vector3\.new\(0, 1, 0\)\)/);
   assert.doesNotMatch(dot.reply, /Wikipedia/, "a datatype method must not fall back to an encyclopedia page");
   const hsv = data["what does Color3.fromHSV do?"];
   assert.match(hsv.reply, /\*\*`Color3.fromHSV`\*\* is a constructor on the \*\*Color3\*\* datatype/);
@@ -3302,14 +3831,32 @@ print(json.dumps(out))
   assert.match(hsv.reply, /Color3\.fromHSV\(1, 1, 1\)/);
   const scale = data["what does UDim2.fromScale do?"];
   assert.match(scale.reply, /\*\*`UDim2.fromScale`\*\* is a constructor on the \*\*UDim2\*\* datatype/);
-  assert.match(scale.reply, /UDim2\.fromScale\(1, 1\)/);
+  assert.match(scale.reply, /UDim2\.fromScale\(0, 0\)/);
   const tweenInfo = data["what does TweenInfo.new do?"];
   assert.match(tweenInfo.reply, /\*\*`TweenInfo.new`\*\* is a constructor on the \*\*TweenInfo\*\* datatype/);
   assert.match(tweenInfo.reply, /TweenInfo\.new\(1, Enum\.EasingStyle\.Quad, Enum\.EasingDirection\.Out\)/);
   assert.doesNotMatch(tweenInfo.reply, /A TweenInfo\.new is a data type/, "TweenInfo.new must not use the awkward class wording");
   const magnitude = data["what does Vector3.Magnitude mean?"];
-  assert.match(magnitude.reply, /\*\*`Vector3\.Magnitude`\*\* is a read-only property on the \*\*Vector3\*\* datatype/);
-  assert.match(magnitude.reply, /local value = vec\.Magnitude/);
+  assert.match(magnitude.reply, /\*\*`Vector3\.Magnitude`\*\* is a property on the \*\*Vector3\*\* datatype/);
+  assert.match(magnitude.reply, /The length of the Vector3/);
+  assert.match(magnitude.reply, /local value = vector3\.Magnitude/);
+  // Datatypes outside the old 11-item table answer from the docs index too.
+  const nextNumber = data["what does Random:NextNumber do?"];
+  assert.match(nextNumber.reply, /\*\*`Random:NextNumber`\*\* is a method on the \*\*Random\*\* datatype/);
+  assert.match(nextNumber.reply, /uniformly distributed over \[min, max\]/);
+  assert.match(nextNumber.reply, /random:NextNumber\(1, 1\)/);
+  const toLocal = data["what does DateTime:ToLocalTime do?"];
+  assert.match(toLocal.reply, /datetime:ToLocalTime\(\)/);
+  const region = data["what does Region3.new do?"];
+  assert.match(region.reply, /\*\*`Region3.new`\*\* is a constructor on the \*\*Region3\*\* datatype/);
+  assert.match(region.reply, /Region3\.new\(Vector3\.zero, Vector3\.zero\)/);
+  const axes = data["what does Axes.new do?"];
+  assert.match(axes.reply, /Axes\.new\(Enum\.Axis\.X, Enum\.Axis\.Z\)/, "Axes.new uses the code sample from the docs");
+  const hitInstance = data["what does RaycastResult.Instance mean?"];
+  assert.match(hitInstance.reply, /\*\*`RaycastResult\.Instance`\*\* is a property on the \*\*RaycastResult\*\* datatype/);
+  assert.match(hitInstance.reply, /local value = raycastresult\.Instance/);
+  const v2dot = data["what does Vector2:Dot do?"];
+  assert.match(v2dot.reply, /vector2:Dot\(Vector2\.new\(0, 0\)\)/);
   const useMagnitude = data["how do I use Magnitude"];
   assert.match(useMagnitude.reply, /Vector3\.Magnitude/, "a bare Magnitude ask must get the Vector3 property, not an astronomy page");
   assert.doesNotMatch(useMagnitude.reply, /astronomy|Wikipedia/i);
@@ -3364,4 +3911,279 @@ print(json.dumps(out))
   assert.match(data["what is the capital of France?"].reply, /Paris/);
   assert.match(data["why do we use pcall for DataStore?"].thinking, /pcall/);
   assert.match(data["how do I use Magnitude"].thinking, /Vector3\.Magnitude/);
+});
+
+test("chat answers give real platform help, clean definitions and no off-topic lessons", (t) => {
+  const python = skipIfNoPython(t);
+  if (!python) return;
+  const prompts = [
+    "how do I fix lag?",
+    "how do I make a respawn system?",
+    "how do I report a player?",
+    "how old is Roblox?",
+    "what are Robux?",
+    "how much does Robux cost?",
+    "what is Roblox Premium?",
+    "what is DevEx?",
+    "what are Roblox community standards?",
+    "how do I install Roblox Studio?",
+    "what is a game pass?",
+    "how do I make a game pass?",
+    "how do I make a game pass that gives speed?",
+    "how do I make a dev product?",
+    "what is a good first script?",
+    "my part falls through the floor",
+    "how do I make a player invisible?",
+    "how do I make an admin panel?",
+    "can I make a gun that kills everyone instantly?",
+    "how do I make a wall run?",
+    "how do I make a password door?",
+    "how do I make a keypad",
+    "how do I make a sound button",
+    "how do I make a shift lock",
+    "how do I make a part transparent",
+    "how do I make a glass window",
+    "how do I make water",
+    "how do I make a disappearing platform",
+    "how do I make a collectible coin",
+    "how do I make lightning",
+    "how do I make a game with a shop?",
+    "how do I make a coin that gives 10 coins",
+    "how do I make guns",
+    "how do I disable shift lock",
+    "what is a Place",
+    "what is a place in Roblox?",
+    "my GUI is not visible",
+    "how to make a part glow",
+    "make my character jump higher",
+    "how do I make a coin flip",
+    "how do I make a dice roll",
+    "what is a table?",
+    "what is ModuleScript?",
+    "how do I fix a memory leak?",
+    "give me a script that makes a part spin",
+    "what is a variable?",
+    "how do I round a number in Lua?",
+    "search for Roblox news",
+    "search a table in Lua",
+    "what is the weather in Tokyo?",
+    "what is the temperature in Tokyo?",
+    "is it raining in Paris?",
+    "what is the temperature in water?",
+    "what is the temperature in the ocean?",
+    "what is the weather in the ocean?",
+    "what is a memory leak?",
+    "is an admin panel script allowed?",
+    "what does BasePart.Material do?",
+    "how do I make a game?",
+    "what does BasePart.Anchored do?",
+    "how do I make an economy system in Roblox?",
+  ];
+  const script = [
+    "import json",
+    "import forge_reasoner as fr",
+    "prompts = " + JSON.stringify(prompts),
+    "out = {}",
+    "for prompt in prompts:",
+    "    state = fr.parse_state_from_prompt(prompt)",
+    "    prepared = fr.prepare(state)",
+    "    thinking, reply = fr.compose_answer(state, prepared)",
+    "    out[prompt] = {'thinking': thinking, 'reply': reply}",
+    "print(json.dumps(out))",
+  ].join("\n");
+  const run = runPython(python, script);
+  assert.equal(run.status, 0, run.stderr || run.stdout);
+  const data = JSON.parse(run.stdout);
+
+  const lag = data["how do I fix lag?"].reply;
+  assert.match(lag, /MicroProfiler/, "a short fix-lag ask gets the performance checklist");
+  assert.match(lag, /Touched/);
+  assert.match(lag, /Memory leaks/);
+  assert.doesNotMatch(lag, /ViewportFrame|CFrame\.Angles/, "fix lag must not return an unrelated script");
+
+  const respawn = data["how do I make a respawn system?"].reply;
+  assert.match(respawn, /CharacterAutoLoads/);
+  assert.match(respawn, /LoadCharacter/);
+  assert.doesNotMatch(respawn, /TeleportDestination/, "a respawn system is not a teleport pad");
+
+  const report = data["how do I report a player?"].reply;
+  assert.match(report, /choose Report/);
+  assert.match(report, /roblox\.com\/support/);
+  assert.doesNotMatch(report, /Celsius|Fahrenheit|tempsC/, "reporting a player is not a temperature script");
+
+  const age = data["how old is Roblox?"].reply;
+  assert.match(age, /September 1, 2006/);
+  assert.doesNotMatch(age, /Earth is about 4\.54/, "how old Roblox is must not return the age of Earth");
+
+  const robux = data["what are Robux?"].reply;
+  assert.match(robux, /virtual currency/);
+  assert.doesNotMatch(robux, /ROH-bloks|online game platform/, "Robux must not return the Roblox platform article");
+  assert.match(data["how much does Robux cost?"].reply, /80 Robux/);
+  assert.match(data["how much does Robux cost?"].reply, /differ by country/i);
+  assert.match(data["what is Roblox Premium?"].reply, /optional paid membership/);
+  const devex = data["what is DevEx?"].reply;
+  assert.match(devex, /Developer Exchange/);
+  assert.match(devex, /30,000 Robux/);
+  assert.doesNotMatch(devex, /Looking up/, "DevEx is a known Roblox term, not an unknown word");
+  assert.match(data["what are Roblox community standards?"].reply, /roblox\.com\/info\/community-standards/);
+
+  const install = data["how do I install Roblox Studio?"].reply;
+  assert.match(install, /roblox\.com\/download/);
+  assert.doesNotMatch(install, /GetService\("Studio"\)/, "installing Studio is not the Studio API service");
+
+  const pass = data["what is a game pass?"].reply;
+  assert.match(pass, /one-time Robux purchase/);
+  assert.match(pass, /UserOwnsGamePassAsync/);
+  assert.doesNotMatch(pass, /\*\*GamePassService\*\*/, "a game pass question is not the legacy service");
+  const makePass = data["how do I make a game pass?"].reply;
+  assert.match(makePass, /Monetization → Passes/);
+  assert.match(makePass, /UserOwnsGamePassAsync/);
+  const speedPass = data["how do I make a game pass that gives speed?"].reply;
+  assert.match(speedPass, /UserOwnsGamePassAsync/);
+  assert.match(speedPass, /WalkSpeed/, "a specific game pass request keeps its full server script");
+  assert.match(data["how do I make a dev product?"].reply, /ProcessReceipt/);
+
+  const firstScript = data["what is a good first script?"].reply;
+  assert.match(firstScript, /spinning Part/);
+  assert.match(firstScript, /RunService\.Heartbeat/);
+  assert.doesNotMatch(firstScript, /password/i, "a first script question must not return password advice");
+
+  const floor = data["my part falls through the floor"].reply;
+  assert.match(floor, /Anchored = true/);
+  assert.match(floor, /CanCollide = true/);
+  const invisible = data["how do I make a player invisible?"].reply;
+  assert.match(invisible, /LocalScript/);
+  assert.match(invisible, /Transparency/);
+  const admin = data["how do I make an admin panel?"].reply;
+  assert.match(admin, /ADMINS/);
+  assert.match(admin, /player\.Chatted/);
+  const gun = data["can I make a gun that kills everyone instantly?"].reply;
+  assert.match(gun, /Yes\. Roblox allows/);
+  assert.match(gun, /humanoid\.Health = 0/);
+
+  const wallRun = data["how do I make a wall run?"].reply;
+  assert.doesNotMatch(wallRun, /LadderBase|bounces back to your ears/, "a wall run must not return a ladder or echo lesson");
+  const passwordDoor = data["how do I make a password door?"].reply;
+  assert.doesNotMatch(passwordDoor, /A good password is long/, "a password door ask must not return password advice");
+  assert.doesNotMatch(passwordDoor, /LadderBase|Anchored = true/, "a password door ask must not return an unrelated door script");
+  assert.match(passwordDoor, /DoorCodeRemote/);
+  assert.match(passwordDoor, /remote\.OnServerEvent:Connect/);
+  assert.match(passwordDoor, /Instance\.new\("TextBox"\)/);
+  assert.match(data["how do I make a keypad"].reply, /PASSWORD/, "a keypad ask gets the code door scripts");
+
+  const soundButton = data["how do I make a sound button"].reply;
+  assert.match(soundButton, /Instance\.new\("TextButton"\)/);
+  assert.match(soundButton, /sound:Play\(\)/);
+  assert.match(soundButton, /Activated/, "the sound button uses Activated");
+  const shiftLock = data["how do I make a shift lock"].reply;
+  assert.match(shiftLock, /EnableMouseLockOption/);
+  assert.match(shiftLock, /Left Shift/);
+  const disableShiftLock = data["how do I disable shift lock"].reply;
+  assert.match(disableShiftLock, /EnableMouseLockOption/);
+  assert.match(disableShiftLock, /`false`/);
+  assert.doesNotMatch(disableShiftLock, /\*\*EnableMouseLockOption\*\* to `true`/, "a disable Shift Lock ask must not tell the user to enable it");
+  const transparent = data["how do I make a part transparent"].reply;
+  assert.match(transparent, /part\.Transparency = 0\.5/);
+  assert.match(transparent, /Enum\.Material\.Glass/);
+  assert.match(transparent, /CanCollide = false/, "an invisible walk-through Part needs CanCollide off");
+  assert.match(data["how do I make a glass window"].reply, /Enum\.Material\.Glass/, "a glass window ask gets the glass answer");
+  const water = data["how do I make water"].reply;
+  assert.match(water, /FillBlock/);
+  assert.match(water, /Enum\.Material\.Water/);
+  assert.doesNotMatch(water, /cups of water|Thirst/, "a Roblox water build ask must not return health advice");
+
+  const disappearing = data["how do I make a disappearing platform"].reply;
+  assert.match(disappearing, /part\.Transparency = 1/);
+  assert.match(disappearing, /Touched/);
+  assert.match(disappearing, /Anchored/);
+  const coinPickup = data["how do I make a collectible coin"].reply;
+  assert.match(coinPickup, /AMOUNT = 10/);
+  assert.match(coinPickup, /stat\.Value \+= AMOUNT/);
+  assert.match(coinPickup, /leaderstats/);
+  assert.doesNotMatch(coinPickup, /RESPAWN_SECONDS = 5/, "a collectible coin is the coin pickup recipe, not the 5-second disappearing part");
+  const coinTen = data["how do I make a coin that gives 10 coins"].reply;
+  assert.match(coinTen, /AMOUNT = 10/);
+  assert.doesNotMatch(coinTen, /coins\.Value \+= 1/, "the coin pickup keeps the requested amount");
+  const gameShop = data["how do I make a game with a shop?"].reply;
+  assert.match(gameShop, /Shop/);
+  assert.match(gameShop, /```lua/, "a game-with-shop ask keeps its shop lesson instead of a gap");
+  assert.doesNotMatch(gameShop, /I do not have a reliable script/);
+  const guns = data["how do I make guns"].reply;
+  assert.match(guns, /LookVector/);
+  assert.match(guns, /Handle/, "a plural gun ask gets the projectile tool recipe");
+  const lightning = data["how do I make lightning"].reply;
+  assert.match(lightning, /LightningTarget/);
+  assert.match(lightning, /CFrame\.lookAt/);
+  assert.doesNotMatch(lightning, /Light travels much faster than sound/, "a lightning build ask must not return a science fact");
+
+  const place = data["what is a Place"].reply;
+  assert.match(place, /one game world/);
+  assert.match(place, /Roblox Studio/);
+  assert.doesNotMatch(place, /nice place for a picnic/, "a Roblox Place ask must not return the everyday word");
+  assert.match(data["what is a place in Roblox?"].reply, /one game world/);
+  const guiDebug = data["my GUI is not visible"].reply;
+  assert.match(guiDebug, /For GUI problems/, "a hidden GUI ask gets the GUI debug checklist");
+  assert.match(guiDebug, /I can help debug it/);
+  assert.doesNotMatch(guiDebug, /Shop button/, "a hidden GUI ask must not return a shop GUI script");
+
+  const glow = data["how to make a part glow"].reply;
+  assert.match(glow, /Enum\.Material\.Neon/);
+  assert.match(glow, /Instance\.new\("PointLight"\)/);
+  const jump = data["make my character jump higher"].reply;
+  assert.match(jump, /humanoid\.UseJumpPower = true/);
+  assert.match(jump, /humanoid\.JumpPower = JUMP_POWER/);
+  const coin = data["how do I make a coin flip"].reply;
+  assert.match(coin, /math\.random\(1, 2\)/);
+  assert.match(coin, /math\.random\(1, 6\)/);
+  assert.match(coin, /server Script/, "a random result that gives rewards must run on the server");
+  assert.match(data["how do I make a dice roll"].reply, /math\.random\(1, 6\)/);
+
+  const table = data["what is a table?"].reply;
+  assert.match(table, /container that holds several values/);
+  assert.doesNotMatch(table, /weak table/i, "a table definition does not get a weak-table body sentence");
+  const variable = data["what is a variable?"].reply;
+  assert.match(variable, /named place that stores a value/);
+  assert.doesNotMatch(variable, /three kinds of variables/i, "a variable definition does not get a stitched doc fragment");
+
+  const round = data["how do I round a number in Lua?"].reply;
+  assert.match(round, /math\.round/);
+  assert.match(round, /string\.format/);
+  assert.match(round, /math\.round\(x \* 10\) \/ 10/);
+
+  const module = data["what is ModuleScript?"].reply;
+  assert.match(module, /reusable piece of Luau code/);
+  assert.doesNotMatch(module, /script type that runs once/, "a complete definition does not get a second definition stitched from the doc page");
+  const memoryLeak = data["how do I fix a memory leak?"].reply;
+  assert.match(memoryLeak, /MicroProfiler/);
+  assert.match(memoryLeak, /Memory leaks/);
+  const spinScript = data["give me a script that makes a part spin"].reply;
+  assert.match(spinScript, /Heartbeat/);
+  assert.match(spinScript, /CFrame\.Angles/);
+  assert.doesNotMatch(spinScript, /I do not have a reliable script/, "a script request that names a known lesson keeps that lesson");
+
+  const search = data["search for Roblox news"];
+  assert.equal(search.reply, 'Looking up "Roblox news" in StudioForge Search.', "an explicit search asks the app to run StudioForge Search");
+  assert.doesNotMatch(search.reply, /math\.huge/, "a search request must not return a math lesson");
+  const weather = data["what is the weather in Tokyo?"];
+  assert.equal(weather.reply, 'Looking up "weather in Tokyo" in StudioForge Search.', "live weather asks the app to run StudioForge Search");
+  assert.doesNotMatch(weather.reply, /Tokyo Metropolis|most populous city/, "a weather question must not return city facts");
+  assert.equal(data["what is the temperature in Tokyo?"].reply, 'Looking up "weather in Tokyo" in StudioForge Search.');
+  assert.equal(data["is it raining in Paris?"].reply, 'Looking up "weather in Paris" in StudioForge Search.');
+  assert.doesNotMatch(data["what is the temperature in water?"].reply, /Looking up/, "a science temperature question is not a weather lookup");
+  assert.doesNotMatch(data["what is the temperature in the ocean?"].reply, /Looking up/);
+  assert.doesNotMatch(data["what is the weather in the ocean?"].reply, /Looking up/);
+  assert.doesNotMatch(data["search a table in Lua"].reply, /Looking up/, "a local 'search a table' ask is not a web lookup");
+
+  const leakDefinition = data["what is a memory leak?"].reply;
+  assert.doesNotMatch(leakDefinition, /MicroProfiler|Lag usually comes/, "a memory leak definition is not the fix-lag checklist");
+  const adminRules = data["is an admin panel script allowed?"].reply;
+  assert.doesNotMatch(adminRules, /ADMINS|admin UserId list/, "a rules ask about an admin panel is not the admin script");
+  const material = data["what does BasePart.Material do?"].reply;
+  assert.match(material, /local value = basePart\.Material/);
+  assert.doesNotMatch(material, /= value/, "an enum property example never prints a placeholder value");
+  assert.doesNotMatch(data["how do I make a game?"].reply, /intro screen|game pass ownership/, "a whole-game ask is not an intro-screen or game-pass lesson");
+
+  assert.match(data["what does BasePart.Anchored do?"].reply, /basePart\.Anchored = true/);
+  assert.match(data["how do I make an economy system in Roblox?"].reply, /leaderstats/);
+  assert.match(data["how do I make an economy system in Roblox?"].reply, /RemoteEvent/);
 });

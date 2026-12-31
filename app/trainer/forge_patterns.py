@@ -2975,7 +2975,7 @@ def _match_mobile_detect(lower: str) -> bool:
 def _match_part_disappear(lower: str) -> bool:
     if _has(lower, r"\breward\s+parts?\b"):
         return True
-    return _has(lower, r"\b(?:disappear(?:s|ing)?|vanish(?:es|ing)?|destroy(?:s|ing)?|remove(?:s|ing)?)\b") and _has(lower, r"\b(?:touch(?:ed)?|part)\b")
+    return _has(lower, r"\b(?:disappear(?:s|ing)?|vanish(?:es|ing)?|destroy(?:s|ing)?|remove(?:s|ing)?)\b") and _has(lower, r"\b(?:touch(?:ed)?|part|platform|tile|floor|bridge|block)\b")
 
 
 def _match_sword_tool(lower: str) -> bool:
@@ -3016,7 +3016,7 @@ def _match_coin_pickup(lower: str) -> bool:
     return _has(
         lower,
         r"\bcoins?\s*(?:pickups?|collect\w*|parts?|models?|items?)\b|\bpickups?\s+coins?\b|\bpickups?\b[^.?!]{0,25}\bcoins?\b|"
-        r"\bcoins?\s+that\s+(?:give|gives|adds?|rewards?)\b|\bcollect(?:able)?\s+coins?\b|\bcoin\s+on\s+(?:touch|collect)\b",
+        r"\bcoins?\s+that\s+(?:give|gives|adds?|rewards?)\b|\bcollect(?:able|ible)\s+coins?\b|\bcoin\s+on\s+(?:touch|collect)\b",
     )
 
 
@@ -3146,7 +3146,7 @@ def _match_projectile(lower: str) -> bool:
         lower,
         r"\bprojectile\b|\bbullet\b|\b(?:tool|gun|blaster|launcher)\b.*\b(?:shoots?|shooting|fires?|firing|launch(?:es)?|projectile)\b|"
         r"\b(?:shoots?|shooting|fires?|firing)\b.*\b(?:tool|gun|blaster|launcher|projectile)\b|"
-        r"\b(?:make|create|build)\s+(?:me\s+)?(?:a\s+|an\s+)?(?:basic\s+|simple\s+|working\s+|shooting\s+)?(?:gun|blaster|pistol|rifle|laser(?:\s+gun)?|bow|slingshot|zapper)\b",
+        r"\b(?:make|create|build)\s+(?:me\s+)?(?:a\s+|an\s+)?(?:basic\s+|simple\s+|working\s+|shooting\s+)?(?:guns?|blasters?|pistols?|rifles?|lasers?(?:\s+guns?)?|bows?|slingshots?|zappers?)\b",
     )
 
 
@@ -3238,6 +3238,16 @@ def _match_error_argument_missing(lower: str) -> bool:
 
 
 def _match_health_bar(lower: str) -> bool:
+    # A bar above an NPC, enemy or part is a BillboardGui scripting lesson, not the on-screen HUD
+    # recipe; keep this recipe for the player's own screen health bar.
+    if _has(
+        lower,
+        r"\b(?:floating|overhead|above|over)\b[^.?!]{0,30}\b(?:health\s*bar|hp\s*bar)\b|"
+        r"\b(?:health\s*bar|hp\s*bar)\b[^.?!]{0,30}\b(?:npc|enem(?:y|ies)|mob|boss|monster|billboard)\b|"
+        r"\b(?:npc|enem(?:y|ies)|mob|boss|monster)\s+(?:health\s*bar|hp\s*bar)\b|"
+        r"\bbillboard\s*gui\b",
+    ):
+        return False
     return _has(lower, r"\bhealth\s*bar\b|\bhp\s*bar\b|\bhealth\s+(?:gui|ui|hud)\b")
 
 

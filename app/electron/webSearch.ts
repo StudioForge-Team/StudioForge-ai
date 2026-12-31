@@ -81,6 +81,8 @@ export type WebSearchSummary = {
   intent: SearchIntent;
   pagesRead: number;
   citations: Array<{ id: number; title: string; url?: string; siteName?: string }>;
+  /** Follow-up queries that ran in the deep search pass (empty when it was skipped or not needed). */
+  deepQueries: string[];
 };
 
 type Candidate = SearchResultItem & {
@@ -183,7 +185,7 @@ const PROVIDER_WEIGHT: Record<string, number> = {
 };
 
 const USED_ORDER = ["StudioForge Index", "Local clock", "Web cache", "Open-Meteo", "Bing", "Google News", "Wikipedia", "Roblox DevForum", "MDN", "DuckDuckGo"];
-const AUTHORITATIVE_HOST = /(^|\.)(wikipedia\.org|developer\.mozilla\.org|lua\.org|create\.roblox\.com|roblox\.com|nodejs\.org|python\.org)$/i;
+const AUTHORITATIVE_HOST = /(^|\.)(wikipedia\.org|developer\.mozilla\.org|lua\.org|create\.roblox\.com|roblox\.com|nodejs\.org|python\.org|britannica\.com|reuters\.com|apnews\.com|bbc\.com|bbc\.co\.uk|nytimes\.com)$/i;
 const META_PROMO = /\b(?:welcome back|hello (?:everyone|guys|friends)|today i(?:['’]m| am|['’]ll| will) (?:be )?(?:gonna |going to )?(?:show|showing|teach|teaching)|in this (?:video|tutorial|guide)|let['’]?s get started|hope you enjoy|don['’]?t forget to (?:like|subscribe)|subscribe to my|step-by-step guide (?:on|to) how to)\b/i;
 
 const wmoWeather: Record<number, string> = {
@@ -236,6 +238,61 @@ export function webSearchQuery(request: string): string {
     .replace(/\s+/g, " ")
     .trim()
     .slice(0, 180);
+}
+
+// Measure words that turn a question into a sharper follow-up search ("how tall is mount
+// everest" → "mount everest height") so the deep search pass finds pages that state the answer.
+const MEASURE_WORDS: Record<string, string> = {
+  tall: "height", high: "height", deep: "depth", old: "age", far: "distance", fast: "speed",
+  big: "size", large: "size", long: "length", wide: "width", heavy: "weight", hot: "temperature",
+  cold: "temperature", many: "number", much: "price", cost: "price",
+};
+
+/**
+ * Follow-up queries for the deep search pass. Each one keeps the subject, drops question filler
+ * and adds the word the answer likely uses ("mount everest height", "france population",
+ * "roblox tutorial"), so extra sources and facts turn up when the first wording is thin.
+ */
+export function deepSearchQueries(
+  query: string,
+  intent: SearchIntent = "fact",
+  terms: string[] = searchTerms(query),
+): string[] {
+  const clean = (query ?? "").replace(/\s+/g, " ").trim();
+  if (!clean) return [];
+  const list = terms.filter((term) => term.length > 1);
+  const subject = (list.length ? list : searchTerms(clean)).slice(0, 6).join(" ").trim() || clean;
+  const lower = clean.toLowerCase();
+  const variants: string[] = [];
+  const add = (value: string): void => {
+    const text = value.replace(/\s+/g, " ").trim();
+    if (text.length < 2 || text.length > 160) return;
+    const key = text.toLowerCase();
+    if (key === lower || variants.some((entry) => entry.toLowerCase() === key)) return;
+    variants.push(text);
+  };
+  const q = clean.toLowerCase();
+  if (intent === "weather") return [];
+  if (intent === "howto") add(`${subject} tutorial`);
+  else if (intent === "comparison") add(`${subject} difference`);
+  else if (intent === "news") add(`${subject} news today`);
+  else if (intent === "number") {
+    if (/\bhow many people\b|\bpopulation\b/.test(q)) {
+      const place = list.filter((term) => !/^(?:people|live|lives|living|residents|inhabitants)$/.test(term)).join(" ");
+      add(`${place || subject} population`);
+    } else {
+      const measure = Object.keys(MEASURE_WORDS).find((word) => new RegExp(`\\b(?:how\\s+)?${word}\\b`).test(q));
+      if (measure) {
+        const answerWord = MEASURE_WORDS[measure];
+        const core = list.filter((term) => MEASURE_WORDS[term] !== answerWord && term !== answerWord).join(" ");
+        add(`${core || subject} ${answerWord}`);
+      }
+    }
+  } else {
+    add(`${subject} wiki`);
+  }
+  add(subject);
+  return variants.slice(0, 2);
 }
 
 type ClockQuestion = { wantTime: boolean; wantDate: boolean; place: string; zone: string };
@@ -950,13 +1007,19 @@ function intentCueScore(sentence: string, intent: SearchIntent): number {
   }
 }
 
+// Wikipedia lead sentences often carry IPA and native-name notes in brackets:
+// "Canberra (/ ˈkænbrə / ⓘ KAN-brə; Ngunawal: Kanbarra) is ..." → "Canberra is ...".
+const PRONUNCIATION_NOTE = /\s*\([^()]*?(?:\/[^()]{0,80}\/|ⓘ|[ˈˌ]|[;,-]\s*[A-Z][a-z]+:\s)[^()]*\)/g;
+
 function cleanEvidenceSentence(value: string): string {
-  const api = value.match(/^Returns:\s*\([^)]*\)\s*Method:\s*([\w.:]+)\s*Signature:\s*.*?\):\s*\([^)]*\)\s+(.+)$/i);
+  // Drop pronunciation brackets first so both the API form and plain prose get clean text.
+  const stripped = value.replace(PRONUNCIATION_NOTE, " ").replace(/\s+/g, " ").trim();
+  const api = stripped.match(/^Returns:\s*\([^)]*\)\s*Method:\s*([\w.:]+)\s*Signature:\s*.*?\):\s*\([^)]*\)\s+(.+)$/i);
   if (api) {
     const description = api[2].trim();
     return `${api[1]} ${description.charAt(0).toLowerCase()}${description.slice(1)}`;
   }
-  const cleaned = value
+  const cleaned = stripped
     .replace(/^(?:Class|Service|Enum|Datatype|Library|Event|Property|Method|Callback):\s*[^.\n]{1,80}?>\s*/i, "")
     .replace(/\s+>\s+/g, " ")
     .replace(/^(?:Methods?|Events?|Properties?|Callbacks?|Functions?)\s+(?=(?:Returns:|Method:|Signature:|Property:|Event:|Callback:))/i, "")
@@ -979,6 +1042,31 @@ function overlapRatio(left: string, right: string): number {
   let shared = 0;
   for (const word of leftWords) if (rightWords.has(word)) shared += 1;
   return shared / (leftWords.size + rightWords.size - shared);
+}
+
+const MEASURE_NUMBER = /\b\d[\d,]*(?:\.\d+)?\s*(?:m\b|meters?|metres?|ft\b|feet|inches?|km\b|kilomet(?:er|re)s?|miles?|mi\b|kg\b|kilograms?|grams?|pounds?|lbs?\b|mph|km\/h|m\/s|°[cf]?|degrees?|percent|%|million|billion|trillion|thousand|years?|yrs?|people|residents|inhabitants)\b/gi;
+
+/** True when two sentences state the same measured value (8,848.86 m and 29,032 ft count as the same fact). */
+function repeatsMeasure(left: string, right: string): boolean {
+  const values = (text: string): number[] => (text.match(MEASURE_NUMBER) ?? [])
+    .map((chunk) => Number((chunk.match(/^\d[\d,]*(?:\.\d+)?/) ?? [""])[0].replace(/,/g, "")))
+    .filter((value) => Number.isFinite(value) && value > 0);
+  const a = values(left);
+  const b = values(right);
+  if (!a.length || !b.length) return false;
+  return a.some((x) => b.some((y) => Math.abs(x - y) <= Math.max(0.5, Math.max(x, y) * 0.011)));
+}
+
+const RESTATE_STOP = /^(?:the|and|for|with|that|this|from|are|was|were|has|have|had|its|their|into|over|about|which|who|what|when|where|also|than|then|been|being|will|would|can|could|should|they|them|there|here)$/;
+
+/** True when a short sentence only repeats facts the lead sentence already states. */
+function restatesLead(entry: string, lead: string): boolean {
+  if (entry.length > 140) return false;
+  const words = (text: string): string[] => [...new Set((text.toLowerCase().match(/[a-z0-9]{3,}/g) ?? []).filter((word) => !RESTATE_STOP.test(word)))];
+  const entryWords = words(entry);
+  const leadWords = new Set(words(lead));
+  if (entryWords.length < 2 || leadWords.size < 2) return false;
+  return entryWords.every((word) => leadWords.has(word));
 }
 
 // Junk sentences that must never become a cited answer: Wikipedia footnote lines ("I. ^ Eiffel
@@ -1094,7 +1182,7 @@ function buildEvidence(candidates: Candidate[], terms: string[], intent: SearchI
   const evidence: Evidence[] = [];
   const seenSentences = new Set<string>();
   let order = 0;
-  candidates.slice(0, 6).forEach((candidate, candidateIndex) => {
+  candidates.slice(0, 8).forEach((candidate, candidateIndex) => {
     if (candidate.provider === "Open-Meteo") return;
     const sentences: string[] = [];
     if (candidate.text) sentences.push(...splitSentences(candidate.text).slice(0, 95));
@@ -1184,6 +1272,15 @@ function buildEvidence(candidates: Candidate[], terms: string[], intent: SearchI
       }
     }
   });
+  // Deep search reads several sources: a sentence that another source says almost the same
+  // thing about is stronger than a lone claim, so corroborated facts win the lead.
+  const topEvidence = evidence.slice().sort((left, right) => right.score - left.score || left.order - right.order).slice(0, 48);
+  for (const entry of topEvidence) {
+    if (entry.fromTitle) continue;
+    const supported = topEvidence.some((other) => other !== entry && !other.fromTitle
+      && other.sourceKey !== entry.sourceKey && overlapRatio(entry.sentence, other.sentence) >= 0.42);
+    if (supported) entry.score += 0.9;
+  }
   evidence.sort((left, right) => right.score - left.score || left.order - right.order);
   return evidence;
 }
@@ -1301,7 +1398,7 @@ async function readLivePage(
 }
 
 function emptySummary(query: string): WebSearchSummary {
-  return { query, summary: "", bullets: [], results: [], source: "None", used: [], intent: "fact", pagesRead: 0, citations: [] };
+  return { query, summary: "", bullets: [], results: [], source: "None", used: [], intent: "fact", pagesRead: 0, citations: [], deepQueries: [] };
 }
 
 /** Run a StudioForge Search lookup. Never throws: failures come back as an empty or partial result. */
@@ -1314,8 +1411,11 @@ export async function searchWeb(query: string, dependencies: WebSearchDependenci
   const started = now();
   const deadline = started + timeoutMs;
   const remaining = (): number => Math.max(200, deadline - now());
-  const discoveryDeadline = started + Math.min(Math.max(400, timeoutMs * 0.55), 5_500);
+  const discoveryDeadline = started + Math.min(Math.max(300, timeoutMs * 0.45), 5_000);
   const discoveryRemaining = (): number => Math.max(200, Math.min(discoveryDeadline, deadline) - now());
+  // Deep search gets its own later deadline so follow-up queries never eat the page-reading time.
+  const deepDeadline = started + Math.min(Math.max(450, timeoutMs * 0.66), 7_200);
+  const deepRemaining = (): number => Math.max(200, Math.min(deepDeadline, deadline) - now());
   const signal = dependencies.signal;
   const terms = searchTerms(clean);
   const intent = classifyIntent(`${query ?? ""} ${clean}`);
@@ -1349,6 +1449,7 @@ export async function searchWeb(query: string, dependencies: WebSearchDependenci
       intent: "fact",
       pagesRead: 0,
       citations: [{ id: 1, title: clock.title, siteName: "StudioForge clock" }],
+      deepQueries: [],
     };
   }
   progress("index", `StudioForge Search: checking its local index for "${clean}"…`);
@@ -1369,6 +1470,7 @@ export async function searchWeb(query: string, dependencies: WebSearchDependenci
       intent,
       pagesRead: 0,
       citations: [],
+      deepQueries: [],
     };
   }
   const place = intent === "weather" ? weatherPlace(clean) : "";
@@ -1440,10 +1542,69 @@ export async function searchWeb(query: string, dependencies: WebSearchDependenci
       intent,
       pagesRead: 0,
       citations: [{ id: 1, title: weatherItem.title, ...(weatherItem.url ? { url: weatherItem.url } : {}), siteName: "Open-Meteo" }],
+      deepQueries: [],
     };
   }
 
-  const hasFreshNews = intent === "news" && bingNews.length + googleNews.length > 0;
+  // Deep search: ask follow-up queries with the question filler removed and the answer word
+  // added, then merge what they find with the first pass. It runs only while its own deadline
+  // has time left, so a slow first pass never delays the reply.
+  const plannedDeepQueries = deepSearchQueries(clean, intent, terms);
+  const deepQueries: string[] = [];
+  const deepBingWeb: SearchResultItem[] = [];
+  const deepBingNews: SearchResultItem[] = [];
+  const deepGoogleNews: SearchResultItem[] = [];
+  const deepHtml: SearchResultItem[] = [];
+  let deepWiki: { item: SearchResultItem; text: string } | null = null;
+  const deepDeadlineAt = Math.min(deepDeadline, deadline);
+  if (plannedDeepQueries.length && now() < deepDeadlineAt - 250) {
+    deepQueries.push(...plannedDeepQueries);
+    const timeout = (): number => Math.max(50, deepRemaining());
+    const withinDeep = <T>(promise: Promise<T>, fallback: T): Promise<T> => settleWithin(promise, fallback, Math.max(50, deepRemaining()));
+    const wantsDeepWiki = !wiki && intent !== "news";
+    const wikiNull = null as { item: SearchResultItem; text: string } | null;
+    const rounds = await Promise.allSettled(plannedDeepQueries.map(async (variant) => {
+      const webPromise = withinDeep(bingRss(variant, false, fetchImpl, timeout(), signal), [] as SearchResultItem[]);
+      const newsPromise = intent === "news"
+        ? withinDeep(bingRss(variant, true, fetchImpl, timeout(), signal), [] as SearchResultItem[])
+        : Promise.resolve([] as SearchResultItem[]);
+      const googlePromise = intent === "news"
+        ? withinDeep(googleNewsRss(variant, fetchImpl, timeout(), signal), [] as SearchResultItem[])
+        : Promise.resolve([] as SearchResultItem[]);
+      const htmlPromise = withinDeep(duckduckgoHtml(variant, fetchImpl, timeout(), signal), [] as SearchResultItem[]);
+      const wikiPromise = wantsDeepWiki
+        ? withinDeep(wikipediaSummary(variant, terms, fetchImpl, timeout(), signal), wikiNull)
+        : Promise.resolve(wikiNull);
+      const [webR, newsR, googleR, htmlR, wikiR] = await Promise.allSettled([
+        webPromise, newsPromise, googlePromise, htmlPromise, wikiPromise,
+      ]);
+      return {
+        web: take(webR, [] as SearchResultItem[]),
+        news: take(newsR, [] as SearchResultItem[]),
+        googleNews: take(googleR, [] as SearchResultItem[]),
+        html: take(htmlR, [] as SearchResultItem[]),
+        wiki: take(wikiR, wikiNull),
+      };
+    }));
+    for (const round of rounds) {
+      if (round.status !== "fulfilled") continue;
+      deepBingWeb.push(...round.value.web);
+      deepBingNews.push(...round.value.news);
+      deepGoogleNews.push(...round.value.googleNews);
+      deepHtml.push(...round.value.html);
+      if (!deepWiki && round.value.wiki) deepWiki = round.value.wiki;
+    }
+  }
+  const wikiFound = wiki ?? deepWiki;
+  const newsItems = [...bingNews, ...deepBingNews, ...googleNews, ...deepGoogleNews];
+  const hasFreshNews = intent === "news" && newsItems.length > 0;
+  // The local index follows the same sharper wording, so a cached page or a Roblox doc that
+  // matches the follow-up query joins the first-pass hits.
+  const deepIndexHits = deepQueries.length
+    ? deepQueries.flatMap((variant) => index.searchDetailed(variant, wantsIndex ? 4 : 12)
+      .filter((hit) => wantsIndex || hit.result.cached)
+      .slice(0, 4))
+    : [];
   const rawCandidates: Candidate[] = [];
   const addRaw = (item: SearchResultItem | null | undefined, extra: Partial<Candidate> = {}): void => {
     if (!item || !item.title.trim()) return;
@@ -1458,18 +1619,19 @@ export async function searchWeb(query: string, dependencies: WebSearchDependenci
   };
 
   if (!hasFreshNews) {
-    for (const hit of indexHits) addRaw(hit.result, { text: hit.doc.text, score: 0 });
-    if (wiki) addRaw(wiki.item, { text: wiki.text });
+    for (const hit of [...indexHits, ...deepIndexHits]) addRaw(hit.result, { text: hit.doc.text, score: 0 });
+    if (wikiFound) addRaw(wikiFound.item, { text: wikiFound.text });
     if (instant) addRaw(instant);
     for (const item of html) addRaw(item);
+    for (const item of deepHtml) addRaw(item);
     for (const item of devforum) addRaw(item);
     for (const item of mdn) addRaw(item);
-    for (const item of bingWeb) addRaw(item, { fromNewsFeed: false });
+    for (const item of [...bingWeb, ...deepBingWeb]) addRaw(item, { fromNewsFeed: false });
     if (intent === "news") {
-      for (const item of [...bingNews, ...googleNews]) addRaw(item, { fromNewsFeed: true });
+      for (const item of newsItems) addRaw(item, { fromNewsFeed: true });
     }
   } else {
-    for (const item of [...bingNews, ...googleNews]) addRaw(item, { fromNewsFeed: true });
+    for (const item of newsItems) addRaw(item, { fromNewsFeed: true });
   }
 
   const scored: Candidate[] = [];
@@ -1500,19 +1662,19 @@ export async function searchWeb(query: string, dependencies: WebSearchDependenci
     };
     merged.set(key, mergedCandidate);
   }
-  let ranked = [...merged.values()].sort((left, right) => right.score - left.score).slice(0, 8);
+  let ranked = [...merged.values()].sort((left, right) => right.score - left.score).slice(0, 10);
 
   // News: keep the answer to fresh headlines; read full pages only for other intents.
   if (intent !== "news" && now() < deadline - 400) {
     const readable = ranked
       .filter((candidate) => candidate.url && !candidate.fromIndex && !candidate.read && candidate.provider !== "Wikipedia" && candidate.provider !== "Open-Meteo" && isSafeHttpUrl(candidate.url))
-      .slice(0, 2);
+      .slice(0, 4);
     if (readable.length) {
       progress("reading", `StudioForge Search: reading ${readable.length} page${readable.length === 1 ? "" : "s"} for "${clean}"…`);
-      const readBudget = Math.max(50, Math.min(remaining(), 3_800));
+      const readBudget = Math.max(50, Math.min(remaining(), 4_400));
       const reads = await Promise.allSettled(
         readable.map((candidate) => settleWithin(
-          readLivePage(candidate, terms, fetchImpl, () => Math.min(remaining(), 3_800), signal, dependencies.lookupHost),
+          readLivePage(candidate, terms, fetchImpl, () => Math.min(remaining(), 4_400), signal, dependencies.lookupHost),
           null,
           readBudget,
         )),
@@ -1556,26 +1718,47 @@ export async function searchWeb(query: string, dependencies: WebSearchDependenci
   let summary = "";
   let bullets: string[] = [];
   if (lead) {
-    const leadId = cite(lead.candidate);
-    summary = `${trimSentence(lead.sentence, 420)} [${leadId}]`;
+    // News cites in display order inside the digest below; its lead sentence is cited only when
+    // the digest is empty and that sentence itself is shown.
+    if (intent === "news") {
+      summary = trimSentence(lead.sentence, 420);
+    } else {
+      const leadId = cite(lead.candidate);
+      summary = `${trimSentence(lead.sentence, 420)} [${leadId}]`;
+    }
+  } else if (ranked.length && intent !== "news") {
+    // No sentence passed every quality rule, so the best page still gets one plain summary
+    // line instead of a bare list of links.
+    const top = ranked[0];
+    const text = trimSentence(top.snippet || top.title, 320).replace(/[.…\s]+$/, "");
+    if (text.length >= 20) summary = `${text}. [${cite(top)}]`;
   }
 
   if (intent === "news") {
-    const leadKey = lead ? lead.sourceKey : "";
-    const seenBullet = new Set<string>(leadKey ? [leadKey] : []);
+    // A news answer is a short digest: each top story gets its headline, source, date and one
+    // plain sentence, including the lead story, so no headline is lost behind the summary.
+    const seenBullet = new Set<string>();
+    const seenHeadlines: string[] = [];
     for (const candidate of ranked) {
       const key = candidateKey(candidate);
       if (seenBullet.has(key) || candidate.provider === "Open-Meteo") continue;
+      const headline = trimSentence(candidate.title, 170);
+      // The same story often arrives from two feeds under different links; keep one copy.
+      if (seenHeadlines.some((already) => overlapRatio(headline, already) > 0.55)) continue;
       seenBullet.add(key);
+      seenHeadlines.push(headline);
       const id = cite(candidate);
       const date = shortDate(candidate.publishedAt);
       const sourceLabel = candidate.siteName || hostOf(candidate.url) || "Web";
-      const headline = trimSentence(candidate.title, 170);
-      bullets.push(`${headline} — ${sourceLabel}${date ? `, ${date}` : ""} [${id}]`);
+      const rawDetail = trimSentence(candidate.snippet ?? "", 180);
+      const detail = rawDetail && !rawDetail.endsWith("…") && overlapRatio(rawDetail, headline) <= 0.6 ? `: ${rawDetail}` : "";
+      bullets.push(`${headline} — ${sourceLabel}${date ? `, ${date}` : ""}${detail} [${id}]`);
       if (bullets.length >= 3) break;
     }
-    // When no summary sentence was found, the first headline is the safest lead.
-    if (!summary && bullets.length) summary = "";
+    if (!bullets.length && lead) {
+      const leadId = cite(lead.candidate);
+      summary = `${summary} [${leadId}]`;
+    }
   } else if (lead) {
     const chosen: Evidence[] = [];
     const leadHost = hostOf(lead.candidate.url);
@@ -1586,9 +1769,18 @@ export async function searchWeb(query: string, dependencies: WebSearchDependenci
       if (allowLowQuality && chosen.length > 0) break;
       for (const entry of evidence.slice(1)) {
         if (entry.fromTitle || entry.sentence.endsWith("?")) continue;
+        // A supporting point must still measure the same thing the question asks about, so a
+        // side fact (a population growing, a nearby sea) never joins a numeric answer.
+        if (intent === "number" && measureCueScore(entry.sentence, clean) <= 0) continue;
+        if ((intent === "definition" || intent === "person" || intent === "date") && intentCueScore(entry.sentence, intent) <= 0) continue;
         if (entry.matchedInSentence < bulletRequired) continue;
         if (entry.score < 4.2) continue;
         if (overlapRatio(entry.sentence, lead.sentence) > 0.62) continue;
+        if (restatesLead(entry.sentence, lead.sentence)) continue;
+        // A second source that repeats the same measurement in other units (meters, then feet)
+        // adds no new fact, so the summary says it once.
+        if (repeatsMeasure(entry.sentence, lead.sentence)) continue;
+        if (chosen.some((already) => repeatsMeasure(entry.sentence, already.sentence))) continue;
         const lowQuality = trustBoost(hostOf(entry.candidate.url)) < 0;
         if (!allowLowQuality && lowQuality) continue;
         const sameCandidate = entry.sourceKey === lead.sourceKey;
@@ -1631,34 +1823,44 @@ export async function searchWeb(query: string, dependencies: WebSearchDependenci
   const source: WebSearchSource = used.length > 1
     ? "Mixed"
     : ((used[0] as WebSearchSource | undefined) ?? "None");
-  progress("done", `StudioForge Search: found ${results.length} source${results.length === 1 ? "" : "s"} for "${clean}".`);
-  return { query: clean, summary, bullets, results, source, used, intent, pagesRead, citations };
+  progress("done", `StudioForge Search: found ${results.length} source${results.length === 1 ? "" : "s"} and summarized ${pagesRead} read page${pagesRead === 1 ? "" : "s"} for "${clean}".`);
+  return { query: clean, summary, bullets, results, source, used, intent, pagesRead, citations, deepQueries };
 }
 
-/** A short grounded reply with numbered citations and source links, used when Forge V1.0 searches. */
+/**
+ * Turn a StudioForge Search lookup into a short, natural answer. The reply is a summary, not a
+ * list of results: one paragraph (or a short news digest for news asks) where each `[1]`-style
+ * citation is a clickable link to the page that supports that sentence.
+ */
 export function formatWebAnswer(search: WebSearchSummary): string {
   const query = search.query || "your question";
   if (!search.results.length && !search.summary) {
     return `StudioForge Search could not find a clear web result for "${query}" just now. Check your internet connection and try again, or make the search phrase shorter.`;
   }
-  const lines: string[] = [`StudioForge Search results for "${query}":`, ""];
-  if (search.summary) lines.push(search.summary);
-  const bullets = search.bullets ?? [];
-  if (bullets.length) {
-    lines.push("", search.intent === "news" ? "Top stories:" : "Key points:");
-    for (const bullet of bullets) lines.push(`- ${bullet}`);
+  const links = new Map<number, string>();
+  for (const source of search.citations ?? []) {
+    if (Number.isFinite(source.id) && source.url && /^https?:\/\//i.test(source.url)) links.set(source.id, source.url);
   }
-  if (search.results.length) {
-    const sources = search.results.slice(0, 5);
-    lines.push("", "Sources:");
-    sources.forEach((item, index) => {
-      const name = item.siteName && !item.title.toLowerCase().includes(item.siteName.toLowerCase()) ? ` — ${item.siteName}` : "";
-      lines.push(`${index + 1}. ${item.title}${name}${item.url ? `: ${item.url}` : ""}`);
-    });
+  // [2] becomes [[2]](url); a citation with no page (the PC clock) stays plain text.
+  const cited = (text: string): string => text
+    .replace(/\s*\[(\d+)\]/g, (match, id: string) => {
+      const url = links.get(Number(id));
+      return url ? ` [[${id}]](${url})` : match;
+    })
+    .replace(/\s+([.,;:!?])/g, "$1")
+    .trim();
+  const points = (search.bullets ?? []).map((bullet) => bullet.trim().replace(/^[-*]\s+/, "")).filter(Boolean);
+  const summary = cited(search.summary ?? "");
+  if (search.intent === "news" && points.length) {
+    return points.map((point) => `- ${cited(point)}`).join("\n").trim();
   }
-  const used = search.used ?? [];
-  if (used.length) {
-    lines.push("", `StudioForge Search used ${used.join(", ")}. Open a source link to read more.`);
-  }
-  return lines.join("\n");
+  // Fold the lead and its key points into one paragraph, so the reply reads as an answer and
+  // not as a report of search results.
+  const paragraph = [summary, ...points.map(cited)].filter(Boolean).join(" ").replace(/\s+/g, " ").trim();
+  if (paragraph) return paragraph;
+  // A result without a usable sentence still gets a plain answer, never a bare link list.
+  const top = search.results[0];
+  const fallback = cleanText(top.title).replace(/[.…\s]+$/, "");
+  const url = top.url && /^https?:\/\//i.test(top.url) ? top.url : "";
+  return `${fallback}. ${url ? `[[1]](${url})` : "[1]"}`;
 }

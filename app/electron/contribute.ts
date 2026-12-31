@@ -18,7 +18,7 @@ import os from "node:os";
 import path from "node:path";
 import { trainerEnv, trainerPython } from "./trainerRuntime";
 import { flushForgeChatLearning, forgeChatHasLessons, retrainForgeChat, setForgeChatTrainingEnabled } from "./forgeChatTraining";
-import { cancelForgeOwnModelTraining, isForgeOwnModelTraining, runForgeOwnModelTraining } from "./forgeStudentTrainer";
+import { cancelForgeOwnModelTraining, isForgeOwnModelTraining, OWN_MODEL_THREAD_CAP, runForgeOwnModelTraining } from "./forgeStudentTrainer";
 import { detectGpuRuntime } from "./trainerGpu";
 import { gpuTrainerBudget, trainerBudget } from "./trainerBudget";
 import { savedDisplayName } from "./profile";
@@ -519,7 +519,7 @@ async function runChatOnlyPass(share: number): Promise<ChatPassOutcome> {
     if (seq === stopSeq) return { ok: false, stopped: true };
     const cores = os.cpus()?.length ?? 4;
     const budget = trainerBudget(cores, share, settings.cpuThreadsOverride);
-    const threads = Math.max(1, Math.min(6, budget.threads));
+    const threads = Math.max(1, Math.min(OWN_MODEL_THREAD_CAP, budget.threads));
     const force = chatTrainForce;
     chatTrainForce = false;
     status.message = "training Forge V1.0 chat model…";
@@ -1268,7 +1268,7 @@ export function startForgeStudentTraining(): { ok: boolean; message: string } {
   const cores = os.cpus()?.length ?? 4;
   const share = Math.min(MAX_SHARE, Math.max(5, settings.share));
   const budget = trainerBudget(cores, share, settings.cpuThreadsOverride);
-  const threads = Math.max(1, Math.min(6, budget.threads));
+  const threads = Math.max(1, Math.min(OWN_MODEL_THREAD_CAP, budget.threads));
   void runForgeOwnModelTraining({ force: true, threads });
   return {
     ok: true,

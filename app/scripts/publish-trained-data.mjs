@@ -51,6 +51,58 @@ const SAFE_META_NUMBERS = [
 const SAFE_META_TEXT = ["styles", "image", "texture", "ensemble", "frame"];
 const SAFE_BOOLEANS = ["texturePrior", "textVolume", "textCoarse", "textFeat"];
 const SAFE_TOP_LEVEL_NUMBERS = ["grid", "colourGrid", "hidden", "embed", "subwords", "weightCount", "coarseScale"];
+const GITHUB_ATTEMPTS = 3;
+const RETRY_BASE_MS = 1_500;
+const MAX_RETRY_DELAY_MS = 30_000;
+/** A new model uploads under this name first, so clients never see a missing own-model.json. */
+const STAGING_MODEL_NAME = "own-model.json.staging";
+
+/** GitHub and network failures that are safe to retry with the same request. */
+export function retryableStatus(status) {
+  return status === 408 || status === 425 || status === 429 || status === 500
+    || status === 502 || status === 503 || status === 504;
+}
+
+/**
+ * Wait before retry `attempt` (1-based). A numeric Retry-After (seconds) or HTTP date is honored,
+ * capped so one rate-limit reply cannot stall the publisher for minutes.
+ */
+export function retryDelayMs(attempt, retryAfter = "", now = Date.now()) {
+  const count = Math.max(1, Math.floor(Number(attempt) || 1));
+  const base = RETRY_BASE_MS * 2 ** Math.min(6, count - 1);
+  let asked = 0;
+  if (typeof retryAfter === "number" && Number.isFinite(retryAfter)) {
+    asked = retryAfter * 1_000;
+  } else if (typeof retryAfter === "string" && retryAfter.trim()) {
+    const seconds = Number(retryAfter.trim());
+    if (Number.isFinite(seconds)) {
+      asked = seconds * 1_000;
+    } else {
+      const at = Date.parse(retryAfter);
+      if (Number.isFinite(at)) asked = at - now;
+    }
+  }
+  return Math.min(MAX_RETRY_DELAY_MS, Math.max(base, Math.max(0, asked)));
+}
+
+class HttpError extends Error {
+  constructor(message, status = 0, retryAfter = "") {
+    super(message);
+    this.name = "HttpError";
+    this.status = status;
+    this.retryAfter = retryAfter;
+  }
+}
+
+function isRetryableError(error) {
+  if (error instanceof HttpError) return error.status === 0 || retryableStatus(error.status);
+  // Fetch network errors and timeouts have no HTTP status.
+  return true;
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
 
 export function sha256(buffer) {
   return crypto.createHash("sha256").update(buffer).digest("hex");
@@ -337,6 +389,9 @@ function githubErrorDetail(text) {
 }
 
 async function github(pathname, token, init = {}) {
+  const method = String(init.method ?? "GET").toUpperCase();
+  // Reads are safe to repeat. Writes stay single-shot so a retry cannot create a second commit.
+  const attempts = method === "GET" ? GITHUB_ATTEMPTS : 1;
   const headers = {
     Accept: "application/vnd.github+json",
     "Content-Type": "application/json",
@@ -345,16 +400,31 @@ async function github(pathname, token, init = {}) {
     ...(init.headers ?? {}),
   };
   if (token) headers.Authorization = `Bearer ${token}`;
-  const response = await fetch(`${API_BASE}${pathname}`, {
-    ...init,
-    signal: AbortSignal.timeout(NETWORK_TIMEOUT_MS),
-    headers,
-  });
-  const text = await response.text();
-  if (!response.ok) {
-    throw new Error(`GitHub ${init.method ?? "GET"} ${pathname} failed (${response.status}): ${githubErrorDetail(text)}`);
+  for (let attempt = 1; ; attempt += 1) {
+    let response;
+    try {
+      response = await fetch(`${API_BASE}${pathname}`, {
+        ...init,
+        signal: AbortSignal.timeout(NETWORK_TIMEOUT_MS),
+        headers,
+      });
+    } catch (error) {
+      if (attempt < attempts) {
+        await sleep(retryDelayMs(attempt));
+        continue;
+      }
+      throw error;
+    }
+    const text = await response.text();
+    if (response.ok) return text ? JSON.parse(text) : null;
+    const message = `GitHub ${method} ${pathname} failed (${response.status}): ${githubErrorDetail(text)}`;
+    const retryAfter = response.headers.get("retry-after") ?? "";
+    if (attempt < attempts && retryableStatus(response.status)) {
+      await sleep(retryDelayMs(attempt, retryAfter));
+      continue;
+    }
+    throw new HttpError(message, response.status, retryAfter);
   }
-  return text ? JSON.parse(text) : null;
 }
 
 async function fetchReleaseAsset(asset, token) {
@@ -385,6 +455,7 @@ async function loadRawState(parseManifest, parseModel, validateModel) {
   return {
     source: "main",
     manifest,
+    manifestBuffer,
     modelBuffer,
     model: validateModel(parseModel(modelBuffer.toString("utf8"))),
   };
@@ -395,8 +466,6 @@ async function latestRelease(token) {
   if (!release?.id) throw new Error("GitHub did not return the latest trained-data release.");
   return release;
 }
-
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 async function lockRef(token) {
   try {
@@ -502,13 +571,14 @@ async function loadReleaseState(release, token, parseManifest, parseModel, valid
   const entry = manifest.files.find((file) => file.name === "own-model.json");
   const modelAsset = assets.get("own-model.json");
   if (!modelAsset) {
-    return { source: `release ${release.tag_name}`, manifest, modelBuffer: null, model: null, assets };
+    return { source: `release ${release.tag_name}`, manifest, manifestBuffer, modelBuffer: null, model: null, assets };
   }
   const modelBuffer = await fetchReleaseAsset(modelAsset, token);
   verifyFileBytes(modelBuffer, entry, "own-model.json");
   return {
     source: `release ${release.tag_name}`,
     manifest,
+    manifestBuffer,
     modelBuffer,
     model: validateModel(parseModel(modelBuffer.toString("utf8"))),
     assets,
@@ -556,8 +626,105 @@ async function uploadAsset(release, token, name, buffer, contentType) {
     body: buffer,
   });
   const text = await response.text();
-  if (!response.ok) throw new Error(`Uploading ${name} failed (${response.status}): ${githubErrorDetail(text)}`);
+  if (!response.ok) {
+    throw new HttpError(
+      `Uploading ${name} failed (${response.status}): ${githubErrorDetail(text)}`,
+      response.status,
+      response.headers.get("retry-after") ?? "",
+    );
+  }
   return text ? JSON.parse(text) : null;
+}
+
+/** True when an uploaded asset already holds these exact bytes (digest or size when no digest). */
+function assetHasBytes(asset, buffer) {
+  if (!asset || Number(asset.size) !== buffer.length) return false;
+  const digest = typeof asset.digest === "string" ? asset.digest.replace(/^sha256:/, "") : "";
+  return !digest || digest === sha256(buffer);
+}
+
+/**
+ * Upload with retries. A timed-out upload can still land on GitHub, so before a retry the asset
+ * list is read again: matching bytes are reused, and a partial upload with the same name is removed.
+ */
+async function uploadAssetWithRetry(release, token, name, buffer, contentType) {
+  let lastError = null;
+  let current = release;
+  for (let attempt = 1; attempt <= GITHUB_ATTEMPTS; attempt += 1) {
+    if (attempt > 1) {
+      current = await latestRelease(token).catch(() => current);
+      const existing = (current.assets ?? []).find((asset) => asset.name === name);
+      if (existing) {
+        if (assetHasBytes(existing, buffer)) return existing;
+        await deleteAsset(existing, token).catch(() => undefined);
+      }
+    }
+    try {
+      const uploaded = await uploadAsset(current, token, name, buffer, contentType);
+      if (uploaded) return uploaded;
+      lastError = new Error(`Uploading ${name} returned no asset.`);
+    } catch (error) {
+      lastError = error;
+      if (!isRetryableError(error)) throw error;
+    }
+    if (attempt < GITHUB_ATTEMPTS) {
+      await sleep(retryDelayMs(attempt, lastError instanceof HttpError ? lastError.retryAfter : ""));
+    }
+  }
+  throw lastError;
+}
+
+async function renameAsset(asset, name, token) {
+  const renamed = await github(`/repos/${TRAINED_DATA_REPOSITORY}/releases/assets/${asset.id}`, token, {
+    method: "PATCH",
+    body: JSON.stringify({ name }),
+  });
+  return renamed && typeof renamed.id === "number" ? renamed : { ...asset, name };
+}
+
+/**
+ * Replace a large shared file through a staging name so its live name is never missing. If the
+ * rename fails, the previous bytes are uploaded back before the error is returned.
+ */
+async function replaceSharedAsset({ release, token, assets, name, buffer }) {
+  const stagingName = `${name}.staging`;
+  const stale = assets.get(stagingName);
+  if (stale) {
+    await deleteAsset(stale, token);
+    assets.delete(stagingName);
+  }
+  const staging = await uploadAssetWithRetry(release, token, stagingName, buffer, "application/octet-stream");
+  if (!assetHasBytes(staging, buffer)) {
+    await deleteAsset(staging, token).catch(() => undefined);
+    throw new Error(`Uploading ${name} did not verify on GitHub; the previous file was kept.`);
+  }
+  const existing = assets.get(name);
+  let previousBytes = null;
+  if (existing) {
+    try {
+      previousBytes = await fetchReleaseAsset(existing, token);
+    } catch {
+      previousBytes = null;
+    }
+    await deleteAsset(existing, token);
+    assets.delete(name);
+  }
+  try {
+    const renamed = await renameAsset(staging, name, token);
+    assets.set(name, renamed);
+    return renamed;
+  } catch (error) {
+    if (previousBytes) {
+      try {
+        const restored = await uploadAssetWithRetry(release, token, name, previousBytes, "application/octet-stream");
+        assets.set(name, restored);
+      } catch {
+        // The next publisher run reseeds a missing shared file from the manifest.
+      }
+    }
+    await deleteAsset(staging, token).catch(() => undefined);
+    throw error;
+  }
 }
 
 async function deleteAsset(asset, token) {
@@ -565,11 +732,12 @@ async function deleteAsset(asset, token) {
   await github(`/repos/${TRAINED_DATA_REPOSITORY}/releases/assets/${asset.id}`, token, { method: "DELETE" });
 }
 
-async function publishReleaseAssets({
+export async function publishReleaseAssets({
   release,
   token,
   state,
   manifest,
+  manifestBuffer,
   modelBuffer,
   parseManifest,
   parseModel,
@@ -578,49 +746,122 @@ async function publishReleaseAssets({
   const assets = new Map((release.assets ?? []).map((asset) => [asset.name, asset]));
   const entries = new Map(manifest.files.map((file) => [file.name, file]));
 
+  // Keep the two large shared files untouched when they already match the manifest.
   for (const name of ["text-model.json", "own-field.bin"]) {
     const entry = entries.get(name);
     if (assetMatches(assets.get(name), entry)) continue;
     const buffer = await loadPublishedFile(name, entry);
-    if (assets.has(name)) {
-      await deleteAsset(assets.get(name), token);
-      assets.delete(name);
+    await replaceSharedAsset({ release, token, assets, name, buffer });
+  }
+
+  let oldModelRemoved = false;
+  let oldManifestRemoved = false;
+
+  // Put the previous verified release back after a failed swap. The old manifest and model are
+  // kept in memory, so a failed upload or rename does not leave other installs on a missing file.
+  const rollback = async () => {
+    const problems = [];
+    try {
+      const freshRelease = await latestRelease(token);
+      const fresh = new Map((freshRelease.assets ?? []).map((asset) => [asset.name, asset]));
+      const staging = fresh.get(STAGING_MODEL_NAME);
+      if (staging) {
+        await deleteAsset(staging, token);
+        fresh.delete(STAGING_MODEL_NAME);
+      }
+      if (oldModelRemoved) {
+        const current = fresh.get("own-model.json");
+        if (current) {
+          await deleteAsset(current, token);
+          fresh.delete("own-model.json");
+        }
+        if (state.modelBuffer) {
+          try {
+            const restored = await uploadAssetWithRetry(freshRelease, token, "own-model.json", state.modelBuffer, "application/octet-stream");
+            if (restored) fresh.set("own-model.json", restored);
+          } catch (error) {
+            problems.push(`model: ${error instanceof Error ? error.message : String(error)}`);
+          }
+        }
+      }
+      if (oldManifestRemoved) {
+        const current = fresh.get("manifest.json");
+        if (current) {
+          await deleteAsset(current, token);
+          fresh.delete("manifest.json");
+        }
+        if (state.manifestBuffer) {
+          try {
+            const restored = await uploadAssetWithRetry(freshRelease, token, "manifest.json", state.manifestBuffer, "application/json");
+            if (restored) fresh.set("manifest.json", restored);
+          } catch (error) {
+            problems.push(`manifest: ${error instanceof Error ? error.message : String(error)}`);
+          }
+        }
+      }
+    } catch (error) {
+      problems.push(error instanceof Error ? error.message : String(error));
     }
-    const uploaded = await uploadAsset(release, token, name, buffer, "application/octet-stream");
-    if (uploaded) assets.set(name, uploaded);
-  }
+    return problems;
+  };
 
-  // Replace the model before the manifest. While the old manifest is still live, a client that
-  // fetches the new model fails its checksum and keeps the previously installed model; it does not
-  // fall back to an older raw manifest. The manifest is replaced last, after the new bytes exist.
-  if (assets.has("own-model.json")) {
-    await deleteAsset(assets.get("own-model.json"), token);
-    assets.delete("own-model.json");
-  }
-  const uploadedModel = await uploadAsset(release, token, "own-model.json", modelBuffer, "application/octet-stream");
-  if (uploadedModel) assets.set("own-model.json", uploadedModel);
-  if (assets.has("manifest.json")) {
-    await deleteAsset(assets.get("manifest.json"), token);
-    assets.delete("manifest.json");
-  }
-  const manifestBuffer = Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`, "utf8");
-  const uploadedManifest = await uploadAsset(release, token, "manifest.json", manifestBuffer, "application/json");
-  if (uploadedManifest) assets.set("manifest.json", uploadedManifest);
+  try {
+    // Upload the new model under a staging name first, so the live own-model.json stays in place
+    // until a complete copy exists on GitHub. Delete-then-upload left a window where every client
+    // got a 404 for the model.
+    const staleStaging = assets.get(STAGING_MODEL_NAME);
+    if (staleStaging) {
+      await deleteAsset(staleStaging, token);
+      assets.delete(STAGING_MODEL_NAME);
+    }
+    const staging = await uploadAssetWithRetry(release, token, STAGING_MODEL_NAME, modelBuffer, "application/octet-stream");
+    if (!assetHasBytes(staging, modelBuffer)) {
+      await deleteAsset(staging, token).catch(() => undefined);
+      throw new Error("The uploaded model did not verify on GitHub; the live release was not changed.");
+    }
+    if (assets.has("own-model.json")) {
+      await deleteAsset(assets.get("own-model.json"), token);
+      assets.delete("own-model.json");
+    }
+    oldModelRemoved = true;
+    const renamed = await renameAsset(staging, "own-model.json", token);
+    assets.set("own-model.json", renamed);
 
-  const verifiedRelease = await latestRelease(token);
-  const verifiedAssets = new Map((verifiedRelease.assets ?? []).map((asset) => [asset.name, asset]));
-  const verifiedManifestAsset = verifiedAssets.get("manifest.json");
-  const verifiedModelAsset = verifiedAssets.get("own-model.json");
-  if (!verifiedManifestAsset || !verifiedModelAsset) throw new Error("The release is missing its manifest or model after upload.");
-  const verifiedManifest = parseManifest(JSON.parse((await fetchReleaseAsset(verifiedManifestAsset, token)).toString("utf8")));
-  const entry = verifiedManifest.files.find((file) => file.name === "own-model.json");
-  const verifiedModel = await fetchReleaseAsset(verifiedModelAsset, token);
-  verifyFileBytes(verifiedModel, entry, "own-model.json");
-  validateModel(parseModel(verifiedModel.toString("utf8")));
-  if (verifiedManifest.version !== manifest.version || sha256(verifiedModel) !== sha256(modelBuffer)) {
-    throw new Error("The live release did not verify after upload; inspect it before retrying.");
+    // The manifest goes last. While the old manifest is live, a client that fetches the new model
+    // fails its checksum and keeps its installed copy; it never jumps to an older raw manifest.
+    if (assets.has("manifest.json")) {
+      await deleteAsset(assets.get("manifest.json"), token);
+      assets.delete("manifest.json");
+    }
+    oldManifestRemoved = true;
+    const uploadedManifest = await uploadAssetWithRetry(release, token, "manifest.json", manifestBuffer, "application/json");
+    assets.set("manifest.json", uploadedManifest);
+
+    const verifiedRelease = await latestRelease(token);
+    const verifiedAssets = new Map((verifiedRelease.assets ?? []).map((asset) => [asset.name, asset]));
+    const verifiedManifestAsset = verifiedAssets.get("manifest.json");
+    const verifiedModelAsset = verifiedAssets.get("own-model.json");
+    if (!verifiedManifestAsset || !verifiedModelAsset) throw new Error("The release is missing its manifest or model after upload.");
+    const verifiedManifest = parseManifest(JSON.parse((await fetchReleaseAsset(verifiedManifestAsset, token)).toString("utf8")));
+    const entry = verifiedManifest.files.find((file) => file.name === "own-model.json");
+    const verifiedModel = await fetchReleaseAsset(verifiedModelAsset, token);
+    verifyFileBytes(verifiedModel, entry, "own-model.json");
+    validateModel(parseModel(verifiedModel.toString("utf8")));
+    if (verifiedManifest.version !== manifest.version || sha256(verifiedModel) !== sha256(modelBuffer)) {
+      throw new Error("The live release did not verify after upload; inspect it before retrying.");
+    }
+    return { release: verifiedRelease, manifest: verifiedManifest };
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    const problems = await rollback();
+    if (problems.length) {
+      throw new Error(`${detail} The live release could not be fully restored (${problems.join("; ")}); inspect it before retrying.`);
+    }
+    if (!oldModelRemoved && !oldManifestRemoved) {
+      throw new Error(`${detail} The live release was not changed.`);
+    }
+    throw new Error(`${detail} The previous live release was restored.`);
   }
-  return { release: verifiedRelease, manifest: verifiedManifest };
 }
 
 function describe(model) {
@@ -821,6 +1062,7 @@ async function releasePublishLocked({ args, localBytes, localModel, modules, tok
     token,
     state,
     manifest: nextManifest,
+    manifestBuffer: nextManifestBuffer,
     modelBuffer: chosen.buffer,
     parseManifest: parseTrainedDataManifest,
     parseModel: parseModelFile,

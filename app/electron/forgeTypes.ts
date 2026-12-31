@@ -103,6 +103,23 @@ export type ForgeOwnModelJob = {
   message: string;
 };
 
+/** One finished own-model pass, kept so the Trainer shows recent results after a restart. */
+export type ForgeOwnModelPass = {
+  /** When the pass finished, in milliseconds since the epoch. */
+  at: number;
+  steps: number;
+  lessons: number;
+  /** Lessons in that pass that came from the user's finished chats. */
+  chatLessons: number;
+  /** Speech lessons learned from the user's finished chats. */
+  chatSpeech: number;
+  /** Chat lessons with a thinking plan that Forge V1.0 learns to write before its answer. */
+  chatPlans: number;
+  loss: number | null;
+  /** True when the pass passed the gate and replaced the active checkpoint. */
+  passed: boolean;
+};
+
 /** Which own-model checkpoint answers Forge V1.0 chat, and how to train a new one. */
 export type ForgeStudentModelStatus = {
   /** True when a checkpoint trained in the Trainer exists for this user. */
@@ -117,6 +134,8 @@ export type ForgeStudentModelStatus = {
   available: boolean;
   /** Progress and result of the in-app own-model training job. */
   job?: ForgeOwnModelJob;
+  /** Recent finished passes, newest first, read from training-state.json. */
+  history?: ForgeOwnModelPass[];
 };
 
 /** Forge V1.0's own model status. Kept under both names for older callers. */

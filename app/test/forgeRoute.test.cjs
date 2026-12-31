@@ -408,6 +408,11 @@ test("Forge V1.0 auto-searches and learns an unseen question, and never shows pr
     "The ocean is the body of salt water that covers about 70.8% of Earth. [1]\n\nSources:\n1. Ocean — Wikipedia: https://en.wikipedia.org/wiki/Ocean",
     "a saved web lesson keeps the cited lead and sources, without the search report wrapper or noisy bullets",
   );
+  assert.equal(
+    forgeWebLessonText('The ocean is the body of salt water that covers about 70.8% of Earth. [[1]](https://en.wikipedia.org/wiki/Ocean)'),
+    'The ocean is the body of salt water that covers about 70.8% of Earth. [[1]](https://en.wikipedia.org/wiki/Ocean)',
+    "a summarized web answer with inline source links is saved as it is",
+  );
   // The Forge call site names Forge V1.0 itself, so the remote-provider wait text can never show.
   assert.match(main, /forgeTurn \? FORGE_WAITING_NOTICE : startWaitingNotice\(s\.providerId\)/);
   assert.match(main, /forgeTurn \? startStallMessage\(FORGE_CHAT_PROVIDER, startupMs\) : startStallMessage\(s\.providerId, startupMs\)/);
@@ -415,9 +420,22 @@ test("Forge V1.0 auto-searches and learns an unseen question, and never shows pr
   // small talk, a Forge question, a build order or a local question) and saves the cited answer.
   assert.match(
     main,
-    /if \(forgeTurn && isForgeUnseenReply\(result\.text\) && wantsAutoWebSearch\(latestRequest\) && !isForgeChatLocalQuestion\(latestRequest\)\)/,
+    /const searchHandshake = forgeSearchHandshakeQuery\(result\.text\);\s*if \(forgeTurn && isForgeUnseenReply\(result\.text\) && \(wantsAutoWebSearch\(latestRequest\) \|\| searchHandshake\) && !isForgeChatLocalQuestion\(latestRequest\)\)/,
+    "an explicit search/weather handshake from Forge V1.0 runs StudioForge Search even when the request wording alone would not trigger auto search",
   );
-  assert.match(main, /found = await searchWeb\(latestRequest, \{/);
+  assert.match(main, /const searchRequest = searchHandshake \|\| latestRequest;/, "the handshake query is the search request, so 'weather in Paris' reaches the weather path");
+  assert.match(main, /found = await searchWeb\(searchRequest, \{/, "StudioForge Search runs on the handshake query");
+  const { isForgeSearchHandshake, forgeSearchHandshakeQuery } = require("../dist-electron/forgeChat.js");
+  assert.equal(forgeSearchHandshakeQuery('Looking up "weather in Paris" in StudioForge Search.'), "weather in Paris");
+  assert.equal(forgeSearchHandshakeQuery('Looking up "Roblox news" in StudioForge Search.'), "Roblox news");
+  assert.equal(forgeSearchHandshakeQuery("I am not sure about x."), "");
+  assert.equal(forgeSearchHandshakeQuery('Place code.\n```lua\nprint("Looking up \\"x\\" in StudioForge Search.")\n```'), "");
+  assert.equal(isForgeSearchHandshake('Looking up "Roblox news" in StudioForge Search.'), true);
+  assert.equal(isForgeSearchHandshake('Looking up "weather in Tokyo" in StudioForge Search.'), true);
+  assert.equal(isForgeSearchHandshake('Looking up "weather in Paris" in StudioForge Search.\n\nExtra text'), false, "a handshake is the whole reply");
+  assert.equal(isForgeSearchHandshake('I am not sure about "x" from what I know offline. Ask me to search the web for "x".'), false);
+  assert.equal(isForgeSearchHandshake('Place this server Script.\n```lua\nprint("Looking up \\"x\\" in StudioForge Search.")\n```'), false, "a script reply is not a handshake");
+  assert.match(main, /found = await searchWeb\(searchRequest, \{/);
   assert.match(main, /rememberForgeChatTurn\(turnQuestion, lessonText\) !== null/);
   assert.match(main, /saved as a lesson/);
   assert.match(main, /found no clear source to cite for "\$\{query\}", so I will not guess/);

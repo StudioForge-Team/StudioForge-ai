@@ -35,6 +35,12 @@ export const TEXTURE_PATTERNS = [
   "glitch",
   "camo",
   "nebula",
+  "bricks",
+  "planks",
+  "blades",
+  "dunes",
+  "waves",
+  "weave",
 ] as const;
 
 export type TexturePattern = (typeof TEXTURE_PATTERNS)[number];
@@ -166,9 +172,19 @@ const STYLES: TextureStyle[] = [
     relief: 0.7,
   },
   {
+    id: "snow",
+    label: "Fresh snow",
+    keywords: ["snow", "snowy", "snowfall", "blizzard", "tundra", "sleet", "hail"],
+    pattern: "dunes",
+    colors: [[88, 112, 148], [170, 196, 226], [228, 240, 252], [255, 255, 255]],
+    roughness: 0.62,
+    metallic: 0.0,
+    relief: 0.75,
+  },
+  {
     id: "ice",
     label: "Frozen ice",
-    keywords: ["ice", "icy", "frost", "frosted", "snow", "glacier", "frozen", "winter"],
+    keywords: ["ice", "icy", "frost", "frosted", "glacier", "frozen", "winter"],
     pattern: "cracks",
     colors: [[28, 66, 92], [84, 160, 192], [168, 226, 246], [248, 255, 255]],
     roughness: 0.14,
@@ -226,6 +242,66 @@ const STYLES: TextureStyle[] = [
     metallic: 1.0,
     relief: 0.4,
   },
+  {
+    id: "grass",
+    label: "Grass turf",
+    keywords: ["grass", "grassy", "turf", "lawn", "meadow", "pasture", "grassland"],
+    pattern: "blades",
+    colors: [[8, 26, 10], [30, 86, 30], [74, 150, 48], [158, 214, 86]],
+    roughness: 0.92,
+    metallic: 0.0,
+    relief: 1.5,
+  },
+  {
+    id: "sand",
+    label: "Desert sand",
+    keywords: ["sand", "sandy", "desert", "dune", "dunes", "beach", "shore"],
+    pattern: "dunes",
+    colors: [[92, 68, 34], [168, 132, 76], [218, 184, 120], [248, 226, 170]],
+    roughness: 0.88,
+    metallic: 0.0,
+    relief: 1.0,
+  },
+  {
+    id: "water",
+    label: "Ocean water",
+    keywords: ["water", "ocean", "sea", "wave", "waves", "river", "lake", "aquatic", "underwater"],
+    pattern: "waves",
+    colors: [[6, 28, 58], [14, 74, 128], [36, 138, 190], [150, 226, 246]],
+    roughness: 0.08,
+    metallic: 0.05,
+    relief: 0.85,
+  },
+  {
+    id: "brick",
+    label: "Red brick",
+    keywords: ["brick", "bricks", "brickwork", "masonry", "redbrick"],
+    pattern: "bricks",
+    colors: [[40, 22, 18], [122, 54, 38], [178, 84, 58], [224, 160, 126]],
+    roughness: 0.86,
+    metallic: 0.0,
+    relief: 1.3,
+  },
+  {
+    id: "fabric",
+    label: "Woven fabric",
+    keywords: ["fabric", "cloth", "cotton", "wool", "linen", "canvas", "denim", "textile", "woven"],
+    pattern: "weave",
+    colors: [[28, 26, 40], [66, 74, 112], [112, 130, 168], [198, 212, 232]],
+    roughness: 0.92,
+    metallic: 0.0,
+    relief: 0.9,
+  },
+  {
+    id: "concrete",
+    label: "Weathered concrete",
+    keywords: ["concrete", "cement", "asphalt", "pavement", "plaster"],
+    pattern: "speckles",
+    colors: [[52, 52, 56], [118, 118, 122], [168, 168, 172], [214, 214, 218]],
+    roughness: 0.9,
+    metallic: 0.0,
+    relief: 0.8,
+  },
 ];
 
 const PATTERN_WORDS: Array<{ pattern: TexturePattern; words: string[] }> = [
@@ -237,7 +313,13 @@ const PATTERN_WORDS: Array<{ pattern: TexturePattern; words: string[] }> = [
   { pattern: "circuit", words: ["circuit", "circuitry", "cyber", "cyberpunk", "neon", "digital"] },
   { pattern: "stripes", words: ["stripe", "striped", "stripes", "tiger", "zebra"] },
   { pattern: "cells", words: ["scale", "scaled", "scaly", "cell", "cellular", "honeycomb", "snake", "dragon"] },
-  { pattern: "wood", words: ["wood", "wooden", "timber", "plank", "grain"] },
+  { pattern: "bricks", words: ["brick", "bricks", "brickwork", "masonry", "cobble", "cobblestone"] },
+  { pattern: "planks", words: ["plank", "planks", "floorboard", "floorboards", "boards", "decking"] },
+  { pattern: "blades", words: ["grass", "grassy", "turf", "lawn", "meadow"] },
+  { pattern: "dunes", words: ["sand", "sandy", "dune", "dunes", "desert", "beach"] },
+  { pattern: "waves", words: ["water", "ocean", "wave", "waves", "river", "lake", "sea"] },
+  { pattern: "weave", words: ["fabric", "cloth", "woven", "weave", "knit", "denim", "wool"] },
+  { pattern: "wood", words: ["wood", "wooden", "timber", "grain"] },
   { pattern: "hologram", words: ["holographic", "hologram", "iridescent", "rainbow", "opal"] },
   { pattern: "brushed", words: ["brushed", "polished", "metal", "metallic", "chrome"] },
   { pattern: "speckles", words: ["speckle", "speckled", "speckles", "spotted", "dot", "dotted", "freckle"] },
@@ -281,6 +363,19 @@ const COLOR_WORDS: Record<string, Rgb> = {
   grey: [130, 135, 145],
   sapphire: [30, 70, 200],
   peach: [255, 180, 140],
+  tan: [210, 180, 140],
+  beige: [225, 205, 170],
+  ivory: [255, 250, 230],
+  cream: [250, 240, 215],
+  olive: [128, 128, 60],
+  sky: [120, 180, 240],
+  coral: [255, 127, 110],
+  indigo: [75, 0, 130],
+  amber: [255, 191, 0],
+  charcoal: [54, 54, 58],
+  slate: [90, 100, 120],
+  chocolate: [110, 70, 45],
+  plum: [142, 69, 133],
 };
 
 const clamp01 = (value: number): number => Math.min(1, Math.max(0, value));
@@ -583,6 +678,69 @@ function patternAt(
       const patch = smoothstep(0.42, 0.62, noise);
       const blob = cell.id > 0.55 ? 1 : 0;
       return { t: clamp01(0.15 + patch * 0.4 + blob * 0.28), relief: patch * 0.8 + noise * 0.2, accent: blob * 0.7 };
+    }
+    case "bricks": {
+      // Running bond: 6 courses with alternating half-brick offsets; all frequencies are integers
+      // so the bond repeats across both wrap edges.
+      const rows = 6;
+      const columns = 3;
+      const row = Math.floor(v * rows);
+      const offset = row % 2 === 0 ? 0 : 0.5;
+      const uu = (u * columns + offset) % 1;
+      const vv = (v * rows) % 1;
+      const mortarU = 1 - smoothstep(0.025, 0.085, Math.min(uu, 1 - uu));
+      const mortarV = 1 - smoothstep(0.05, 0.16, Math.min(vv, 1 - vv));
+      const mortar = Math.max(mortarU, mortarV);
+      const column = ((Math.floor(u * columns + offset) % columns) + columns) % columns;
+      const brickTone = hash2(column, row % rows, 77);
+      return {
+        t: clamp01(0.12 + (1 - mortar) * (0.34 + brickTone * 0.32) + noise * 0.16),
+        relief: (1 - mortar) * 1.15 + noise * 0.3 - mortar * 0.2,
+        accent: mortar * 0.55,
+      };
+    }
+    case "planks": {
+      // Four boards across, grain running along v, dark seams where the boards meet.
+      const boards = 4;
+      const bu = (u * boards) % 1;
+      const boardId = Math.floor(u * boards) % boards;
+      const seam = 1 - smoothstep(0.02, 0.07, Math.min(bu, 1 - bu));
+      const grain = 0.5 + 0.5 * Math.sin((v * 6 + u * 2 + noise * 5 + boardId * 1.7) * Math.PI * 2);
+      const tone = hash2(boardId, 3, 41);
+      return {
+        t: clamp01(0.16 + tone * 0.16 + grain * 0.42 * (1 - seam) + noise * 0.16),
+        relief: (1 - seam) * (0.45 + grain * 0.45) + noise * 0.32,
+        accent: seam * 0.7,
+      };
+    }
+    case "blades": {
+      // Clumped grass: two layers of short vertical blades on top of soft clumps.
+      const clump = smoothstep(0.32, 0.7, noise);
+      // Every term is an integer number of cycles across the tile (including the v-bend), so both wrap edges match.
+      const bladeA = Math.pow(0.5 + 0.5 * Math.sin((u * 46 + Math.sin((v * 2 + noise * 0.5) * Math.PI * 2) * 1.8) * Math.PI), 3);
+      const bladeB = Math.pow(0.5 + 0.5 * Math.sin((u * 31 + v * 3 + detail * 4) * Math.PI * 2), 4);
+      const blade = Math.max(bladeA, bladeB) * (0.45 + clump * 0.55);
+      return { t: clamp01(0.14 + blade * 0.4 + noise * 0.3), relief: blade * 1.3 + noise * 0.4, accent: smoothstep(0.55, 0.9, blade) * 0.7 };
+    }
+    case "dunes": {
+      const ripple = 0.5 + 0.5 * Math.sin((v * 7 + u * 2 + noise * 3.5 + detail * 1.2) * Math.PI * 2);
+      const fine = 0.5 + 0.5 * Math.sin((v * 23 + noise * 5) * Math.PI * 2);
+      return { t: clamp01(0.24 + ripple * 0.34 + fine * 0.12 + noise * 0.2), relief: ripple * 0.7 + fine * 0.3 + noise * 0.25, accent: smoothstep(0.7, 0.95, ripple) * 0.4 };
+    }
+    case "waves": {
+      const swell = 0.5 + 0.5 * Math.sin((u * 4 + v * 3 + noise * 2.2) * Math.PI * 2);
+      const ripple = 0.5 + 0.5 * Math.sin((u * 9 - v * 7 + detail * 4) * Math.PI * 2);
+      const glint = smoothstep(0.72, 0.95, swell * 0.6 + ripple * 0.5);
+      return { t: clamp01(0.2 + swell * 0.3 + ripple * 0.22 + noise * 0.16), relief: swell * 0.7 + ripple * 0.35 + noise * 0.2, accent: glint * 0.8 };
+    }
+    case "weave": {
+      // Warp and weft threads with a smooth over/under basket mask: every term repeats across both
+      // wrap edges, so the cloth tiles and has no hard thread flips at the edge.
+      const warp = 0.5 + 0.5 * Math.sin((u * 24 + noise * 1.2) * Math.PI * 2);
+      const weft = 0.5 + 0.5 * Math.sin((v * 24 + noise * 1.2) * Math.PI * 2);
+      const over = 0.5 + 0.5 * Math.sin(u * 24 * Math.PI * 2) * Math.sin(v * 24 * Math.PI * 2);
+      const thread = warp * (0.5 + 0.5 * over) + weft * (0.5 - 0.5 * over);
+      return { t: clamp01(0.2 + thread * 0.46 + noise * 0.2), relief: thread * 1.0 + noise * 0.2, accent: smoothstep(0.75, 0.95, thread) * 0.35 };
     }
     case "nebula":
     default: {

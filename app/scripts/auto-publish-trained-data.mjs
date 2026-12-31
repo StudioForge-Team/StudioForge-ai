@@ -39,7 +39,10 @@ const MODEL_FILES = [
 ];
 const POLL_MS = 5_000;
 const SETTLE_MS = 20_000;
-const RETRY_MS = 5 * 60_000;
+// A failed publish is usually a short network or GitHub hiccup. Start the retry after 30 s and
+// back off to the old five-minute wait instead of leaving a new model unpublished for minutes.
+const RETRY_BASE_MS = 30_000;
+const RETRY_MAX_MS = 5 * 60_000;
 const MAX_LOG_BYTES = 2 * 1024 * 1024;
 
 let timer = null;
@@ -48,6 +51,7 @@ let running = false;
 let pending = false;
 let lastSignature = "";
 let started = false;
+let failures = 0;
 
 const PUBLISHER_MODULES = [
   path.join(ROOT, "dist-electron", "modelFile.js"),
@@ -108,12 +112,18 @@ function schedule(delay) {
   }, Math.max(1_000, delay));
 }
 
+function retryDelay() {
+  return Math.min(RETRY_MAX_MS, RETRY_BASE_MS * 2 ** Math.min(5, Math.max(0, failures - 1)));
+}
+
 function scheduleRetry() {
   if (retryTimer) clearTimeout(retryTimer);
+  const delay = retryDelay();
+  log(`next publish attempt in ${Math.round(delay / 1000)} s`);
   retryTimer = setTimeout(() => {
     retryTimer = null;
     void runPublisher();
-  }, RETRY_MS);
+  }, delay);
 }
 
 function newestTrainingModel() {
@@ -134,6 +144,7 @@ function runPublisher() {
     return;
   }
   if (!ensurePublisherModules()) {
+    failures += 1;
     log("publisher check failed: main-process build missing");
     scheduleRetry();
     return;
@@ -167,12 +178,14 @@ function runPublisher() {
   });
   child.on("error", (error) => {
     running = false;
+    failures += 1;
     log(`publisher could not start: ${error.message}`);
     scheduleRetry();
   });
   child.on("exit", (code) => {
     running = false;
     if (code === 0) {
+      failures = 0;
       log("publisher check finished");
       if (pending || currentSignature() !== lastSignature) {
         lastSignature = currentSignature();
@@ -180,6 +193,7 @@ function runPublisher() {
       }
       return;
     }
+    failures += 1;
     const detail = stderr.trim().split(/\r?\n/).slice(-1)[0] || `exit ${code ?? "?"}`;
     log(`publisher check failed: ${detail}`);
     scheduleRetry();

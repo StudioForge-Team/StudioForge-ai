@@ -128,6 +128,7 @@ export const TOOL_LABELS: Record<string, string> = {
   search_asset: "Searching the Creator Store",
   insert_asset: "Inserting a Creator Store asset",
   generate_3d_model: "Building a 3D model on this PC",
+  edit_3d_model: "Editing a 3D model on this PC",
   generate_image: "Painting an image asset on this PC",
   generate_sound: "Designing a sound on this PC",
   build_ui: "Building an interface in Studio",
@@ -152,15 +153,16 @@ export function labelForTool(name: string): string {
 
 /**
  * First-class internet access for every chat model, including Forge V1.0. It runs in the app
- * through StudioForge Search (local index, page reader, ranking and cited synthesis) and needs no
- * Studio connection. Only the search phrase leaves this PC; the user's files and chat stay local.
+ * through StudioForge Search (local index, deep follow-up search, page reader, ranking and a
+ * short cited summary) and needs no Studio connection. Only the search phrase leaves this PC;
+ * the user's files and chat stay local.
  */
 export const WEB_SEARCH_TOOL_DEF = {
   type: "function" as const,
   function: {
     name: "web_search",
     description:
-      "Search the internet for current facts, documentation, release notes, prices, events or anything you cannot confirm from the project. Returns a cited answer built from real web pages by StudioForge Search. Use it when the user asks you to search online, look something up, or check current information, and cite the sources in your reply.",
+      "Search the internet for current facts, documentation, release notes, prices, events or anything you cannot confirm from the project. StudioForge Search runs a deep search (local index, live sources and sharper follow-up queries), reads pages, and returns a short summarized answer, not a list of results, with numbered source links. Use it when the user asks you to search online, look something up, or check current information, and keep the numbered source links in your reply.",
     parameters: {
       type: "object",
       properties: {
@@ -259,6 +261,8 @@ export function summarizeTool(name: string, args: Record<string, unknown>): stri
       return `Insert asset ${str(args.assetId) || "(no id)"}${args.parentPath ? ` into ${str(args.parentPath)}` : " into Workspace"}`;
     case "generate_3d_model":
       return `Build a local 3D model: ${str(args.prompt).slice(0, 120) || "(no prompt)"}`;
+    case "edit_3d_model":
+      return `Edit a local 3D model: ${str(args.change).slice(0, 120) || "(no change)"}`;
     case "generate_image":
       return `Paint an image asset: ${str(args.prompt).slice(0, 120) || "(no prompt)"}`;
     case "generate_sound":
@@ -334,7 +338,8 @@ export const ROBLOX_RULES = `Roblox rules that decide whether a change is correc
 - CFrame and Vector3 are different types. Assign a position with 'part.Position = Vector3.new(...)', not 'part.CFrame = Vector3.new(...)'. If a CFrame is needed, use 'CFrame.new(position)'. 'Model:PivotTo', 'SetPrimaryPartCFrame', 'Motor6D.C0/C1', 'Tool.Grip', 'WorldPivot' and 'Attachment.WorldCFrame' take a CFrame, so wrap a Vector3 in 'CFrame.new(...)' before passing it.
 - UI: size with UDim2.fromScale, use UIListLayout/UIPadding/UIAspectRatioConstraint instead of fixed offsets, account for ScreenGui.IgnoreGuiInset and phone safe areas, and keep touch targets finger-sized. A LocalScript that creates a runtime ScreenGui must parent it to Players.LocalPlayer.PlayerGui, never to StarterGui, StarterPlayer or StarterPack.
 - Every helper function a script calls must be defined in that script or in a required ModuleScript. A server Script never uses Players.LocalPlayer or PlayerGui; the OnServerEvent callback gives the player parameter. Finish every script you create: no TODO comments, empty functions or placeholder names. If a LocalScript waits for a RemoteEvent, the server Script that creates it must exist; if a button calls a remote, the server must handle it. A game needs a working core loop (spawn, action, reward, HUD, win or restart), not only props.
-- Load the matching skill before acting when the task goes deeper: rbx-debug for runtime errors, rbx-unit-test after logic changes, rbx-device-simulator-lua before UI work, rbx-docs-search before an unfamiliar API, rbx-perf-profiling for lag, rbx-scene-analysis before large scene changes.\n- Interface work is not finished at one screen size. A device pass — set the emulated device, run the layout audit, capture the viewport, fix, re-audit, then report per profile — is the only accepted evidence; see the sf-device-pass reference.`;
+- Load the matching skill before acting when the task goes deeper: rbx-debug for runtime errors, rbx-unit-test after logic changes, rbx-device-simulator-lua before UI work, rbx-docs-search before an unfamiliar API, rbx-perf-profiling for lag, rbx-scene-analysis before large scene changes.\n- Interface work is not finished at one screen size. A device pass — set the emulated device, run the layout audit, capture the viewport, fix, re-audit, then report per profile — is the only accepted evidence; see the sf-device-pass reference.
+- Meshes and wraps: EditableMesh calls (CreateEditableMesh, CreateEditableMeshAsync, CreateMeshPartAsync, ApplyMesh) need Game Settings → Security → Allow Mesh / Image APIs, and every mesh, texture or cage asset must be owned by the user or their group. A cage wrap is a WrapTarget on the inner mesh plus a WrapDeformer on the outer mesh, both with matching UVs and a low-poly cage mesh; WrapTarget.Stiffness is deprecated and CreateEditableMeshFromPartAsync does not exist. Build a mesh from AddVertex and AddFace (separate vertex ids, counter-clockwise from outside), call RemoveUnused, then CreateMeshPartAsync(Content.fromObject(editable)) and keep the EditableMesh alive while a MeshPart uses it.`;
 
 /** Extra system guidance while Studio is connected. */
 export const STUDIO_SYSTEM_PROMPT = `You can inspect and change the Roblox place that is open in Studio through the provided tools.
@@ -354,6 +359,8 @@ Building and coding together
 - Preserve existing work: verify exact targets and handle duplicate names before editing; never delete or replace unrelated instances. Prefer additive named models/folders and reversible operations; do not claim arbitrary Luau batches are atomic or rollback-safe.
 - Build actual responsive ScreenGui hierarchies with layout/constraints, accessible targets and functional LocalScripts. Confirm the scripts reference the correct instances and server-authoritative behavior. Inspect real viewport captures and device sizes only when tools and model vision allow it; distinguish inspection from an actual playtest.
 - Finish the feature, not just the first objects: track sections, code and integration, then inspect resulting paths, script content and relevant output. Explain exactly what was verified and what could not be tested.
+- Build at Roblox scale: an R15 character is about 5 studs tall, doors are 7-8 studs high, walkable ramps stay under about 30 degrees, and parts sit on a 0.5 or 1 stud grid. Anchor every static part, set Smooth top and bottom surfaces, split walls around door and window gaps instead of overlapping, offset touching faces by 0.02-0.1 studs to avoid z-fighting, use 3-4 materials per structure, and parent each build into a named Model with a PrimaryPart.
+- Wrap meshes the real way: a WrapTarget on the inner mesh and a WrapDeformer on the outer mesh sharing one cage mesh and UV layout, or geometry edited through EditableMesh and rebuilt with CreateMeshPartAsync. Verify the part exists with the right size and collision; say plainly when a wrap needs owned assets or the Mesh API setting instead of claiming it works.
 
 Making a game
 - A request to make or build a game is an order to build it in Studio now, not a request for instructions. Do not reply with steps, a plan or code blocks alone. Start with get_studio_state or search_game_tree, then create the map and scripts with execute_luau in Edit mode, multi_edit and build_ui, and keep going until the playable loop exists in the place. If the user did not name a genre, choose a simple one that fits the place and build it. Give steps instead only when the user asks for steps, a plan or an explanation, says not to build, or Studio is not connected.

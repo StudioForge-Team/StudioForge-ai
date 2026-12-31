@@ -35,7 +35,7 @@ const PROBLEM_SIGNAL = /\b(?:error|errors|bug|bugs|broken|crash(?:es|ed)?|nil|du
 const PLACEMENT_NOTE = /\b(?:LocalScript|local ?script|ModuleScript|module ?script|client ?script|server ?script|StarterPlayerScripts|StarterCharacterScripts|StarterGui|StarterPack|ServerScriptService|ServerStorage|ReplicatedStorage|PlayerGui)\b/i;
 // Requests that a StudioForge tool performs (assets, Studio actions, Studio reads).
 // They get a tool result, not a Luau code block, so a prose summary is the right answer.
-const TOOL_ACTION_ONLY = /\b(?:3d\s+(?:model|mesh|prop|asset)|3-d\s+model|three[- ]?d\s+(?:model|mesh|prop)|generate_3d_model|generate_image|generate_sound|build_ui|rig_3d_model|insert_3d_model|execute_luau|insert\s+(?:it|the\s+model|this\s+model|the\s+glb|it\s+into\s+studio)|import\s+(?:it|the\s+model|this\s+model|the\s+glb)|\brig(?:ged)?\s+(?:a|an|the|my)?\s*\w*\s*(?:character|creature|model|dragon|humanoid|npc|robot|mech|dog|cat|wolf|fox|bear|bird|monster|animal|quadruped)|\bskeleton\b|playtest|play\s+test|screenshot|screen\s+capture|console\s+output|studio\s+state|viewport\s+capture|script_read|script_grep|search_game_tree|get_studio_state|get_console_output|screen_capture|start_stop_play)\b/i;
+const TOOL_ACTION_ONLY = /\b(?:3d\s+(?:model|mesh|prop|asset)|3-d\s+model|three[- ]?d\s+(?:model|mesh|prop)|generate_3d_model|edit_3d_model|generate_image|generate_sound|build_ui|rig_3d_model|insert_3d_model|execute_luau|insert\s+(?:it|the\s+model|this\s+model|the\s+glb|it\s+into\s+studio)|import\s+(?:it|the\s+model|this\s+model|the\s+glb)|\brig(?:ged)?\s+(?:a|an|the|my)?\s*\w*\s*(?:character|creature|model|dragon|humanoid|npc|robot|mech|dog|cat|wolf|fox|bear|bird|monster|animal|quadruped)|\bskeleton\b|playtest|play\s+test|screenshot|screen\s+capture|console\s+output|studio\s+state|viewport\s+capture|script_read|script_grep|search_game_tree|get_studio_state|get_console_output|screen_capture|start_stop_play)\b/i;
 // An asset noun close after a make verb ("create a shop icon", "make a sword sound") means an
 // asset request, even when the noun is modified by a game word such as shop or character.
 const ASSET_MAKE = /\b(?:generate|build|make|create|sculpt|paint|draw|design|render|synthesize)\s+(?:me\s+)?(?:a\s+|an\s+|some\s+|the\s+|new\s+)?(?:[a-z0-9'-]+\s+){0,5}?(?:image|decal|texture|sprite|icon|art|artwork|background|banner|sound(?:\s+effect)?|music|audio|sfx|ambient\s+loop|music\s+loop|wav)\b/i;
@@ -76,7 +76,10 @@ const LUAU_TAG = /^(?:lua|luau|roblox|lua5(?:\d+)?)$/i;
 const CLIENT_PROSE = /\b(local\s?script|starterplayer(?:scripts)?|startergui|starterpack|playergui|client(?:-side)?|on the client)\b/i;
 const SERVER_PROSE = /\b(server\s?script|serverscriptservice|serverstorage|server(?:-side)?|on the server)\b/i;
 const CLIENT_CODE = /\b(?:Players\.LocalPlayer|LocalPlayer|UserInputService|ContextActionService|RenderStepped|PlayerGui|CurrentCamera|ScreenGui|TextButton|ImageButton|FireServer|InvokeServer)\b/i;
-const SERVER_CODE = /\b(?:DataStoreService|MemoryStoreService|MessagingService|ServerScriptService|ServerStorage|BindToClose|OnServerEvent|OnServerInvoke|FireClient|FireAllClients|PlayerAdded|PlayerRemoving)\b/i;
+// PlayerAdded and PlayerRemoving are left out on purpose: LocalScripts use Players.PlayerAdded
+// and Players.PlayerRemoving to list players, and treating those as server-only marked a correct
+// client player list as a server Script ("Players.LocalPlayer is nil on the server").
+const SERVER_CODE = /\b(?:DataStoreService|MemoryStoreService|MessagingService|ServerScriptService|ServerStorage|BindToClose|OnServerEvent|OnServerInvoke|FireClient|FireAllClients)\b/i;
 const INVALID_API = ["StarterPlayer.StarterScript", ".ScriptContent", ".ExecutesInEditMode"];
 // Code shown as the old, buggy or quoted line is evidence, not a generated answer. Do not
 // rewrite it or report its deliberate defects; a block labeled as the fixed version is checked.

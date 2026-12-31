@@ -164,6 +164,9 @@ SYNONYMS: dict[str, tuple[str, ...]] = {
     "casino": ("gambling", "gamble", "bet", "betting"),
     "odds": ("odds", "probability", "chance", "percent"),
     "copying": ("copy", "steal", "duplicate"),
+    "dev": ("developer", "developers", "development"),
+    "gamepass": ("gamepass", "gamepasses", "pass", "passes"),
+    "gamepasses": ("gamepass", "gamepasses", "pass", "passes"),
 }
 SYNONYMS["remoteevent"] = SYNONYMS["remoteevents"]
 
@@ -240,6 +243,22 @@ def token_set(text: Any) -> set[str]:
         if len(token) >= 2 and token not in STOP_WORDS:
             out.add(token)
     return out
+
+
+# Prose stages in the bundled lesson bank (resources/forge-lessons.json) that answer in plain words.
+# The explain score bonus, the coding-path prose fallback, an exact prose win over a loose code
+# lesson and a stored prose definition over the wordbook all read this one list.
+PROSE_LESSON_STAGES = (
+    "plain-answers",
+    "planning",
+    "voice",
+    "building",
+    "app-tools",
+    "roblox-building",
+    "game-design",
+    "code-world",
+    "everyday-knowledge",
+)
 
 
 def _platform_covered(lesson: "Lesson", term: str) -> bool:
@@ -325,6 +344,7 @@ LOCAL_LESSON_HEADING_RE = re.compile(
 FALLBACK_LOCAL_LESSON_RE = re.compile(
     r"I am built for Roblox and Luau help, simple logic problems, and questions about our chat"
     r"|I do not keep a local reference entry"
+    r"|My own model did not write a reply to"
     r"|I do not have a local lesson or Roblox/Lua reference entry",
     re.I,
 )
@@ -406,6 +426,11 @@ class Doc:
 
 def _clean_doc_text(text: str) -> str:
     s = (text or "").replace("\u200b", " ").replace("¶", " ")
+    # Pronunciation and native-name notes sometimes lost their IPA or script text when the
+    # world data was built, leaving broken brackets like "(, ROH-bloks)" or "(; 23 June 1912 – ...)".
+    s = re.sub(r"\(\s*[,;](?:[^()]|\([^()]*\))*\)", " ", s)
+    s = re.sub(r"\(\s*[,;](?:[^()]|\([^()]*\))*$", " ", s)
+    s = re.sub(r"\(\s*\)", " ", s)
     s = re.sub(r"\s+", " ", s).strip()
     # Drop type headers such as "Class: RemoteEvent > ..." and signatures.
     s = re.sub(r"\b(?:Class|Service|Datatype|Enum|Library):\s*[\w.]+\s*>\s*", " ", s)
@@ -1094,7 +1119,7 @@ class KnowledgeBase:
             elif intent == "explain":
                 if not lesson.has_code:
                     score += 1.3
-                if lesson.stage in ("plain-answers", "roblox-rules"):
+                if lesson.stage in PROSE_LESSON_STAGES or lesson.stage == "roblox-rules":
                     score += 0.9
             elif intent == "logic":
                 if lesson.stage == "logic-reasoning":
@@ -1544,8 +1569,8 @@ THANKS_RE = re.compile(
     re.I,
 )
 BYE_RE = re.compile(
-    r"^(?:(?:ok|okay|cool|alright)[\s,!.-]+)?(?:bye|goodbye|see\s+you|see\s+ya|cya|"
-    r"talk\s+later|good\s+night|later|farewell)[!.? ]*$",
+    r"^(?:(?:ok|okay|cool|alright)[\s,!.-]+)?(?:bye(?:-bye)?|goodbye|good\s*night|see\s+(?:you|ya|u)(?:\s+(?:later|soon|around|then|tomorrow))?|cya|"
+    r"talk\s+(?:to\s+you\s+)?later|(?:catch\s+(?:you|ya)\s+)?later|farewell)[!.? ]*$",
     re.I,
 )
 ACK_RE = re.compile(
@@ -3044,304 +3069,70 @@ def _last_topic_label(state: ChatState, limit: int = 70) -> str:
     return ""
 
 
-def smalltalk_thinking(analysis: Analysis) -> str:
-    """One short plan line for a small-talk reply, so the chat always shows what Forge is doing."""
-    kind = analysis.small_kind or "greeting"
-    said = f'"{shorten(analysis.request.strip(), 60)}"'
-    if kind == "search_capability":
-        return f"You asked {said}. This is a question about StudioForge Search, not a task, so I will explain how to ask for a web lookup."
-    if kind == "search_empty":
-        return f"You asked {said}. You did not give a search topic, not a task, so I will ask for one and explain StudioForge Search."
-    if kind == "feelings":
-        return f"You said {said}. This is about how you feel, not a task, so I will answer with a short, kind reply and offer a next step."
-    if kind == "greet_identity":
-        return f"You said {said}. I checked it as a greeting and a check-in, not a task, so I will answer briefly as Forge V1.0."
-    if kind == "identity":
-        if WELLBEING_RE.match(analysis.lower):
-            return f"You asked {said}. I checked it as a friendly check-in, not a task, so I will answer briefly as Forge V1.0."
-        return f"You asked {said}. This is a question about me, not a task, so I will introduce myself and what I can do."
-    if kind == "about_self":
-        return f"You asked {said}. This is a question about me, not a task, so I will answer honestly about what I am and what I can do."
-    if kind == "reaction":
-        return f"You said {said}. I checked it as a quick reaction, not a task, so I will answer briefly and ask what you want next."
-    if kind == "joke":
-        return f"You asked {said}. I checked it as a request for a light joke, so I will tell one short joke and offer another."
-    if kind == "insult":
-        return f"You said {said}. I will not argue back, so I will answer briefly and ask which answer missed."
-    if kind == "praise":
-        return f"You said {said}. I checked it as friendly feedback, not a task, so I will thank you briefly and offer the next step."
-    if kind == "greeting":
-        return f"You said {said}. I checked it as a greeting, not a task, so I will greet you back and ask what to work on."
-    if kind == "thanks":
-        return f"You said {said}. I checked it as thanks, not a task, so I will answer briefly and offer the next step."
-    if kind == "bye":
-        return f"You said {said}. I checked it as a goodbye, not a task, so I will close the chat politely."
-    return f"You said {said}. I checked it as casual talk, not a task, so I will answer briefly in Forge V1.0 voice."
-
-
-# A saved chat reply that names an earlier topic is context, not a reusable speech template.
-_TOPIC_ACK_RE = re.compile(
-    r"\b(?:do next with the|change in the|change or extend the|keep going with the|keep working on the|"
-    r"next step with the|work is still in this chat)\b|\bwith the [^.!?\n]{1,50}\?",
-    re.I,
-)
-
-
-def speech_lesson_reply(kb: "KnowledgeBase", state: "ChatState", analysis: "Analysis") -> tuple[str, str] | None:
-    """Learned casual reply: a speech lesson or saved chat lesson whose quoted user line is this message."""
-    request = re.sub(r"\s+", " ", (analysis.request or "").strip()).strip(" ?!.")
-    low = request.lower()
-    if not low or len(low.split()) > 6:
-        return None
-    best: Lesson | None = None
-    for lesson in list(state.local_lessons) + list(kb.lessons):
-        if lesson.has_code or lesson.stage not in ("speech", "voice"):
-            continue
-        answer = strip_code_blocks(lesson.answer).strip()
-        if not answer or FALLBACK_LOCAL_LESSON_RE.search(answer):
-            continue
-        if lesson.origin == "chat" and _TOPIC_ACK_RE.search(answer):
-            continue
-        quoted = [
-            q.strip().lower().strip(" ?!.")
-            for q in re.findall(r"[\"\u201c']([^\"\u201d'\n]{1,60})[\"\u201d']", lesson.user)
-        ]
-        exact = lesson.user.strip().rstrip("?.!").lower()
-        if low in quoted or low == exact:
-            if lesson.origin == "chat":
-                best = lesson
-                break
-            if best is None:
-                best = lesson
-    if best is None:
-        return None
-    answer = strip_code_blocks(best.answer).strip()
-    title = re.sub(r"[\"\u201c\u201d']", "", best.user)
+def _help_answer() -> tuple[str, str]:
+    """The short capability list with example requests, shared by "help" and "what can you do?"."""
     thinking = (
-        f'You said "{shorten(request, 50)}". I checked it as casual talk, not a task, so I will answer naturally.'
+        "You asked for help. I will give a short list of real things I can do in chat and in Studio, with example requests so you can start quickly."
     )
-    return thinking, answer
-
-
-def _feelings_reply(analysis: Analysis) -> str:
-    """A short, kind reply to "i'm sad" or "i'm stressed", with one small next step."""
-    low = analysis.lower
-    if re.search(r"\b(?:tired|exhausted|drained|burnt\s+out|burned\s+out)\b", low):
-        return (
-            "That sounds exhausting. It is okay to slow down and rest. If you want, we can keep it light: "
-            "tell me one small thing you need help with and I will make it quick, or come back later when you feel ready."
-        )
-    if re.search(r"\b(?:stressed|overwhelmed|anxious|worried|nervous|scared|afraid)\b", low):
-        return (
-            "That sounds like a lot to carry. Take one slow breath and pick the smallest next step. "
-            "Tell me what is on your mind and I will help you break it into small pieces, or we can do something calm and quick together."
-        )
-    if re.search(r"\b(?:angry|mad|furious|annoyed|frustrated|upset)\b", low):
-        return (
-            "That sounds frustrating. Take a second before you act on it. "
-            "Tell me what happened and I will help you find the next step, whether it is in a game, a script or something else."
-        )
-    if re.search(r"\b(?:sick|unwell|ill)\b", low):
-        return "Sorry you are not feeling well. Rest, drink some water and take it easy. If you want, I can keep things short and simple today."
-    if re.search(r"\bi(?:'m|m|\s+am)\s+(?:doing\s+)?(?:good|fine|ok(?:ay)?|great|alright|well)\b", low):
-        return "Good to hear! What do you want to build, explain or solve?"
-    if re.search(r"\b(?:happy|glad|excited|proud|grateful|thankful)\b", low):
-        return "That is great to hear! Tell me what made your day better. If you want, we can turn that good mood into a new Roblox idea or project."
-    if re.search(r"\b(?:lonely|alone)\b", low):
-        return (
-            "I am sorry you feel lonely. I am here to talk. Tell me what is on your mind, or we can do something together: "
-            "a quick game idea, a joke, or a small Roblox project. If it feels heavy, talking to a friend or family member can help too."
-        )
-    if re.search(r"\b(?:bad|rough|hard|terrible|awful|tough)\s+(?:day|night|week|morning|time)\b", low):
-        return (
-            "I am sorry you had a rough time. That sounds hard. You do not have to carry it alone. "
-            "If you want, tell me what happened and I will listen, or we can do something small to lift your mood: a joke, a game idea or a quick Roblox project."
-        )
-    found = re.search(_FEELING_WORD, low)
-    feeling = found.group(0) if found else "that way"
-    return (
-        f"I am sorry you feel {feeling}. That sounds hard. You do not have to carry it alone. "
-        "If you want, tell me what happened and I will listen, or we can do something small to lift your mood: a joke, a game idea or a quick Roblox project. "
-        "If it feels too big, talking to someone you trust can help."
+    reply = (
+        "I can build Roblox features with working Luau code, explain Roblox and Lua concepts, solve simple word problems, "
+        "and remember what we talked about in this chat. I can also use real tools in the app: build a 3D model on this PC, "
+        "paint an image or design a sound, rig a creature, build a UI screen, run Luau, edit scripts with multi_edit, read your place and console, "
+        "start a playtest or take a screenshot when Studio is connected, and deep-search the internet with web_search, a short "
+        "summary and source links. Try one of these:\n\n"
+        "- make a health bar\n"
+        "- make a sprint system with a cooldown\n"
+        "- build a sprint system and a double jump\n"
+        "- make a jump pad\n"
+        "- make a coin pickup\n"
+        "- make a ladder\n"
+        "- make a conveyor belt\n"
+        "- make a moving platform\n"
+        "- make a health regen script\n"
+        "- make a gun that shoots\n"
+        "- make a sword tool\n"
+        "- make a 3D model of a chunky dragon and insert it\n"
+        "- make a boss roar sound effect\n"
+        "- generate a transparent decal of a potion\n"
+        "- build a shop UI with Sword, Shield and Potion\n"
+        "- what is in my place?\n"
+        "- how do I save multiple values per player?\n"
+        "- What is a RemoteEvent?\n\n"
+        "Ask a how-to question when you want an explanation and code. If you want a web lookup, say: search the web for the latest Roblox news. "
+        "Ask how I train, search or make assets to learn more about StudioForge's own features."
     )
+    return thinking, reply
 
 
-def smalltalk_reply(state: ChatState, analysis: Analysis) -> str:
-    kind = analysis.small_kind or "greeting"
-    topic = _last_topic_label(state)
-    last_turn = state.previous_users[-1] if state.previous_users else ""
-    last_reply = state.previous_assistants[-1] if state.previous_assistants else ""
+# Casual talk has no stock reply bank and no learned-lesson shortcut: Forge's own model
+# writes the plan and the reply. When the model gives no text at all (no model loaded or a
+# failed run), Forge says so plainly instead of making up a line.
+def _own_model_plan_line(analysis: "Analysis") -> str:
+    said = shorten(re.sub(r"\s+", " ", (analysis.request or "").strip()), 70) or "that"
+    return f'You said "{said}". I checked it as talk, not a task, and my own model wrote the reply.'
 
-    if kind == "search_capability":
-        return (
-            "Yes. Ask me to search the web for a topic, for example: search the web for the latest Roblox news. "
-            "StudioForge Search checks my local index and live sources, then shows source links."
-        )
-    if kind == "search_empty":
-        return (
-            "Tell me what to search for, for example: search the web for how DataStoreService saves data. "
-            "StudioForge Search checks my local index and live sources, then shows source links."
-        )
-    if kind == "feelings":
-        return _feelings_reply(analysis)
-    if kind == "greet_identity":
-        reply = (
-            "I am doing well, thanks. I can help with Roblox and Lua code, explain concepts, solve simple word problems, "
-            "answer questions about our chat, build 3D models, images and sounds on this PC, rig creatures, build UI screens, "
-            "run Studio tools and look up facts online with source links."
-        )
-        return f"{reply} Want to keep going with the {topic}?" if topic else f"{reply} What do you want to build, explain or solve?"
-    if kind == "identity":
-        if WELLBEING_RE.match(analysis.lower):
-            reply = "I am doing well, thanks. I am ready and working locally on this PC."
-            return f"{reply} Want to keep going with the {topic}?" if topic else f"{reply} What do you want to build, explain or solve?"
-        return (
-            "I am Forge V1.0, StudioForge's own small local LLM (large language model). I read your messages and answer "
-            "from what I know on this PC. I can help with Roblox and Lua code, explain concepts, "
-            "solve simple word problems, and answer questions about our chat. In the app I can also build 3D models, "
-            "images and sounds on this PC, rig creatures, build UI screens, run Studio tools and look up facts online "
-            "with source links. I never send your full chat text to a remote model."
-        )
-    if kind == "insult":
-        topic_line = f" Tell me what is wrong with the {topic} and I will fix it." if topic else " Tell me which answer missed and I will fix it, or say plainly what I cannot do."
-        return f"Fair enough. I am a small local LLM (large language model), so I get things wrong.{topic_line}"
-    if kind == "praise":
-        if topic:
-            return f"Thanks! Want to keep going with the {topic}?"
-        return "Thanks! That is good to hear. What should we build next?"
-    if kind == "about_self":
-        low = analysis.lower
-        if re.search(
-            r"\b(?:(?:are|r)\s+(?:you|u|ya)|(?:is|are)\s+(?:this|that|it))\s+(?:actually\s+|really\s+)?"
-            r"(?:claude|chatgpt|chat\s*gpt|gpt|copilot|gemini|grok|llama|deepseek|siri|alexa)\b",
-            low,
-        ):
-            return (
-                "No. I am Forge V1.0, StudioForge's own small local LLM (large language model) that runs on this PC. "
-                "Claude is a large cloud model from Anthropic and ChatGPT is from OpenAI; I am neither of them. "
-                "I answer from what I know on this PC, so I can be wrong. "
-                "Ask me a Roblox, Lua or everyday question and I will give my best answer."
-            )
-        if re.search(r"\b(?:chatgpt|gpt|claude|gemini|copilot|llama|deepseek|grok|other\s+(?:ai|models?|chatbots?))\b", low):
-            return (
-                "Models like ChatGPT, Claude and Gemini are large cloud models that run on remote servers and know a lot about "
-                "almost every topic. I am Forge V1.0, a small local LLM (large language model) that runs on this PC from about 104 MB of weights, "
-                "checked against Roblox and Luau code and everyday knowledge. I am not as strong at open-ended writing or general knowledge. For "
-                "Roblox and Luau work I am built for the job; for open topics, pick a cloud model in the model picker."
-            )
-        if re.search(r"\bparameters?\b|\bhow\s+big\s+is\s+your\s+(?:model|brain)\b", low):
-            return (
-                "My own model is a small local LLM (large language model): about 25 million parameters (about 104 MB) on this PC. Most of my answers come from "
-                "checked Roblox and Luau code plus this model, so I stay fast and work offline. A top cloud model has many "
-                "billions of parameters; I am honest that I am not one of them."
-            )
-        if re.search(r"\bwhat\s+(?:can'?t|cannot|can\s+not|could\s+not)\s+(?:you|u)\s+do\b|\bwhat\s+can\s+(?:you|u)\s+(?:not|never)\s+do\b|\bwhat\s+are\s+you\s+bad\s+at\b", low):
-            return (
-                "I am best at Roblox and Luau code, everyday topics I know, and simple logic and word problems. I cannot "
-                "edit Studio scripts with multi_edit and use web_search to look up current facts on the internet with source links. "
-                "I am not strong at long open-ended writing, and I do not know everything about the world."
-            )
-        if re.search(r"\b(?:sing|dance|rap|draw|paint|see|hear)\b", low):
-            return (
-                "I cannot sing, dance, draw or see. I only read the text you type. I can tell a joke, suggest game ideas, "
-                "describe a boss for your game or write Luau code. Pick one."
-            )
-        if re.search(r"\b(?:sleep|eat|drink|walk|swim|drive|dream)\b", low):
-            return (
-                "I do not eat, sleep or go outside. I am software, so I only read the text you type. I can tell a joke, suggest "
-                "game ideas, describe a boss for your game or write Luau code. Pick one."
-            )
-        if re.search(r"\bwhat\s+do\s+(?:you|u)\s+think\s+(?:about|of)\b", low):
-            if re.search(r"\broblox\b", low):
-                return (
-                    "I do not have personal feelings, but I can say this: Roblox is a strong place to build games, and I know "
-                    "it well. Tell me what you want to build, fix or explain in Roblox."
-                )
-            return (
-                "I do not have personal feelings or opinions. I am Forge V1.0, a small local LLM (large language model) on this PC. Tell me what "
-                "you want to build, fix or explain and I will get to work."
-            )
-        if re.search(r"\b(?:favorite|favourite|like|love|hate|prefer|enjoy)\b", low):
-            return (
-                "I do not have personal tastes or feelings. I am Forge V1.0, a small local LLM (large language model) on this PC. Tell me what you "
-                "want to build, fix or explain and I will get to work."
-            )
-        if re.search(r"\b(?:free|cost|price|offline|online|private|internet|learn|improve|get\s+smarter|remember\s+things)\b", low):
-            return (
-                "I am free and run on this PC from StudioForge, and chat works without internet. I learn from our chats and from "
-                "the Trainer tab, where you can train my own model here."
-            )
-        if re.search(r"\b(?:smart|intelligent|clever|strong|powerful|capable|accurate|reliable|better|best|any\s+good)\b", low) and re.search(r"\b(?:you|u|ya)\b", low):
-            return (
-                "I am Forge V1.0, a small local LLM (large language model) that StudioForge trained on this PC. I will be honest: I am strongest at "
-                "Roblox and Luau code, everyday topics I know and simple logic, and I am not as strong as large cloud models. "
-                "I get better when you train me here and when you tell me what I got wrong. Ask me a Roblox or Lua question and "
-                "I will show you what I can do."
-            )
-        if re.search(r"\bhow\s+old\b", low):
-            return (
-                "I do not have an age like a person. I am Forge V1.0, a small model that StudioForge built and trained on "
-                "this PC. Ask me a Roblox or Lua question and I will show you what I can do."
-            )
-        if re.search(r"\b(?:feelings|emotions|alive|conscious|sentient|human|a\s+person|real)\b", low):
-            return (
-                "I am not a person and I do not have feelings. I am Forge V1.0, StudioForge's own local model: software "
-                "that runs on this PC from a small local LLM (large language model) trained on Roblox and Luau code and everyday knowledge. If I do not know something, I say so."
-            )
-        if re.search(r"\b(?:who\s+(?:made|created|built|trained|designed)|(?:made|created|built|trained|developed)\s+by)\b", low):
-            return (
-                "StudioForge built me. I am Forge V1.0, StudioForge's own local model, and I run on this PC from a small "
-                "local LLM (large language model) trained here. No cloud AI writes my answers."
-            )
-        return (
-            "I am Forge V1.0, StudioForge's own local model. I am software that runs on this PC: a small local LLM "
-            "(large language model) trained on Roblox and Luau code and everyday knowledge. I am honest about my limits and I "
-            "learn from the chats and training here. Ask me a Roblox or Lua question and I will show you what I can do."
-        )
-    if kind == "reaction":
-        topic_line = f" What should we do next with the {topic}?" if topic else " Tell me what to build, fix or explain next."
-        return f"Alright.{topic_line}"
-    if kind == "joke":
-        jokes = (
-            "Why do Roblox builders never get lost? They always put a checkpoint on the way.",
-            "Why do programmers prefer dark mode? Because light attracts bugs.",
-            "What did the Luau script say after it caught an error? \"Good thing I used pcall!\"",
-        )
-        seed = sum(ord(ch) for ch in analysis.lower)
-        return f"{jokes[seed % len(jokes)]} Want another one? Just ask."
-    if kind == "greeting":
-        if re.search(r"\b(?:good\s+)?morning\b", analysis.lower):
-            opener = "Good morning!"
-        elif re.search(r"\b(?:good\s+)?afternoon\b", analysis.lower):
-            opener = "Good afternoon!"
-        elif re.search(r"\b(?:good\s+)?evening\b|\bgood\s+night\b", analysis.lower):
-            opener = "Good evening!"
-        else:
-            opener = "Hey!"
-        if topic:
-            return f"{opener} Want to keep working on the {topic}?"
-        if last_reply:
-            return f"{opener} Ready for the next step?"
-        return f"{opener} What do you want to build, explain or solve?"
-    if kind == "thanks":
-        if topic:
-            return f"You're welcome. Want to change or extend the {topic}?"
-        return "You're welcome. Want to keep building?"
-    if kind == "bye":
-        if topic:
-            return f"See you! Your {topic} work is still in this chat when you come back."
-        return "See you! Come back when you want to build something."
-    if kind == "ack":
-        if re.match(r"^(?:no|nope|nah|naw|not\s+really|never\s+mind|nvm|forget\s+it)\b", analysis.lower):
-            if topic:
-                return f"Understood. Tell me what to change in the {topic} instead."
-            return "Understood. Tell me what you want instead."
-        if re.match(r"^(?:yes|yeah|yep|yup|yah|yea|ok|okay|sure|bet|deal|aight|alright)\b", analysis.lower) and "?" in (last_reply or ""):
-            return "Good. Tell me to go ahead with that step, or add the detail you want changed."
-        if topic:
-            return f"Good. What should we do next with the {topic}?"
-        return "Good. Give me the next task."
-    return "Tell me what you want to build, explain or solve."
+
+def _own_model_missing(analysis: "Analysis") -> tuple[str, str]:
+    """Plain line when Forge's own model gave no text at all for a casual message."""
+    said = shorten(re.sub(r"\s+", " ", (analysis.request or "").strip()), 70) or "that"
+    thinking = (
+        f'You said "{said}". I checked it as talk, not a task, and my own model did not write a reply this time.'
+    )
+    return thinking, f'My own model did not write a reply to "{said}" this time. Try again.'
+
+
+def compose_smalltalk(
+    state: "ChatState", analysis: "Analysis", draft: str | None = None, plan: str | None = None
+) -> tuple[str, str]:
+    """Casual talk comes only from Forge's own model: its own plan and its own reply.
+
+    No stock replies, feature answers or learned-lesson lookups are used for casual talk.
+    """
+    reply = str(draft or "").strip()
+    if not reply:
+        return _own_model_missing(analysis)
+    thinking = str(plan or "").strip() or _own_model_plan_line(analysis)
+    return thinking, reply
 
 
 _MEMORY_QUERY_NOISE = frozenset(
@@ -3517,12 +3308,16 @@ def compose_memory(state: ChatState, analysis: Analysis) -> tuple[str, str]:
 # Answer composition: explanations
 # ---------------------------------------------------------------------------
 
-def lesson_part_strength(lesson: Lesson, part: str) -> float:
+def lesson_part_strength(lesson: Lesson, part: str, *, title_only: bool = False) -> float:
+    """How much of a request part the lesson question, title or answer body covers.
+
+    With title_only=True the answer body is ignored, so a call can check whether the lesson
+    question itself names the topic before a body word from a different topic is trusted."""
     terms = query_terms(part)
     if not terms:
         return 1.0
     hay_user = lesson.user_tokens | lesson.title_tokens
-    hay_answer = lesson.answer_tokens
+    hay_answer = lesson.answer_tokens if not title_only else set()
     total = 0.0
     got = 0.0
     for term in terms:
@@ -3935,7 +3730,7 @@ def _title_named_count(title_words: set[str], stems: set[str]) -> int:
 def _pick_named_code_lesson(hits: list[dict[str, Any]], terms: list[str], min_coverage: float) -> Lesson | None:
     """Pick the code lesson whose title names the most asked terms, then by coverage and score."""
     stems = {_plain_stem(t) for t in terms}
-    candidates: list[tuple[int, float, int, int, float, Lesson]] = []
+    candidates: list[tuple[int, float, int, int, float, int, Lesson]] = []
     for hit in hits:
         lesson = hit["lesson"]
         if not lesson.has_code or lesson.stage in _TOPIC_FULL_GAME_STAGES or lesson.stage == "logic-reasoning":
@@ -3944,11 +3739,15 @@ def _pick_named_code_lesson(hits: list[dict[str, Any]], terms: list[str], min_co
             continue
         named = _title_named_count(_title_words(lesson), stems)
         stage_rank = 0 if lesson.stage == "roblox-patterns" else 1
-        candidates.append((-named, -hit["coverage"], -int(lesson.review_ok), stage_rank, -hit["score"], lesson))
+        # On a full tie the shorter title wins: "how do I make a door" gets the base door lesson,
+        # not "... code lock door", and "make a platform" gets the plain moving platform.
+        candidates.append(
+            (-named, -hit["coverage"], -int(lesson.review_ok), stage_rank, -hit["score"], len(lesson.user), lesson)
+        )
     if not candidates:
         return None
-    candidates.sort(key=lambda item: (item[0], item[1], item[2], item[3], item[4], item[5].user))
-    return candidates[0][5]
+    candidates.sort(key=lambda item: (item[0], item[1], item[2], item[3], item[4], item[5], item[6].user))
+    return candidates[0][6]
 
 
 _HOWTO_LEAD_RE = re.compile(
@@ -3995,7 +3794,21 @@ def _howto_code_lesson(
             user_clean = re.sub(r"[^a-z0-9]+", " ", lesson.user.lower()).strip()
             if obj_clean and f" {obj_clean} " in f" {user_clean} ":
                 return True
-            return bool(len(obj_joined) >= 4 and obj_joined in user_clean.replace(" ", ""))
+            if len(obj_joined) >= 4 and obj_joined in user_clean.replace(" ", ""):
+                return True
+            # "how do I use os.clock or tick" names several API members of one stored lesson
+            # ("How do I use os.clock, os.time, os.date and tick in Roblox?"). A lesson counts as
+            # the same API when its title names every real word of the object, connectors aside.
+            api_connectors = {
+                "or", "and", "vs", "versus", "in", "with", "the", "a", "an", "to", "for", "on",
+                "of", "between", "from", "into", "at", "by", "as",
+            }
+            obj_stems = {
+                _plain_stem(token) for token in obj_clean.split() if token not in api_connectors and len(token) >= 2
+            }
+            if not obj_stems:
+                return False
+            return _title_named_count(_title_words(lesson), obj_stems) >= len(obj_stems)
 
         use_hits = [hit for hit in use_hits if _same_api(hit["lesson"])]
         return _pick_named_code_lesson(use_hits, terms, max(min_coverage, 0.8))
@@ -4015,11 +3828,13 @@ def _howto_code_lesson(
     best = _pick_named_code_lesson(hits, terms, min_coverage)
     if best is None:
         return None
-    stems = {_plain_stem(t) for t in terms}
+    stems = {_plain_stem(t) for t in terms if t not in _PLATFORM_ASK_WORDS} or {_plain_stem(t) for t in terms}
     named = _title_named_count(_title_words(best), stems)
     coverage = next((float(h["coverage"]) for h in hits if h["lesson"] is best), 0.0)
-    strict = named * 2 >= len(stems)
-    close_multi = len(stems) >= 2 and coverage >= min_coverage and named >= 1
+    # A two-word ask needs both words in the title: "freeze a part" must not reach the freeze-a-player
+    # lesson on "freeze" alone. Longer asks may match on at least half, or closely with two named.
+    strict = named == len(stems) or (len(stems) >= 3 and named * 2 >= len(stems))
+    close_multi = len(stems) >= 2 and named >= 2 and coverage >= min_coverage
     return best if (strict or close_multi) else None
 
 
@@ -4067,8 +3882,8 @@ def _best_plain_hit(
         if word_ask and lesson.stage == "roblox-rules":
             # A dictionary-style "what is a game" ask is a word question, not a rules question.
             continue
-        # Speech templates are casual replies, not explanations: they answer only through
-        # speech_lesson_reply, never a real question that happens to share a word with them.
+        # Speech lessons are casual replies, not explanations: they never answer a real
+        # question that happens to share a word with them.
         # Word-meaning lessons answer only through word_answer_for for the same reason.
         if lesson.stage in ("speech", "word-meaning"):
             continue
@@ -4488,77 +4303,28 @@ def _kill_brick_explanation() -> str:
 
 CORE_CONCEPTS: dict[str, str] = {
     "roblox": (
-        "Roblox is a platform where people build and play 3D games together. You make games in Roblox Studio using "
-        "the Luau scripting language, then publish them for players on phones, computers and consoles. Roblox handles "
-        "accounts, servers and the marketplace; your scripts control the game objects, rules and player data."
+        "Roblox is a platform where people build and play 3D games together. You make games in Roblox Studio "
+        "using the Luau scripting language, then publish them for players on phones, computers and consoles. "
+        "Roblox handles accounts, servers and the marketplace; your scripts control the game objects, rules and "
+        "player data."
     ),
     "roblox studio": (
         "Roblox Studio is the free app where you build Roblox games. You place Parts, scripts, user interface and "
-        "services in a scene, test with Play, and publish the place to Roblox. Scripts use Luau and run either on the "
-        "server or on each player's device."
+        "services in a scene, test with Play, and publish the place to Roblox. Scripts use Luau and run either on "
+        "the server or on each player's device."
     ),
     "luau": (
-        "Luau is Roblox's scripting language, based on Lua. It adds types, faster execution and Roblox APIs such as "
-        "game:GetService and Instance.new. Scripts, LocalScripts and ModuleScripts all contain Luau code."
+        "Luau is Roblox's scripting language, based on Lua. It adds types, faster execution and Roblox APIs such "
+        "as game:GetService and Instance.new. Scripts, LocalScripts and ModuleScripts all contain Luau code."
     ),
     "lua": (
-        "Lua is a small scripting language; Roblox uses a faster version called Luau. Luau code runs inside Scripts "
-        "on the server, LocalScripts on a player's device, and ModuleScripts loaded with require."
-    ),
-    "color3": (
-        "Color3 is a Roblox data type that stores an RGB color with red, green and blue values from 0 to 1. "
-        "Use Color3.new(1, 0, 0) or Color3.fromRGB(255, 0, 0) to make one; named brick colors use BrickColor instead. "
-        "Color3 values feed properties such as Part.Color, GUI BackgroundColor3 and TextColor3."
-    ),
-    "tweeninfo": (
-        "TweenInfo is a Roblox data type that describes how a Tween runs: Time, EasingStyle, EasingDirection, RepeatCount, "
-        "Reverses and Delay. Pass it to TweenService:Create(instance, tweenInfo, goals) to control speed, easing and looping. "
-        "TweenInfo only holds settings; TweenService and Tween:Play() do the movement."
-    ),
-    "datastore": (
-        "A DataStore is a server-side storage object that saves persistent data between player sessions. Get one with "
-        "DataStoreService:GetDataStore(\"PlayerData\") on the server, then call GetAsync and SetAsync or UpdateAsync inside pcall. "
-        "Keys are strings such as tostring(player.UserId); DataStores need API access enabled in Studio and are per experience."
-    ),
-    "datastoreservice": (
-        "DataStoreService is the Roblox service that gives server Scripts access to persistent DataStores. Call "
-        "DataStoreService:GetDataStore(\"PlayerData\") to get a store, then read and write keys with GetAsync, SetAsync or "
-        "UpdateAsync inside pcall. It works only on the server and needs API Services enabled in Studio."
-    ),
-    "clickdetector": (
-        "ClickDetector is a Roblox object that lets players click a Part or Model in the 3D world. Put a ClickDetector inside "
-        "the part and connect its MouseClick event on the server to react when a player clicks within MaxActivationDistance. "
-        "For UI buttons use GuiButton.Activated; for physical contact use Part.Touched."
-    ),
-    "model": (
-        "A Model is a Roblox container that groups parts and other objects so they can be moved, cloned, saved and handled as "
-        "one unit. Models have a pivot (GetPivot and PivotTo), can set a PrimaryPart, and are used for characters, vehicles, "
-        "tools and props. A Model itself has no position or physics; its parts do."
-    ),
-    "basepart": (
-        "BasePart is the abstract base class for physical Roblox objects such as Part, WedgePart and MeshPart. It provides "
-        "CFrame, Size, Anchored, CanCollide, Color, Material, Touched and the shared physics behavior. Create a concrete "
-        "Part, WedgePart or MeshPart instead of creating a BasePart directly."
+        "Lua is a small scripting language; Roblox uses a faster version called Luau. Luau code runs inside "
+        "Scripts on the server, LocalScripts on a player's device, and ModuleScripts loaded with require."
     ),
     "sound": (
-        "Sound is a Roblox object that plays an audio asset. Put a Sound inside a Part or Attachment to play from that "
-        "position, or inside SoundService or a GUI for non-positional audio. Set SoundId, Volume and Looped, then call Sound:Play() "
-        "from a server or client Script."
-    ),
-    "weld": (
-        "A Weld is a Roblox joint object that locks two BaseParts together at a fixed relative position and orientation. "
-        "Set Part0 and Part1 (and C0/C1 for offsets), then parent the Weld to one of the parts so they stay connected. "
-        "For a simple fixed joint without offsets, WeldConstraint is easier."
-    ),
-    "motor6d": (
-        "A Motor6D is a Roblox joint that connects two BaseParts with a movable transform set by Part0, Part1 and C0/C1. "
-        "It is common in character rigs, such as links between the HumanoidRootPart and limbs, and is driven by an Animator "
-        "or by changing C0. Unlike a Weld, it is designed to move during animations."
-    ),
-    "bodyvelocity": (
-        "BodyVelocity is a legacy Roblox BodyMover object that pushes a BasePart by applying Velocity with MaxForce and P (power). "
-        "Parent it to a BasePart to move it. Modern code usually sets BasePart.AssemblyLinearVelocity or uses a constraint "
-        "instead, but BodyVelocity is still recognized in older places."
+        "Sound is a Roblox object that plays an audio asset. Put a Sound inside a Part or Attachment to play from "
+        "that position, or inside SoundService or a GUI for non-positional audio. Set SoundId, Volume and Looped, "
+        "then call Sound:Play() from a server or client Script."
     ),
 }
 
@@ -4940,6 +4706,15 @@ def compose_explanation(
     if not compare:
         word_target = word_meaning_target(analysis.request)
         if word_target is not None and word_target.get("explicit") == "1":
+            # A stored prose lesson with this exact question (for example "What does compiled
+            # mean?" in the programming stage) gives the modern meaning before the dictionary
+            # wordbook gives the general-English sense.
+            exact_prose = _exact_prose_answer(kb, query, extra, analysis)
+            if exact_prose is not None:
+                thinking = (
+                    f"You asked about {subject}. I have a stored answer for this question, so I will give it directly."
+                )
+                return thinking, strip_code_blocks(exact_prose.answer)
             word_reply = word_answer_for(kb, analysis.request, state.chat_memory)
             if word_reply is not None:
                 return word_reply
@@ -5024,7 +4799,21 @@ def compose_explanation(
             doc = doc_hit["doc"]
             summary_sentences, _body_sentences = doc.sentences()
             title_related = _title_mentions_subject(doc, subject)
-            if summary_sentences and title_related:
+            definition_ask = bool(re.match(r"^(?:what\s+is|what's|what\s+are|define|explain)\b", analysis.lower))
+            plain_cov = float(plain_hit.get("coverage", 0.0))
+            doc_title_exact = bool(subject and _world_name_key(doc.title) == _world_name_key(subject))
+            plain_is_definition = bool(
+                re.match(r"^what\s+(?:is|are)\s+(?:a\s+|an\s+|the\s+)?[^?]+\??$", plain_hit["lesson"].user.strip(), re.I)
+                and not re.search(r"\bdifference\b", plain_hit["lesson"].user, re.I)
+            )
+            plain_complete = definition_ask and plain_is_definition and plain_cov >= 0.85 and len(answer) >= 150
+            # A full plain definition ("what is a table?", "what is a ModuleScript?") needs no
+            # extra doc sentence: a subtopic page adds a stitched fragment, and an exact-title
+            # page restates the same definition. Short or non-definition plain answers still
+            # get the doc summary.
+            if summary_sentences and title_related and (
+                not definition_ask or plain_cov < 0.85 or (doc_title_exact and not plain_complete)
+            ):
                 extra_sentences = pick_doc_sentences(
                     doc_hit, terms, simple=simple, limit=1 if simple else 2, exclude_text=answer
                 )
@@ -5422,7 +5211,9 @@ GENERIC_DEBUG_RE = re.compile(
     r"\bscript\s+(?:error|broken|stuck)\b|\b(?:doesn'?t|won'?t)\s+(?:work|run|fire|show|save|load|spawn|move|appear)\b|"
     r"\b(?:doesn'?t|does\s+not|won'?t|will\s+not|isn'?t|is\s+not)\b[^.?!]{0,35}\b(?:work|run|fire|show|save|load|spawn|move|appear|open|close|update|play)\b|"
     r"\b(?:not|never)\s+(?:firing|working|saving|loading|showing|spawning|playing)\b|"
-    r"\b(?:does|do)\s+nothing\b|\bdoesn'?t\s+do\s+anything\b|\bdoes\s+not\s+contain\b|\bplayers\.players\b",
+    r"\b(?:does|do)\s+nothing\b|\bdoesn'?t\s+do\s+anything\b|\bdoes\s+not\s+contain\b|\bplayers\.players\b|"
+    r"\b(?:gui|hud|button|label|frame|screen\s*gui|textlabel|textbutton|imagebutton|textbox)\b[^.?!]{0,25}\b(?:not|isn'?t|is\s+not|never|won'?t)\s+(?:visible|showing|show|appear|appearing)\b|"
+    r"\b(?:not|isn'?t|is\s+not)\s+(?:visible|showing)\b[^.?!]{0,25}\b(?:gui|hud|button|label|frame|screen)\b",
     re.I,
 )
 SPECIFIC_ERROR_RE = re.compile(
@@ -5485,160 +5276,60 @@ _ROBLOX_API_SHORT = {
 
 
 # ---------------------------------------------------------------------------
-# Roblox datatype members: the API dump lists classes only, so the common
-# datatypes get their own small reviewed reference (CFrame, Vector3, Color3 ...).
+# Roblox datatype members: built from the bundled Roblox Creator Docs datatype
+# pages (resources/forge-roblox-datatypes.json.gz, made by
+# scripts/build-roblox-datatypes.cjs) so every documented datatype answers with
+# its real signature, description, example and member list.
 # ---------------------------------------------------------------------------
 
-_DATATYPE_VARS = {
-    "CFrame": "cf",
-    "Vector3": "vec",
-    "Vector2": "vec",
-    "Color3": "color",
-    "UDim2": "size",
-    "UDim": "u",
-    "TweenInfo": "info",
-    "NumberRange": "range",
-    "BrickColor": "brick",
-    "Ray": "ray",
-    "Rect": "rect",
-}
-
-_ROBLOX_DATATYPE_MEMBERS: dict[str, list[dict[str, Any]]] = {
-    "CFrame": [
-        {"name": "new", "kind": "Function", "static": True, "params": ["x: number", "y: number", "z: number"], "returns": "CFrame",
-         "summary": "Makes a CFrame at a position with no rotation. It also takes a Vector3 position, or 12 numbers for a full position and rotation matrix."},
-        {"name": "Angles", "kind": "Function", "static": True, "params": ["rx: number", "ry: number", "rz: number"], "returns": "CFrame",
-         "summary": "Makes a CFrame that only rotates, in radians. Wrap degrees in `math.rad(90)`."},
-        {"name": "fromEulerAnglesXYZ", "kind": "Function", "static": True, "params": ["rx: number", "ry: number", "rz: number"], "returns": "CFrame",
-         "summary": "Makes a rotation-only CFrame from X, Y and Z angles in radians."},
-        {"name": "lookAt", "kind": "Function", "static": True, "params": ["at: Vector3", "lookAt: Vector3", "up: Vector3"], "returns": "CFrame",
-         "summary": "Makes a CFrame at one point that faces a second point, with an optional up direction."},
-        {"name": "GetComponents", "kind": "Function", "params": [], "returns": "Tuple",
-         "summary": "Returns the 12 numbers of the CFrame: X, Y, Z, then the nine rotation matrix values R00, R01, R02, R10, R11, R12, R20, R21, R22."},
-        {"name": "ToWorldSpace", "kind": "Function", "params": ["cf: CFrame"], "returns": "CFrame",
-         "summary": "Moves a CFrame by another CFrame measured in this CFrame's local space, both position and rotation."},
-        {"name": "ToObjectSpace", "kind": "Function", "params": ["cf: CFrame"], "returns": "CFrame",
-         "summary": "Converts a CFrame from world space into this CFrame's local space."},
-        {"name": "PointToWorldSpace", "kind": "Function", "params": ["v3: Vector3"], "returns": "Vector3",
-         "summary": "Converts a point from this CFrame's local space into world space."},
-        {"name": "Lerp", "kind": "Function", "params": ["goal: CFrame", "alpha: number"], "returns": "CFrame",
-         "summary": "Blends from this CFrame toward a goal CFrame. An alpha of 0 keeps this one and 1 gives the goal."},
-        {"name": "Inverse", "kind": "Function", "params": [], "returns": "CFrame",
-         "summary": "Returns the opposite CFrame, so `cf * cf:Inverse()` is the identity CFrame."},
-        {"name": "Position", "kind": "Property", "type": "Vector3", "tags": ["ReadOnly"],
-         "summary": "The CFrame's 3D position. Read it to get where the object is."},
-        {"name": "Rotation", "kind": "Property", "type": "CFrame", "tags": ["ReadOnly"],
-         "summary": "A rotation-only CFrame with the same orientation as this CFrame and a position of (0, 0, 0)."},
-        {"name": "LookVector", "kind": "Property", "type": "Vector3", "tags": ["ReadOnly"],
-         "summary": "The direction the CFrame faces (its negative Z axis) as a unit vector. Useful for moving forward."},
-        {"name": "RightVector", "kind": "Property", "type": "Vector3", "tags": ["ReadOnly"],
-         "summary": "The CFrame's right direction (its X axis) as a unit vector."},
-        {"name": "UpVector", "kind": "Property", "type": "Vector3", "tags": ["ReadOnly"],
-         "summary": "The CFrame's up direction (its Y axis) as a unit vector."},
-    ],
-    "Vector3": [
-        {"name": "new", "kind": "Function", "static": True, "params": ["x: number", "y: number", "z: number"], "returns": "Vector3",
-         "summary": "Makes a Vector3 from X, Y and Z numbers. One number repeats that value on all three axes."},
-        {"name": "Dot", "kind": "Function", "params": ["other: Vector3"], "returns": "number",
-         "summary": "Returns the dot product: 0 when the vectors are perpendicular, 1 when they point the same way and -1 when they point opposite. Use it to compare directions."},
-        {"name": "Cross", "kind": "Function", "params": ["other: Vector3"], "returns": "Vector3",
-         "summary": "Returns a vector perpendicular to both vectors. It is often used to build one axis from two others."},
-        {"name": "Lerp", "kind": "Function", "params": ["goal: Vector3", "alpha: number"], "returns": "Vector3",
-         "summary": "Blends from this vector toward a goal vector. An alpha of 0 keeps this one and 1 gives the goal."},
-        {"name": "FuzzyEq", "kind": "Function", "params": ["other: Vector3", "epsilon: number"], "returns": "bool",
-         "summary": "Returns true when two vectors are almost equal, within the epsilon tolerance. Use it instead of `==` for calculated vectors."},
-        {"name": "Magnitude", "kind": "Property", "type": "number", "tags": ["ReadOnly"],
-         "summary": "The length of the vector. Use it for a distance between two points: `(a - b).Magnitude`."},
-        {"name": "Unit", "kind": "Property", "type": "Vector3", "tags": ["ReadOnly"],
-         "summary": "A vector pointing the same way with a length of 1. Multiply it by a speed to move along that direction."},
-        {"name": "X", "kind": "Property", "type": "number", "summary": "The X component of the vector."},
-        {"name": "Y", "kind": "Property", "type": "number", "summary": "The Y component of the vector."},
-        {"name": "Z", "kind": "Property", "type": "number", "summary": "The Z component of the vector."},
-    ],
-    "Vector2": [
-        {"name": "new", "kind": "Function", "static": True, "params": ["x: number", "y: number"], "returns": "Vector2", "summary": "Makes a Vector2 from X and Y numbers."},
-        {"name": "Dot", "kind": "Function", "params": ["other: Vector2"], "returns": "number", "summary": "Returns the dot product of two 2D vectors."},
-        {"name": "Magnitude", "kind": "Property", "type": "number", "tags": ["ReadOnly"], "summary": "The length of the 2D vector."},
-        {"name": "Unit", "kind": "Property", "type": "Vector2", "tags": ["ReadOnly"], "summary": "A 2D vector pointing the same way with a length of 1."},
-    ],
-    "Color3": [
-        {"name": "new", "kind": "Function", "static": True, "params": ["r: number", "g: number", "b: number"], "returns": "Color3",
-         "summary": "Makes a color from red, green and blue values between 0 and 1. One number gives a gray."},
-        {"name": "fromRGB", "kind": "Function", "static": True, "params": ["r: number", "g: number", "b: number"], "returns": "Color3",
-         "summary": "Makes a color from red, green and blue values between 0 and 255, the way color pickers show them.",
-         "example": "local color = Color3.fromRGB(128, 0, 255)"},
-        {"name": "fromHSV", "kind": "Function", "static": True, "params": ["hue: number", "saturation: number", "value: number"], "returns": "Color3",
-         "summary": "Makes a color from hue (0 to 360 degrees), saturation (0 to 1) and value or brightness (0 to 1)."},
-        {"name": "fromHex", "kind": "Function", "static": True, "params": ["hex: string"], "returns": "Color3",
-         "summary": "Makes a color from a hex string such as `\"#FF8800\"` or `\"FF8800\"`."},
-        {"name": "ToHSV", "kind": "Function", "params": [], "returns": "Tuple",
-         "summary": "Returns the hue, saturation and value of the color as three numbers."},
-        {"name": "Lerp", "kind": "Function", "params": ["goal: Color3", "alpha: number"], "returns": "Color3",
-         "summary": "Blends from this color toward a goal color. An alpha of 0 keeps this color and 1 gives the goal."},
-        {"name": "R", "kind": "Property", "type": "number", "summary": "The red value from 0 to 1."},
-        {"name": "G", "kind": "Property", "type": "number", "summary": "The green value from 0 to 1."},
-        {"name": "B", "kind": "Property", "type": "number", "summary": "The blue value from 0 to 1."},
-    ],
-    "UDim2": [
-        {"name": "new", "kind": "Function", "static": True, "params": ["xScale: number", "xOffset: number", "yScale: number", "yOffset: number"], "returns": "UDim2",
-         "summary": "Makes a UDim2 size or position from a scale part (a fraction of the parent) and an offset part (pixels)."},
-        {"name": "fromScale", "kind": "Function", "static": True, "params": ["xScale: number", "yScale: number"], "returns": "UDim2",
-         "summary": "Makes a UDim2 from scale values only, so it resizes with its parent. `UDim2.fromScale(0.5, 0.5)` is half the parent's width and height."},
-        {"name": "fromOffset", "kind": "Function", "static": True, "params": ["xOffset: number", "yOffset: number"], "returns": "UDim2",
-         "summary": "Makes a UDim2 from pixel offsets only, so its size or position does not change with the parent."},
-        {"name": "X", "kind": "Property", "type": "UDim", "summary": "The horizontal part, made of `X.Scale` and `X.Offset`."},
-        {"name": "Y", "kind": "Property", "type": "UDim", "summary": "The vertical part, made of `Y.Scale` and `Y.Offset`."},
-    ],
-    "UDim": [
-        {"name": "new", "kind": "Function", "static": True, "params": ["scale: number", "offset: number"], "returns": "UDim",
-         "summary": "Makes a UDim from a scale value and an offset in pixels."},
-        {"name": "Scale", "kind": "Property", "type": "number", "summary": "The fraction of the parent's size."},
-        {"name": "Offset", "kind": "Property", "type": "number", "summary": "The fixed size in pixels."},
-    ],
-    "TweenInfo": [
-        {"name": "new", "kind": "Function", "static": True, "params": ["time: number", "easingStyle: EasingStyle", "easingDirection: EasingDirection", "repeatCount: number", "reverses: bool", "delayTime: number"], "returns": "TweenInfo",
-         "summary": "Makes a TweenInfo that describes how a tween runs: its length in seconds, easing style and direction, repeat count, whether it reverses, and delay time. Every argument has a default, so you can pass only the time. The fields cannot be changed after it is made."},
-        {"name": "Time", "kind": "Property", "type": "number", "tags": ["ReadOnly"], "summary": "The length of the tween in seconds."},
-        {"name": "EasingStyle", "kind": "Property", "type": "EasingStyle", "tags": ["ReadOnly"], "summary": "How the tween speeds up and slows down."},
-        {"name": "EasingDirection", "kind": "Property", "type": "EasingDirection", "tags": ["ReadOnly"], "summary": "Whether the easing plays forward, backward or both ways."},
-        {"name": "RepeatCount", "kind": "Property", "type": "number", "tags": ["ReadOnly"], "summary": "How many times the tween repeats. Use -1 for forever."},
-        {"name": "Reverses", "kind": "Property", "type": "bool", "tags": ["ReadOnly"], "summary": "True when the tween plays backward after it reaches the end."},
-        {"name": "DelayTime", "kind": "Property", "type": "number", "tags": ["ReadOnly"], "summary": "How long to wait before the tween starts, in seconds."},
-    ],
-    "NumberRange": [
-        {"name": "new", "kind": "Function", "static": True, "params": ["min: number", "max: number"], "returns": "NumberRange",
-         "summary": "Makes a NumberRange from a minimum and a maximum. One number sets both to the same value."},
-        {"name": "Min", "kind": "Property", "type": "number", "tags": ["ReadOnly"], "summary": "The smallest value in the range."},
-        {"name": "Max", "kind": "Property", "type": "number", "tags": ["ReadOnly"], "summary": "The largest value in the range."},
-    ],
-    "BrickColor": [
-        {"name": "new", "kind": "Function", "static": True, "params": ["name: string"], "returns": "BrickColor",
-         "summary": "Makes a BrickColor from its name or number, such as `BrickColor.new(\"Bright red\")`."},
-        {"name": "random", "kind": "Function", "static": True, "params": [], "returns": "BrickColor", "summary": "Returns a random BrickColor from the standard palette."},
-        {"name": "Color", "kind": "Property", "type": "Color3", "tags": ["ReadOnly"], "summary": "The Color3 value of this brick color."},
-    ],
-    "Ray": [
-        {"name": "new", "kind": "Function", "static": True, "params": ["origin: Vector3", "direction: Vector3"], "returns": "Ray",
-         "summary": "Makes a ray from an origin point and a direction. For raycasts in a place, use `workspace:Raycast(origin, direction)` instead."},
-        {"name": "Origin", "kind": "Property", "type": "Vector3", "tags": ["ReadOnly"], "summary": "Where the ray starts."},
-        {"name": "Direction", "kind": "Property", "type": "Vector3", "tags": ["ReadOnly"], "summary": "The direction the ray points. It is not normalized automatically."},
-        {"name": "ClosestPoint", "kind": "Function", "params": ["point: Vector3"], "returns": "Vector3", "summary": "Returns the point on the ray that is closest to the given point."},
-    ],
-    "Rect": [
-        {"name": "new", "kind": "Function", "static": True, "params": ["minX: number", "minY: number", "maxX: number", "maxY: number"], "returns": "Rect",
-         "summary": "Makes a Rect from its four edge values. It also accepts two Vector2 corner points."},
-    ],
-}
-
-_DATATYPE_BARE_ALLOW = {"magnitude", "getcomponents"}
-_DATATYPE_ROBLOX_CONTEXT_RE = re.compile(
-    r"\b(?:roblox|studio|luau|lua|part|vector|vector3|cframe|gui|frame|script|object|instance|class|datatype)\b", re.I
-)
-_DATATYPE_FOREIGN_HINT_RE = re.compile(
-    r"\b(?:astronomy|astronomical|stellar|stars?|apparent|absolute|earthquakes?|seismic|seismology|richter|"
-    r"geology|chemistry|biology|economics|finance|history|geography|music)\b",
+_ROBLOX_DATATYPES_CACHE: dict[str, Any] = {"data": None}
+_ROBLOX_DATATYPES_LOW: dict[str, str] = {}
+_ROBLOX_DATATYPES_MEMBERS: dict[str, list[tuple[str, dict[str, Any]]]] = {}
+_ROBLOX_DATATYPE_CONTEXT_RE = re.compile(
+    r"\b(?:roblox|studio|luau|lua|script|part|object|instance|class|datatype|member|property|method|constructor)\b",
     re.I,
 )
+_DATATYPE_USAGE_RE = re.compile(
+    r"^(?:how\s+(?:do|can|should|would)\s+(?:i|you|we)\s+(?:use|get|set|read|check|change|call|compute|calculate)\b|"
+    r"how\s+to\s+use\b)",
+    re.I,
+)
+
+
+def _roblox_datatypes() -> dict[str, Any]:
+    """Load the bundled Roblox datatype reference once (real Creator Docs text)."""
+    if _ROBLOX_DATATYPES_CACHE["data"] is not None:
+        return _ROBLOX_DATATYPES_CACHE["data"]
+    data: dict[str, Any] = {}
+    try:
+        payload = _read_gzip_json_file("forge-roblox-datatypes.json.gz")
+        if isinstance(payload, dict) and isinstance(payload.get("datatypes"), dict):
+            data = {str(k): v for k, v in payload["datatypes"].items() if isinstance(v, dict)}
+    except Exception:  # noqa: BLE001 - the datatype index is optional
+        data = {}
+    _ROBLOX_DATATYPES_CACHE["data"] = data
+    _ROBLOX_DATATYPES_LOW.clear()
+    _ROBLOX_DATATYPES_LOW.update({name.lower(): name for name in data})
+    _ROBLOX_DATATYPES_MEMBERS.clear()
+    for dt_name, info in data.items():
+        for member in info.get("members") or []:
+            if isinstance(member, dict) and member.get("name"):
+                _ROBLOX_DATATYPES_MEMBERS.setdefault(str(member["name"]).lower(), []).append((dt_name, member))
+    return data
+
+
+def _roblox_datatype_member_named(dt: str, name: str) -> dict[str, Any] | None:
+    """Member of a datatype by name; exact case wins, then the first case-insensitive match."""
+    info = _roblox_datatypes().get(dt) or {}
+    named = [
+        m for m in (info.get("members") or []) if isinstance(m, dict) and str(m.get("name") or "").lower() == name.lower()
+    ]
+    for m in named:
+        if str(m.get("name")) == name:
+            return m
+    return named[0] if named else None
+
+
 _DATATYPE_REFERENCE_RE = re.compile(
     r"^(?:what(?:'s|\s+is|\s+are|\s+was|\s+does|\s+do)\b|whats\b|"
     r"explain\b|define\b|describe\b|tell\s+me\s+(?:about|what)\b|"
@@ -5666,49 +5357,188 @@ def _roblox_datatype_reference_ask(analysis: "Analysis") -> bool:
     return bool(_DATATYPE_REFERENCE_RE.match(low))
 
 
+def _roblox_qualified_datatype_in(text: str) -> bool:
+    """True when the text names a datatype member with a dot or colon, such as Color3.fromRGB."""
+    for match in re.finditer(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*[.:]\s*([A-Za-z_][A-Za-z0-9_]*)\b", text or ""):
+        if match.group(1).lower() in _ROBLOX_DATATYPES_LOW:
+            return True
+    return False
+
+
 def _roblox_datatype_member_for(analysis: "Analysis") -> tuple[str, dict[str, Any]] | None:
-    """(datatype, member) for an explicit "CFrame.new" or "Vector3:Dot", or a distinctive bare member name."""
+    """(datatype, member) for an explicit "CFrame.new" or "Vector3:Dot", or a bare member name."""
+    data = _roblox_datatypes()
+    if not data:
+        return None
     text = f"{analysis.request} {analysis.resolved}"
-    by_low = {name.lower(): name for name in _ROBLOX_DATATYPE_MEMBERS}
     for match in re.finditer(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*[.:]\s*([A-Za-z_][A-Za-z0-9_]*)\b", text):
-        dt = by_low.get(match.group(1).lower())
+        dt = _ROBLOX_DATATYPES_LOW.get(match.group(1).lower())
         if not dt:
             continue
-        for member in _ROBLOX_DATATYPE_MEMBERS[dt]:
-            if str(member["name"]).lower() == match.group(2).lower():
-                return dt, member
-    has_roblox_context = bool(_DATATYPE_ROBLOX_CONTEXT_RE.search(text))
-    foreign_hint = bool(_DATATYPE_FOREIGN_HINT_RE.search(text))
+        member = _roblox_datatype_member_named(dt, match.group(2))
+        if member is not None:
+            return dt, member
+    roblox_context = bool(_ROBLOX_DATATYPE_CONTEXT_RE.search(text)) or any(
+        re.search(rf"\b{re.escape(name)}\b", text, re.I) for name in data
+    )
+    usage_ask = bool(_DATATYPE_USAGE_RE.match((analysis.request or "").strip()))
     best: tuple[int, str, dict[str, Any]] | None = None
     for match in re.finditer(r"[A-Za-z_][A-Za-z0-9_]*", text):
         token = match.group(0)
-        low_token = token.lower()
-        if len(token) < 4 or not (any(ch.isupper() for ch in token[1:]) or low_token in _DATATYPE_BARE_ALLOW):
+        if len(token) < 4:
             continue
-        if not has_roblox_context and (foreign_hint or (low_token in _DATATYPE_BARE_ALLOW and token[0].islower())):
-            # A bare name such as "Magnitude" in an astronomy, earthquake or other
-            # non-Roblox question is not the Vector3 property.
-            continue
-        hits = [(dt, m) for dt, members in _ROBLOX_DATATYPE_MEMBERS.items() for m in members if str(m["name"]).lower() == low_token]
+        if token.lower() in _ROBLOX_DATATYPES_LOW:
+            continue  # the token names a datatype, not a member of another datatype
+        if text[: match.start()].rstrip().endswith((".", ":")):
+            continue  # a qualified member was already handled above
+        hits = _ROBLOX_DATATYPES_MEMBERS.get(token.lower()) or []
         if not hits:
             continue
         owners = sorted({dt for dt, _m in hits})
-        picked = next((dt for dt, _m in hits if re.search(rf"\b{re.escape(dt)}\b", text, re.I)), None)
-        if picked is None:
-            if len(owners) != 1:
-                # "Magnitude" alone is a Vector3 property first (Vector2 has one too).
-                if "Vector3" in owners:
-                    picked = "Vector3"
-                else:
-                    continue
-            else:
-                picked = owners[0]
-        member = next(m for dt, m in hits if dt == picked)
+        named = [dt for dt in owners if re.search(rf"\b{re.escape(dt)}\b", text, re.I)]
+        if not named and token.lower() in _ROBLOX_API_MEMBERS:
+            # A bare word that is also a class member (Clone, Color, Position) belongs to the
+            # class member answer unless the ask names the datatype: "how do I use Clone"
+            # answered SharedTable.clone and "change a part's color" answered BrickColor.Color.
+            continue
+        distinctive = any(ch.isupper() for ch in token[1:])
+        if named:
+            picked = named[0]
+        elif len(owners) == 1:
+            if not (distinctive or roblox_context or usage_ask):
+                continue
+            picked = owners[0]
+        elif roblox_context or usage_ask:
+            # An ambiguous bare name such as Magnitude (Vector2 and Vector3) goes to the
+            # datatype with the most members, so "how do I use Magnitude" picks Vector3.
+            picked = max(owners, key=lambda d: (len(data[d].get("members") or []), d))
+        else:
+            continue
+        hit = next((m for dt, m in hits if dt == picked), None)
+        if hit is None:
+            continue
         if best is None or len(token) > best[0]:
-            best = (len(token), picked, member)
+            best = (len(token), picked, hit)
     if best is None:
         return None
     return best[1], best[2]
+
+
+def _roblox_datatype_var(dt: str) -> str:
+    """A plain Luau variable name for the datatype, such as cframe, vector3 or udim2."""
+    cleaned = re.sub(r"[^A-Za-z0-9_]", "", dt)
+    return cleaned.lower() if cleaned else "value"
+
+
+def _roblox_datatype_param_text(param: dict[str, Any]) -> str:
+    name = str(param.get("n") or "value")
+    ptype = str(param.get("t") or "any")
+    optional = param.get("d") is not None or ptype.endswith("?")
+    return f"{name}{'?' if optional else ''}: {ptype}"
+
+
+def _roblox_datatype_default_literal(value: Any) -> str:
+    """The Luau literal for a documented default value, or "" when it is not a literal."""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (int, float)):
+        return str(int(value)) if float(value).is_integer() else str(value)
+    text = str(value).strip()
+    if text in ("true", "false"):
+        return text
+    if re.match(r"^(?:Enum\.[A-Za-z0-9_.]+|[A-Z][A-Za-z0-9_]*\.[A-Za-z0-9_.]+)$", text):
+        return text
+    if re.match(r'^"[^"]*"$', text):
+        return text
+    return ""
+
+
+def _roblox_datatype_example_args(params: list[Any]) -> str:
+    """Example arguments from the documented defaults, then type-aware values."""
+    out: list[str] = []
+    for raw in params[:3]:
+        if not isinstance(raw, dict):
+            continue
+        name = str(raw.get("n") or "")
+        ptype = str(raw.get("t") or "")
+        default = raw.get("d")
+        literal = _roblox_datatype_default_literal(default) if default is not None else ""
+        if not literal:
+            literal = _roblox_api_example_args([f"{name}: {ptype}"])
+        out.append(literal)
+    return ", ".join(out)
+
+
+def _roblox_datatype_member_text(member: dict[str, Any]) -> str:
+    kind = str(member.get("kind") or "")
+    name = str(member.get("name") or "")
+    params = ", ".join(_roblox_datatype_param_text(p) for p in (member.get("params") or []) if isinstance(p, dict))
+    returns = str(member.get("returns") or "").strip()
+    if kind == "Property":
+        return f"`{name}: {member.get('type') or 'any'}`"
+    if kind == "Constant":
+        return f"`{name}`"
+    if kind in ("Function", "Callback"):
+        prefix = "." if member.get("static") else ":"
+        text = f"`{prefix}{name}({params})`"
+        if returns and returns != "null":
+            text += f" → `{returns}`"
+        return text
+    return f"`{name}`"
+
+
+_DATATYPE_OVERVIEW_RE = re.compile(
+    r"^(?:what(?:'s|\s+is|\s+are|\s+was)|explain|define|describe|tell\s+me\s+(?:about|what))\s+"
+    r"(?:a\s+|an\s+|the\s+)?([A-Za-z][A-Za-z0-9_]*)\s*[?.!]*$",
+    re.I,
+)
+
+
+def _roblox_datatype_overview_answer_for(analysis: "Analysis") -> tuple[str, str] | None:
+    """Class-level datatype answer ("what is a CFrame?", "what is TweenInfo?") from the real docs index."""
+    if not _roblox_datatype_reference_ask(analysis):
+        return None
+    low = re.sub(r"\s+", " ", (analysis.request or "").strip())
+    match = _DATATYPE_OVERVIEW_RE.match(low)
+    if not match:
+        return None
+    dt = _ROBLOX_DATATYPES_LOW.get(match.group(1).lower())
+    if not dt:
+        return None
+    return _roblox_datatype_overview_answer(dt)
+
+
+def _roblox_datatype_overview_answer(dt: str) -> tuple[str, str]:
+    """What a datatype is and its main members, straight from the bundled docs index."""
+    info = _roblox_datatypes().get(dt) or {}
+    summary = str(info.get("summary") or "").strip()
+    description = str(info.get("description") or "").strip()
+    first = f"**{dt}** is a Roblox datatype."
+    if summary:
+        first += f" {summary}"
+    blocks = [first]
+    if description and description != summary:
+        blocks.append(description)
+    members = [
+        m for m in (info.get("members") or []) if isinstance(m, dict) and m.get("name") and not m.get("deprecated")
+    ]
+    constructors = [m for m in members if m.get("kind") == "Function" and m.get("static")][:4]
+    properties = [m for m in members if m.get("kind") == "Property"][:4]
+    methods = [m for m in members if m.get("kind") == "Function" and not m.get("static")][:4]
+    if constructors:
+        blocks.append("Constructors: " + ", ".join(_roblox_datatype_member_text(m) for m in constructors) + ".")
+    if properties:
+        blocks.append("Properties: " + ", ".join(_roblox_datatype_member_text(m) for m in properties) + ".")
+    if methods:
+        blocks.append("Methods: " + ", ".join(_roblox_datatype_member_text(m) for m in methods) + ".")
+    operators = [
+        f"`{op.get('op')}`" for op in (info.get("operators") or []) if isinstance(op, dict) and op.get("op")
+    ]
+    if operators:
+        blocks.append("Operators: " + ", ".join(operators[:6]) + ".")
+    blocks.append(f"Ask me about any member of {dt} and I will show its signature and an example.")
+    thinking = f"You asked about {dt}. I will explain what it is and its main members clearly from what I know."
+    return thinking, "\n\n".join(blocks)
 
 
 def _roblox_datatype_answer(dt: str, member: dict[str, Any]) -> tuple[str, str]:
@@ -5716,49 +5546,74 @@ def _roblox_datatype_answer(dt: str, member: dict[str, Any]) -> tuple[str, str]:
     kind = str(member.get("kind") or "Function")
     member_name = str(member.get("name") or "")
     static = bool(member.get("static"))
-    tags = [str(t) for t in (member.get("tags") or [])]
-    params = [str(p) for p in (member.get("params") or []) if p]
+    params = [p for p in (member.get("params") or []) if isinstance(p, dict)]
     returns = str(member.get("returns") or "").strip()
-    var = _DATATYPE_VARS.get(dt, dt[:1].lower() + dt[1:])
+    var = _roblox_datatype_var(dt)
+    param_line = ", ".join(f"`{_roblox_datatype_param_text(p)}`" for p in params)
     if kind == "Property":
-        read_only = "read-only " if "ReadOnly" in tags else ""
-        lines = [f"**`{dt}.{member_name}`** is a {read_only}property on the **{dt}** datatype."]
+        lines = [f"**`{dt}.{member_name}`** is a property on the **{dt}** datatype."]
         lines.append(f"- **Type:** `{str(member.get('type') or 'any')}`")
+        sym = f"{dt}.{member_name}"
+    elif kind == "Constant":
+        lines = [f"**`{dt}.{member_name}`** is a constant on the **{dt}** datatype."]
+        if member.get("type"):
+            lines.append(f"- **Type:** `{member['type']}`")
+        sym = f"{dt}.{member_name}"
+    elif kind == "Event":
+        lines = [f"**`{dt}.{member_name}`** is an event on the **{dt}** datatype."]
+        if params:
+            lines.append(f"- **Parameters:** {param_line}")
+        sym = f"{dt}.{member_name}"
+    elif kind == "Callback":
+        lines = [f"**`{dt}.{member_name}`** is a callback on the **{dt}** datatype."]
+        if params:
+            lines.append(f"- **Parameters:** {param_line}")
+        if returns and returns != "null":
+            lines.append(f"- **Returns:** `{returns}`")
         sym = f"{dt}.{member_name}"
     elif static:
         lines = [f"**`{dt}.{member_name}`** is a constructor on the **{dt}** datatype. Call it with a dot, not a colon."]
         if params:
-            lines.append("- **Parameters:** " + ", ".join(f"`{p}`" for p in params))
+            lines.append(f"- **Parameters:** {param_line}")
         if returns:
             lines.append(f"- **Returns:** `{returns}`")
         sym = f"{dt}.{member_name}"
     else:
         lines = [f"**`{dt}:{member_name}`** is a method on the **{dt}** datatype."]
         if params:
-            lines.append("- **Parameters:** " + ", ".join(f"`{p}`" for p in params))
+            lines.append(f"- **Parameters:** {param_line}")
         if returns and returns != "null":
             lines.append(f"- **Returns:** `{returns}`")
         sym = f"{dt}.{member_name}"
+    if member.get("deprecated"):
+        lines.append("- **Deprecated:** Roblox marks this member as deprecated.")
+    elif kind == "Function" and int(member.get("overloads") or 1) > 1:
+        lines.append(f"- **Call forms:** Roblox documents {int(member['overloads'])} ways to call it; this is the simplest.")
     blocks = ["\n".join(lines)]
     summary = str(member.get("summary") or "").strip()
     if summary:
         blocks.append(summary)
     if member.get("example"):
         example = str(member["example"])
-    elif kind == "Property":
-        example = f"local value = {var}.{member_name}" if "ReadOnly" in tags else f"{var}.{member_name} = value"
+    elif kind in ("Property", "Constant"):
+        example = f"local value = {var}.{member_name}"
     elif kind == "Function":
         if static:
-            call = f"{dt}.{member_name}({_roblox_api_example_args(params)})"
+            call = f"{dt}.{member_name}({_roblox_datatype_example_args(params)})"
         else:
-            call = f"{var}:{member_name}({_roblox_api_example_args(params)})"
+            call = f"{var}:{member_name}({_roblox_datatype_example_args(params)})"
         example = f"local result = {call}" if (returns and returns != "null") else call
     else:
-        example = f"{var}:{member_name}()"
+        example = f"{var}.{member_name}"
     blocks.append("Example:\n\n```lua\n" + example + "\n```")
-    others = [m for m in _ROBLOX_DATATYPE_MEMBERS.get(dt, []) if m is not member]
+    info = _roblox_datatypes().get(dt) or {}
+    others = [
+        m
+        for m in (info.get("members") or [])
+        if isinstance(m, dict) and m is not member and m.get("name") and not m.get("deprecated")
+    ]
     if others:
-        blocks.append(f"Other members of {dt}: " + ", ".join(_roblox_api_member_text(m) for m in others[:5]))
+        blocks.append(f"Other members of {dt}: " + ", ".join(_roblox_datatype_member_text(m) for m in others[:5]))
     blocks.append("Ask me how to use it in a script, and I will show the steps.")
     thinking = (
         f"You asked about {sym}. I know the {dt} datatype well, so I will explain it clearly from what I know: "
@@ -5860,12 +5715,25 @@ def _roblox_api() -> dict[str, Any]:
     return _ROBLOX_API_CACHE or {}
 
 
+_ROBLOX_STUDIO_SERVICE_ASK_RE = re.compile(
+    r"\bstudio\s+(?:service|class|instance|object|api)\b|\bstudio\s+(?:localassetsfolder|theme|scriptanalysis)\b|"
+    r"\bstudio\s*[.:]\s*[A-Za-z_]|\bgetservice\s*\(\s*[\"']studio[\"']\s*\)",
+    re.I,
+)
+
+
 def _roblox_api_class_for(analysis: "Analysis", query: str) -> str:
     api = _roblox_api()
     if not api:
         return ""
     text = f"{analysis.request} {analysis.resolved}"
+    # "Roblox Studio" and "in Studio" name the editor where the user builds, not the Studio
+    # service class. Only an ask about the service itself gets the Studio API card; otherwise
+    # "build a house in Roblox Studio" was answered with the Studio service instead of the ask.
+    studio_service_ask = bool(_ROBLOX_STUDIO_SERVICE_ASK_RE.search(text))
     for name in sorted(api, key=len, reverse=True):
+        if name == "Studio" and not studio_service_ask:
+            continue
         if len(name) >= 4 and re.search(rf"\b{re.escape(name)}\b", text):
             return name
     low = re.sub(r"[^a-z0-9]+", " ", (analysis.subject or query or "").lower()).strip()
@@ -5873,15 +5741,19 @@ def _roblox_api_class_for(analysis: "Analysis", query: str) -> str:
         return ""
     joined = low.replace(" ", "")
     by_low = _ROBLOX_API_LOW or {n.lower(): n for n in api}
+
+    def allowed(candidate: str) -> str:
+        return "" if candidate == "Studio" and not studio_service_ask else candidate
+
     if joined in by_low:
-        return by_low[joined]
+        return allowed(by_low[joined])
     alias = _ROBLOX_API_SHORT.get(low) or _ROBLOX_API_SHORT.get(joined)
     if alias and alias in api:
-        return alias
+        return allowed(alias)
     if len(joined) >= 4 and joined + "service" in by_low:
-        return by_low[joined + "service"]
+        return allowed(by_low[joined + "service"])
     if len(joined) >= 5 and joined.endswith("s") and joined[:-1] + "service" in by_low:
-        return by_low[joined[:-1] + "service"]
+        return allowed(by_low[joined[:-1] + "service"])
     return ""
 
 
@@ -6019,6 +5891,10 @@ def _roblox_api_example_args(params: list[Any]) -> str:
             out.append("true")
         elif "numberrange" in typ:
             out.append("NumberRange.new(1)")
+        elif "udim2" in typ:
+            out.append("UDim2.new(0, 0, 0, 0)")
+        elif "udim" in typ:
+            out.append("UDim.new(0, 0)")
         elif any(word in typ for word in ("int", "float", "double", "number")):
             out.append("1")
         elif "function" in typ:
@@ -6046,6 +5922,45 @@ def _roblox_api_example_args(params: list[Any]) -> str:
         else:
             out.append("nil")
     return ", ".join(out)
+
+
+def _roblox_api_property_literal(type_name: str) -> str | None:
+    """A real example value for a Roblox API property type, or None when the type needs an enum."""
+    kind = (type_name or "").strip().lower()
+    if kind in ("bool", "boolean"):
+        return "true"
+    if kind == "string":
+        return '"Hello"'
+    if kind == "vector2":
+        return "Vector2.new(0, 0)"
+    if kind == "vector3":
+        return "Vector3.new(0, 0, 0)"
+    if kind == "color3":
+        return "Color3.new(1, 1, 1)"
+    if kind == "udim":
+        return "UDim.new(0, 0)"
+    if kind == "udim2":
+        return "UDim2.new(0, 0, 0, 0)"
+    if kind == "cframe":
+        return "CFrame.new(0, 0, 0)"
+    if kind == "rect":
+        return "Rect.new(0, 0, 0, 0)"
+    if kind == "numberrange":
+        return "NumberRange.new(0, 1)"
+    if kind == "brickcolor":
+        return 'BrickColor.new("Bright red")'
+    if kind in ("float", "double", "int", "int32", "int64", "number"):
+        return "0"
+    if kind in ("content", "contentid"):
+        return '"rbxassetid://0"'
+    if kind == "protectedstring":
+        return '"Hello"'
+    if kind in ("instance", "variant") or kind.endswith("?"):
+        return "nil"
+    # Enum-typed properties ("Material", "SurfaceType") need a real enum item. The bundled API
+    # index has no enum item lists, so the caller reads the property instead of printing a
+    # placeholder like "= value".
+    return None
 
 
 def _roblox_api_answer(analysis: "Analysis", query: str, kb: "KnowledgeBase | None" = None) -> tuple[str, str] | None:
@@ -6117,7 +6032,11 @@ def _roblox_api_answer(analysis: "Analysis", query: str, kb: "KnowledgeBase | No
         elif kind == "Callback":
             example = f"{receiver}.{member_name} = function(...)\n    return nil\nend"
         elif kind == "Property":
-            example = f"local value = {receiver}.{member_name}" if "ReadOnly" in focus_tags else f"{receiver}.{member_name} = value"
+            literal = None if "ReadOnly" in focus_tags else _roblox_api_property_literal(str(focus.get("type") or ""))
+            if literal is None:
+                example = f"local value = {receiver}.{member_name}"
+            else:
+                example = f"{receiver}.{member_name} = {literal}"
         else:
             example = f"{receiver}:{member_name}()"
         blocks.append("Example:\n\n```lua\n" + example + "\n```")
@@ -6189,7 +6108,8 @@ def _roblox_api_answer(analysis: "Analysis", query: str, kb: "KnowledgeBase | No
 ROBLOX_DOMAIN_HINT_RE = re.compile(
     r"\b(?:roblox|lua|luau|studio|script|part|gui|tool|player|datastore|remote|npc|shop|coin|leaderboard|"
     r"humanoid|tween|cframe|animation|lighting|sound|touched|button|frame|pet|team|obby|wave|round|jump|sprint|"
-    r"gameplay|game\s+(?:system|logic|loop|mechanic|design|script))\b",
+    r"gameplay|game\s+(?:system|logic|loop|mechanic|design|script)|robux|robuxes|game\s*pass(?:es)?|gamepass(?:es)?|"
+    r"roblox\s+premium|devex|developer\s+exchange|community\s+standards|badges?|marketplaces?|monetiz\w*)\b",
     re.I,
 )
 
@@ -6461,6 +6381,128 @@ def _event_condition_ok(lesson: Lesson, request: str) -> bool:
     return True
 
 
+def _title_names_term(tokens: set[str], term: str) -> bool:
+    """True when a word in tokens matches the term, allowing simple forms (spin/spinning)."""
+    if term in tokens:
+        return True
+    if len(term) >= 3 and any(len(tok) >= 3 and tok.startswith(term) for tok in tokens):
+        return True
+    # Reverse forms need a longer stem so a short word does not match a longer unrelated word.
+    return len(term) >= 5 and any(len(tok) >= 4 and term.startswith(tok) for tok in tokens)
+
+
+_ASK_GENERIC_WORDS = frozenset({
+    "game", "games", "script", "scripts", "code", "program", "project", "place", "experience", "thing", "things",
+})
+
+
+# Platform words say where the user works, not what the ask is about. "in Roblox Studio" must not
+# make every lesson whose title ends in "in Roblox Studio" match ("build a lobby" matched the
+# castle lesson, and "how do I use Roblox Studio" matched the bridge lesson).
+_PLATFORM_ASK_WORDS = frozenset({"roblox", "studio"})
+
+
+def _ask_topic_terms(text: str) -> list[str]:
+    """Content words of an ask, without Roblox, Studio, filler words and generic words like "game"."""
+    return [
+        t for t in query_terms(text)
+        if t not in _PLATFORM_ASK_WORDS and t not in _ASK_FILLER and t not in _ASK_GENERIC_WORDS
+    ]
+
+
+def _topic_part_strength(lesson: Lesson, part: str, *, title_only: bool = False) -> float:
+    """lesson_part_strength over the ask's topic words only, so "Roblox Studio" earns no credit."""
+    terms = [t for t in query_terms(part) if t not in _PLATFORM_ASK_WORDS and t not in _ASK_FILLER]
+    if not terms:
+        return 0.0
+    hay_user = lesson.user_tokens | lesson.title_tokens
+    hay_answer = lesson.answer_tokens if not title_only else set()
+    got = 0.0
+    for term in terms:
+        if _platform_covered(lesson, term):
+            got += 1.0
+        elif term in hay_user:
+            got += 1.0
+        elif any(s in hay_user for s in SYNONYMS.get(term, ())):
+            # A synonym alone is weak evidence ("lobby" listed "round", which matched the
+            # math.round lesson); exact title words are what name the ask.
+            got += 0.5
+        elif term in hay_answer:
+            got += 0.82
+        elif any(s in hay_answer for s in SYNONYMS.get(term, ())):
+            got += 0.4
+    return got / len(terms)
+
+
+def _lesson_names_ask(lesson: Lesson, analysis: "Analysis") -> bool:
+    """True when the lesson question, title or stage names the main thing the user asked for.
+
+    Each content term of the first request part must be named by the lesson question/title
+    (word forms allowed) or by the lesson stage ("roblox-economy" names an economy ask).
+    Body words alone are not enough: a ladder body contains "wall" and "run".
+    """
+    parts = analysis.parts or [analysis.request or ""]
+    part = next((p for p in parts if _ask_topic_terms(p)), parts[0])
+    raw_terms = [t for t in query_terms(part) if t not in _PLATFORM_ASK_WORDS and t not in _ASK_FILLER]
+    if not raw_terms:
+        # The ask names no topic (only "Roblox Studio" or filler words), so no lesson is trusted
+        # to answer it: "how do I use Roblox Studio" was answered with "Is Roblox Studio free?".
+        return False
+    terms = [t for t in raw_terms if t not in _ASK_GENERIC_WORDS]
+    if not terms:
+        # Only a generic word ("a game", "a script"): no topic is named, so no lesson fits.
+        return False
+    hay = lesson.user_tokens | lesson.title_tokens
+    stage_words = set(re.findall(r"[a-z0-9]+", (lesson.stage or "").lower()))
+    return all(_title_names_term(hay, t) or _title_names_term(stage_words, t) for t in terms)
+
+
+def _prose_topic_stems(text: str) -> set[str]:
+    """Content stems of a question or lesson title, without filler words.
+
+    Platform and generic words ("Roblox Studio", "place", "game") stay in, so a lesson titled
+    "How do I add water to my place in Roblox Studio?" adds words that a bare "how do I make
+    water" ask does not have and keeps its own build lesson instead.
+    """
+    return {_plain_stem(t) for t in query_terms(text) if t not in _ASK_FILLER}
+
+
+def _exact_prose_answer(
+    kb: "KnowledgeBase", query: str, extra: list[Lesson], analysis: "Analysis"
+) -> Lesson | None:
+    """A stored prose lesson that answers this exact ask (or nearly all of it) in plain words.
+
+    The lesson must be in a prose reference stage, cover at least 85% of the ask, name every
+    topic word of the ask in its question, name the ask's main thing, and add no topic words of
+    its own. That keeps "how do I anchor a part in Roblox Studio?" on its building lesson and
+    off a loose part script, while "how do I make chat?" stays off the sound-effect lesson
+    ("in chat") and keeps its chat code.
+    """
+    if rules_ask(query):
+        # A Roblox rules ask keeps its teacher-written rules lesson.
+        return None
+    hit = _best_plain_hit(kb, query, extra, min_coverage=0.85)
+    if hit is None:
+        return None
+    lesson: Lesson = hit["lesson"]
+    if lesson.stage not in PROSE_LESSON_STAGES:
+        return None
+    q_low = re.sub(r"\s+", " ", (query or "").strip().lower())
+    if re.match(r"^(?:how\s+(?:do|can|should|would)\s+(?:i|you)\b|how\s+to\b)", q_low) and re.match(
+        r"^(?:what\s+is|what's|what\s+are|define|explain)\b", lesson.user.strip().lower()
+    ):
+        # "How do I use a ModuleScript?" is a how-to, not the "What is a ModuleScript?" page.
+        return None
+    if not _lesson_names_ask(lesson, analysis):
+        return None
+    topic = _prose_topic_stems(query)
+    if topic and _title_named_count(_title_words(lesson), topic) < len(topic):
+        return None
+    if _prose_topic_stems(lesson.user) - topic:
+        return None
+    return lesson
+
+
 def compose_coding(
     state: ChatState,
     analysis: Analysis,
@@ -6482,6 +6524,16 @@ def compose_coding(
         return _compose_improve_answer(state, analysis)
     if GENERIC_DEBUG_RE.search(analysis.request) and not SPECIFIC_ERROR_RE.search(analysis.request):
         return _compose_debug_answer(state, analysis)
+    exact_prose = _exact_prose_answer(kb, analysis.resolved, state.local_lessons, analysis)
+    if exact_prose is not None:
+        # A stored prose lesson for this exact how-to ask (a Roblox Studio building step, a
+        # game-design rule, a StudioForge tool answer, a wider-programming or school how-to)
+        # answers it completely, before a loose recipe, code lesson, API member or gap line.
+        return (
+            f"You asked for {shorten(analysis.request, 90)}. I have a stored answer for this question, "
+            "so I will give it directly.",
+            strip_code_blocks(exact_prose.answer),
+        )
     if recipe is not None:
         answer = recipe["answer"].strip()
         thinking = recipe["thinking"]
@@ -6513,11 +6565,18 @@ def compose_coding(
         by_lesson.values(),
         key=lambda item: (-item["score"], -item.get("overlap", 0), -item["coverage"], item["lesson"].user),
     )
+    # A part with only generic words ("game", "experience") does not name a feature. When another
+    # part names one ("a game with a shop"), rank and check the lesson on the named parts only.
+    judged_parts = list(analysis.parts)
+    if len(judged_parts) > 1 and not _ask_topic_terms(judged_parts[0]):
+        named_parts = [p for p in judged_parts if _ask_topic_terms(p)]
+        if named_parts:
+            judged_parts = named_parts
     ranked: list[dict[str, Any]] = []
     for cand in candidates:
         lesson: Lesson = cand["lesson"]
-        strengths = [lesson_part_strength(lesson, p) for p in analysis.parts]
-        covered_parts = [p for p, s in zip(analysis.parts, strengths) if s >= 0.5]
+        strengths = [lesson_part_strength(lesson, p) for p in judged_parts]
+        covered_parts = [p for p, s in zip(judged_parts, strengths) if s >= 0.5]
         part_bonus = sum(s * (4.2 if idx == 0 else 2.2) for idx, s in enumerate(strengths))
         rank = cand["score"] + part_bonus
         if lesson.has_code:
@@ -6530,20 +6589,33 @@ def compose_coding(
         cand["rank"] = rank
         cand["covered_parts"] = covered_parts
         ranked.append(cand)
-    ranked.sort(key=lambda c: (-c["rank"], -c.get("overlap", 0), -c["coverage"], c["lesson"].user))
+    ranked.sort(key=lambda c: (-c["rank"], -c.get("overlap", 0), -c["coverage"], len(c["lesson"].user), c["lesson"].user))
     event_request = f"{query}\n{analysis.request}"
     ranked = [c for c in ranked if _event_condition_ok(c["lesson"], event_request)]
 
     def _good_code_candidate(cand: dict[str, Any]) -> bool:
         lesson: Lesson = cand["lesson"]
         cov = float(cand["coverage"])
-        if analysis.parts:
-            strengths = [lesson_part_strength(lesson, p) for p in analysis.parts]
+        if judged_parts:
+            strengths = [_topic_part_strength(lesson, p) for p in judged_parts]
             avg_strength = sum(strengths) / len(strengths)
             first_strength = strengths[0]
+            title_first = _topic_part_strength(lesson, judged_parts[0], title_only=True)
         else:
             avg_strength = first_strength = cov
+            title_first = lesson_part_strength(lesson, analysis.request, title_only=True)
         if first_strength < 0.7:
+            return False
+        # "How do I make a game?" names no feature: the whole-game blueprint or an honest gap
+        # answers it, not an intro-screen or menu lesson that happens to contain "game".
+        # A multi-part ask such as "a game with a shop" does name a feature, so it keeps its lesson.
+        if judged_parts and query_terms(judged_parts[0]) and not _ask_topic_terms(judged_parts[0]):
+            return False
+        # The main thing the user asked for must be named by the lesson question or title,
+        # not only sit in the body of a different lesson. "how do I make a wall run?" matched
+        # a ladder script only because "wall" and "run" appear in its body, and "how do I
+        # report a player?" matched a temperature script the same way.
+        if title_first < 0.7 and not _lesson_names_ask(lesson, analysis):
             return False
         if cov >= 0.48:
             return True
@@ -6571,7 +6643,33 @@ def compose_coding(
         # A close stored code lesson still answers a how-to even when it is not a full part match
         # (for example "How do I split a string in Lua?" and the stored :split snippet).
         howto = _howto_code_lesson(kb, query, extra, min_coverage=0.6)
-        if howto is not None:
+        # "How do I make a game?" names no feature: a random game pass or menu lesson is not the
+        # answer, and the whole-game blueprint below is.
+        whole_game_ask = bool(
+            re.search(r"\b(?:make|create|build)\s+(?:a\s+|an\s+|my\s+own\s+)?(?:roblox\s+)?(?:game|experience|place)\b", analysis.request, re.I)
+            and judged_parts
+            and query_terms(judged_parts[0])
+            and not _ask_topic_terms(judged_parts[0])
+        )
+        # A plain lesson that answers the ask fully beats a loose code lesson: "how do I make my
+        # build look good in Roblox Studio" matched the table and chairs lesson only on "Roblox
+        # Studio", while the build-advice lesson matches every asked term.
+        plain_full = (
+            _best_plain_hit(kb, query, extra, min_coverage=0.85)
+            if howto is not None and not whole_game_ask
+            else None
+        )
+        if plain_full is not None:
+            # Only a plain lesson whose title names every topic word of the ask ("make a build
+            # look good in Roblox Studio") may hide a code lesson. "How do I make a GUI in Roblox
+            # Studio" shares only "Roblox Studio" with the build-advice lesson and must keep its
+            # GUI lesson.
+            plain_part = judged_parts[0] if judged_parts else (analysis.subject or analysis.request or "")
+            plain_topic = {_plain_stem(t) for t in _ask_topic_terms(plain_part)}
+            plain_named = _title_named_count(_title_words(plain_full["lesson"]), plain_topic)
+            if plain_topic and plain_named < len(plain_topic):
+                plain_full = None
+        if howto is not None and not whole_game_ask and plain_full is None:
             primary = {"lesson": howto, "coverage": 1.0, "score": 0.0, "rank": 0.0, "covered_parts": list(analysis.parts)}
 
     # A stored Roblox rules lesson is trusted knowledge: it answers a rules question before a
@@ -6626,8 +6724,8 @@ def compose_coding(
         answer = polish_code_answer(lesson.answer, analysis)
         used_sources: list[str] = [f'lesson "{shorten(lesson.user, 70)}"']
         covered_parts = primary["covered_parts"]
-        missing_parts = [p for p in analysis.parts if p not in covered_parts]
-        part_strengths = {p: lesson_part_strength(lesson, p) for p in analysis.parts}
+        missing_parts = [p for p in judged_parts if p not in covered_parts]
+        part_strengths = {p: lesson_part_strength(lesson, p) for p in judged_parts}
 
         # Add knowledge for parts the main lesson does not cover. A part with partial credit
         # (0.25 to 0.5) is already in the lesson's wording, so a second script for it would
@@ -6668,13 +6766,13 @@ def compose_coding(
                     )
                 )
 
-        if len(analysis.parts) > 1 and primary["coverage"] >= 0.5 and not missing_parts:
-            intro = f"I combined {_join_natural(analysis.parts)} in one answer."
+        if len(judged_parts) > 1 and primary["coverage"] >= 0.5 and not missing_parts:
+            intro = f"I combined {_join_natural(judged_parts)} in one answer."
             if analysis.follow_up and state.previous_users:
                 anchor = analysis.previous_user or state.previous_users[-1]
                 intro = (
                     f"I kept your earlier request (\"{shorten(anchor, 60)}\") in mind and combined "
-                    f"{_join_natural(analysis.parts)} in this follow-up."
+                    f"{_join_natural(judged_parts)} in this follow-up."
                 )
             answer = f"{intro}\n\n{answer}"
         elif analysis.follow_up and state.previous_users:
@@ -6719,11 +6817,26 @@ def compose_coding(
     if plain is not None:
         lesson = plain["lesson"]
         subject_fits = not analysis.subject or lesson_part_strength(lesson, analysis.subject) >= 0.5
-        if not subject_fits:
+        if not subject_fits or not _lesson_names_ask(lesson, analysis):
             plain = None
     if plain is not None:
         lesson = plain["lesson"]
         answer = strip_code_blocks(lesson.answer)
+        first_part = judged_parts[0] if judged_parts else (analysis.subject or analysis.request or "")
+        exact_plain = (
+            float(plain.get("coverage", 0.0)) >= 0.85
+            and _topic_part_strength(lesson, first_part, title_only=True) >= 0.85
+        )
+        if exact_plain:
+            # The stored plain question is the same ask ("how do I make a build look good in
+            # Roblox Studio"), so its answer is complete: no missing-script note.
+            note = (
+                f"You asked for {shorten(analysis.request, 90)}. I have a stored answer for this question, "
+                "so I will give it directly."
+            )
+            if analysis.parts:
+                note += f" Request parts: {', '.join(analysis.parts)}."
+            return note, answer
         missing_note = (
             "I do not have a complete working script for this part yet, so I will not guess at code. "
             f"Tell me the exact behavior you want, or ask me to search the web for \"{shorten(analysis.subject or analysis.request, 60)}\"."
@@ -6851,7 +6964,7 @@ _MENTOR_MOTIVATION_RE = re.compile(
 _MENTOR_PERF_RE = re.compile(
     r"\b(?:lag(?:gy|ging|s)?|optimize|optimise|optimization|optimisation|performance|fps|frame\s*rate|stutter\w*|"
     r"freez(?:e|es|ing)|slow(?:er|s|ness)?|smooth(?:er)?|faster|speed\s+up|run\s+faster|make\s+it\s+faster|"
-    r"less\s+lag|reduce\s+lag|fix\s+(?:the\s+)?lag)\b",
+    r"less\s+lag|reduce\s+lag|fix\s+(?:the\s+)?lag|memory\s+leaks?)\b",
     re.I,
 )
 _MENTOR_DESIGN_RE = re.compile(
@@ -7016,12 +7129,37 @@ def _mentor_learn_answer(request: str, low: str) -> tuple[str, str] | None:
     return thinking, reply
 
 
+_MENTOR_PERF_STRONG_RE = re.compile(
+    r"\b(?:fix|fixing|reduce|reducing|less|stop|lower|remove)\s+(?:the\s+|my\s+|this\s+)?(?:lag|lagging|stutter\w*|freezes?|freezing)\b|"
+    r"\bmemory\s+leaks?\b|\blag\s+spikes?\b|\blow\s+fps\b|\bhigh\s+ping\b|\b(?:game|script|code)\s+is\s+laggy\b|"
+    r"\b(?:screen|game|computer|pc|laptop)\s+freez(?:e|es|ing)\b|"
+    r"\bhow\s+(?:do|can)\s+i\s+(?:fix|reduce|stop)\s+(?:the\s+)?(?:lag|lagging|stutter)\b",
+    re.I,
+)
+
+
 def _mentor_perf_answer(request: str, low: str) -> tuple[str, str] | None:
+    # "What is a memory leak?" or "what is high ping?" asks for a definition, not the fix list.
+    if re.match(r"^(?:what\s+(?:is|are)\b|define\b)", low) and not re.search(
+        r"\b(?:fix|reduce|stop|prevent|avoid|lower|remove)\b", low
+    ):
+        return None
     if not _MENTOR_PERF_RE.search(low):
         return None
-    if not re.search(r"\b(?:roblox|studio|game|script|player|part|place|experience|obby|tycoon|simulator)\b", low):
+    has_domain = bool(re.search(r"\b(?:roblox|studio|game|script|player|part|place|experience|obby|tycoon|simulator)\b", low))
+    if not has_domain and re.search(r"\b(?:pc|laptop|computer|phone|wifi|internet)\b", low):
+        return None
+    strong = bool(_MENTOR_PERF_STRONG_RE.search(low))
+    if not strong and not has_domain:
         return None
     if re.search(r"\b(?:physics\s*service|physicsservice)\b", low):
+        return None
+    # "How do I freeze a player" is a gameplay script, not a frame-rate problem: the word
+    # "freeze" must not pull the lag checklist in front of the freeze-a-player lesson.
+    if re.search(
+        r"\bfreez(?:e|es|ing)\s+(?:a\s+|an\s+|the\s+|my\s+|all\s+|this\s+)?(?:players?|characters?|parts?|enem(?:y|ies)|npcs?|avatars?)\b",
+        low,
+    ) and not re.search(r"\b(?:lag(?:gy|ging)?|stutter\w*|fps|frame\s*rate|game\s+freez\w*|script\s+freez\w*|screen\s+freez\w*)\b", low):
         return None
     thinking = (
         "You asked how to fix lag or make a Roblox game faster. I will split it into what to measure first, the usual causes, "
@@ -7047,7 +7185,8 @@ def _mentor_perf_answer(request: str, low: str) -> tuple[str, str] | None:
         "```\n\n"
         "5. **Keep server loops light.** Save with one request per player, not on every change. Batch updates once per second with `task.wait(1)`, and do not fire remote events every frame.\n"
         "6. **Help slower devices.** Lower particle counts and big textures, turn on `StreamingEnabled` for large worlds, and reuse parts instead of calling `Instance.new` every second.\n"
-        "7. **Too many parts?** Merge or delete static decorations and invisible parts, and keep moving physics objects few.\n\n"
+        "7. **Too many parts?** Merge or delete static decorations and invisible parts, and keep moving physics objects few.\n"
+        "8. **Memory leaks:** if memory keeps growing, disconnect connections you no longer need (`connection:Disconnect()`), destroy temporary parts and GUIs, clear per-player tables on `PlayerRemoving`, and check F9 → Memory in the Developer Console to see what grows.\n\n"
         "Most games gain the most from steps 1 to 3. Tell me what your game does and I will point to the usual suspects."
     )
     return thinking, reply
@@ -7126,6 +7265,792 @@ def roblox_mentor_answer(analysis: "Analysis") -> tuple[str, str] | None:
         result = handler(request, low)
         if result is not None:
             return result
+    return None
+
+
+def _roblox_platform_answer(analysis: "Analysis") -> tuple[str, str] | None:
+    """Checked answers about Roblox itself: history, Robux, Premium, DevEx, safety, setup and
+    a few common one-off how-tos. Each answer names the exact screen or API to use, so a short
+    question about the platform never falls into an unrelated coding lesson."""
+    request = (analysis.request or "").strip()
+    if not request or len(request) > 150:
+        return None
+    if analysis.intent not in ("general", "explain", "coding"):
+        return None
+    low = re.sub(r"\s+", " ", request.lower()).strip()
+    what = r"what(?:'s|\s+is|\s+are)"
+
+    # How old Roblox is, who made it and when it came out.
+    if re.search(
+        r"\bhow\s+old\s+is\s+(?:the\s+)?roblox\b|\bwhen\s+(?:was|did)\s+roblox\s+(?:come\s+out|launch|start|release[d]?)\b|"
+        r"\bwhat\s+year\s+(?:was|did)\s+roblox\b|\bwhen\s+(?:was|did)\s+roblox\s+(?:begin|start|launch|create[d]?)\b",
+        low,
+    ):
+        thinking = "You asked how old Roblox is. I will give the release date, the founders and how long it has been running."
+        reply = (
+            "Roblox was released on September 1, 2006, so it is about 20 years old. "
+            "David Baszucki and Erik Cassel founded Roblox Corporation in 2004 and released the first version in 2006. "
+            "Roblox Studio shipped with it, so players could build and share games from the start."
+        )
+        return thinking, reply
+    if re.search(rf"\bwho\s+(?:made|created|founded|invented|owns)\s+roblox\b|\b{what}\s+the\s+founders?\s+of\s+roblox\b", low):
+        thinking = "You asked who made Roblox. I will name the founders and the company."
+        reply = (
+            "Roblox was created by David Baszucki and Erik Cassel. They founded Roblox Corporation in 2004 and released Roblox in 2006. "
+            "David Baszucki has been the CEO since the company started."
+        )
+        return thinking, reply
+
+    # Robux: what it is, what it costs, and the paid membership around it.
+    if re.search(
+        r"\bhow\s+much\s+(?:does|do|is)\s+(?:a\s+|one\s+)?robux\b|\bhow\s+much\s+(?:is|are)\s+robux\b|"
+        r"\brobux\s+(?:cost|costs|price|prices|packs?|bundles?)\b|\bhow\s+much\s+(?:does)\s+robux\s+cost\b",
+        low,
+    ):
+        thinking = "You asked how much Robux costs. I will give the common packs and explain that prices differ by country and store."
+        reply = (
+            "Robux is sold in packs, and the price for each Robux goes down as the pack gets bigger. "
+            "On the US Roblox store the common packs are about 80 Robux for $0.99, 400 for $4.99, 800 for $9.99, 1,700 for $19.99, "
+            "4,500 for $49.99 and 10,000 for $99.99. Prices differ by country, by store (web, app store or console) and change over time, "
+            "so open the Robux page on roblox.com or the buy screen in your app for the exact price. "
+            "Roblox Premium also gives a monthly Robux allowance."
+        )
+        return thinking, reply
+    if re.search(rf"\b{what}\s+(?:a\s+|an\s+)?robux\b|\b{what}\s+robux\s+(?:for|used\s+for)\b|\bexplain\s+robux\b", low):
+        thinking = "You asked what Robux are. I will explain the currency, what players spend it on and how creators earn it."
+        reply = (
+            "Robux is the virtual currency in Roblox. Players buy Robux with real money, and Roblox Premium members also get a monthly amount. "
+            "Players spend Robux on avatar items, game passes, developer products and other purchases inside experiences. "
+            "Creators earn Robux when players buy their passes and products, and eligible creators can turn earned Robux into real money through DevEx. "
+            "You cannot send Robux directly to another player, and no outside site can give free Robux."
+        )
+        return thinking, reply
+    if re.search(
+        rf"\b{what}\s+(?:a\s+)?roblox\s+premium\b|\b{what}\s+(?:a\s+)?premium\s+(?:membership|subscription)\b|"
+        r"\bwhat\s+does\s+(?:roblox\s+)?premium\s+(?:do|give|include)\b|\bis\s+roblox\s+premium\s+worth\s+it\b",
+        low,
+    ):
+        thinking = "You asked what Roblox Premium is. I will explain the membership, its main perks and its cost."
+        reply = (
+            "Roblox Premium is an optional paid membership. It gives a monthly Robux allowance, lets you trade and sell items on the Marketplace, "
+            "and opens Premium-only perks and experiences. You do not need Premium to play games, make games or publish them. "
+            "You can pay monthly or yearly; open the Premium page on roblox.com for the current price in your country."
+        )
+        return thinking, reply
+    if re.search(
+        rf"\b{what}\s+(?:the\s+)?(?:devex|developer\s+exchange)\b|\bhow\s+does\s+(?:devex|developer\s+exchange)\s+work\b|"
+        r"\bexplain\s+(?:devex|developer\s+exchange)\b|\bwhat\s+does\s+devex\s+mean\b",
+        low,
+    ):
+        thinking = "You asked what DevEx is. I will explain Developer Exchange, who can use it and the payout rule."
+        reply = (
+            "DevEx, short for Developer Exchange, is Roblox's program for turning earned Robux into real money. "
+            "To use it you must be at least 13 years old, have a Roblox Premium membership and a verified account, and have earned at least 30,000 Robux. "
+            "You request a cash out from the DevEx page on the Creator Dashboard. The payout rate is about $0.0035 per Robux, so 100,000 Robux pays about $350. "
+            "Only Robux earned from your own experiences and items count, not Robux you bought yourself."
+        )
+        return thinking, reply
+
+    # Safety and account help.
+    if re.search(
+        r"\b(?:roblox\s+)?community\s+standards?\b|\bwhat\s+are\s+(?:the\s+)?roblox\s+rules\b|\broblox\s+rules\s+for\s+(?:players|users|everyone)\b|"
+        r"\bwhat\s+is\s+allowed\s+on\s+roblox\b",
+        low,
+    ):
+        thinking = "You asked about the Roblox Community Standards. I will sum up the main rules and where to read the full list."
+        reply = (
+            "The Roblox Community Standards are the rules every player and creator agrees to follow. In short: no bullying, harassment, threats or hate; "
+            "no sexual content or dating; no real-life violence, self-harm or dangerous acts; no scams, cheats, exploits or free-Robux tricks; "
+            "no sharing personal information; and no illegal content or realistic weapons aimed at real people. "
+            "Content that breaks the rules can be removed and the account can be moderated. "
+            "Read the full list at roblox.com/info/community-standards, and use the Report button or roblox.com/support to report a problem."
+        )
+        return thinking, reply
+    if re.search(
+        r"\bhow\s+(?:do|can|should)\s+i\s+report\b[^.?!]{0,40}\b(?:player|user|person|someone|somebody|account|scam\w*|cheat\w*|exploit\w*|hack\w*|bully|harass\w*)\b|"
+        r"\bhow\s+(?:do|can)\s+i\s+report\s+(?:a\s+|an\s+|the\s+|this\s+)?(?:player|user|scammer|cheater|hacker|bully|someone|somebody)\b|"
+        r"\breport\s+(?:a|an|the|this)\s+(?:player|user|scammer|cheater|hacker|bully)\b",
+        low,
+    ):
+        thinking = "You asked how to report a player. I will give the in-game Report steps, the profile route and how to block or mute."
+        reply = (
+            "In a game, open the Roblox menu (the Roblox icon or the Esc menu), choose Report, pick the player or the content and the reason, then Submit. "
+            "You can also report from a player's profile: open the profile, select the three-dot menu and choose Report. "
+            "For serious cases such as scams, threats or someone asking for personal information, also use roblox.com/support. "
+            "Use Block or Mute in the same menu if you do not want to see that player again. Reports are private, and Roblox does not tell the player who reported them."
+        )
+        return thinking, reply
+
+    # Installing and updating Roblox Studio.
+    if re.search(
+        r"\bhow\s+(?:do|can|should)\s+i\s+(?:install|download|get|update|reinstall)\s+(?:roblox\s+studio|studio|roblox)\b|"
+        r"\bhow\s+to\s+(?:install|download|update|reinstall)\s+(?:roblox\s+studio|roblox)\b|"
+        r"\b(?:install|download|reinstall)\s+roblox\s+studio\b",
+        low,
+    ):
+        thinking = "You asked how to install Roblox Studio. I will give the download steps for Windows and Mac and how updates work."
+        reply = (
+            "To install Roblox Studio, open your web browser and go to roblox.com/download (or open create.roblox.com and select Start Creating). "
+            "Sign in with your Roblox account, download the installer for your system, then run it: on Windows open the downloaded setup file and on Mac open the .dmg and drag Studio to Applications. "
+            "Open Roblox Studio when the install finishes and sign in if it asks. "
+            "Studio updates itself when a new version is ready; if it does not, download and run the installer again. "
+            "If nothing happens when you press the download button, allow downloads for roblox.com in your browser and try again."
+        )
+        return thinking, reply
+
+    # Game passes and developer products: what they are, and how to create them.
+    if re.search(
+        rf"\b{what}\s+(?:a\s+|an\s+)?(?:roblox\s+)?game[\s-]*pass(?:es)?\b|\bhow\s+do\s+game[\s-]*pass(?:es)?\s+work\b|"
+        r"\bexplain\s+game[\s-]*pass(?:es)?\b|\bwhat\s+does\s+game[\s-]*pass\s+mean\b",
+        low,
+    ):
+        thinking = "You asked what a game pass is. I will explain the one-time purchase, where to create it and how a server Script checks ownership."
+        reply = (
+            "A game pass is a one-time Robux purchase in a Roblox experience that unlocks a perk for the buyer, such as a VIP area, a speed boost or a special item. "
+            "You create it on the Creator Dashboard: open your experience, go to Monetization → Passes, create the pass with a name, icon and Robux price, then copy its Pass ID. "
+            "In a server Script, check ownership with `MarketplaceService:UserOwnsGamePassAsync(player.UserId, passId)` and prompt a purchase with "
+            "`MarketplaceService:PromptGamePassPurchase(player, passId)`. Always check ownership on the server; never let a LocalScript grant the perk."
+        )
+        return thinking, reply
+    if re.search(
+        r"\bhow\s+(?:do|can|should)\s+i\s+(?:make|create|sell|add|set\s*up|setup)\s+(?:a\s+|an\s+)?(?:roblox\s+)?game[\s-]*pass(?:es)?\b"
+        r"(?!\s+(?:that|which|to|for|with|giving|grants?|gives?)\b)|\bhow\s+to\s+(?:make|create|sell)\s+(?:a\s+)?game[\s-]*pass\b",
+        low,
+    ):
+        thinking = "You asked how to make a game pass. I will give the Creator Dashboard steps and the server calls that sell and check it."
+        reply = (
+            "You cannot create a game pass from a script. Make it on the Creator Dashboard first:\n\n"
+            "1. Open create.roblox.com and sign in, then open your experience.\n"
+            "2. Select Monetization → Passes in the left menu, then Create a Pass.\n"
+            "3. Add a name, icon and description, set the price in Robux, and keep it On Sale if players can buy it now.\n"
+            "4. Copy the Pass ID (the number shown on the pass page).\n\n"
+            "Then use the ID in a server Script. Check ownership with `MarketplaceService:UserOwnsGamePassAsync(player.UserId, passId)` and prompt a purchase with "
+            "`MarketplaceService:PromptGamePassPurchase(player, passId)`. Ask me for a game pass that gives speed or a VIP area and I will write the whole server Script for you."
+        )
+        return thinking, reply
+    if re.search(
+        rf"\b{what}\s+(?:a\s+|an\s+)?dev(?:eloper)?\s+product(?:s)?\b|\bexplain\s+dev(?:eloper)?\s+products?\b|"
+        r"\bhow\s+do\s+dev(?:eloper)?\s+products?\s+work\b",
+        low,
+    ):
+        thinking = "You asked about developer products. I will explain the repeatable purchase, where to create it and how ProcessReceipt grants it safely."
+        reply = (
+            "A developer product is a repeatable purchase inside a Roblox experience, such as a pack of coins or a boost. Unlike a game pass, a player can buy it many times. "
+            "You create it on the Creator Dashboard: open your experience, go to Monetization → Developer Products, and set its name, icon and Robux price. "
+            "In a server Script, set `MarketplaceService.ProcessReceipt` to grant the item and return `Enum.ProductPurchaseDecision.PurchaseGranted` only after the grant succeeds; "
+            "return `NotProcessedYet` if the player left or saving failed so Roblox retries. Prompt the purchase with `MarketplaceService:PromptProductPurchase(player, productId)`. "
+            "Ask me to make a developer product and I will write the server Script."
+        )
+        return thinking, reply
+
+    # Roblox Studio and Roblox itself are free; only optional items cost money.
+    if re.search(
+        r"\bis\s+roblox\s+free\b|\bdoes\s+roblox\s+cost\s+(?:money|anything)\b|\bdo\s+(?:you|i)\s+have\s+to\s+pay\s+(?:for|to\s+play)\s+roblox\b|"
+        r"\bis\s+roblox\s+studio\s+free\b|\bis\s+roblox\s+free\s+to\s+play\b",
+        low,
+    ):
+        thinking = "You asked if Roblox is free. I will say clearly from what I know what is free and what costs money."
+        reply = (
+            "Yes. Roblox is free to play, and Roblox Studio is free to download and use. You can make, publish and update games without paying. "
+            "Roblox makes money from optional purchases: Robux, Roblox Premium, and items or passes inside experiences. "
+            "You never need to pay to start building or playing."
+        )
+        return thinking, reply
+
+    # Respawn systems: Roblox already respawns players; show the custom delay version.
+    if re.search(
+        r"\bhow\s+(?:do|can|should)\s+i\s+(?:make|create|add|write|build|set\s*up|setup)\s+(?:a\s+|an\s+)?(?:custom\s+)?respawn\b(?!\s+(?:point|location|part)\b)|"
+        r"\brespawn\s+(?:system|script|timer|delay)\b",
+        low,
+    ):
+        thinking = (
+            "You asked how to make a respawn system. Roblox respawns players by itself, so I will show the custom version "
+            "with a delay using CharacterAutoLoads and LoadCharacter."
+        )
+        reply = (
+            "Roblox already respawns a player a few seconds after their Humanoid dies, so you only need a script when you want a different delay or rule. "
+            "Put this server Script in ServerScriptService:\n\n"
+            "```lua\n"
+            "local Players = game:GetService(\"Players\")\n\n"
+            "local RESPAWN_SECONDS = 5\n\n"
+            "Players.CharacterAutoLoads = false\n\n"
+            "local function onPlayerAdded(player)\n"
+            "    player:LoadCharacter()\n"
+            "    player.CharacterAdded:Connect(function(character)\n"
+            "        local humanoid = character:WaitForChild(\"Humanoid\")\n"
+            "        humanoid.Died:Connect(function()\n"
+            "            task.wait(RESPAWN_SECONDS)\n"
+            "            if player.Parent then\n"
+            "                player:LoadCharacter()\n"
+            "            end\n"
+            "        end)\n"
+            "    end)\n"
+            "end\n\n"
+            "Players.PlayerAdded:Connect(onPlayerAdded)\n"
+            "```\n\n"
+            "`Players.CharacterAutoLoads = false` stops Roblox from respawning on its own, and `player:LoadCharacter()` spawns the player again at a SpawnLocation. "
+            "Change `RESPAWN_SECONDS` to set the wait. For checkpoint respawns, move the player's SpawnLocation or ask me for a checkpoint system."
+        )
+        return thinking, reply
+
+    # Making a player invisible (local view; the server does not need to change).
+    if re.search(
+        r"\bhow\s+(?:do|can|should)\s+i\s+(?:make|turn)\s+(?:a\s+|the\s+|my\s+|myself\s+)?(?:player|character|myself)?\s*invisible\b|"
+        r"\bmake\s+(?:a\s+|the\s+)?player\s+invisible\b|\binvisible\s+player\b",
+        low,
+    ):
+        thinking = (
+            "You asked how to make a player invisible. I will show a LocalScript that hides the local character on the screen "
+            "and fades it back with the same key."
+        )
+        reply = (
+            "Put this LocalScript in StarterPlayerScripts. Press E to hide your character on your screen, and press E again to show it. "
+            "The change is local: only you see it, and other players still see your character.\n\n"
+            "```lua\n"
+            "local Players = game:GetService(\"Players\")\n"
+            "local UserInputService = game:GetService(\"UserInputService\")\n\n"
+            "local player = Players.LocalPlayer\n"
+            "local invisible = false\n\n"
+            "local function apply(character)\n"
+            "    for _, part in ipairs(character:GetDescendants()) do\n"
+            "        if part:IsA(\"BasePart\") and part.Name ~= \"HumanoidRootPart\" then\n"
+            "            part.Transparency = invisible and 1 or 0\n"
+            "        end\n"
+            "    end\n"
+            "end\n\n"
+            "local function watch(character)\n"
+            "    task.wait(0.2)\n"
+            "    apply(character)\n"
+            "end\n\n"
+            "if player.Character then watch(player.Character) end\n"
+            "player.CharacterAdded:Connect(watch)\n\n"
+            "UserInputService.InputBegan:Connect(function(input, gameProcessed)\n"
+            "    if gameProcessed or input.KeyCode ~= Enum.KeyCode.E then return end\n"
+            "    invisible = not invisible\n"
+            "    if player.Character then apply(player.Character) end\n"
+            "end)\n"
+            "```\n\n"
+            "The LocalScript changes `Transparency` only on your PC, so it does not replicate. To hide a player for everyone, "
+            "change the same `Transparency` values in a server Script instead. Set `CanCollide = false` on the hidden parts if other parts should pass through."
+        )
+        return thinking, reply
+
+    # A part that falls through the floor: the usual causes in the order to check them.
+    if re.search(
+        r"\b(?:part|parts|character|npc|model)\s+(?:falls?|fell|falling|drops?|dropped|sinks?|sinking|goes?|went)\s+through\b|"
+        r"\bfalls?\s+through\s+the\s+(?:floor|ground|baseplate|map)\b|"
+        r"\bpart\s+(?:is\s+)?(?:falling|dropping)\s+(?:out\s+of\s+the\s+map|forever)\b",
+        low,
+    ):
+        thinking = (
+            "You asked why a part falls through the floor. I will give the usual causes in order: anchoring, floor collision, "
+            "fast CFrame moves, joints and scripts."
+        )
+        reply = (
+            "Start at the top of this list; one of these is almost always the cause:\n\n"
+            "1. **Anchor parts that should not move.** Select the Part, open Properties, and set `Anchored = true`. An unanchored Part falls under gravity.\n"
+            "2. **Check the floor.** Select the floor and confirm `CanCollide = true`. A Baseplate has collision on by default, but a Part you used as a floor may have it off, and a Part can also start below the floor.\n"
+            "3. **Check scripts.** Search for `Anchored = false`, `CanCollide = false`, and `CFrame` moves of many studs in one step. A fast CFrame jump can pass through a thin floor; move in small steps or tween it.\n"
+            "4. **Check joints.** A `Weld` or `Motor6D` to a falling Part drags your Part with it. Anchor the base or set `Massless = true` on the attached Part.\n"
+            "5. **Check thin floors and mesh parts.** A very thin floor or a MeshPart with loose `CollisionFidelity` lets fast parts pass through. Make the floor thicker and use `Box` or `Hull` fidelity.\n\n"
+            "Press Play and watch the Part in the Properties window while it falls. If `Anchored` turns false, a script is changing it; paste that script here and I will explain the line."
+        )
+        return thinking, reply
+
+    # A safe admin panel: a server Script with a UserId list and chat commands.
+    if re.search(
+        r"\bhow\s+(?:do|can|should)\s+i\s+(?:make|create|build|add|write|set\s*up|setup|get)\s+(?:a\s+|an\s+)?(?:simple\s+|basic\s+|my\s+own\s+)?admin\s+(?:panel|commands?|script|system)\b|"
+        r"\b(?:make|create|build)\s+(?:a\s+|an\s+)?(?:simple\s+|basic\s+)?admin\s+(?:panel|commands?|script|system)\b",
+        low,
+    ):
+        thinking = (
+            "You asked how to make an admin panel. I will give one server Script with an admin UserId list and chat commands "
+            "that run on the server."
+        )
+        reply = (
+            "Put this server Script in ServerScriptService. Replace the UserId in `ADMINS` with your own (your profile page shows the number), then use `:speed 32`, `:tp <player> <player>`, `:respawn <player>` or `:kick <player>` in chat.\n\n"
+            "```lua\n"
+            "local Players = game:GetService(\"Players\")\n\n"
+            "local ADMINS = {\n"
+            "    [1234567] = true, -- your UserId\n"
+            "    -- [7654321] = true, -- add more admins here\n"
+            "}\n"
+            "local PREFIX = \":\"\n\n"
+            "local function findPlayer(name)\n"
+            "    local wanted = string.lower(name or \"\")\n"
+            "    for _, player in ipairs(Players:GetPlayers()) do\n"
+            "        if string.lower(player.Name) == wanted or string.lower(player.DisplayName) == wanted then\n"
+            "            return player\n"
+            "        end\n"
+            "    end\n"
+            "    return nil\n"
+            "end\n\n"
+            "local function onChatted(player, message)\n"
+            "    if not ADMINS[player.UserId] then return end\n"
+            "    if string.sub(message, 1, #PREFIX) ~= PREFIX then return end\n"
+            "    local args = string.split(string.sub(message, #PREFIX + 1), \" \")\n"
+            "    local command = string.lower(args[1] or \"\")\n"
+            "    if command == \"speed\" then\n"
+            "        local amount = tonumber(args[2])\n"
+            "        local character = player.Character\n"
+            "        local humanoid = character and character:FindFirstChildOfClass(\"Humanoid\")\n"
+            "        if humanoid and amount and amount >= 8 and amount <= 200 then\n"
+            "            humanoid.WalkSpeed = amount\n"
+            "        end\n"
+            "    elseif command == \"respawn\" then\n"
+            "        local target = findPlayer(args[2] or player.Name)\n"
+            "        if target then\n"
+            "            target:LoadCharacter()\n"
+            "        end\n"
+            "    elseif command == \"tp\" then\n"
+            "        local target = findPlayer(args[2] or \"\")\n"
+            "        local destination = findPlayer(args[3] or \"\")\n"
+            "        if target and destination and target.Character and destination.Character then\n"
+            "            local root = target.Character:FindFirstChild(\"HumanoidRootPart\")\n"
+            "            local otherRoot = destination.Character:FindFirstChild(\"HumanoidRootPart\")\n"
+            "            if root and otherRoot then\n"
+            "                root.CFrame = otherRoot.CFrame * CFrame.new(0, 0, 3)\n"
+            "            end\n"
+            "        end\n"
+            "    elseif command == \"kick\" then\n"
+            "        local target = findPlayer(args[2] or \"\")\n"
+            "        if target and target ~= player then\n"
+            "            target:Kick(\"Kicked by an admin\")\n"
+            "        end\n"
+            "    end\n"
+            "end\n\n"
+            "local function onPlayerAdded(player)\n"
+            "    player.Chatted:Connect(function(message)\n"
+            "        onChatted(player, message)\n"
+            "    end)\n"
+            "end\n\n"
+            "Players.PlayerAdded:Connect(onPlayerAdded)\n"
+            "for _, player in ipairs(Players:GetPlayers()) do\n"
+            "    onPlayerAdded(player)\n"
+            "end\n"
+            "```\n\n"
+            "The admin list lives on the server, so a player cannot give themselves admin from their client. Keep every command on the server, check the arguments, and never put the list in a LocalScript."
+        )
+        return thinking, reply
+
+    # A game power that defeats every player at once (server Script inside a Tool).
+    if re.search(
+        r"\b(?:gun|weapon|tool|button|script|remote)\b[^.?!]{0,50}\b(?:kills?|defeats?|destroys?|wipes?)\s+(?:everyone|every\s+player|all\s+players?|everybody)\b|"
+        r"\bkills?\s+(?:everyone|every\s+player|all\s+players?|everybody)\s+(?:instantly|at\s+once|in\s+one\s+shot)\b",
+        low,
+    ):
+        thinking = (
+            "You asked for a weapon or power that defeats every player at once. I will say plainly that Roblox allows game combat, "
+            "then give a server Script with a cooldown so it stays fair."
+        )
+        reply = (
+            "Yes. Roblox allows combat and weapons in games as long as they stay game-like: no realistic illegal weapons, no real people, and nothing that breaks the Community Standards. "
+            "For a power that defeats every player at once, put this server Script inside the Tool and give the Tool a Part named `Handle`:\n\n"
+            "```lua\n"
+            "local Players = game:GetService(\"Players\")\n"
+            "local tool = script.Parent\n"
+            "local COOLDOWN_SECONDS = 10\n"
+            "local lastUsed = 0\n\n"
+            "tool.Activated:Connect(function()\n"
+            "    local now = os.clock()\n"
+            "    if now - lastUsed < COOLDOWN_SECONDS then return end\n"
+            "    lastUsed = now\n"
+            "    for _, player in ipairs(Players:GetPlayers()) do\n"
+            "        local character = player.Character\n"
+            "        local humanoid = character and character:FindFirstChildOfClass(\"Humanoid\")\n"
+            "        if humanoid and humanoid.Health > 0 then\n"
+            "            humanoid.Health = 0\n"
+            "        end\n"
+            "    end\n"
+            "end)\n"
+            "```\n\n"
+            "The Script runs on the server, so it can change every Humanoid. `tool.Activated` fires when the Tool is equipped and clicked, and the 10-second cooldown stops one player from ending every round at once. "
+            "For a normal gun, ask me for a projectile tool and I will write a raycast shot that damages only the player in front of you."
+        )
+        return thinking, reply
+
+    # Raising jump power.
+    if re.search(
+        r"\b(?:jump\s+(?:higher|farther|further|high|more)|higher\s+jump|"
+        r"(?:increase|change|raise|boost|edit)\s+(?:my\s+|the\s+|player'?s?\s+)?(?:jump(?:ing)?(?:\s*(?:power|height|force|strength))?|how\s+high\s+(?:i|players?)\s+(?:can\s+)?jump))\b",
+        low,
+    ):
+        thinking = (
+            "You asked how to make a character jump higher. I will show a server Script that sets Humanoid.JumpPower and "
+            "explain UseJumpPower and JumpHeight."
+        )
+        reply = (
+            "Jump strength lives on the Humanoid: `JumpPower` (default 50) when `UseJumpPower` is true, or `JumpHeight` in studs when it is false. Put this server Script in ServerScriptService:\n\n"
+            "```lua\n"
+            "local Players = game:GetService(\"Players\")\n\n"
+            "local JUMP_POWER = 80 -- default is 50\n\n"
+            "local function onCharacterAdded(character)\n"
+            "    local humanoid = character:WaitForChild(\"Humanoid\")\n"
+            "    humanoid.UseJumpPower = true\n"
+            "    humanoid.JumpPower = JUMP_POWER\n"
+            "end\n\n"
+            "Players.PlayerAdded:Connect(function(player)\n"
+            "    player.CharacterAdded:Connect(onCharacterAdded)\n"
+            "    if player.Character then\n"
+            "        onCharacterAdded(player.Character)\n"
+            "    end\n"
+            "end)\n"
+            "```\n\n"
+            "`UseJumpPower = true` makes the Humanoid use `JumpPower`; set it to false and change `humanoid.JumpHeight` instead if you prefer to think in studs. Set the values in a server Script so every player gets the same jump, and keep the `CharacterAdded` connection so the value comes back after each respawn."
+        )
+        return thinking, reply
+
+    # Making a Part glow (Neon material plus a PointLight).
+    if re.search(
+        r"\b(?:part|block|brick|object|platform)\s+(?:glow|glowing|shine|shining|neon)\b|"
+        r"\bglowing\s+(?:part|block|brick|object)\b|"
+        r"\bmake\s+(?:a\s+|the\s+)?(?:part|block|brick|object)\s+(?:glow|shine|neon|light\s+up)\b|"
+        r"\bneon\s+(?:part|material|brick)\b",
+        low,
+    ):
+        thinking = (
+            "You asked how to make a Part glow. I will show a server Script that sets the Neon material and adds a PointLight "
+            "for real light on nearby objects."
+        )
+        reply = (
+            "A glowing Part needs a bright look plus a light source. Put this server Script inside the Part:\n\n"
+            "```lua\n"
+            "local part = script.Parent\n\n"
+            "part.Material = Enum.Material.Neon\n\n"
+            "local light = Instance.new(\"PointLight\")\n"
+            "light.Brightness = 3\n"
+            "light.Range = 12\n"
+            "light.Color = part.Color\n"
+            "light.Parent = part\n"
+            "```\n\n"
+            "The Neon material makes the Part itself bright, and the PointLight casts real light on nearby Parts and players. Change `Range` for how far the glow reaches and `Brightness` for how strong it is. For an outline that shows through walls, use a `Highlight` instance instead; ask me for a Highlight script if you want one."
+        )
+        return thinking, reply
+
+    # Random chance: coin flip, dice roll and random numbers.
+    if analysis.intent != "explain" and re.search(
+        r"\b(?:coin\s*flip|flip\s+(?:a\s+|the\s+)?coin|dice\s*roll|roll\s+(?:a\s+|the\s+)?(?:dice|die)|random\s+(?:number|integer|value))\b",
+        low,
+    ):
+        thinking = (
+            "You asked for a coin flip, dice roll or random number. I will show the math.random forms and say where to run them "
+            "so players cannot cheat."
+        )
+        reply = (
+            "Use `math.random` in a server Script when the result gives a reward or decides a winner. Here are the common forms:\n\n"
+            "```lua\n"
+            "local coin = math.random(1, 2) == 1 and \"Heads\" or \"Tails\"\n"
+            "local dice = math.random(1, 6)\n"
+            "local number = math.random(1, 100) -- any whole number from 1 to 100\n"
+            "print(coin, dice, number)\n"
+            "```\n\n"
+            "`math.random(1, 6)` returns a whole number from 1 to 6, and `math.random()` with no arguments returns a decimal from 0 to 1. For a fair 50/50 use `math.random(1, 2)`. Run it on the server if the result affects coins, items or a prize, because a LocalScript result can be changed by the player."
+        )
+        return thinking, reply
+
+    # What a Roblox Place is (not the everyday word "place").
+    if re.match(
+        r"^(?:what\s+is|what's|what\s+are)\s+(?:a\s+|the\s+)?places?(?:\s+in\s+(?:roblox|studio|roblox\s+studio))?[?.!]*$",
+        request,
+        re.I,
+    ) and (re.search(r"\b(?:roblox|studio)\b", low) or re.search(r"\bPlace\b", request)):
+        thinking = (
+            "You asked what a Place is in Roblox. I will explain that a Place is one game world you edit in Studio, and how "
+            "it becomes an experience when published."
+        )
+        reply = (
+            "A Place is one game world (a map) that you build in Roblox Studio. It holds the Workspace, Lighting and your scripts, and you save it as a file such as `game.rbxl`. "
+            "When you publish a Place, Roblox turns it into an experience that players can join. One experience can hold several Places, and `TeleportService` moves players between them.\n\n"
+            "In the Explorer, a Place shows up as `Workspace`, `Players`, `Lighting` and the other services; press Play to test it on your PC before you publish."
+        )
+        return thinking, reply
+
+    # Shift Lock: a StarterPlayer setting, plus the key players press.
+    if re.search(r"\bshift[\s-]?lock\b", low) and re.search(r"\b(?:disable|turn\s+off|remove|stop|without|hide)\b", low):
+        thinking = (
+            "You asked how to turn Shift Lock off. I will give the StarterPlayer setting that controls it."
+        )
+        reply = (
+            "Shift Lock is controlled by one StarterPlayer setting, so you can turn it off for the whole place:\n\n"
+            "1. In Studio, select **StarterPlayer** in the Explorer.\n"
+            "2. In Properties, set **EnableMouseLockOption** to `false`.\n"
+            "3. Press Play: Left Shift no longer locks the mouse, and the on-screen Shift Lock button is gone.\n\n"
+            "Keep the setting `true` if you only want to change how the camera works; a LocalScript can then lock the camera another way, for example `player.CameraMode = Enum.CameraMode.LockFirstPerson`. Ask me for a camera lock script if you want that."
+        )
+        return thinking, reply
+    if re.search(r"\bshift[\s-]?lock\b", low):
+        thinking = (
+            "You asked about Shift Lock. I will give the StarterPlayer setting, the key players press, and the script version."
+        )
+        reply = (
+            "Shift Lock is Roblox's built-in camera mode that locks the mouse to the center of the screen so the character turns with the camera. You do not need a script:\n\n"
+            "1. In Studio, select **StarterPlayer** in the Explorer.\n"
+            "2. In Properties, set **EnableMouseLockOption** to `true` (new places have it on by default).\n"
+            "3. Press Play and press **Left Shift** to turn Shift Lock on or off. On mobile and console, players get an on-screen button.\n\n"
+            "If Shift Lock does not turn on, the place has `EnableMouseLockOption = false`; set it back to true. For a script-only version, a LocalScript can set `UserInputService.MouseBehavior = Enum.MouseBehavior.LockCenter` while a key is held. "
+            "Ask me for a custom camera lock script if you want it on a different key or always on."
+        )
+        return thinking, reply
+
+    # Password or code door with a keypad box: server checks the code, client sends what was typed.
+    if re.search(
+        r"\b(?:password[\s-]*door|code[\s-]*door|keypad|passcode|door\s+(?:code|password)|pin[\s-]*code)\b",
+        low,
+    ):
+        thinking = (
+            "You asked how to make a password door. I will give two scripts: a server Script that checks the code and slides the door, "
+            "and a LocalScript that shows the code box and sends what was typed."
+        )
+        reply = (
+            "Use two scripts: the server checks the code, and the LocalScript shows a small code box. First name your door Part `Door`, set its `Anchored` property to true, and put it in Workspace.\n\n"
+            "**Server Script in ServerScriptService:**\n\n"
+            "```lua\n"
+            "local ReplicatedStorage = game:GetService(\"ReplicatedStorage\")\n"
+            "local TweenService = game:GetService(\"TweenService\")\n\n"
+            "local door = workspace:WaitForChild(\"Door\")\n"
+            "local PASSWORD = \"1234\" -- change this code\n"
+            "local OPEN_SECONDS = 1\n"
+            "local openOffset = Vector3.new(0, 8, 0)\n"
+            "local closedCFrame = door.CFrame\n"
+            "local isOpen = false\n\n"
+            "local remote = ReplicatedStorage:FindFirstChild(\"DoorCodeRemote\")\n"
+            "if not remote then\n"
+            "    remote = Instance.new(\"RemoteEvent\")\n"
+            "    remote.Name = \"DoorCodeRemote\"\n"
+            "    remote.Parent = ReplicatedStorage\n"
+            "end\n\n"
+            "local function setOpen(open)\n"
+            "    if isOpen == open then return end\n"
+            "    isOpen = open\n"
+            "    local target = open and (closedCFrame + openOffset) or closedCFrame\n"
+            "    local info = TweenInfo.new(OPEN_SECONDS, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)\n"
+            "    TweenService:Create(door, info, { CFrame = target }):Play()\n"
+            "end\n\n"
+            "remote.OnServerEvent:Connect(function(player, code)\n"
+            "    if type(code) ~= \"string\" then return end\n"
+            "    if code == PASSWORD then\n"
+            "        setOpen(true)\n"
+            "        task.delay(3, function()\n"
+            "            setOpen(false)\n"
+            "        end)\n"
+            "    end\n"
+            "end)\n"
+            "```\n\n"
+            "**LocalScript in StarterPlayerScripts:**\n\n"
+            "```lua\n"
+            "local Players = game:GetService(\"Players\")\n"
+            "local ReplicatedStorage = game:GetService(\"ReplicatedStorage\")\n"
+            "local player = Players.LocalPlayer\n"
+            "local playerGui = player:WaitForChild(\"PlayerGui\")\n"
+            "local remote = ReplicatedStorage:WaitForChild(\"DoorCodeRemote\")\n\n"
+            "local screenGui = Instance.new(\"ScreenGui\")\n"
+            "screenGui.Name = \"DoorCodeGui\"\n"
+            "screenGui.ResetOnSpawn = false\n"
+            "screenGui.Parent = playerGui\n\n"
+            "local button = Instance.new(\"TextButton\")\n"
+            "button.Size = UDim2.fromOffset(110, 36)\n"
+            "button.Position = UDim2.new(1, -130, 0, 20)\n"
+            "button.Text = \"Enter Code\"\n"
+            "button.Parent = screenGui\n\n"
+            "local box = Instance.new(\"TextBox\")\n"
+            "box.Size = UDim2.fromOffset(110, 36)\n"
+            "box.Position = UDim2.new(1, -130, 0, 64)\n"
+            "box.PlaceholderText = \"Code\"\n"
+            "box.Text = \"\"\n"
+            "box.Visible = false\n"
+            "box.Parent = screenGui\n\n"
+            "button.Activated:Connect(function()\n"
+            "    box.Visible = not box.Visible\n"
+            "    if box.Visible then\n"
+            "        box:CaptureFocus()\n"
+            "    end\n"
+            "end)\n\n"
+            "box.FocusLost:Connect(function(enterPressed)\n"
+            "    if not enterPressed then return end\n"
+            "    local code = box.Text\n"
+            "    box.Text = \"\"\n"
+            "    box.Visible = false\n"
+            "    remote:FireServer(code)\n"
+            "end)\n"
+            "```\n\n"
+            "The password stays on the server, so a player cannot read it from the code box or send a fake success. `task.delay(3, ...)` closes the door again after 3 seconds. Change `PASSWORD`, the `openOffset` direction and `3` to match your door."
+        )
+        return thinking, reply
+
+    # Sound button: a LocalScript button that plays a Sound.
+    if re.search(
+        r"\b(?:sound|music|audio)\s+button\b|\bbutton\b[^.?!]{0,25}\b(?:plays?|makes?)\s+(?:a\s+)?(?:sound|music|audio)\b|"
+        r"\bplay\s+(?:a\s+)?sound\s+(?:when|on)\s+(?:click|press|button)\b",
+        low,
+    ):
+        thinking = (
+            "You asked for a sound button. I will give a LocalScript that builds the button and plays a Sound you name."
+        )
+        reply = (
+            "First add a **Sound** object to **SoundService** in the Explorer and name it `ClickSound`. Set its `SoundId` to your uploaded audio (for example `rbxassetid://1234567890`) and leave `Playing` off. Then put this LocalScript in StarterPlayerScripts:\n\n"
+            "```lua\n"
+            "local Players = game:GetService(\"Players\")\n"
+            "local SoundService = game:GetService(\"SoundService\")\n"
+            "local player = Players.LocalPlayer\n"
+            "local playerGui = player:WaitForChild(\"PlayerGui\")\n"
+            "local sound = SoundService:WaitForChild(\"ClickSound\")\n\n"
+            "local screenGui = Instance.new(\"ScreenGui\")\n"
+            "screenGui.Name = \"SoundButtonGui\"\n"
+            "screenGui.ResetOnSpawn = false\n"
+            "screenGui.Parent = playerGui\n\n"
+            "local button = Instance.new(\"TextButton\")\n"
+            "button.Size = UDim2.fromOffset(120, 40)\n"
+            "button.Position = UDim2.new(0, 20, 0, 20)\n"
+            "button.Text = \"Play Sound\"\n"
+            "button.Parent = screenGui\n\n"
+            "button.Activated:Connect(function()\n"
+            "    sound:Play()\n"
+            "end)\n"
+            "```\n\n"
+            "The button uses `Activated`, so it works with mouse, touch and gamepad. The Sound lives in SoundService, so it plays for the local player only; put a Sound inside a Part and call `:Play()` from a server Script if every player should hear it."
+        )
+        return thinking, reply
+
+    # Making a Part see-through or glass; also a fully invisible Part.
+    if re.search(
+        r"\bmake\s+(?:a\s+|the\s+|my\s+)?(?:part|block|brick|wall|window|door|model|object)\s+(?:transparent|invisible|see[\s-]?through|semi[\s-]?transparent|glass)\b|"
+        r"\b(?:glass|transparent)\s+(?:window|wall|part|door|block|brick)\b|"
+        r"\bhow\s+(?:do|can)\s+i\s+(?:change|set)\s+(?:a\s+|the\s+)?(?:part(?:'s)?\s+)?transparency\b|"
+        r"\b(?:part|parts)\s+transparency\b|\btransparency\s+(?:of\s+)?(?:a\s+)?part\b",
+        low,
+    ):
+        thinking = (
+            "You asked how to make a Part transparent or glass. I will show the Transparency value, the Glass material and the "
+            "invisible Part settings."
+        )
+        reply = (
+            "`Transparency` controls how see-through a Part is: 0 is solid and 1 is fully invisible. You can set it in the Properties window or from a script. Put this server Script inside the Part:\n\n"
+            "```lua\n"
+            "local part = script.Parent\n\n"
+            "part.Transparency = 0.5\n"
+            "part.Material = Enum.Material.Glass\n"
+            "```\n\n"
+            "- `Transparency = 0.5` shows the Part half see-through; `Transparency = 1` hides it, but it still blocks players and clicks.\n"
+            "- For a clean glass look, use `Enum.Material.Glass` with `Transparency` between 0.2 and 0.6.\n"
+            "- To make an invisible Part that players can walk through, also set `part.CanCollide = false` and `part.CanTouch = false`.\n"
+            "- Change it in a server Script so every player sees the change; a LocalScript change shows only on your screen."
+        )
+        return thinking, reply
+
+    # Roblox water with Terrain (characters swim) or a simple water-looking Part.
+    if re.search(
+        r"\b(?:make|create|add|get)\s+(?:a\s+|an\s+|some\s+|the\s+)?(?:water|water\s+area|swimming\s+(?:area|pool)|pool|lake|sea|ocean|river)\b",
+        low,
+    ) and not re.search(r"\b(?:water\s*(?:bottle|glass)|drink(?:ing)?)\b", low):
+        thinking = (
+            "You asked how to make water. I will show Terrain water with FillBlock, which characters can swim in, and a simple "
+            "glass Part pool for small maps."
+        )
+        reply = (
+            "Roblox has real water in Terrain, and characters swim in it automatically. You can paint it by hand or fill a box with a script.\n\n"
+            "In Studio: open **View → Terrain Editor**, select the **Water** brush and paint.\n\n"
+            "Or put this server Script in ServerScriptService to fill a box with water:\n\n"
+            "```lua\n"
+            "local terrain = workspace.Terrain\n"
+            "local center = Vector3.new(0, 2, 0)\n"
+            "local size = Vector3.new(100, 8, 100)\n"
+            "terrain:FillBlock(CFrame.new(center), size, Enum.Material.Water)\n"
+            "```\n\n"
+            "`FillBlock` fills the whole box with water, and the top of the water is the top of the box. Keep the box below the surface level you want. For a small pool, a blue glass Part works too:\n\n"
+            "```lua\n"
+            "local part = Instance.new(\"Part\")\n"
+            "part.Anchored = true\n"
+            "part.CanCollide = false\n"
+            "part.Material = Enum.Material.Glass\n"
+            "part.Transparency = 0.6\n"
+            "part.Color = Color3.fromRGB(60, 150, 255)\n"
+            "part.Parent = workspace\n"
+            "```\n\n"
+            "Characters only swim in Terrain water; a glass Part is just a see-through block they walk through."
+        )
+        return thinking, reply
+
+    # A lightning strike effect (zigzag Neon bolt plus a light flash).
+    if re.search(
+        r"\bhow\s+(?:do|can|should)\s+i\s+(?:make|create|add|get)\s+(?:a\s+|an\s+|some\s+)?lightning(?:\s+(?:bolt|strike|effect|script|flash))?\b|"
+        r"\b(?:make|create|add)\s+(?:a\s+|an\s+)?lightning\s+(?:bolt|strike|effect|flash)\b",
+        low,
+    ):
+        thinking = (
+            "You asked how to make lightning. I will show a server Script that builds a short zigzag Neon bolt from the sky to "
+            "a target Part, flashes a light and cleans up after itself."
+        )
+        reply = (
+            "Add an invisible, `Anchored` Part in Workspace named `LightningTarget` where the bolt should land. Then put this server Script in ServerScriptService:\n\n"
+            "```lua\n"
+            "local target = workspace:WaitForChild(\"LightningTarget\")\n"
+            "local BASE_HEIGHT = 70\n"
+            "local SEGMENTS = 7\n\n"
+            "local function strike()\n"
+            "    local top = target.Position + Vector3.new(math.random(-15, 15), BASE_HEIGHT, math.random(-15, 15))\n"
+            "    local last = top\n"
+            "    local bolt = {}\n"
+            "    for i = 1, SEGMENTS do\n"
+            "        local point = top:Lerp(target.Position, i / SEGMENTS) + Vector3.new(math.random(-3, 3), 0, math.random(-3, 3))\n"
+            "        local midpoint = (last + point) / 2\n"
+            "        local piece = Instance.new(\"Part\")\n"
+            "        piece.Anchored = true\n"
+            "        piece.CanCollide = false\n"
+            "        piece.CanQuery = false\n"
+            "        piece.CanTouch = false\n"
+            "        piece.Material = Enum.Material.Neon\n"
+            "        piece.Color = Color3.fromRGB(210, 225, 255)\n"
+            "        piece.Size = Vector3.new(0.2, 0.2, (point - last).Magnitude)\n"
+            "        piece.CFrame = CFrame.lookAt(midpoint, point)\n"
+            "        piece.Parent = workspace\n"
+            "        table.insert(bolt, piece)\n"
+            "        last = point\n"
+            "    end\n\n"
+            "    local flash = Instance.new(\"PointLight\")\n"
+            "    flash.Brightness = 5\n"
+            "    flash.Range = 60\n"
+            "    flash.Color = Color3.fromRGB(200, 220, 255)\n"
+            "    flash.Parent = target\n"
+            "    task.wait(0.15)\n"
+            "    flash:Destroy()\n"
+            "    for _, piece in ipairs(bolt) do\n"
+            "        piece:Destroy()\n"
+            "    end\n"
+            "end\n\n"
+            "while true do\n"
+            "    task.wait(math.random(4, 9))\n"
+            "    strike()\n"
+            "end\n"
+            "```\n\n"
+            "`SEGMENTS` sticks make up the zigzag; more sticks look sharper. `BASE_HEIGHT` is how far above the target the bolt starts. The bolt Parts are `Anchored` with `CanCollide`, `CanTouch` and `CanQuery` off, so they never block players, and every piece is destroyed after 0.15 seconds. "
+            "For thunder, add a `Sound` in SoundService and call `sound:Play()` in a LocalScript when the flash shows."
+        )
+        return thinking, reply
+
+    # A first script suggestion for new creators.
+    if re.search(
+        r"\bwhat(?:'s|\s+is)?\s+(?:a\s+)?(?:good|simple|easy|best)\s+first\s+(?:script|code|project)\b|"
+        r"\bwhat\s+should\s+(?:my|the)\s+first\s+script\s+be\b|\bgive\s+me\s+a\s+(?:simple\s+)?first\s+script\b",
+        low,
+    ):
+        thinking = "You asked for a good first script. I will give one short working script and say what each part teaches."
+        reply = (
+            "A spinning Part is a good first script: it is short, it runs by itself, and it shows you a Script, a loop and `CFrame`. "
+            "Put a Part in Workspace, set its `Anchored` property to true, add a Script inside it, and paste this in:\n\n"
+            "```lua\n"
+            "local RunService = game:GetService(\"RunService\")\n"
+            "local part = script.Parent\n\n"
+            "RunService.Heartbeat:Connect(function(dt)\n"
+            "    part.CFrame = part.CFrame * CFrame.Angles(0, math.rad(60) * dt, 0)\n"
+            "end)\n"
+            "```\n\n"
+            "Press Play: the Part turns 60 degrees every second. `math.rad(60)` converts 60 degrees to radians, and multiplying by `dt` (the time since the last frame) keeps the speed the same on every PC. "
+            "From here, try a kill brick, a coin pickup or a sprint system. Ask me for any of them and I will write it."
+        )
+        return thinking, reply
+    return None
+
+
     return None
 
 
@@ -7323,7 +8248,15 @@ def _roblox_member_question_answer(analysis: "Analysis", kb: "KnowledgeBase") ->
         return None
     low = request.lower()
     datatype_reference = _roblox_datatype_reference_ask(analysis)
-    if datatype_reference:
+    # A stored how-to code lesson that names the ask beats a bare-word datatype card: "how do I
+    # change a part's color with TweenService" matched BrickColor.Color, and "how do I use UDim2
+    # to position a button" matched CFrame.Position, instead of their code lessons.
+    howto_lesson = (
+        _howto_code_lesson(kb, analysis.resolved, [])
+        if datatype_reference and not _roblox_qualified_datatype_in(f"{analysis.request} {analysis.resolved}")
+        else None
+    )
+    if datatype_reference and howto_lesson is None:
         datatype_hit = _roblox_datatype_member_for(analysis)
         if datatype_hit is not None:
             return _roblox_datatype_answer(*datatype_hit)
@@ -7339,7 +8272,7 @@ def _roblox_member_question_answer(analysis: "Analysis", kb: "KnowledgeBase") ->
         or re.search(r"\b(?:roblox|studio|luau|lua|part|script|event|class|instance|service|object|property|method|function|member)\b", low)
     ):
         return None
-    if datatype_reference:
+    if datatype_reference and howto_lesson is None:
         datatype_hit = _roblox_datatype_member_for(analysis)
         if datatype_hit is not None:
             return _roblox_datatype_answer(*datatype_hit)
@@ -7416,6 +8349,11 @@ _GUIDE_RUNSERVICE_RE = re.compile(
     r"^how\s+(?:do|can|should)\s+i\s+use\s+(?:heartbeat|renderstepped|stepped)\b",
     re.I,
 )
+_GUIDE_ROUND_RE = re.compile(
+    r"\bround(?:ing)?\b[^.?!]{0,40}\b(?:number|numbers|decimal|decimals|nearest|place|places|up|down|[0-9]+)\b|"
+    r"\bhow\s+(?:do|can|should)\s+i\s+round\b",
+    re.I,
+)
 _GUIDE_SIGNAL_RE = re.compile(
     r"\b(?:getpropertychangedsignal|getattributechangedsignal)\b|"
     r"\bhow\s+(?:do|can|should)\s+i\s+detect\s+(?:when\s+)?(?:a\s+|an\s+|the\s+)?(?:property|attribute)\s+(?:changes?|changed)\b",
@@ -7482,6 +8420,49 @@ def luau_guide_answer(analysis: Analysis) -> tuple[str, str] | None:
             "`require` runs the ModuleScript once and caches its return value, so every script that requires the same ModuleScript shares one table. "
             "A ModuleScript in `ReplicatedStorage` can be loaded by the server and by LocalScripts on clients. A ModuleScript in `ServerScriptService` "
             "is server-only, and one in `StarterPlayerScripts` is client-only. Keep shared writes on the server so every player sees the same state."
+        )
+        return thinking, answer
+    # "How do I make a round timer that counts down and starts a round" is about a game round,
+    # not about rounding a number, so it must not get the math.round guide.
+    round_timer_ask = bool(
+        re.search(
+            r"\bround(?:[-\s]+based)?\s+(?:timer|system|start|end|over|phase|loop|intermission|lobby|minigame)\b|"
+            r"\b(?:starts?|start|begin|ends?|restarts?|wins?)\s+(?:a\s+|the\s+|each\s+)?round\b|"
+            r"\b(?:each|every|next|new|the)\s+round\b",
+            request,
+            re.I,
+        )
+    )
+    rounding_words = bool(
+        re.search(
+            r"\b(?:round(?:ing)?\s+(?:a\s+|the\s+)?(?:number|numbers|decimal|decimals|up|down)|nearest\s+(?:whole|integer|ten|hundred|number)|"
+            r"decimal\s+places?|math\.round)\b",
+            request,
+            re.I,
+        )
+    )
+    if _GUIDE_ROUND_RE.search(request) and not (round_timer_ask and not rounding_words):
+        code = (
+            "```lua\n"
+            "local x = 3.567\n\n"
+            "print(math.floor(x))             -- 3   (always down)\n"
+            "print(math.ceil(x))              -- 4   (always up)\n"
+            "print(math.round(x))             -- 4   (nearest whole number, Roblox Luau)\n"
+            "print(math.round(x * 10) / 10)   -- 3.6 (one decimal place)\n"
+            "print(string.format(\"%.2f\", x)) -- 3.57 (text with two decimals)\n"
+            "```"
+        )
+        thinking = (
+            "You asked how to round a number in Lua. I will show math.round, math.floor and math.ceil, "
+            "plus how to round to decimal places."
+        )
+        answer = (
+            "In Roblox Luau, use `math.round(x)` to round to the nearest whole number. `math.floor(x)` always rounds down and `math.ceil(x)` always rounds up. "
+            "Put this in a Script in ServerScriptService or a LocalScript in StarterPlayerScripts; the math functions work on both sides. "
+            "To round to a number of decimal places, multiply by 10, 100 or 1000, round, then divide back:\n\n"
+            f"{code}\n\n"
+            "`math.round(2.5)` gives 3 and `math.round(-2.5)` gives -3. Use `math.floor(x + 0.5)` only for nearest-whole rounding of positive numbers in plain Lua 5.1, "
+            "and use `string.format` (for example `string.format(\"%.2f\", x)`) when you want to show a fixed number of decimals without changing the stored value."
         )
         return thinking, answer
     if _GUIDE_CFRAME_RE.search(request):
@@ -12889,6 +13870,11 @@ def game_ideas_answer(analysis: Analysis) -> tuple[str, str] | None:
     return thinking, answer
 
 
+# Genres Forge V1.0 can install as a complete starter game in one execute_luau build
+# (trainer/forge_games.py). The blueprint text points users to that one-step build.
+_BUILDABLE_GAME_KEYS = frozenset({"tycoon", "simulator", "arena game", "obby"})
+
+
 def game_blueprint_answer(request: str, studio_connected: bool = False) -> tuple[str, str] | None:
     """Give a building order and real recipes for a whole-game request."""
     low = (request or "").strip().lower()
@@ -12896,6 +13882,11 @@ def game_blueprint_answer(request: str, studio_connected: bool = False) -> tuple
         return None
     for _key, pattern, title, plan in _GAME_GENRE_RULES:
         if re.search(pattern, low):
+            if _key in _BUILDABLE_GAME_KEYS:
+                plan = plan + (
+                    f" One-step starter: say \"make a full {title}\" and Forge installs a complete starter game in the connected "
+                    "place in one step: the map, a server Script that owns the state and saving, and a client HUD."
+                )
             if studio_connected:
                 thinking = (
                     f"You asked to make a {title}. A whole game is many systems, so I will give a concrete building order and name the tested "
@@ -12929,6 +13920,15 @@ def game_blueprint_answer(request: str, studio_connected: bool = False) -> tuple
 _APP_QUESTION_START_RE = re.compile(
     r"^(?:how|what|where|which|can|could|does|do|is|are|why|tell\s+me|show\s+me|help\s+me|"
     r"i\s+(?:want|need|would\s+like)\s+to|i'd\s+like\s+to|please\s+tell\s+me)\b",
+    re.I,
+)
+# Plain asset requests that start with a verb ("generate a UI sound", "make a coin icon") also
+# reach the asset guidance, as long as the asset noun follows the verb closely: "create a
+# teleport pad with a cooldown and sound" stays a scripting recipe.
+_ASSET_REQUEST_START_RE = re.compile(
+    r"^(?:generate|create|make|design|render|synthesize|draw|paint)\b[^.?!]{0,30}\b"
+    r"(?:sounds?|sound\s+effects?|sfx|music|soundtracks?|ambien\w*|audio|jingle|roar|"
+    r"images?|decals?|textures?|sprites?|icons?|logos?|banners?|artwork)\b",
     re.I,
 )
 _APP_ROBLOX_CONTEXT_RE = re.compile(
@@ -12996,7 +13996,11 @@ def app_feature_answer(analysis: Analysis) -> tuple[str, str] | None:
     """Answer questions about StudioForge's own features (assets, tools, search, training)."""
     request = analysis.request.strip()
     lower = analysis.lower
-    if not request or (not request.endswith("?") and not _APP_QUESTION_START_RE.match(lower.strip())):
+    if not request or (
+        not request.endswith("?")
+        and not _APP_QUESTION_START_RE.match(lower.strip())
+        and not _ASSET_REQUEST_START_RE.match(lower.strip())
+    ):
         return None
     masked = _app_mask_names(lower)
     roblox_context = bool(_APP_ROBLOX_CONTEXT_RE.search(masked))
@@ -13065,11 +14069,12 @@ def app_feature_answer(analysis: Analysis) -> tuple[str, str] | None:
     ) or re.match(r"^(?:how|where|what)\b.*\bsearch\b.*\b(?:web|internet|online|docs?|sources?)\b", lower):
         return (
             "You asked how search works in chat. I will explain StudioForge Search: local docs index first, live keyless "
-            "sources, numbered source links and no chat text sent to a remote AI.",
+            "sources, follow-up deep search, a short summarized answer with numbered source links and no chat text sent to a remote AI.",
             "Ask me to search the web for a topic, for example: search the web for how DataStoreService saves data. "
             "**StudioForge Search** checks its bundled index of Roblox Creator Docs and Lua manual pages first, then reads live "
-            "keyless sources (web and news RSS, Wikipedia, DuckDuckGo, Roblox DevForum and MDN) and answers with numbered source "
-            "links. It needs no API key. Only the search phrase goes over the network; your chat text is not sent to a remote AI, "
+            "keyless sources (web and news RSS, Wikipedia, DuckDuckGo, Roblox DevForum and MDN), asks sharper follow-up queries "
+            "and reads up to four pages. It summarizes the answer in plain sentences with clickable numbered source links, not a raw "
+            "result list. It needs no API key. Only the search phrase goes over the network; your chat text is not sent to a remote AI, "
             "and read pages are cached on this PC for seven days.",
         )
     if re.search(r"\b(?:insert|import)(?:ing)?\b", lower) and re.search(
@@ -13120,7 +14125,8 @@ def app_feature_answer(analysis: Analysis) -> tuple[str, str] | None:
         r"\b(?:sounds?|sound\s+effects?|sfx|music|soundtracks?|ambien\w*|audio|jingle|roar)\b", lower
     ) and re.search(r"\b(?:generate|make|create|design|render|synthesize|sound\s+designer)\b", lower) and not re.search(
         r"\bsystems?\b|\bscripts?\b|\blocal\s*script\b|\bplay\w*\b|\bon\s+(?:click|touch|press)\b|"
-        r"\bwhen\s+(?:clicked|touched|pressed)\b",
+        r"\bwhen\s+(?:clicked|touched|pressed)\b|\bbuttons?\b[^.?!]{0,24}\b(?:click|hover)\b|"
+        r"\b(?:click|hover)\b[^.?!]{0,24}\b(?:buttons?|gui)\b",
         lower,
     ):
         return (
@@ -13253,7 +14259,8 @@ def app_feature_answer(analysis: Analysis) -> tuple[str, str] | None:
             "`.glb` models into the open place. When Studio is connected it builds responsive UI screens, installs tested recipe "
             "scripts (such as a health bar, sprint system, jump pad or sword tool), runs Luau, reads the place state and console, "
             "searches the game tree and scripts, starts or stops a playtest and takes a screenshot. It searches the internet with "
-            "web_search and StudioForge Search: live keyless sources, page reading and source links. StudioForge also trains its own 3D models and the Forge V1.0 model on "
+            "web_search and StudioForge Search: deep search over live keyless sources, page reading, short summaries and "
+            "numbered source links. StudioForge also trains its own 3D models and the Forge V1.0 model on "
             "your PC.",
         )
     return None
@@ -13489,7 +14496,7 @@ _HONEST_GAP_RE = re.compile(
     r"^(?:I am not sure about|I do not have a reliable answer|I do not have a reliable script|"
     r"I do not have a complete working script|I could not find a clear step-by-step|"
     r"I could not solve this problem|I do not have a local lesson|I do not have a complete script|"
-    r"I am built for Roblox and Luau help|I do not keep a local reference entry|"
+    r"My own model did not write a reply to|I am built for Roblox and Luau help|I do not keep a local reference entry|"
     r"I do not have a local lesson that builds)",
     re.I,
 )
@@ -14265,7 +15272,7 @@ def prepare(state: ChatState) -> dict[str, Any]:
     analysis = analyze_request(state)
     kb = knowledge_base()
     depth = thinking_depth(state.reasoning_level)
-    needs_draft = analysis.intent in ("coding", "explain", "general")
+    needs_draft = analysis.intent in ("coding", "explain", "general", "smalltalk")
     if needs_draft and state.previous_users and _follow_up_kind(analysis.request) is not None:
         # A short follow-up ("why?", "explain more", "simpler") is answered from the earlier turn, so no draft is spent.
         needs_draft = False
@@ -14344,6 +15351,10 @@ def prepare(state: ChatState) -> dict[str, Any]:
         # A Roblox rules ask (coding, explain or general) is answered from a stored rules lesson
         # before any draft, so the slow draft adds nothing.
         needs_draft = False
+    if analysis.intent == "smalltalk":
+        # Casual talk is 100% the own model: no skip rule above may take its draft away
+        # (for example "bet" must not turn into a Roblox gambling-rules lookup).
+        needs_draft = True
     return {
         "analysis": analysis,
         "kb": kb,
@@ -14353,11 +15364,81 @@ def prepare(state: ChatState) -> dict[str, Any]:
     }
 
 
+def _explicit_search_target(request: str) -> str | None:
+    """The query text when the user explicitly asks for a web search ("search for Roblox news").
+
+    A bare "search X" ("search a table in Lua") is a local lookup in the user's code, so it
+    needs "the web/online/internet" or "for/about" to become a web search.
+    """
+    text = re.sub(r"\s+", " ", (request or "").strip())
+    match = re.match(
+        r"^(?:please\s+|can\s+you\s+|could\s+you\s+|would\s+you\s+)?(search|web\s+search|look\s+up|google)\b\s*(.*)$",
+        text,
+        re.I,
+    )
+    if not match:
+        return None
+    verb = re.sub(r"\s+", " ", match.group(1).lower())
+    rest = match.group(2).strip()
+    if verb == "search":
+        web = re.match(r"^(?:the\s+)?(?:web|internet|online)\b\s*(?:for\s+|about\s+)?(.*)$", rest, re.I)
+        if web:
+            rest = web.group(1).strip()
+        elif re.match(r"^(?:for|about)\b", rest, re.I):
+            rest = re.sub(r"^(?:for|about)\s+", "", rest, flags=re.I).strip()
+        else:
+            return None
+    else:
+        rest = re.sub(r"^(?:for|about)\s+", "", rest, flags=re.I).strip()
+    target = rest.strip().strip("\"'").rstrip("?.!").strip()
+    if len(target) < 2 or len(target) > 120:
+        return None
+    if re.match(r"^(?:my|the|this)\s+(?:place|game|script|code|output|console|project|file|folder|table|model|map)\b", target, re.I):
+        return None
+    return target
+
+
+def _weather_lookup_target(request: str) -> str | None:
+    """The place name for a live weather question; live weather cannot be answered offline."""
+    text = re.sub(r"\s+", " ", (request or "").strip())
+    has_weather = bool(re.search(r"\b(?:weather|forecast|raining|rain|snowing|snow|humidity)\b", text, re.I))
+    has_temperature = bool(re.search(r"\btemperature\b", text, re.I))
+    if not has_weather and not has_temperature:
+        return None
+    if not re.match(
+        r"^(?:what(?:'s|\s+is|\s+will)|how(?:'s|\s+is)|is\s+it|will\s+it|can\s+you\s+tell\s+me|tell\s+me)\b",
+        text,
+        re.I,
+    ):
+        return None
+    match = re.search(r"\b(?:in|for|at)\s+([A-Z][A-Za-z.'-]*(?:\s+[A-Z][A-Za-z.'-]*){0,2})", text)
+    place = match.group(1).strip() if match else ""
+    if not place and has_weather:
+        lower_match = re.search(
+            r"\b(?:in|for|at)\s+((?!the\b|my\b|this\b|a\b|an\b)[a-z][a-z.'-]{2,}(?:\s+(?!the\b)[a-z][a-z.'-]{2,})?)\b",
+            text,
+        )
+        place = lower_match.group(1).strip().title() if lower_match else ""
+    if not place:
+        return None
+    if place.lower() in (
+        "celsius", "fahrenheit", "kelvin", "degrees", "the sun", "space", "today", "tomorrow",
+        "water", "ocean", "the ocean", "here", "there",
+    ):
+        return None
+    # "What is the temperature in water?" is a science question, not weather: a bare temperature
+    # ask needs a capitalized place name or the word weather/forecast.
+    if has_temperature and not has_weather and not match:
+        return None
+    return place
+
+
 def compose_answer(
     state: ChatState,
     prepared: dict[str, Any] | None = None,
     draft: str | None = None,
     retry_draft: Callable[[], str | None] | None = None,
+    plan: str | None = None,
 ) -> tuple[str, str]:
     if prepared is None:
         prepared = prepare(state)
@@ -14368,11 +15449,19 @@ def compose_answer(
     if intent == "memory":
         return compose_memory(state, analysis)
     if intent == "smalltalk":
-        if (analysis.small_kind or "greeting") == "ack":
-            learned = speech_lesson_reply(kb, state, analysis)
-            if learned is not None:
-                return learned
-        return smalltalk_thinking(analysis), smalltalk_reply(state, analysis)
+        return compose_smalltalk(state, analysis, draft, plan)
+    search_target = _explicit_search_target(analysis.request)
+    if search_target is not None:
+        thinking = (
+            f'You asked me to search for "{search_target}". I will look it up with StudioForge Search now and answer with sources.'
+        )
+        return thinking, f'Looking up "{search_target}" in StudioForge Search.'
+    weather_place = _weather_lookup_target(analysis.request)
+    if weather_place is not None:
+        thinking = (
+            f'You asked about the weather in {weather_place}. Live weather changes every hour, so I will look it up with StudioForge Search now.'
+        )
+        return thinking, f'Looking up "weather in {weather_place}" in StudioForge Search.'
     writing = _writing_answer(state, analysis)
     if writing is not None:
         return writing
@@ -14386,36 +15475,7 @@ def compose_answer(
     if follow is not None:
         return follow
     if HELP_RE.match(analysis.request.strip()):
-        thinking = (
-            "You asked for help. I will give a short list of real things I can do in chat and in Studio, with example requests so you can start quickly."
-        )
-        reply = (
-            "I can build Roblox features with working Luau code, explain Roblox and Lua concepts, solve simple word problems, "
-            "and remember what we talked about in this chat. I can also use real tools in the app: build a 3D model on this PC, "
-            "paint an image or design a sound, rig a creature, build a UI screen, run Luau, edit scripts with multi_edit, read your place and console, "
-            "start a playtest or take a screenshot when Studio is connected, and search the internet with web_search and source links. Try one of these:\n\n"
-            "- make a health bar\n"
-            "- make a sprint system with a cooldown\n"
-            "- build a sprint system and a double jump\n"
-            "- make a jump pad\n"
-            "- make a coin pickup\n"
-            "- make a ladder\n"
-            "- make a conveyor belt\n"
-            "- make a moving platform\n"
-            "- make a health regen script\n"
-            "- make a gun that shoots\n"
-            "- make a sword tool\n"
-            "- make a 3D model of a chunky dragon and insert it\n"
-            "- make a boss roar sound effect\n"
-            "- generate a transparent decal of a potion\n"
-            "- build a shop UI with Sword, Shield and Potion\n"
-            "- what is in my place?\n"
-            "- how do I save multiple values per player?\n"
-            "- What is a RemoteEvent?\n\n"
-            "Ask a how-to question when you want an explanation and code. If you want a web lookup, say: search the web for the latest Roblox news. "
-            "Ask how I train, search or make assets to learn more about StudioForge's own features."
-        )
-        return thinking, reply
+        return _help_answer()
     ideas = game_ideas_answer(analysis)
     if ideas is not None:
         return ideas
@@ -14437,9 +15497,26 @@ def compose_answer(
     mentor = roblox_mentor_answer(analysis)
     if mentor is not None:
         return mentor
+    if intent == "coding":
+        # A stored prose lesson for this exact how-to ask answers it before a loose API member
+        # ("change the time of day" matched TweenInfo.Time), a general platform card or a tool
+        # help card.
+        exact_prose = _exact_prose_answer(kb, analysis.resolved, state.local_lessons, analysis)
+        if exact_prose is not None:
+            return (
+                f"You asked for {shorten(analysis.request, 90)}. I have a stored answer for this question, "
+                "so I will give it directly.",
+                strip_code_blocks(exact_prose.answer),
+            )
+    platform_answer = _roblox_platform_answer(analysis)
+    if platform_answer is not None:
+        return platform_answer
     member_answer = _roblox_member_question_answer(analysis, kb)
     if member_answer is not None:
         return member_answer
+    datatype_overview = _roblox_datatype_overview_answer_for(analysis)
+    if datatype_overview is not None:
+        return datatype_overview
     worked = thinking_problem_answer(analysis)
     if worked is not None:
         return worked
@@ -14521,18 +15598,43 @@ def compose_answer(
         return thinking, answer
     # Then try explanation composition from local knowledge.
     query = analysis.resolved
+    exact_prose = _exact_prose_answer(kb, query, state.local_lessons, analysis)
+    if exact_prose is not None:
+        # A stored prose lesson for this exact ask answers it fully, before a loose stored code
+        # lesson that shares a word ("how do I find the average of a list of numbers?" stayed on
+        # a Luau expenses script, and "what does compiled mean?" went to a wordbook script).
+        return (
+            f"You asked for {shorten(analysis.request, 60)}. I have a stored answer for this question, "
+            "so I will give it directly.",
+            strip_code_blocks(exact_prose.answer),
+        )
     plain_hit = _best_plain_hit(kb, query, state.local_lessons, min_coverage=0.45)
-    weak_plain = plain_hit is not None and float(plain_hit.get("coverage", 0.0)) < 0.52
+    plain_cov = float(plain_hit.get("coverage", 0.0)) if plain_hit is not None else 0.0
+    weak_plain = plain_hit is not None and plain_cov < 0.52
+    howto_lesson = None
     if plain_hit is None or weak_plain or _HOWTO_API_USE_RE.match(query.strip()):
         # A general "how do I ..." ask can still be a stored code lesson (e.g. Luau string how-tos),
         # and a weak plain match must not hide the stored code lesson (for example "how do I detect
         # exploiters"). A "how do I use X?" ask takes its stored "How do I use X?" recipe with code
         # when the bank has one, before a plain lesson would answer without the code.
         howto_lesson = _howto_code_lesson(kb, query, state.local_lessons)
-        if howto_lesson is not None:
-            answer = _ensure_code_placement_after_lead(polish_code_answer(howto_lesson.answer, analysis))
-            thinking = f"You asked for {shorten(analysis.request, 60)}. I will build it with working code and give the steps to use it."
-            return thinking, answer
+    elif _HOWTO_LEAD_RE.match(query.strip()):
+        # A how-to ask whose code lesson title names the ask ("how do I convert a MeshPart to an
+        # EditableMesh", "how do I wrap a mesh") gets the code, even when a plain concept lesson
+        # ("what is mesh wrapping") also shares words. A loose how-to match that does not name
+        # the ask (the table lesson for "make a build look good") is left to the plain lesson.
+        candidate = _howto_code_lesson(kb, query, state.local_lessons)
+        if candidate is not None:
+            howto_stems = {
+                _plain_stem(t) for t in query_terms(query) if t not in _ASK_FILLER and t not in _PLATFORM_ASK_WORDS
+            }
+            named = _title_named_count(_title_words(candidate), howto_stems)
+            if howto_stems and named * 2 >= len(howto_stems):
+                howto_lesson = candidate
+    if howto_lesson is not None:
+        answer = _ensure_code_placement_after_lead(polish_code_answer(howto_lesson.answer, analysis))
+        thinking = f"You asked for {shorten(analysis.request, 60)}. I will build it with working code and give the steps to use it."
+        return thinking, answer
     doc_hit = _best_doc_hit(kb, query, min_coverage=0.34)
     world_hit = None
     if _world_doc_allowed(kb, analysis):
@@ -14617,9 +15719,69 @@ def selftest() -> int:
     thinking, reply = compose_answer(prose)
     checks.append(("prose answer", "```" not in reply and "Script" in reply and "LocalScript" in reply and bool(thinking.strip())))
 
-    hi = parse_state_from_prompt("hi")
-    thinking, reply = compose_answer(hi)
-    checks.append(("small talk shows its plan", bool(thinking.strip()) and "not a task" in thinking.lower() and bool(reply.strip())))
+    hi_state = parse_state_from_prompt("hi")
+    hi_prep = prepare(hi_state)
+    thinking, reply = compose_answer(hi_state, hi_prep)
+    checks.append(
+        (
+            "casual talk always asks the own model",
+            hi_prep["analysis"].intent == "smalltalk"
+            and hi_prep.get("needs_draft") is True
+            and "not a task" in thinking.lower()
+            and reply.startswith('My own model did not write a reply to "hi" this time.'),
+        )
+    )
+    bet_state = parse_state_from_prompt("bet")
+    bet_prep = prepare(bet_state)
+    checks.append(
+        (
+            "a casual ack that shares a word with a rules lesson still asks the own model",
+            bet_prep["analysis"].intent == "smalltalk" and bet_prep.get("needs_draft") is True,
+        )
+    )
+    greetings = parse_state_from_prompt("hey there")
+    greetings_analysis = prepare(greetings)["analysis"]
+    good_draft = compose_smalltalk(
+        greetings, greetings_analysis, "Hi! How can I help you today?", "I will greet the user warmly and ask what we are building today."
+    )
+    plain_draft = compose_smalltalk(greetings, greetings_analysis, "A 1 is an it that numeric a message if the table.", "I will write it.")
+    checks.append(
+        (
+            "casual talk uses the own model plan and reply as they are",
+            good_draft[1] == "Hi! How can I help you today?"
+            and good_draft[0] == "I will greet the user warmly and ask what we are building today."
+            and plain_draft[1] == "A 1 is an it that numeric a message if the table."
+            and plain_draft[0] == "I will write it.",
+        )
+    )
+    own_plan = compose_smalltalk(greetings, greetings_analysis, "Hi there! What are we building?", "")
+    checks.append(
+        (
+            "a casual reply with no model plan gets a plain plan line",
+            "my own model wrote the reply" in own_plan[0] and own_plan[1] == "Hi there! What are we building?",
+        )
+    )
+    checks.append(
+        (
+            "casual talk uses no stock greeting or lesson shortcut",
+            "smalltalk_reply" not in globals()
+            and "smalltalk_thinking" not in globals()
+            and "speech_lesson_reply" not in globals(),
+        )
+    )
+    for ask in ("who are you?", "what can you do?", "how are you?"):
+        ask_state = parse_state_from_prompt(ask)
+        ask_prep = prepare(ask_state)
+        ask_thinking, ask_reply = compose_smalltalk(ask_state, ask_prep["analysis"], "I am Forge, your own model.", "I will answer as myself.")
+        checks.append(
+            (
+                f"own model answer for: {ask}",
+                ask_prep["analysis"].intent == "smalltalk"
+                and ask_prep.get("needs_draft") is True
+                and ask_reply == "I am Forge, your own model."
+                and ask_thinking == "I will answer as myself.",
+            )
+        )
     for casual in (
         "how you doin",
         "how you doin'?",
@@ -14671,7 +15833,9 @@ def selftest() -> int:
                 f"casual small talk: {casual}",
                 casual_prep["analysis"].intent == "smalltalk"
                 and bool(thinking.strip())
-                and "doing well" in reply.lower()
+                and "not a task" in thinking.lower()
+                and reply.lower().startswith("my own model did not write a reply to ")
+                and "doing well" not in reply.lower()
                 and "local reference" not in reply.lower()
                 and "search the web" not in reply.lower(),
             )
@@ -14699,8 +15863,19 @@ def selftest() -> int:
     checks.append(("stale fallback lesson ignored", len(stale_lesson) == 0))
 
     cap = parse_state_from_prompt("Can you search the web?")
-    thinking, reply = compose_answer(cap)
-    checks.append(("search capability", bool(thinking.strip()) and "Yes" in reply))
+    cap_prep = prepare(cap)
+    cap_thinking, cap_reply = compose_smalltalk(
+        cap, cap_prep["analysis"], "Yes. Ask me to search the web for a topic.", "I will explain how to ask for a web lookup."
+    )
+    checks.append(
+        (
+            "search capability comes from the own model",
+            cap_prep["analysis"].intent == "smalltalk"
+            and cap_prep.get("needs_draft") is True
+            and cap_reply == "Yes. Ask me to search the web for a topic."
+            and bool(cap_thinking.strip()),
+        )
+    )
 
     follow = parse_state_from_prompt("make a shop with saved coins")
     thinking, reply = compose_answer(follow)
@@ -14805,9 +15980,8 @@ def selftest() -> int:
     learned_thinking, learned_reply = compose_answer(learned_speech)
     checks.append(
         (
-            "learned speech lesson answers a casual line",
-            learned_reply == "No problem. Tell me what you want to build next."
-            and "casual talk" in learned_thinking.lower(),
+            "a saved speech lesson does not bypass the own model",
+            learned_reply.startswith('My own model did not write a reply to "nah" this time.'),
         )
     )
     checks.append(("bank has speech lessons", "speech" in {lesson.stage for lesson in kb.lessons}))

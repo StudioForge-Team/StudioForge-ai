@@ -29,7 +29,7 @@ export const AI_IMAGE_TOOL_DEF = {
   function: {
     name: AI_IMAGE_TOOL_NAME,
     description:
-      "Generate a new 2D image asset with StudioForge's own free image painter: a decal, seamless material texture, game UI icon, or UI background. If that free service is unavailable, it paints a deterministic offline texture or emblem instead. It saves a PNG in Downloads/StudioForge AI/Images and shows the finished asset inline in the chat. Decals and icons are cut out to a real alpha PNG by default; set transparent to choose. This never uses Roblox's AI or Roblox's asset generators. It does not upload the image to Roblox, so the returned file must be uploaded once before a Decal or ImageLabel can reference its asset id. Use it when the user asks for image art, icons, decals, textures or UI backgrounds.",
+      "Generate a new 2D image asset with StudioForge's own free image painter: a decal, seamless material texture, game UI icon, or UI background. Textures are painted at a power-of-two size and healed into a seamless tile that repeats edge to edge. If that free service is unavailable, it paints a deterministic offline texture or emblem instead. It saves a PNG in Downloads/StudioForge AI/Images and shows the finished asset inline in the chat. Decals and icons are cut out to a real alpha PNG by default; set transparent to choose. This never uses Roblox's AI or Roblox's asset generators. It does not upload the image to Roblox, so the returned file must be uploaded once before a Decal or ImageLabel can reference its asset id. Use it when the user asks for image art, icons, decals, textures or UI backgrounds.",
     parameters: {
       type: "object",
       properties: {
@@ -44,7 +44,7 @@ export const AI_IMAGE_TOOL_DEF = {
         },
         size: {
           type: "number",
-          description: "Square output size in pixels: 256 to 2048. Defaults to 1024 (512 for icons). The image service may return a smaller size; the result reports the real dimensions.",
+          description: "Square output size in pixels: 256 to 2048. Defaults to 1024 (512 for icons). Textures snap to the nearest power of two (256, 512, 1024, 2048); other kinds round to a multiple of 64. The image service may return a smaller size; the result reports the real dimensions.",
         },
         transparent: {
           type: "boolean",
@@ -67,6 +67,8 @@ export type AiImageResult = {
   transparent: boolean;
   fallback: boolean;
   fallbackReason?: string;
+  /** Measured mean colour step across the wrap edges of a tileable texture (0..255; 0 is a perfect match). */
+  seam?: number;
 };
 
 export type RunImageOptions = {
@@ -80,6 +82,8 @@ export type RunImageOptions = {
   decodeImageImpl?: (bytes: Buffer, preferredSize: number) => Promise<RgbaImage | null>;
   /** Tests can shorten the retry pauses; production uses the rate-limit-safe defaults. */
   retryDelaysMs?: number[];
+  /** Extra painter tries with a new seed when the reply is blank or undecodable. Defaults to 1. */
+  blankRetries?: number;
 };
 
 const IMAGE_API = "https://image.pollinations.ai/prompt";
@@ -95,7 +99,13 @@ export function normalizeImageKind(value: unknown): ImageKind {
 
 export function normalizeImageSize(value: unknown, kind: ImageKind): number {
   const requested = typeof value === "number" && Number.isFinite(value) ? value : KIND_DEFAULTS[kind];
-  return Math.max(256, Math.min(2048, Math.round(requested / 64) * 64));
+  const clamped = Math.max(256, Math.min(2048, requested));
+  if (kind === "texture") {
+    // Roblox mipmaps, texture streaming and the seamless pass all work best on a power-of-two
+    // side, so a 700px texture ask becomes 512 and a 1500px ask becomes 2048.
+    return 2 ** Math.max(8, Math.min(11, Math.round(Math.log2(clamped))));
+  }
+  return Math.max(256, Math.min(2048, Math.round(clamped / 64) * 64));
 }
 
 /** Decals and icons want alpha by default; a texture or UI plate keeps its painted backdrop. */
@@ -115,7 +125,7 @@ export function imagePromptFor(kind: ImageKind, prompt: string, transparent = ki
     : "on a simple clean background";
   switch (kind) {
     case "texture":
-      return `Seamless tileable game texture of ${subject}. Orthographic top-down material view, flat even lighting, high detail with consistent texel density, PBR albedo, no perspective, no objects, no scenery, no shadows, no seams, edges repeat perfectly, game-ready, ${common}.`;
+      return `Seamless tileable game texture of ${subject}. Photographic material sample filling the frame edge to edge, orthographic flat top-down surface view, flat even lighting, no vignette, no spotlight, consistent texel density, high detail, PBR albedo, surface pattern only, no objects, no central subject, no scenery, no perspective, no horizon, no shadows, no seams, edges repeat perfectly, game-ready, ${common}.`;
     case "icon":
       return `A single game UI icon of ${subject}. Centered symbol, bold readable silhouette, simple flat lighting, high contrast, ${backdrop}, ${common}.`;
     case "ui":
@@ -128,9 +138,14 @@ export function imagePromptFor(kind: ImageKind, prompt: string, transparent = ki
 
 /** What the painter should avoid. Weak generations show up as lettering, noise or a duplicate
  *  subject more often than as a missing one. A cut-out also has to avoid anything on the backdrop,
- *  because a painted shadow or vignette survives the matte as a grey smear. */
-export function imageNegativePrompt(transparent: boolean): string {
+ *  because a painted shadow or vignette survives the matte as a grey smear. A texture also has to
+ *  avoid anything that breaks the tiling: a lit centre, dark corners, a horizon or a 3D object. */
+export function imageNegativePrompt(transparent: boolean, kind: ImageKind = "decal"): string {
   const base = "text, lettering, typography, watermark, logo, signature, blurry, out of focus, low detail, jpeg artifacts, noise, duplicate subject, collage, multiple panels, frame, border, cropped subject";
+  if (kind === "texture") {
+    const texture = `${base}, vignette, dark corners, spotlight, lighting gradient, horizon, perspective, central object, 3d render, scenery, landscape`;
+    return transparent ? `${texture}, cast shadow, drop shadow, reflection, floor, ground plane` : texture;
+  }
   return transparent
     ? `${base}, cast shadow, drop shadow, reflection, floor, ground plane, vignette, gradient background`
     : base;
@@ -150,7 +165,7 @@ export function imageAssetUrl(
     nologo: "true",
     model: "flux",
     seed: String(Math.abs(Math.trunc(seed)) % 2_147_483_647),
-    negative_prompt: imageNegativePrompt(transparent),
+    negative_prompt: imageNegativePrompt(transparent, kind),
     // The painter can return a real alpha PNG for models that support it; the local matte below
     // still runs, so an older model that ignores this flag is not a regression.
     ...(transparent ? { transparent: "true" } : {}),
@@ -226,6 +241,86 @@ function transparentShare(image: RgbaImage): boolean {
   return sampled > 0 && transparent / sampled > 0.02;
 }
 
+/** Rolls every pixel by the given offset, wrapping around both edges. */
+function rollImage(data: Uint8Array, width: number, height: number, shiftX: number, shiftY: number): Uint8Array {
+  const out = new Uint8Array(data.length);
+  const sx = ((shiftX % width) + width) % width;
+  const sy = ((shiftY % height) + height) % height;
+  for (let y = 0; y < height; y += 1) {
+    const sourceY = (y + sy) % height;
+    for (let x = 0; x < width; x += 1) {
+      const from = (sourceY * width + ((x + sx) % width)) * 4;
+      const to = (y * width + x) * 4;
+      out[to] = data[from];
+      out[to + 1] = data[from + 1];
+      out[to + 2] = data[from + 2];
+      out[to + 3] = data[from + 3];
+    }
+  }
+  return out;
+}
+
+/** Blends the two sides of a centre seam with a symmetric ramp: 50/50 at the seam, untouched at
+ *  the band edge. Both sides meet at the same average value, so the seam disappears. */
+function healSeam(data: Uint8Array, width: number, height: number, vertical: boolean): void {
+  const length = vertical ? width : height;
+  const other = vertical ? height : width;
+  const seam = length >> 1;
+  const band = Math.max(1, Math.min(seam - 1, length >> 4));
+  for (let distance = 0; distance < band; distance += 1) {
+    const t = distance / band;
+    const weight = 0.5 * (1 - t * t * (3 - 2 * t));
+    const low = seam - 1 - distance;
+    const high = seam + distance;
+    for (let along = 0; along < other; along += 1) {
+      const a = vertical ? (along * width + low) * 4 : (low * width + along) * 4;
+      const b = vertical ? (along * width + high) * 4 : (high * width + along) * 4;
+      for (let channel = 0; channel < 4; channel += 1) {
+        const va = data[a + channel];
+        const vb = data[b + channel];
+        data[a + channel] = Math.round(va + (vb - va) * weight);
+        data[b + channel] = Math.round(vb + (va - vb) * weight);
+      }
+    }
+  }
+}
+
+/**
+ * Turns a painted image into a tile: the old wrap edges are moved to the centre cross, where the
+ * two sides are blended with a symmetric ramp, then the image is rolled back. The left and right
+ * edges and the top and bottom edges now match, so a texture repeats without a hard line.
+ */
+export function makeSeamless(image: RgbaImage): RgbaImage {
+  const { width, height } = image;
+  if (width < 16 || height < 16 || width % 2 !== 0 || height % 2 !== 0) return image;
+  const data = rollImage(image.data, width, height, width >> 1, height >> 1);
+  healSeam(data, width, height, true);
+  healSeam(data, width, height, false);
+  const healed = rollImage(data, width, height, width >> 1, height >> 1);
+  return { width, height, data: healed };
+}
+
+/** Mean colour step across the wrap edges: 0 is a perfect tile, 255 is black meeting white. */
+export function seamError(image: RgbaImage): number {
+  const { width, height, data } = image;
+  if (width < 2 || height < 2 || data.length < width * height * 4) return 255;
+  let total = 0;
+  let count = 0;
+  for (let y = 0; y < height; y += 1) {
+    const left = y * width * 4;
+    const right = (y * width + width - 1) * 4;
+    total += Math.abs(data[left] - data[right]) + Math.abs(data[left + 1] - data[right + 1]) + Math.abs(data[left + 2] - data[right + 2]);
+    count += 3;
+  }
+  for (let x = 0; x < width; x += 1) {
+    const top = x * 4;
+    const bottom = ((height - 1) * width + x) * 4;
+    total += Math.abs(data[top] - data[bottom]) + Math.abs(data[top + 1] - data[bottom + 1]) + Math.abs(data[top + 2] - data[bottom + 2]);
+    count += 3;
+  }
+  return total / count;
+}
+
 const CUT_FRINGE = 22;
 const CUT_SOFT = 58;
 
@@ -283,9 +378,9 @@ async function fetchPaintedImage(
   size: number,
   options: RunImageOptions,
   transparent: boolean,
+  seed: number,
 ): Promise<Buffer> {
   const fetchImpl = options.fetchImpl ?? fetch;
-  const seed = options.seed ?? randomInt(1, 2_147_483_647);
   const url = imageAssetUrl(prompt, kind, painterSizeFor(size), seed, transparent);
   const retryDelays = options.retryDelaysMs ?? RETRY_DELAYS_MS;
   let lastFailure = "";
@@ -362,14 +457,27 @@ export async function runAiImageTool(
   let fallback = false;
   let fallbackReason: string | undefined;
   try {
-    const raw = await fetchPaintedImage(prompt, kind, size, options, transparent);
-    decoded = await (options.decodeImageImpl ?? decodeImage)(raw, size);
-    if (!decoded || decoded.width < 8 || decoded.height < 8) {
-      throw new Error("The image service returned an image that could not be decoded.");
+    const firstSeed = options.seed ?? randomInt(1, 2_147_483_647);
+    // A free-tier reply can be blank or undecodable for one seed and fine for the next, so try
+    // again with a new seed (up to two extra tries) before dropping to the offline painter.
+    const tries = Math.max(1, Math.min(3, (options.blankRetries ?? 1) + 1));
+    let lastProblem = "The image service returned an image that could not be decoded.";
+    for (let attempt = 0; attempt < tries; attempt += 1) {
+      const seed = firstSeed + attempt * 7_919;
+      const raw = await fetchPaintedImage(prompt, kind, size, options, transparent, seed);
+      const candidate = await (options.decodeImageImpl ?? decodeImage)(raw, size);
+      if (!candidate || candidate.width < 8 || candidate.height < 8) {
+        lastProblem = "The image service returned an image that could not be decoded.";
+        continue;
+      }
+      if (isBlankImage(candidate)) {
+        lastProblem = "The painter returned a nearly blank image; retry with a more specific prompt.";
+        continue;
+      }
+      decoded = candidate;
+      break;
     }
-    if (isBlankImage(decoded)) {
-      throw new Error("The painter returned a nearly blank image; retry with a more specific prompt.");
-    }
+    if (!decoded) throw new Error(lastProblem);
   } catch (error) {
     if (options.signal?.aborted) throw abortError();
     fallbackReason = error instanceof Error ? error.message : String(error);
@@ -381,14 +489,17 @@ export async function runAiImageTool(
     fallback = true;
   }
 
-  // Transparent art has to sit on a surface or UI without a rectangle of studio backdrop. The
-  // offline emblem already has a transparent background; the painter's backdrop is cut and then
+  // A painted texture is almost never a true tile, so its wrap seams are healed before saving.
+  // Transparent art has to sit on a surface or UI without a rectangle of studio backdrop: the
+  // offline emblem already has a transparent background, and the painter's backdrop is cut and
   // feathered so the edge does not keep a grey fringe.
-  const final = fallback
-    ? decoded
-    : transparent
-      ? featherCutout(removeImageBackground(decoded))
-      : decoded;
+  let final: RgbaImage;
+  if (fallback) final = decoded;
+  else if (kind === "texture" && !transparent) final = makeSeamless(decoded);
+  else if (transparent) final = featherCutout(removeImageBackground(decoded));
+  else final = decoded;
+  // Measure the real wrap step of a tileable texture, so the result text only reports a number it checked.
+  const seam = kind === "texture" && !transparent ? seamError(final) : undefined;
   const png = encodePng(final.width, final.height, Buffer.from(final.data), 6);
   if (png.length > MAX_IMAGE_BYTES) throw new Error("The finished PNG is larger than the 24 MB limit.");
   const output = writeImageOutput({ png, prompt, kind, directory: options.directory, now: options.now });
@@ -403,6 +514,7 @@ export async function runAiImageTool(
     transparent: transparent && transparentShare(final),
     fallback,
     ...(fallbackReason ? { fallbackReason } : {}),
+    ...(seam !== undefined ? { seam: Math.round(seam * 10) / 10 } : {}),
   };
 }
 
@@ -412,6 +524,13 @@ export function aiImageResultText(prompt: string, result: AiImageResult): string
     "The finished asset is shown inline in the chat.",
     `Saved: ${result.path}`,
     `Image: ${result.width}×${result.height} PNG, ${(result.bytes / 1024).toFixed(0)} KB${result.transparent ? ", transparent background" : ""}.`,
+    ...(result.kind === "texture" && !result.transparent
+      ? [
+          `Seamless tile: makeSeamless blended the wrap seam so the left and right edges and the top and bottom edges repeat${
+            result.seam !== undefined ? ` (measured wrap step ${result.seam.toFixed(1)}/255; 0 is a perfect match)` : ""
+          }${(result.width & (result.width - 1)) === 0 && (result.height & (result.height - 1)) === 0 ? ", at a power-of-two size" : ""}, so it tiles in a Roblox texture, Decal or SurfaceAppearance.`,
+        ]
+      : []),
     `Provider: ${result.provider}. StudioForge's own image pipeline; no Roblox AI was used.`,
     ...(result.fallback && result.fallbackReason
       ? [`The free painter was unavailable (${result.fallbackReason.slice(0, 180)}), so this is the offline procedural asset.`]

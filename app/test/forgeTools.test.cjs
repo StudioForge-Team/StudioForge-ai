@@ -200,6 +200,38 @@ test('planner runs pasted Luau only on an explicit run command', () => {
   assert.equal(planFor("make this code better:\n```lua\nprint(1)\n```")?.name, undefined);
 });
 
+test('whole-game asks plan one Edit-mode build that installs a complete starter game', () => {
+  for (const [prompt, serverName, clientName] of [
+    ['make a full game', 'ForgeObbyServer', 'ForgeObbyClient'],
+    ['make an obby', 'ForgeObbyServer', 'ForgeObbyClient'],
+    ['make a full obby game with checkpoints and a timer', 'ForgeObbyServer', 'ForgeObbyClient'],
+    ['make a tycoon', 'ForgeTycoonServer', 'ForgeTycoonClient'],
+    ['make a complete tycoon with droppers and upgrades', 'ForgeTycoonServer', 'ForgeTycoonClient'],
+    ['make a mining simulator', 'ForgeSimulatorServer', 'ForgeSimulatorClient'],
+    ['make a round-based arena game', 'ForgeArenaServer', 'ForgeArenaClient'],
+  ]) {
+    const plan = planFor(prompt);
+    assert.equal(plan?.name, 'execute_luau', prompt);
+    assert.equal(plan.arguments.datamodel_type, 'Edit', prompt);
+    assert.match(plan.arguments.code, new RegExp(`putScript\\("Script", "${serverName}", ServerScriptService,`), prompt);
+    assert.match(plan.arguments.code, new RegExp(`putScript\\("LocalScript", "${clientName}", StarterPlayerScripts,`), prompt);
+    assert.match(plan.arguments.code, /local StarterPlayer = game:GetService\("StarterPlayer"\)/, prompt);
+    assert.doesNotMatch(plan.arguments.code, /GetService\("StarterPlayerScripts"\)/, prompt);
+  }
+  for (const prompt of [
+    'make a tycoon upgrade button', 'make a complete tycoon save system', 'make a full leaderboard system for my tycoon',
+    'make a tycoon with a shop', 'make a pet simulator', 'make a tycoon game pass', 'make a simulator script',
+  ]) {
+    const plan = planFor(prompt);
+    assert.doesNotMatch(JSON.stringify(plan?.arguments ?? {}), /Forge(?:Obby|Tycoon|Simulator|Arena)Server/, prompt);
+  }
+  assert.equal(planFor('how do I make a tycoon?'), null);
+  const health = planFor('make a health bar');
+  assert.equal(health.name, 'execute_luau');
+  assert.match(health.arguments.code, /ForgeHealthBar/);
+  assert.doesNotMatch(health.arguments.code, /ForgeObbyServer/);
+});
+
 test('planner builds Studio recipes as checked execute_luau installers', () => {
   const health = planFor('make a health bar');
   assert.equal(health.name, 'execute_luau');
@@ -300,6 +332,58 @@ test('planner builds Studio recipes as checked execute_luau installers', () => {
   // A recipe that needs external creator-store assets is not auto-built.
   assert.equal(planFor('make a wave enemy system with waves of zombies'), null);
   assert.equal(planFor('make a wall run system'), null);
+});
+
+test('image and texture asks plan clean painter prompts and reach generate_image', () => {
+  // Texture asks strip the asset words, so the painter gets the material, not "a texture for ...".
+  for (const [prompt, subject] of [
+    ['make a seamless wood texture', 'wood'],
+    ['make a seamless texture', 'abstract surface'],
+    ['make a seamless material', 'abstract surface'],
+    ['make a texture for a sword', 'a sword'],
+    ['make a seamless texture for a sword', 'a sword'],
+    ['make a texture for my part', 'abstract surface'],
+    ['make a brick wall texture seamless', 'brick wall'],
+    ['make a lava texture', 'lava'],
+    ['make a pattern of checker squares', 'checker squares'],
+    ['create a tileable grass texture', 'grass'],
+    ['make a sword with a wood texture', 'wood surface for sword'],
+  ]) {
+    const found = planFor(prompt);
+    assert.equal(found?.name, 'generate_image', prompt);
+    assert.equal(found.arguments.kind, 'texture', prompt);
+    assert.equal(found.arguments.prompt, subject, prompt);
+  }
+  // Icon subjects drop the asset noun too; art-only asks still reach the painter with a subject.
+  for (const [prompt, kind, subject] of [
+    ['make an icon for coins', 'icon', 'coins'],
+    ['make a coin icon', 'icon', 'coin'],
+    ['draw a logo', 'decal', 'game logo emblem'],
+    ['make a logo', 'decal', 'game logo emblem'],
+    ['make a poster', 'decal', 'poster artwork'],
+    ['make a poster of a dragon', 'decal', 'a dragon'],
+    ['paint a mural', 'ui', 'mural painting artwork'],
+    ['paint a mural of a city', 'ui', 'a city'],
+    ['make a wallpaper', 'ui', 'wallpaper background artwork'],
+    ['make a wallpaper of a forest', 'ui', 'a forest'],
+    ['make a backdrop', 'ui', 'game backdrop artwork'],
+    ['paint a mural on my wall', 'ui', 'mural on my wall'],
+    ['make a poster for my shop menu', 'ui', 'a poster for my shop menu'],
+    ['make a wallpaper for my inventory screen', 'ui', 'a wallpaper for my inventory screen'],
+  ]) {
+    const found = planFor(prompt);
+    assert.equal(found?.name, 'generate_image', prompt);
+    assert.equal(found.arguments.kind, kind, prompt);
+    assert.equal(found.arguments.prompt, subject, prompt);
+  }
+  // Questions and non-image asks stay unplanned.
+  for (const prompt of ['how do I make a seamless texture?', 'make a texture', 'make an icon', 'draw a sword', 'make a pattern of floating platforms']) {
+    assert.equal(planFor(prompt), null, prompt);
+  }
+  // Real interface asks still go to the UI builder, not the image painter.
+  for (const prompt of ['make a UI for my shop', 'make a shop menu', 'build a shop GUI', 'make a GUI button']) {
+    assert.equal(planFor(prompt)?.name, 'build_ui', prompt);
+  }
 });
 
 test('planner reads asset styles, UI content and insert placement from natural phrasing', () => {

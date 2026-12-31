@@ -9,7 +9,6 @@ const { highestEffort } = require("../dist-electron/reasoning.js");
 const { resolveThinkingLevel } = require("../dist-electron/thinkingPolicy.js");
 const fs = require("node:fs");
 const path = require("node:path");
-const { replyThinkingForTurn } = require("../dist-electron/forgeChat.js");
 
 const effortOptions = (...values) => [{ type: "effort", values }];
 const variantsFor = (...values) => Object.fromEntries(
@@ -220,28 +219,17 @@ test("saved local, old Forge and prior automatic Kilo settings migrate once to t
   assert.equal(deliberateKilo.changed, false, "a current non-default remote pick is kept");
 });
 
-test("simple greetings skip hidden reasoning while code and logic keep the chosen level", () => {
-  const settings = {
-    providerId: "kilo",
-    thinking: "high",
-    modelReasoning: { supported: true, efforts: ["none", "high"] },
-  };
-  assert.equal(replyThinkingForTurn(settings, "hey"), "none");
-  assert.equal(replyThinkingForTurn(settings, "thanks, that fixed it"), "none");
-  assert.equal(replyThinkingForTurn(settings, "fix my round logic"), "high");
-  assert.equal(replyThinkingForTurn(settings, "make a shop"), "high");
-  assert.equal(replyThinkingForTurn({ ...settings, thinking: "none" }, "fix my round logic"), "none");
-  assert.equal(replyThinkingForTurn({ ...settings, providerId: "forge" }, "hey"), "none", "Forge V1.0 skips reasoning for small talk");
-  assert.equal(
-    replyThinkingForTurn({ ...settings, modelReasoning: { supported: true, efforts: ["low", "high"] } }, "hey"),
-    "high",
-    "a model without an instant level keeps its chosen level",
-  );
+test("casual talk keeps the chosen reasoning level and has no app shortcut", () => {
+  const forgeChat = require("../dist-electron/forgeChat.js");
+  assert.equal(forgeChat.replyThinkingForTurn, undefined, "greetings must not skip reasoning in the app");
   const main = fs.readFileSync(path.join(__dirname, "..", "electron", "main.ts"), "utf8");
-  const turnAt = main.indexOf("const turnThinking = replyThinkingForTurn(s, latestRequest)");
-  const depthAt = main.indexOf("const depth =");
-  assert.ok(turnAt > 0, "the chat turn applies the instant small-talk rule");
-  assert.ok(depthAt > turnAt, "the max-depth prompt follows the effective turn thinking");
+  assert.equal(main.includes("replyThinkingForTurn"), false, "the chat turn must not override the level for small talk");
+  assert.equal(main.includes("turnThinking"), false, "the chat turn uses the chosen level directly");
+  const reasoning = { supported: true, efforts: ["none", "high"] };
+  const high = bodyFor(freeModelsWithLevels[0], reasoning, "high");
+  assert.equal(high.reasoning_effort, "high", "a turn at high keeps its published effort");
+  const none = bodyFor(freeModelsWithLevels[0], reasoning, "none");
+  assert.notEqual(none.reasoning_effort, "high", "an explicit instant level sends no high effort");
 });
 
 test("an automatic or unpublished model never receives an invented effort", () => {

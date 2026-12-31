@@ -51,6 +51,22 @@ test("chat lesson gate keeps good turns and drops junk turns", () => {
   assert.equal(chatLessonQualityIssue("how do I make a long counter script", SCRIPT, "coding"), "");
   assert.equal(chatLessonQualityIssue("how smart are you", "I am Forge V1.0, a small local model that StudioForge trained on this PC.", "speech"), "");
   assert.equal(chatLessonQualityIssue("dang", "Alright. Tell me what to build, fix or explain next.", "speech"), "");
+  assert.equal(chatLessonQualityIssue("hi", "Hi! How can I help you today?", "speech"), "");
+  assert.equal(
+    chatLessonQualityIssue("what can you do?", "I write Luau and Roblox code, explain ideas in plain language, and solve short logic and number questions. I can also search the web from chat.", "speech"),
+    "",
+    "the own model's capability reply is still a good speech lesson",
+  );
+  assert.notEqual(
+    chatLessonQualityIssue("thanks", "A table is a named wait before a player can use the same action again. The server records a ready time or the last value.", "speech"),
+    "",
+    "a topic dump from the own model is not a speech lesson",
+  );
+  assert.notEqual(
+    chatLessonQualityIssue("good morning", "A SpawnLocation is a Part where players appear when they join or respawn. Roblox picks an enabled SpawnLocation in the place.", "speech"),
+    "",
+    "a casual reply with study jargon is not a speech lesson",
+  );
   assert.equal(chatLessonQualityIssue("what is a variable", "A variable is a named place that stores a value, such as a number or text. In Lua you create one with local.", "explain"), "");
 
   assert.notEqual(

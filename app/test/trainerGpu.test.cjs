@@ -297,6 +297,129 @@ test("gpu_runtime.py --benchmark times the CPU and the GPU once and caches the f
   assert.equal(reused.use_gpu, measured.use_gpu);
 });
 
+test("gpu_runtime.py --benchmark-chat times short chat generations on the CPU and the GPU and caches the choice", (t) => {
+  const python = skipIfNoPython(t);
+  if (!python) return;
+  const gpu = gpuRuntime(python);
+  if (!gpu) {
+    t.skip("no Python with CUDA or torch-directml was found on this PC");
+    return;
+  }
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sf-trainer-gpu-chat-bench-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const env = { LOCALAPPDATA: dir, APPDATA: dir };
+  const cache = path.join(dir, "StudioForge AI", "student", "gpu-chat-benchmark.json");
+  const checkpoint = path.join(trainerDir, "forge-student.pt");
+  const help = run(python, [path.join(trainerDir, "gpu_runtime.py"), "--help"], 60_000);
+  assert.equal(help.status, 0, help.stderr);
+  assert.match(help.stdout, /--benchmark-chat/);
+  const first = run(python, [
+    path.join(trainerDir, "gpu_runtime.py"), "--benchmark-chat", "--no-cache", "--threads", "6",
+    "--python", gpu.python, "--checkpoint", checkpoint,
+  ], 300_000, env);
+  assert.equal(first.status, 0, `${first.stdout}\n${first.stderr}`);
+  const measured = JSON.parse(String(first.stdout).trim());
+  assert.equal(measured.ok, true);
+  assert.equal(measured.device, gpu.device);
+  assert.equal(measured.gpu, gpu.gpu);
+  assert.equal(measured.threads, 6);
+  assert.ok(measured.cpu_seconds > 0 && measured.gpu_seconds > 0, "both the CPU and the GPU generation must be timed");
+  assert.equal(typeof measured.use_gpu, "boolean");
+  assert.equal(measured.cached, false);
+  assert.match(measured.checkpoint, /forge-student\.pt\|\d+\|\d+$/, "the chat speed check is tied to this checkpoint");
+  assert.ok(fs.existsSync(cache), "the chat speed check must be saved in the student folder");
+  const tsStat = fs.statSync(checkpoint);
+  assert.equal(`${checkpoint}|${tsStat.size}|${Math.round(tsStat.mtimeMs)}`, measured.checkpoint, "the electron and Python checkpoint stamps must agree");
+  const chatDevice = require("../dist-electron/forgeChatDevice.js");
+  const studentDir = path.join(dir, "StudioForge AI", "student");
+  const saved = chatDevice.readChatGpuBenchmark(studentDir, { python: gpu.python, device: gpu.device, gpuName: gpu.gpu }, 6, measured.checkpoint);
+  assert.ok(saved, "the electron reader accepts the chat speed check the Python helper wrote");
+  assert.equal(saved.use_gpu, measured.use_gpu);
+  assert.equal(chatDevice.readChatGpuBenchmark(studentDir, { python: gpu.python, device: gpu.device, gpuName: gpu.gpu }, 4, measured.checkpoint), null, "another thread count rejects the saved chat speed check");
+  assert.equal(chatDevice.readChatGpuBenchmark(studentDir, { python: gpu.python, device: gpu.device, gpuName: gpu.gpu }, 6, `${measured.checkpoint}x`), null, "another checkpoint stamp rejects the saved chat speed check");
+  assert.equal(fs.existsSync(path.join(dir, "StudioForge AI", "student", "gpu-benchmark.json")), false, "the chat check never overwrites the training speed check");
+  const second = run(python, [
+    path.join(trainerDir, "gpu_runtime.py"), "--benchmark-chat", "--threads", "6",
+    "--python", gpu.python, "--checkpoint", checkpoint,
+  ], 120_000, env);
+  assert.equal(second.status, 0, second.stderr);
+  const reused = JSON.parse(String(second.stdout).trim());
+  assert.equal(reused.cached, true, "a saved chat speed check must be reused");
+  assert.equal(reused.use_gpu, measured.use_gpu);
+  const otherThreads = run(python, [
+    path.join(trainerDir, "gpu_runtime.py"), "--benchmark-chat", "--threads", "4",
+    "--python", gpu.python, "--checkpoint", checkpoint,
+  ], 300_000, env);
+  assert.equal(otherThreads.status, 0, `${otherThreads.stdout}\n${otherThreads.stderr}`);
+  const rechecked = JSON.parse(String(otherThreads.stdout).trim());
+  assert.equal(rechecked.cached, false, "a different thread count runs the chat check again");
+  assert.equal(rechecked.threads, 4);
+});
+
+test("the Forge V1.0 server moves the model to a GPU on request and falls back to the CPU when a draft fails", (t) => {
+  const python = skipIfNoPython(t);
+  if (!python) return;
+  const gpu = gpuRuntime(python);
+  const runner = gpu ? gpu.python : python;
+  const script = [
+    "import json, sys, torch",
+    "trainer_dir = sys.argv[1]",
+    "sys.path.insert(0, trainer_dir)",
+    "import forge_student as fs",
+    "import forge_student_server as srv",
+    "cfg = fs.Config(context=64, dim=32, layers=1, heads=4, hidden=64, plan_stage=True)",
+    "torch.manual_seed(0)",
+    "srv._model = fs.Student(cfg)",
+    "srv._config = cfg",
+    "srv._model_info.clear()",
+    "out = {}",
+    "srv._use_device('cpu')",
+    "out['cpu'] = bool(srv._device_kind == 'cpu' and srv._device_name == 'CPU' and srv._model_info.get('device') == 'cpu')",
+    "srv._use_device('xpu')",
+    "out['missing_stays_cpu'] = bool(srv._device_kind == 'cpu')",
+    "chosen = fs.resolve_device('auto')",
+    "if chosen['kind'] != 'cpu':",
+    "    srv._use_device(chosen['kind'])",
+    "    moved = bool(srv._device_kind == chosen['kind'] and srv._model_info.get('device') == chosen['kind'])",
+    "    think, reply = srv._model.generate_thought('how do I make a part disappear', max_new=6, temperature=0.3, repetition_penalty=1.05)",
+    "    srv._use_device(chosen['kind'])",
+    "    original = srv._model.generate_thought",
+    "    calls = {'n': 0}",
+    "    def flaky(*args, **kwargs):",
+    "        calls['n'] += 1",
+    "        if calls['n'] == 1 and srv._device_kind != 'cpu':",
+    "            raise RuntimeError('simulated GPU failure')",
+    "        return original(*args, **kwargs)",
+    "    srv._model.generate_thought = flaky",
+    "    _plan, draft = srv._student_plan_draft('how do I make a part disappear', 6, 0.3, 1.05)",
+    "    out['gpu'] = {'kind': chosen['kind'], 'name': chosen['name'], 'moved': moved, 'generated': bool(isinstance(think, str) and isinstance(reply, str)), 'fallback_cpu': bool(srv._device_kind == 'cpu' and srv._model_info.get('device') == 'cpu'), 'retried': bool(calls['n'] == 2), 'draft': bool(isinstance(draft, str))}",
+    "else:",
+    "    out['gpu'] = None",
+    "out['fingerprint'] = len(fs.weights_fingerprint(srv._model)) == 64",
+    "print(json.dumps(out))",
+  ].join("\n");
+  const scriptFile = path.join(os.tmpdir(), `sf-server-device-${process.pid}.py`);
+  fs.writeFileSync(scriptFile, script, "utf8");
+  t.after(() => fs.rmSync(scriptFile, { force: true }));
+  const result = run(runner, [scriptFile, trainerDir], 180_000);
+  assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
+  const parsed = JSON.parse(String(result.stdout).trim().split(/\r?\n/).pop());
+  assert.equal(parsed.cpu, true, "the server defaults to the CPU");
+  assert.equal(parsed.missing_stays_cpu, true, "a device this PC does not have keeps the CPU instead of failing");
+  assert.equal(parsed.fingerprint, true, "the weights fingerprint still reads CPU tensors after a device move");
+  if (gpu) {
+    assert.ok(parsed.gpu, "a GPU Python must resolve a GPU device");
+    assert.equal(parsed.gpu.kind, gpu.device);
+    assert.equal(parsed.gpu.moved, true, "the student moves onto the GPU device");
+    assert.equal(parsed.gpu.generated, true, "the student generates a draft on the GPU");
+    assert.equal(parsed.gpu.fallback_cpu, true, "a failed GPU draft moves the model back to the CPU");
+    assert.equal(parsed.gpu.retried, true, "a failed GPU draft is retried once on the CPU");
+    assert.equal(parsed.gpu.draft, true, "the CPU retry still writes a draft");
+  } else {
+    assert.equal(parsed.gpu, null);
+  }
+});
+
 test("train_student.py exposes --device and restarts itself with the GPU Python", (t) => {
   const python = skipIfNoPython(t);
   if (!python) return;

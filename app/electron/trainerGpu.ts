@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { portableTrainerPython, trainerEnv } from "./trainerRuntime";
+import { trainerEnv } from "./trainerRuntime";
 
 /**
  * GPU training is optional and must never make the app depend on a machine-wide install.
@@ -91,7 +91,6 @@ function probe(python: string): Promise<GpuRuntime | null> {
 }
 
 function candidates(): string[] {
-  const portable = portableTrainerPython();
   const configured = process.env.SF_GPU_PYTHON?.trim();
   const names = process.platform === "win32" ? ["python", "python3"] : ["python3", "python"];
   const values: Array<string | null | undefined> = [configured, ...names];
@@ -109,7 +108,8 @@ function candidates(): string[] {
       // No per-user Python folder on this PC.
     }
   }
-  values.push(portable);
+  // The bundled runtime is CPU-only by design, so it is not probed here: that saves a multi-second
+  // torch import on a clean PC with no other Python.
   const present = values.filter((value): value is string => typeof value === "string" && value.length > 0);
   const seen = new Set<string>();
   return present.filter((value) => {

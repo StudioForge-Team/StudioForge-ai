@@ -5,8 +5,10 @@ first run it writes a Luau and Roblox course (values, loops, functions, tables,
 errors, closures, metatables, Roblox services and scripts, safe remote validation,
 round logic, performance and sleep (event-driven work, task.wait() yields, anchored
 parts), a server-owned game economy (prices, upgrades and one-time grants), complete
-two-script games, plus logic-reasoning and plain-answer stages that teach step-by-step
-logic and explanations without a script), then adds new
+two-script games, plus non-code stages that teach step-by-step logic and plain
+explanations, StudioForge's own tools in chat, Roblox Studio building without code,
+game design, the wider coding world (Python, JavaScript, HTML and CSS, APIs, Git and
+more, in plain words) and everyday school knowledge), then adds new
 lessons every round. Coding lessons follow the shared coding and logic standards:
 complete working code, current APIs, secure remotes, idempotent rewards, pcall
 saving, one round phase value and a full-run test. No lesson list is stored in
@@ -247,7 +249,7 @@ def main() -> int:
         print("PyTorch is missing. Install it with: python -m pip install torch", flush=True)
         return 1
 
-    threads = args.threads or max(1, min(8, (os.cpu_count() or 4) - 1))
+    threads = args.threads or max(1, min(16, (os.cpu_count() or 4) - 1))
     lessons = Path(args.lessons) if args.lessons else None
     checkpoint = Path(args.checkpoint) if args.checkpoint else None
     if lessons is None or checkpoint is None:

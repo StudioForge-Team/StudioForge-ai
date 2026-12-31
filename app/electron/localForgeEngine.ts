@@ -3,16 +3,22 @@ import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { chooseChatDevice, GPU_DEVICE_LABELS, stopChatGpuBenchmark, studentThreads, type LocalStudentGpuDevice } from "./forgeChatDevice";
 import { trainerBudget } from "./trainerBudget";
+import { detectGpuRuntime, type GpuRuntime } from "./trainerGpu";
+export { studentThreads } from "./forgeChatDevice";
+export type { LocalStudentGpuDevice } from "./forgeChatDevice";
 
 /**
  * Local engines for Forge V1.0 chat and the Local AI teacher during training.
  *
- * Forge V1.0 chat runs StudioForge's own from-scratch student model (PyTorch, CPU) through its
- * own server on port 11435. Qwen2.5 Coder 1.5B is never the Forge chat model: it is only the
- * Local AI teacher, served by llama.cpp on port 11436 with the Trainer's CPU thread and GPU
- * memory limits, that refines lessons for training. Nothing is sent off this PC. Other chat
- * models use free remote routes and never start these engines.
+ * Forge V1.0 chat runs StudioForge's own from-scratch student model (PyTorch) through its own
+ * server on port 11435. It uses the PC's CPU threads, or a GPU PyTorch runtime when the one-time
+ * chat speed check shows the GPU replies at least as fast, with a CPU fallback. Qwen2.5 Coder
+ * 1.5B is never the Forge chat model: it is only the Local AI teacher, served by llama.cpp on
+ * port 11436 with the Trainer's CPU thread and GPU memory limits, that refines lessons for
+ * training. Nothing is sent off this PC. Other chat models use free remote routes and never
+ * start these engines.
  */
 export const LOCAL_FORGE_CHAT_PORT = 11435;
 export const LOCAL_FORGE_TEACHER_PORT = 11436;
@@ -28,7 +34,6 @@ const STUDENT_CHECKPOINT_FILE = "forge-student.pt";
 export const LOCAL_MODEL_LAYERS = 28;
 const DEFAULT_SHARE = 10;
 const DEFAULT_GPU_MEMORY_SHARE = 80;
-const CHAT_THREAD_CAP = 10;
 const TEACHER_IDLE_STOP_MS = 120_000;
 
 export type LocalEngineDeviceMode = "auto" | "gpu" | "cuda" | "directml" | "cpu";
@@ -46,6 +51,8 @@ export type LocalStudentEnginePlan = {
   threads: number;
   machineShare: number;
   share: number;
+  device: "CPU" | "GPU";
+  gpuDevice: LocalStudentGpuDevice;
   label: string;
   args: string[];
   checkpoint: string;
@@ -287,32 +294,40 @@ export function planLocalEngine(
 
 /**
  * Plan the Forge V1.0 chat engine: StudioForge's own student model in its local Python server.
- * The student is a small CPU model and never waits for the Trainer's teacher budget. It takes up
- * to 10 threads, or the pinned count capped by the core count.
+ * The student is a small model and never waits for the Trainer's teacher budget. It uses the
+ * PC's threads (studentThreads), or the pinned count capped by the core count. When the chat
+ * speed check picks a GPU PyTorch runtime, the server gets --device cuda or --device directml;
+ * otherwise it gets --device cpu.
  */
 export function planStudentEngine(
   settings: LocalEngineResourceSettings = {},
-  options: { cores?: number } = {},
+  options: { cores?: number; gpuDevice?: LocalStudentGpuDevice } = {},
 ): LocalStudentEnginePlan {
   const cores = Math.max(1, Math.round(options.cores ?? os.cpus()?.length ?? 4));
   const share = clampShare(settings.share, DEFAULT_SHARE);
   const override = clampOverride(settings.cpuThreadsOverride);
   const threads = override > 0
     ? Math.min(cores, Math.max(1, override))
-    : Math.max(1, Math.min(cores, CHAT_THREAD_CAP));
+    : studentThreads(cores);
   const machineShare = Math.round((threads / cores) * 1000) / 10;
   const checkpoint = localForgeStudentCheckpoint() || path.join(localForgeStudentDir(), STUDENT_CHECKPOINT_FILE);
+  const requested = options.gpuDevice;
+  const gpuDevice: LocalStudentGpuDevice = requested === "cuda" || requested === "directml" ? requested : "";
+  const deviceText = gpuDevice ? `GPU (${GPU_DEVICE_LABELS[gpuDevice]})` : "CPU";
   return {
     threads,
     machineShare,
     share,
+    device: gpuDevice ? "GPU" : "CPU",
+    gpuDevice,
     checkpoint,
-    label: `Own model · CPU · ${threads} thread${threads === 1 ? "" : "s"} · about ${machineShare}% of this PC`,
+    label: `Own model · ${deviceText} · ${threads} thread${threads === 1 ? "" : "s"} · about ${machineShare}% of this PC`,
     args: [
       studentServerScript(),
       "--checkpoint", checkpoint,
       "--port", String(LOCAL_FORGE_CHAT_PORT),
       "--threads", String(threads),
+      "--device", gpuDevice || "cpu",
     ],
   };
 }
@@ -436,6 +451,9 @@ function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+/** Set when a GPU chat start failed: the rest of this app session starts chat on the CPU. */
+let chatGpuBlocked = false;
+
 /* ---- Forge V1.0 chat engine: StudioForge's own student model on its own port. ---- */
 let chatStarting: Promise<void> | null = null;
 let chatServer: ChildProcess | null = null;
@@ -515,6 +533,7 @@ async function launchChatEngine(
  */
 export async function ensureLocalForgeEngine(
   settings: LocalEngineResourceSettings = {},
+  options: { gpu?: GpuRuntime | null } = {},
 ): Promise<void> {
   const generation = chatGeneration;
   const stopped = () => generation !== chatGeneration;
@@ -550,8 +569,36 @@ export async function ensureLocalForgeEngine(
       if (activeStopped()) throw stoppedError();
     }
     const python = studentPython();
-    const plan = planStudentEngine(settings);
-    const result = await launchChatEngine(plan, key, { python, script }, activeStopped);
+    const threads = planStudentEngine(settings).threads;
+    const cpuOnly = settings.deviceMode === "cpu" || (process.env.SF_STUDENT_DEVICE ?? "").trim().toLowerCase() === "cpu";
+    // A saved CPU choice or a failed GPU start never pays for GPU detection again.
+    const gpu = chatGpuBlocked || cpuOnly
+      ? null
+      : options.gpu !== undefined ? options.gpu : await detectGpuRuntime();
+    if (activeStopped()) throw stoppedError();
+    const pick = await chooseChatDevice({
+      gpu,
+      decisionBlocked: chatGpuBlocked,
+      cpuOnly,
+      python,
+      checkpoint,
+      checkpointStamp: studentCheckpointStamp(checkpoint),
+      threads,
+      studentDir: localForgeStudentDir(),
+      benchmarkScript: path.join(trainerResourceDir(), "gpu_runtime.py"),
+      benchmarkCwd: trainerResourceDir(),
+      active: () => !activeStopped(),
+    });
+    if (activeStopped()) throw stoppedError();
+    let result = await launchChatEngine(planStudentEngine(settings, { gpuDevice: pick.device }), key, { python: pick.python, script }, activeStopped);
+    if (!result.ok && pick.device) {
+      // A stop cancels a GPU start without a failure, so only a real failure blocks the GPU.
+      if (activeStopped()) throw stoppedError();
+      // A GPU start that fails (driver reset, out of video memory, a torch build without the
+      // device) goes back to the CPU once, and this app session keeps the CPU from then on.
+      chatGpuBlocked = true;
+      result = await launchChatEngine(planStudentEngine(settings, { gpuDevice: "" }), key, { python, script }, activeStopped);
+    }
     if (result.ok) return;
     if (activeStopped()) throw stoppedError();
     if ((await probeLocalEngine(LOCAL_FORGE_CHAT_PORT, key)) === "foreign") {
@@ -583,6 +630,7 @@ function killChatServer(): void {
 /** Stop only a student server this app started. A reused server belongs to another run. */
 export function stopLocalForgeEngine(): void {
   chatGeneration += 1;
+  stopChatGpuBenchmark();
   killChatServer();
 }
 

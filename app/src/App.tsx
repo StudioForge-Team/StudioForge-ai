@@ -2006,6 +2006,8 @@ export function App() {
   };
   const [generatingMesh, setGeneratingMesh] = useState(false);
   const [riggingMesh, setRiggingMesh] = useState(false);
+  const [meshEditNote, setMeshEditNote] = useState("");
+  const [editingMesh, setEditingMesh] = useState(false);
   const [meshStopping, setMeshStopping] = useState(false);
   const [meshCanceled, setMeshCanceled] = useState(false);
   const [insertingMesh, setInsertingMesh] = useState(false);
@@ -2278,6 +2280,35 @@ export function App() {
       setGeneratingMesh(false);
       setMeshStopping(false);
       clearMeshProgress();
+    }
+  };
+
+  /** Applies a word-based edit to the held model (size, colour, rotation, mirror, smoothing). */
+  const editMesh = async () => {
+    const change = meshEditNote.trim();
+    if (!meshResult?.id || !change || generatingMesh || editingMesh) return;
+    setGeneratorError("");
+    setEditingMesh(true);
+    try {
+      const edited = await sf.mesh.edit({ id: meshResult.id, change });
+      if (!edited.ok) throw new Error(edited.message || "The mesh was not changed.");
+      if (edited.preview) setMeshPreview({ glb: edited.preview, buildKey: Date.now(), size: edited.size });
+      setMeshResult((current) => current && {
+        ...current,
+        bytes: edited.bytes ?? current.bytes,
+        triangles: edited.triangles ?? current.triangles,
+        size: edited.size ?? current.size,
+        inserted: false,
+        savedPath: undefined,
+        outputPath: undefined,
+        scriptPath: undefined,
+        notes: [edited.message ?? "Edited the mesh."],
+      });
+      setMeshEditNote("");
+    } catch (error) {
+      setGeneratorError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setEditingMesh(false);
     }
   };
 
@@ -3336,6 +3367,31 @@ export function App() {
                         : meshResult ? "Rebuild mesh" : meshReference ? "Build from image" : "Build mesh"}
                       <span aria-hidden="true">→</span>
                     </button>
+                    {meshResult?.id && !generatingMesh && (
+                      <div className="generator-edit-row">
+                        <input
+                          type="text"
+                          className="generator-edit-input"
+                          value={meshEditNote}
+                          onChange={(event) => setMeshEditNote(event.target.value)}
+                          onKeyDown={(event) => { if (event.key === "Enter") void editMesh(); }}
+                          placeholder="Edit the mesh with words: taller, 30% bigger, red, smoother, mirror, turn around…"
+                          maxLength={200}
+                          disabled={editingMesh || insertingMesh || riggingMesh}
+                          aria-label="Describe how to change the mesh"
+                        />
+                        <button
+                          type="button"
+                          className="btn generator-submit generator-edit-apply"
+                          onClick={() => void editMesh()}
+                          disabled={!meshEditNote.trim() || editingMesh || insertingMesh || riggingMesh}
+                          title="Change the whole model in place: size, colour, rotation, mirror or smoothing"
+                        >
+                          <Icon name={editingMesh ? "loader" : "pencil"} size={16} />
+                          {editingMesh ? "Editing mesh…" : "Edit mesh"}
+                        </button>
+                      </div>
+                    )}
                     {meshResult && !meshResult.inserted && (meshResult.engine === "local" || meshResult.engine === "offline") && (
                       <button className="btn primary generator-submit" onClick={() => void insertMesh()} disabled={insertingMesh || meshIsStale}>
                         <Icon name={insertingMesh ? "loader" : "cube"} size={16} />

@@ -98,6 +98,10 @@ test("taught words and learned web definitions are saved and can be forgotten", 
     assert.equal(huge, "zargle");
     const hugeFact = memory.readForgeChatMemory().map((fact) => fact.text).find((text) => text.includes("zargle"));
     assert.ok(hugeFact && hugeFact.length <= 240 && hugeFact.endsWith("."), `a long web definition still fits one fact: ${hugeFact && hugeFact.length}`);
+    const linked = memory.rememberForgeChatWordAnswer("what does wug mean?", 'A "wug" is a made-up test word in linguistics. [[1]](https://example.test/wug)');
+    assert.equal(linked, "wug");
+    const linkedFact = memory.readForgeChatMemory().map((fact) => fact.text).find((text) => text.includes("wug"));
+    assert.equal(linkedFact, 'The word "wug" means: A "wug" is a made-up test word in linguistics.', "inline source links are stripped from a word fact");
     assert.equal(memory.forgeChatLookupWord("what does skibidi mean?"), "skibidi");
     assert.equal(memory.forgeChatLookupWord("define the"), "");
     assert.equal(memory.forgeChatLookupWord("how do I make a coin pickup?"), "");

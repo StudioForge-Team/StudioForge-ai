@@ -7,8 +7,8 @@ Studio scripts: services and parts, events, DataStore saving, GUI, safe remote
 validation, round logic, performance and sleep (event-driven work, task.wait()
 yields, anchored parts that let physics sleep), and a server-owned game economy
 (prices, upgrades and one-time grants), then complete two-script games (obby, tycoon,
-simulator and round-based arena) with a server Script and a client LocalScript. Non-code stages, including logic-reasoning, plain-answers and roblox-rules, teach step-by-step
-number and logic answers, plain explanations and Roblox's official rules without a script. Coding lessons use the shared coding
+simulator and round-based arena) with a server Script and a client LocalScript. Non-code stages teach the rest of the job without a script: step-by-step
+number and logic answers (logic-reasoning), plain explanations (plain-answers), Roblox's official rules (roblox-rules), StudioForge's own tools in chat (app-tools), Roblox Studio building without code (roblox-building), game design (game-design), the wider world of programming (code-world) and everyday school and life knowledge (everyday-knowledge). Coding lessons use the shared coding
 and logic standards: complete working code, current APIs, server-owned state, validated
 remotes, idempotent rewards, pcall saving, one round phase value, safe transitions and
 a full-run test. Each lesson adds one new piece, so the student builds up to writing
@@ -452,11 +452,11 @@ STAGES = (
     {
         "name": "logic-reasoning",
         "kind": "logic",
-        "learn": "solve short logic and number questions in clear steps: find what is known, pick the operation, check the result and state the answer",
-        "question": "ask a short logic or number word problem that takes 2 or 3 steps, such as coins needed, points left, totals, sharing equally, or a simple round or if-then rule",
+        "learn": "solve short logic and number questions in clear steps: find what is known, pick the operation, check the result and state the answer, including totals, change, sharing equally, percentages of an amount, averages and time",
+        "question": "ask a short logic or number word problem that takes 2 or 3 steps, such as coins needed, points left, totals, sharing equally, a percentage of an amount, an average, time or a simple round or if-then rule",
         "teach": "a step-by-step solution in plain sentences that ends with one line 'Answer: <result>'",
         "roblox": False,
-        "lessons": 8,
+        "lessons": 12,
         "max_chars": 900,
     },
     {
@@ -468,6 +468,61 @@ STAGES = (
         "roblox": False,
         "lessons": 8,
         "max_chars": 1000,
+    },
+    {
+        "name": "app-tools",
+        "kind": "prose",
+        "learn": "how StudioForge's own tools work in chat and when to use each: the Forge 3D model builder (make, edit, rig and insert a model), the image maker, the sound maker, texture and mesh wrap tools, the responsive UI builder, Studio connect and the Studio tools (read the game tree, run Luau, playtest, read console output, take a screenshot), Forge Search on the web, the one-step starter games (obby, tycoon, simulator, arena) and the single-recipe builders",
+        "question": "ask one short practical question a creator would ask about a StudioForge tool in chat, such as making, editing or rigging a 3D model, making an image or a sound, building a UI screen, playtesting in Studio, taking a screenshot, or searching the web",
+        "teach": "a short plain-language answer of 2 to 5 sentences: say what the tool does, what to ask for, and one limit (for example: a model can be inserted into Studio when Studio is connected; a reply never claims a change that a tool did not make)",
+        "roblox": False,
+        "lessons": 8,
+        "max_chars": 1000,
+        "rules": "Use only these facts: (1) Forge 3D builds a 3D model (GLB) from words with generate_3d_model; edit_3d_model changes a saved model as a whole with words (size, color, rotation, mirror, smoothing, grounding) and writes a new edited file, and it cannot edit one part or add or remove parts, so a part change needs a new build with generate_3d_model; rig_3d_model adds a skeleton; insert_3d_model puts a saved model into the open Studio place when Studio is connected. (2) generate_image paints a picture from words with a free online painter when the internet is on and with a built-in offline painter when it is not; textures can be painted or wrapped onto a mesh; generate_sound synthesizes an original WAV (sound effect, short music or ambience) on this PC, cannot make speech or singing, and does not upload to Roblox: the WAV must be uploaded once in Creator Dashboard then Development Items then Audio, or in Studio's Asset Manager, before a Sound object can play it with its asset id. (3) build_ui builds a responsive interface screen in Studio. (4) With Studio connected, Studio tools read the game tree, run Luau in Edit or Play mode, start and stop a playtest, read console output and take a screenshot; when Studio is not connected, Forge gives working code instead. (5) Forge Search looks things up on the web, reads live pages and answers with numbered source links, and needs the internet. (6) A whole-game ask (obby, tycoon, simulator or round-based arena) builds a complete starter game in one step; smaller asks use single-recipe builders such as a checkpoint, a health bar or a shop button. (7) Forge never claims a change that a tool did not make.",
+    },
+    {
+        "name": "roblox-building",
+        "kind": "prose",
+        "learn": "building in Roblox Studio without scripts: parts and their Properties (Size, Position, Anchored, Material, Color, Transparency), the Explorer and Properties panels, models and folders, terrain and water, lighting and Atmosphere, decals and textures, particles, the Toolbox and using other creators' assets with permission, testing a place and publishing it",
+        "question": "ask one short Roblox Studio building question that needs no script, such as how to keep a part in place with Anchored, how to organise a place in the Explorer, when to use terrain, how to change lighting, how to test a place or how to publish it",
+        "teach": "a short plain-language answer of 2 to 5 sentences with clear Roblox Studio steps and no code block",
+        "roblox": True,
+        "lessons": 8,
+        "max_chars": 1000,
+        "rules": "Use only these facts: (1) A Part stays still when Anchored is true; an unanchored part falls and can be pushed by physics. (2) The Explorer lists every object in the place; the Properties panel changes the selected object's values such as Size, Position, Material and Color. (3) A Model groups parts so you can move, copy and name them together; a Folder keeps the Explorer tidy without grouping parts physically. (4) Terrain Editor paints land, water and rock; water is part of terrain. (5) Lighting properties such as ClockTime, Brightness, Ambient and Fog change the look and time of day; Atmosphere adds haze. (6) The Toolbox holds free models and assets from other creators; check the asset's permissions and Roblox's rules before you publish them in your game. (7) Play or F5 tests the place on this PC; Team Test lets you test with others. (8) File > Publish to Roblox saves the place to your account; only you and your collaborators can edit it unless you give permissions.",
+    },
+    {
+        "name": "game-design",
+        "kind": "prose",
+        "learn": "the ideas that make a Roblox game fun: the core loop (what the player does, earns and spends), the first minute and onboarding, a clear goal, a fair difficulty curve, a reward schedule, progression and upgrades, balance, testing with real players, scope and a small first release",
+        "question": "ask one short practical game design question, such as what a core loop is, how to make the first minute fun, how to space rewards, how to keep upgrades or teams balanced, how to keep players coming back, or how to test a game with players",
+        "teach": "a short plain-language answer of 2 to 5 sentences with one concrete example from a Roblox game and no code block",
+        "roblox": False,
+        "lessons": 8,
+        "max_chars": 1000,
+        "rules": "Use practical, agreed game design ideas: (1) a core loop is the repeated cycle of what the player does, earns and spends, such as run an obby, win coins, buy a jump boost. (2) Make the first minute playable fast: spawn players near the fun and show one clear goal. (3) A reward schedule pays often at first and slows down later; small frequent rewards feel better than one huge reward far away. (4) A good difficulty curve grows in small steps the player can beat with practice. (5) Balance means no single upgrade, team or strategy wins every time; check prices against income. (6) Test with real players, watch where they stop, and fix the first place they get stuck. (7) Start with a small scope: one fun loop done well beats five unfinished systems. Never promise exact numbers or profits.",
+    },
+    {
+        "name": "code-world",
+        "kind": "prose",
+        "learn": "computer science and programming outside Roblox, in plain words: what Python, JavaScript, HTML, CSS, C#, C++ and SQL are used for; what a website, a server, an API, JSON and a database are; what Git and GitHub do; and how programmers read an error message and debug a problem",
+        "question": "ask one short plain-language question about programming outside Roblox, such as what Python or JavaScript is used for, what HTML and CSS do, what an API or JSON is, what Git does, what SQL does, or how to read an error message",
+        "teach": "a short plain-language answer of 2 to 5 sentences that names the language or tool and gives one everyday example, with no code block",
+        "roblox": False,
+        "lessons": 8,
+        "max_chars": 1000,
+        "rules": "Use only these facts: (1) Python is a general-purpose language known for readable code; it is used for learning, data work, automation and AI. (2) JavaScript runs in web browsers and on servers and makes web pages interactive; HTML gives a page its structure and CSS its look. (3) C# is used in Unity games and Windows apps; C++ is used for game engines, fast programs and systems. (4) SQL is the language for asking questions of a relational database. (5) An API is a set of rules that lets one program ask another for data or an action; JSON is a common text format for sending data as names and values. (6) A server is a computer that answers requests from other computers; a website is pages your browser loads from a server. (7) Git records versions of code so you can undo changes and work on branches; GitHub hosts Git projects and helps people work together. (8) An error message names what went wrong and often the line; read the first error, find that line, and change one thing at a time.",
+    },
+    {
+        "name": "everyday-knowledge",
+        "kind": "prose",
+        "learn": "everyday school and life knowledge in plain words: math such as fractions, percentages, averages and area; science such as the solar system, the water cycle, cells and electricity; English such as parts of speech, punctuation and sentence structure; geography and history basics; and good study habits",
+        "question": "ask one short everyday question about math, science, English, geography, history or study habits, such as what a fraction, percentage or average is, how the water cycle works, what a noun is, where a country is, or how to study for a test",
+        "teach": "a short plain-language answer of 2 to 5 sentences with one simple example and no code block",
+        "roblox": False,
+        "lessons": 8,
+        "max_chars": 1000,
+        "rules": "Use correct, basic facts: (1) a fraction shows equal parts of a whole; a percentage is a part out of 100, so 25% = 0.25 = one quarter. (2) The average (mean) adds the numbers and divides by how many there are. (3) Area of a rectangle is length times width. (4) The Sun is a star at the center of the solar system; eight planets orbit it. (5) In the water cycle, water evaporates, forms clouds by condensation, falls as precipitation and collects in rivers, lakes and oceans. (6) Cells are the basic units of living things; plants make food by photosynthesis using sunlight. (7) Electricity flows in a closed circuit; a magnet has a north and south pole. (8) Nouns name people, places or things; verbs show actions or states; adjectives describe nouns. (9) Good study uses short focused sessions, active recall by testing yourself and spaced review. Answer only what is asked; do not invent facts.",
     },
     {
         "name": "roblox-rules",
@@ -483,8 +538,8 @@ STAGES = (
     {
         "name": "speech",
         "kind": "speech",
-        "learn": "answer short casual talk naturally in Forge V1.0 voice: acknowledgements and reactions such as nah, yeah, yup, ok, lol, hmm, idk, oops, no thanks, my bad, cool, nice or fair, without saying it has no local entry and without asking the user to search the web",
-        "question": "ask for one short natural chat reply to a casual user message: put the exact short user message in double quotes (such as \"nah\", \"lol\", \"ok\", \"no thanks\", \"idk\", \"my bad\", \"cool\" or \"fair\") and ask for a friendly reply from a Roblox helper",
+        "learn": "answer short casual talk naturally in Forge V1.0 voice: greetings such as hi, hello, good morning or how are you, thanks, goodbyes such as bye or see you later, check-ins, simple 'who are you' or 'what can you do' questions, and acknowledgements and reactions such as nah, yeah, yup, ok, lol, hmm, idk, oops, no thanks, my bad, cool, nice or fair, without saying it has no local entry and without asking the user to search the web",
+        "question": "ask for one short natural chat reply to a casual user message: put the exact short user message in double quotes (such as \"hi\", \"thanks\", \"bye\", \"how are you?\", \"nah\", \"lol\", \"ok\", \"no thanks\", \"cool\" or \"fair\") and ask for a friendly reply from a Roblox helper",
         "teach": "one short natural reply of 1 to 3 sentences (10 to 40 words) that answers the user message directly in Forge V1.0 voice, with no code, no list and no meta text",
         "roblox": False,
         "lessons": 12,
@@ -1218,8 +1273,9 @@ def lesson_prompt(topic: str, stage: dict | None = None) -> str:
             f"Answer shape: {stage['teach']}.",
             "Write only the reply itself, as Forge V1.0 would say it to the user. Do not repeat the user message as a heading, "
             "do not start with 'Answer:', do not put quotes around the whole reply, and do not write a script.",
-            "Match the meaning: a refusal such as nah, no, nope or no thanks gets a friendly acceptance; an agreement such as "
-            "yeah, yup, ok or sure gets a friendly confirmation; laughter or a reaction gets a short friendly response.",
+            "Match the meaning: a greeting gets a warm greeting back; thanks gets a short welcome; a goodbye gets a warm farewell; "
+            "a question about Forge gets a short first-person answer; a refusal such as nah, no, nope or no thanks gets a friendly acceptance; "
+            "an agreement such as yeah, yup, ok or sure gets a friendly confirmation; laughter or a reaction gets a short friendly response.",
             "Never say you have no reference entry or local lesson, never tell the user to ask you to search the web, and never refuse the chat.",
             f"Keep the whole answer under {stage['max_chars']} characters and under 45 words.",
         ])
@@ -2122,7 +2178,28 @@ Do not use player.Removed:Connect; use Players.PlayerRemoving instead."""
         word_stage,
     )
     assert not word_junk_ok and word_junk_reason == "repeated character garbage", word_junk_reason
-    print(json.dumps({"ok": True, "tasks": 49, "stages": len(STAGES), "planned_lessons": PLANNED}))
+    # The everything stages train the student outside Luau and Roblox scripts: Forge's own
+    # tools, Roblox Studio building, game design, the wider coding world and everyday school
+    # knowledge. Each one is plain language (no code), asks for a non-code question and
+    # accepts a short prose lesson.
+    by_name = {stage["name"]: stage for stage in STAGES}
+    everything = (
+        ("app-tools", "How do I edit a 3D model in chat?", "You can ask Forge to edit a saved 3D model in chat with words, such as making it taller or changing its color, and the edited model can be inserted into Studio when Studio is connected."),
+        ("roblox-building", "How do I keep a part in place in Roblox Studio?", "In Roblox Studio, select the part and set Anchored to true in the Properties panel so the part stays in place and does not fall when you press Play."),
+        ("game-design", "What is a core loop in a game?", "A core loop in a game is what the player does, earns and spends again and again, such as running an obby, winning coins and buying a jump boost."),
+        ("code-world", "What is Python used for?", "Python is a general-purpose programming language with readable code, used for learning, data work, automation and AI."),
+        ("everyday-knowledge", "What is a noun in English?", "A noun in English is a word that names a person, place or thing, such as teacher, city or apple."),
+    )
+    for name, question, answer in everything:
+        stage = by_name.get(name)
+        assert stage is not None and stage_kind(stage) == "prose", name
+        assert "not a coding stage" in topic_prompt(stage, []), name
+        assert "plain language" in lesson_prompt(question, stage) and "```" not in stage["teach"], name
+        ok, why = valid_lesson(question, answer, stage)
+        assert ok, (name, why)
+        code_ok, code_why = valid_lesson(question, answer + "\n```lua\nprint(1)\n```", stage)
+        assert not code_ok and code_why == "plain lesson must not contain a code block", (name, code_why)
+    print(json.dumps({"ok": True, "tasks": 50, "stages": len(STAGES), "planned_lessons": PLANNED, "everything_stages": [name for name, _, _ in everything]}))
     return 0
 
 

@@ -32,7 +32,7 @@ import { seedBundledTrainerAssets, pruneBundledAddonDuplicates } from "./bundled
 import { cleanupStorage } from "./storageCleanup";
 import { checkForUpdatesNow, initUpdates, installDownloadedUpdate, updateLog, updateStatus } from "./updates";
 import { monitorFolders, trainerMonitorRuns, trainerMonitorState } from "./trainerMonitor";
-import { AI_MESH_TOOL_DEF, AI_MESH_TOOL_NAME, aiMeshToolAvailable, aiMeshToolResultText, runAiMeshTool } from "./meshTool";
+import { AI_MESH_EDIT_TOOL_DEF, AI_MESH_EDIT_TOOL_NAME, AI_MESH_TOOL_DEF, AI_MESH_TOOL_NAME, aiMeshEditResultText, aiMeshToolAvailable, aiMeshToolResultText, runAiMeshEditTool, runAiMeshTool } from "./meshTool";
 import { AI_IMAGE_TOOL_DEF, AI_IMAGE_TOOL_NAME, aiImageResultText, runAiImageTool } from "./imageTool";
 import { AI_RIG_TOOL_DEF, AI_RIG_TOOL_NAME, aiRigToolResultText, runAiRigTool } from "./rigTool";
 import { AI_INSERT_TOOL_DEF, AI_INSERT_TOOL_NAME, insertModelResultText, runInsertModelTool } from "./insertModelTool";
@@ -52,7 +52,7 @@ import {
   keyedModelContext,
 } from "./freeKeyProviders";
 import { AIHORDE_MODELS, listableModels, mapModels, modelAcceptsImages, OVH_MODELS, publishedContextWindow, rawModelList, type RawModel, type ReasoningCapability } from "./modelList";
-import { CHAT_VOICE, CODING_VOICE, FORGE_CHAT_NAME, FORGE_CHAT_PROVIDER, FORGE_CHAT_REPLY_RESERVE_TOKENS, FORGE_CHAT_SAMPLING, FORGE_CHAT_VOICE, FORGE_LOADING_NOTICE, FORGE_THINKING_NOTICE, FORGE_TRANSPORT, FORGE_WAITING_NOTICE, forgeBusyError, forgeWebLessonText, invalidCompletionMessage, isForgeProvider, isForgeUnseenReply, isInterruptedReplyError, LOGIC_VOICE, rejectedRequestMessage, replyThinkingForTurn, replyTimeoutMessage, resolveForgeChatSettings, resolveForgeEngineReply, startStallMessage, startWaitingNotice, withForgeThinking } from "./forgeChat";
+import { CHAT_VOICE, CODING_VOICE, FORGE_CHAT_NAME, FORGE_CHAT_PROVIDER, FORGE_CHAT_REPLY_RESERVE_TOKENS, FORGE_CHAT_SAMPLING, FORGE_CHAT_VOICE, FORGE_LOADING_NOTICE, FORGE_THINKING_NOTICE, FORGE_TRANSPORT, FORGE_WAITING_NOTICE, forgeBusyError, forgeSearchHandshakeQuery, forgeWebLessonText, invalidCompletionMessage, isForgeProvider, isForgeUnseenReply, isInterruptedReplyError, LOGIC_VOICE, rejectedRequestMessage, replyTimeoutMessage, resolveForgeChatSettings, resolveForgeEngineReply, startStallMessage, startWaitingNotice, withForgeThinking } from "./forgeChat";
 import { formatWebAnswer, searchWeb, wantsAutoWebSearch, wantsDirectWebSearch, webSearchQuery } from "./webSearch";
 import { resolveThinkingLevel } from "./thinkingPolicy";
 import { applyUltracodeSave, normalizeUltracodeMinutes, normalizeUltracodeSettings, ultracodeActive, ultracodeDeadline, ultracodeDirective, ultracodePhase, ultracodeReachedStatus, ultracodeStoppedNote, ultracodeWrapStatus, ultracodeWrapWindow } from "./ultracode";
@@ -1623,7 +1623,7 @@ ipcMain.handle("chat:send", async (e, messages: Array<{ role: string; content: s
     ...(studioTarget ? [AI_UI_TOOL_DEF] : []),
     ...(studioTarget ? [AI_RIG_TOOL_DEF] : []),
     ...(studioTarget ? [AI_INSERT_TOOL_DEF] : []),
-    ...(aiMeshToolOn ? [AI_MESH_TOOL_DEF] : []),
+    ...(aiMeshToolOn ? [AI_MESH_TOOL_DEF, AI_MESH_EDIT_TOOL_DEF] : []),
     ...offeredTools,
   ];
   // Plan mode is enforced here, not just described to the model: write and generation tools
@@ -1652,12 +1652,8 @@ ipcMain.handle("chat:send", async (e, messages: Array<{ role: string; content: s
   // A game or build request is a work order: it must end with real Studio writes, not with steps.
   // The user opts out by asking for steps or a plan, choosing Plan mode, or saying not to build.
   const latestRequest = recentUser[recentUser.length - 1] ?? "";
-  // Greetings and thanks skip hidden reasoning when the model has an instant level; coding,
-  // fixes, logic and plans keep the full chosen reasoning quality.
-  const turnThinking = replyThinkingForTurn(s, latestRequest);
-  if (turnThinking && turnThinking !== s.thinking) s = { ...s, thinking: turnThinking };
+  // Every turn keeps the chosen reasoning level, so casual talk gets no special shortcut.
   // Ultracode: Forge V1.0 at Ultra, switched on by the user, with a custom deadline in minutes.
-  // Small talk drops to the instant level above, so a greeting never starts Ultracode.
   const ultracodeTurn = ultracodeActive(s);
   if (ultracodeTurn) {
     // Ultracode asks no questions, so the question tool is not offered in that mode.
@@ -1713,7 +1709,7 @@ ipcMain.handle("chat:send", async (e, messages: Array<{ role: string; content: s
         name: "web_search",
         label: "StudioForge Search",
         status: "loading",
-        detail: `${query} · local index + live web`,
+        detail: `${query} · deep search: index + live web`,
         at: Date.now(),
       });
       send({ type: "status", message: `StudioForge Search: looking up "${query}"…` });
@@ -1757,7 +1753,7 @@ ipcMain.handle("chat:send", async (e, messages: Array<{ role: string; content: s
     return;
   }
   // Max depth is an app-level mode on models without a published level above high. It follows
-  // the effective turn thinking so a small-talk greeting does not carry a maximum-depth prompt.
+  // the chosen thinking level for the turn.
   const depth =
     s.thinking === "max"
       ? "\n\nMaximum depth: plan before editing, verify every change with a tool, and review your own work for regressions before you report. Take as many steps as the task needs."
@@ -1784,6 +1780,9 @@ ipcMain.handle("chat:send", async (e, messages: Array<{ role: string; content: s
   const aiMeshGuidance = !planMode && aiMeshToolOn
     ? "\n\n3D model tool: generate_3d_model builds ONE real model on this PC with StudioForge's own modeler, saves the .glb in Downloads/StudioForge AI, and reports its path and statistics. It recognises the subject, blocks out the parts a Roblox modeller would, bakes its materials and surface maps, and finishes with nothing installed — no add-on, no GPU, no download. It also accepts referenceImage (an absolute local image path, usually from generate_image or a file the user names) and referenceViews with front/right/back/left labels; that runs the same image-to-mesh pipeline as the app, tracing the silhouette, carving a depth hull from the labelled views and baking the image's colours. Pass referenceImage or referenceViews only as exact local file paths from the user's attachment note or generate_image; never invent a path or pass a web link, which is ignored. If no local image exists, omit them and build from a complete prompt. If a build fails on a missing reference, retry once without it before asking the user. Use style “block” only when the user asks for a chunky brick/Stud look, and leave texture on unless they ask for a plain model. Before calling it, think through what the object should look like: inspect the place when Studio is connected, match its scale and art direction, and write a prompt that names the silhouette, parts in order, per-part colours and materials, style, pose and how it will be used. It builds ONE object per call, so describe that object completely. A scene, a level or several objects need a call per object, or primitives. A simple prop can also be built live from Part shapes and WedgePart instead, which needs no import; a character that has to animate uses rig_3d_model. It does not insert the mesh itself: insert_3d_model imports the saved .glb into the open place as one real MeshPart, with no upload and no 3D Importer."
     : "";
+  const meshEditGuidance = !planMode && aiMeshToolOn
+    ? "\n\nMesh edit tool: edit_3d_model changes an existing saved .glb with words instead of rebuilding it. It edits the whole model — size (\"30% taller\", \"bigger\", \"slimmer\"), colour (\"red\", \"gold\", \"darker\"), rotation (\"turn it around\", \"lay it down\"), mirror, smoothing and grounding — and writes a new <name>-edited.glb next to the original, leaving the original unchanged. Use it whenever the user asks to change a model you built or any saved .glb (bigger, taller, thinner, red, smoother, turned around, flipped, and so on); do not call generate_3d_model again for a change to an existing model. It cannot edit one part (wings, head) or add or remove parts: for those, rebuild with generate_3d_model using a new complete prompt, say plainly that it is a new build, and never claim the old model was edited. After an edit, call insert_3d_model with the edited path when the user wants it in the place."
+    : "";
   const rigGuidance = !planMode && studioTarget
     ? "\n\nRigging tool: rig_3d_model builds a whole character or creature with the built-in offline Roblox sculptor, splits it into segmented MeshParts at real joint pivots, adds Motor6D joints, keeps per-part materials, and inserts it into Workspace.GeneratedRigs. A humanoid gets an R6-style Humanoid + Animator; a quadruped gets an AnimationController + Animator. It also adds a client-side RigPreview script with a procedural idle/walk cycle; this is live Motor6D motion, not an uploaded animation asset. It needs no Local 3D add-on and saves a .glb reference plus the exact .luau builder in Downloads/StudioForge AI/Rigs. Use it when the user asks to rig a model, add bones or a skeleton, or make a character/creature animatable. It is segmented, not one smooth-skinned MeshPart; do not claim otherwise. The root starts anchored, so unanchor it before physics use. Static props, weapons and accessories are not riggable this way. Verify the preview in a playtest before claiming it animates."
     : "";
@@ -1799,7 +1798,7 @@ ipcMain.handle("chat:send", async (e, messages: Array<{ role: string; content: s
   const insertGuidance = !planMode && studioTarget
     ? "\n\nMesh import tool: insert_3d_model takes a saved .glb path and rebuilds it inside the open place as one real MeshPart in Workspace.GeneratedMeshes, from the model's own triangles and colours. Nothing is uploaded and no asset id or 3D Importer is involved. Use it after generate_3d_model, or for any .glb the user points at; it needs Edit mode. Before placing it, inspect the place (get_studio_state, inspect_instance or screen_capture) and decide the model's size, base point and facing direction from the surrounding ground, walkways, spawn and nearby props. Pass size, position [x, y, z] (bottom-centre, not centre) and rotation so it lands in a clear, reachable, intentional spot. Do not rely on the default grid when the user wants it in their game; use it only for a quick preview. Then verify the model exists and is clear of walls and other objects. It is a Studio write and follows the approval setting."
     : "";
-  const systemCoreHead = `${skillIndexPrompt(Boolean(studioTarget), !ultracodeTurn)}${localToolInstructions(defs, false)}${open ? `\n\n[Studio now] ${open}` : ""}${uiGuidance ? `\n\n${uiGuidance}` : ""}${trainingGuidance ? `\n\n${trainingGuidance}` : ""}${deviceGuidance ? `\n\n${deviceGuidance}` : ""}${aiMeshGuidance}${rigGuidance}${insertGuidance}${imageGuidance}${soundGuidance}${uiBuildGuidance}${planModeGuidance(requestedMode)}${buildGuidance(requestedMode)}`;
+  const systemCoreHead = `${skillIndexPrompt(Boolean(studioTarget), !ultracodeTurn)}${localToolInstructions(defs, false)}${open ? `\n\n[Studio now] ${open}` : ""}${uiGuidance ? `\n\n${uiGuidance}` : ""}${trainingGuidance ? `\n\n${trainingGuidance}` : ""}${deviceGuidance ? `\n\n${deviceGuidance}` : ""}${aiMeshGuidance}${meshEditGuidance}${rigGuidance}${insertGuidance}${imageGuidance}${soundGuidance}${uiBuildGuidance}${planModeGuidance(requestedMode)}${buildGuidance(requestedMode)}`;
   const systemTail = `\n\n${identity}${chatVoice}${depth}${contextPolicy}`;
   // Forge V1.0 recalls its local lessons and older-chat memory; other models keep the core prompt.
   const { systemHead, memoryGuidance } = buildForgePromptBlocks({
@@ -2145,8 +2144,10 @@ ipcMain.handle("chat:send", async (e, messages: Array<{ role: string; content: s
         // the request is a real factual lookup, run StudioForge Search at once, put the cited
         // answer in place of that line, and save it as a chat lesson. A greeting, a question
         // about Forge itself or a build request is never replaced by a web result.
-        if (forgeTurn && isForgeUnseenReply(result.text) && wantsAutoWebSearch(latestRequest) && !isForgeChatLocalQuestion(latestRequest)) {
-          const query = (webSearchQuery(latestRequest) || latestRequest).trim();
+        const searchHandshake = forgeSearchHandshakeQuery(result.text);
+        if (forgeTurn && isForgeUnseenReply(result.text) && (wantsAutoWebSearch(latestRequest) || searchHandshake) && !isForgeChatLocalQuestion(latestRequest)) {
+          const searchRequest = searchHandshake || latestRequest;
+          const query = (webSearchQuery(searchRequest) || searchRequest).trim();
           if (query.length >= 2) {
             send({ type: "retract" });
             const toolId = `web_search_${Date.now()}`;
@@ -2156,13 +2157,13 @@ ipcMain.handle("chat:send", async (e, messages: Array<{ role: string; content: s
               name: "web_search",
               label: "StudioForge Search",
               status: "loading",
-              detail: `${query} · local index + live web`,
+              detail: `${query} · deep search: index + live web`,
               at: Date.now(),
             });
             send({ type: "status", message: `StudioForge Search: looking up "${query}" and saving what it finds…` });
             let found: Awaited<ReturnType<typeof searchWeb>> | null = null;
             try {
-              found = await searchWeb(latestRequest, {
+              found = await searchWeb(searchRequest, {
                 signal: controller.signal,
                 timeoutMs: 12_000,
                 cacheDir: app.getPath("userData"),
@@ -2377,7 +2378,7 @@ ipcMain.handle("chat:send", async (e, messages: Array<{ role: string; content: s
             continue;
           }
           const searchLabel = "StudioForge Search";
-          send({ type: "tool", id, name, label: searchLabel, status: "loading", detail: `${query} · local index + live web`, at: Date.now() });
+          send({ type: "tool", id, name, label: searchLabel, status: "loading", detail: `${query} · deep search: index + live web`, at: Date.now() });
           send({ type: "status", message: `StudioForge Search: looking up "${query}"…` });
           let content: string;
           try {
@@ -2389,7 +2390,7 @@ ipcMain.handle("chat:send", async (e, messages: Array<{ role: string; content: s
             if (controller.signal.aborted) throw new Error("Stopped by the user.");
             loop.progress++;
             const answer = formatWebAnswer(found);
-            content = `${answer}\n\nSearch details: ${found.results.length} source${found.results.length === 1 ? "" : "s"}, ${found.pagesRead} page${found.pagesRead === 1 ? "" : "s"} read. Use these real results in your reply and cite the source links; do not invent facts beyond them.`;
+            content = `${answer}\n\nSearch details: ${found.results.length} source${found.results.length === 1 ? "" : "s"}, ${found.pagesRead} page${found.pagesRead === 1 ? "" : "s"} read. Use this summary in your reply and keep its numbered source links; do not invent facts beyond it.`;
             send({
               type: "tool",
               id,
@@ -2597,6 +2598,46 @@ ipcMain.handle("chat:send", async (e, messages: Array<{ role: string; content: s
             loop.lastFailure = message;
             send({ type: "tool", id, name, label, status: "failed", detail: message, at: Date.now() });
             convo.push({ role: "tool", tool_call_id: id, content: `The local sound designer failed: ${message}` });
+          }
+          continue;
+        }
+        if (name === AI_MESH_EDIT_TOOL_NAME) {
+          generatedAssetThisTurn = true;
+          const change = typeof args.change === "string" ? args.change.trim() : "";
+          const targetPath = typeof args.path === "string" ? args.path.trim() : "";
+          if (!aiMeshToolOn) {
+            const message = "The local 3D tool is switched off. Ask the user to enable it in Settings → AI tools.";
+            send({ type: "tool", id, name, label: "Editing a 3D model", status: "failed", detail: message, at: Date.now() });
+            convo.push({ role: "tool", tool_call_id: id, content: message });
+            continue;
+          }
+          const label = "Editing a 3D model";
+          send({ type: "tool", id, name, label, status: "loading", detail: `Editing on this PC: ${change.slice(0, 120) || "mesh"}`, at: Date.now() });
+          try {
+            const edited = await runAiMeshEditTool({ path: targetPath, change });
+            if (controller.signal.aborted) throw new Error("Stopped by the user.");
+            loop.progress++;
+            send({
+              type: "tool",
+              id,
+              name,
+              label,
+              status: "loaded",
+              detail: `${edited.applied.join(", ")} · ${edited.path}`,
+              at: Date.now(),
+            });
+            convo.push({ role: "tool", tool_call_id: id, content: aiMeshEditResultText(edited, change, Boolean(studioTarget)) });
+          } catch (error) {
+            if (controller.signal.aborted) throw error;
+            const message = error instanceof Error ? error.message : String(error);
+            loop.failedCalls++;
+            loop.lastFailure = message;
+            send({ type: "tool", id, name, label, status: "failed", detail: message, at: Date.now() });
+            convo.push({
+              role: "tool",
+              tool_call_id: id,
+              content: `The mesh edit failed and the model was not changed: ${message} Use the exact .glb path that generate_3d_model or edit_3d_model reported, and only whole-model changes (size, colour, rotation, mirror, smoothing). To add or remove parts, call ${AI_MESH_TOOL_NAME} to build a new model instead. Do not claim that the model changed.`,
+            });
           }
           continue;
         }

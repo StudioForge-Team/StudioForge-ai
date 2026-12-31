@@ -493,6 +493,7 @@ export function rememberForgeChatWordAnswer(question: string, answer: string): s
   let text = lines.find((line) => !/^StudioForge Search\b/i.test(line)) ?? "";
   text = text
     .replace(/^[-*]\s*/, "")
+    .replace(/\s*\[\[\d+\]\]\([^)]*\)/g, "")
     .replace(/\s*\[\d+\]/g, "")
     .replace(/\s+/g, " ")
     .trim();

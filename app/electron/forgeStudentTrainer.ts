@@ -20,7 +20,7 @@ import { planForgeChatLesson } from "./forgeChatTeacher";
 import { localForgeStudentDir, localForgeStudentCheckpoint, trainerResourceDir } from "./localForgeEngine";
 import { portableTrainerPython, trainerEnv, trainerPython } from "./trainerRuntime";
 import { detectGpuRuntime } from "./trainerGpu";
-import type { ForgeOwnModelInfo, ForgeOwnModelVerifyResult } from "./forgeTypes";
+import type { ForgeOwnModelInfo, ForgeOwnModelPass, ForgeOwnModelVerifyResult } from "./forgeTypes";
 
 /** Steps and learning rate of one bounded local training pass (about 290 seconds on 6 threads
  * for the 25M-parameter own model; the earlier 3M model took about 75 seconds).
@@ -43,6 +43,8 @@ const NEXT_CHECKPOINT_FILE = "forge-student.next.pt";
 const LESSONS_FILE = "lessons.local.jsonl";
 const STATE_FILE = "training-state.json";
 const LOG_FILE = "training.log";
+/** Recent finished passes kept in training-state.json, newest first. */
+const HISTORY_MAX = 12;
 
 export type ForgeOwnModelJobPhase = "idle" | "training" | "checking" | "done" | "error";
 
@@ -102,8 +104,12 @@ type TrainingState = {
   chatLessons: number;
   steps: number;
   passed: boolean;
+  chatSpeech: number;
+  chatPlans: number;
   loss: number | null;
   message: string;
+  /** Recent finished passes, newest first, so the Trainer shows results after a restart. */
+  history?: ForgeOwnModelPass[];
 };
 
 const IDLE_MESSAGE = "No own-model training has run yet in this app.";
@@ -297,28 +303,117 @@ export function buildForgeOwnModelLessonFile(folder: string): ReturnType<typeof 
   return buildLessonFile(folder);
 }
 
+/** One pass record from a state file, or null when the record is damaged. */
+function cleanPass(value: unknown): ForgeOwnModelPass | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const raw = value as Record<string, unknown>;
+  const at = typeof raw.at === "number" ? raw.at : NaN;
+  if (!Number.isFinite(at) || at <= 0) return null;
+  const loss = raw.loss == null ? null : Number(raw.loss);
+  const count = (input: unknown): number => {
+    const number = Math.round(Number(input) || 0);
+    return Number.isFinite(number) && number > 0 ? number : 0;
+  };
+  return {
+    at,
+    steps: count(raw.steps),
+    lessons: count(raw.lessons),
+    chatLessons: count(raw.chatLessons),
+    chatSpeech: count(raw.chatSpeech),
+    chatPlans: count(raw.chatPlans),
+    loss: loss != null && Number.isFinite(loss) ? loss : null,
+    passed: raw.passed === true,
+  };
+}
+
+/** Newest first, one valid entry per finish time, capped. */
+function cleanHistory(rows: unknown, max = HISTORY_MAX): ForgeOwnModelPass[] {
+  if (!Array.isArray(rows)) return [];
+  const seen = new Set<number>();
+  const result: ForgeOwnModelPass[] = [];
+  for (const row of rows) {
+    const pass = cleanPass(row);
+    if (!pass || seen.has(pass.at)) continue;
+    seen.add(pass.at);
+    result.push(pass);
+  }
+  return result.sort((a, b) => b.at - a.at).slice(0, max);
+}
+
+/** Add a finished pass to the recent list: newest first, one entry per time, capped. */
+export function appendForgeOwnModelPass(
+  history: ForgeOwnModelPass[],
+  pass: ForgeOwnModelPass,
+  max = HISTORY_MAX,
+): ForgeOwnModelPass[] {
+  const clean = cleanPass(pass);
+  const rows = cleanHistory(history, max);
+  if (!clean) return rows;
+  return cleanHistory([clean, ...rows.filter((item) => item.at !== clean.at)], max);
+}
+
+/** Every finished pass saved in training-state.json, newest first. */
+export function readForgeOwnModelHistory(folder: string): ForgeOwnModelPass[] {
+  return readState(folder)?.history ?? [];
+}
+
 function readState(folder: string): TrainingState | null {
   try {
-    const parsed = JSON.parse(fs.readFileSync(path.join(folder, STATE_FILE), "utf8")) as Partial<TrainingState>;
+    const parsed = JSON.parse(fs.readFileSync(path.join(folder, STATE_FILE), "utf8")) as Partial<TrainingState> & { history?: unknown };
     if (typeof parsed.hash !== "string" || typeof parsed.message !== "string") return null;
-    return {
+    const count = (input: unknown): number => {
+      const number = Math.round(Number(input) || 0);
+      return Number.isFinite(number) && number > 0 ? number : 0;
+    };
+    const at = Number(parsed.at) || 0;
+    const state: TrainingState = {
       hash: parsed.hash,
-      at: Number(parsed.at) || 0,
-      lessons: Number(parsed.lessons) || 0,
-      chatLessons: Number(parsed.chatLessons) || 0,
-      steps: Number(parsed.steps) || 0,
+      at,
+      lessons: count(parsed.lessons),
+      chatLessons: count(parsed.chatLessons),
+      chatSpeech: count(parsed.chatSpeech),
+      chatPlans: count(parsed.chatPlans),
+      steps: count(parsed.steps),
       passed: parsed.passed === true,
       loss: parsed.loss == null ? null : Number(parsed.loss),
       message: parsed.message,
     };
+    let history = cleanHistory(parsed.history);
+    if (!history.length && at > 0) {
+      // A state file from before pass history existed still shows its last pass.
+      const pass = cleanPass({
+        at,
+        steps: state.steps,
+        lessons: state.lessons,
+        chatLessons: state.chatLessons,
+        chatSpeech: state.chatSpeech,
+        chatPlans: state.chatPlans,
+        loss: state.loss,
+        passed: state.passed,
+      });
+      history = pass ? [pass] : [];
+    }
+    state.history = history;
+    return state;
   } catch {
     return null;
   }
 }
 
 function writeState(folder: string, state: TrainingState): void {
+  const previous = readState(folder);
+  const history = appendForgeOwnModelPass(previous?.history ?? [], {
+    at: state.at,
+    steps: state.steps,
+    lessons: state.lessons,
+    chatLessons: state.chatLessons,
+    chatSpeech: state.chatSpeech,
+    chatPlans: state.chatPlans,
+    loss: state.loss,
+    passed: state.passed,
+  });
   try {
-    fs.writeFileSync(path.join(folder, STATE_FILE), JSON.stringify(state, null, 2), "utf8");
+    fs.writeFileSync(path.join(folder, STATE_FILE), JSON.stringify({ ...state, history }, null, 2), "utf8");
   } catch {
     // The stamp is an optimization; training still works if it cannot be written.
   }
@@ -442,10 +537,13 @@ function emitProgress(options: ForgeOwnModelTrainOptions, progress: ForgeOwnMode
   }
 }
 
+/** Own-model training threads: 16 on a modern many-core CPU (the training budget still sets the real share). */
+export const OWN_MODEL_THREAD_CAP = 16;
+
 async function executeTraining(options: ForgeOwnModelTrainOptions): Promise<ForgeOwnModelTrainResult> {
   const folder = studentDir();
   const dir = trainerDir();
-  const threads = Math.max(1, Math.min(8, Math.round(Number(options.threads)) || 2));
+  const threads = Math.max(1, Math.min(OWN_MODEL_THREAD_CAP, Math.round(Number(options.threads)) || 2));
   const lessons = buildLessonFile(folder);
   if (lessons.bankLessons < 100) {
     const message = "The bundled Forge lesson bank was not found, so the own model did not train. Reinstall StudioForge, then retry.";
@@ -746,6 +844,8 @@ async function executeTraining(options: ForgeOwnModelTrainOptions): Promise<Forg
     at: Date.now(),
     lessons: lessons.lessons,
     chatLessons: lessons.chatLessons,
+    chatSpeech: lessons.chatSpeech,
+    chatPlans: lessons.chatPlans,
     steps: trainedSteps,
     passed,
     loss: lastLoss,

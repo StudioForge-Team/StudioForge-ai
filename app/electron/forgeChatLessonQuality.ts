@@ -155,6 +155,7 @@ const HONEST_GAP = new RegExp(
     "I do not have a complete working script",
     "I do not have a local lesson",
     "I do not have a local lesson or Roblox/Lua reference entry",
+    "My own model did not write a reply to",
     "I am built for Roblox and Luau help, simple logic problems, and questions about our chat",
     "Ask me to search the web for",
     "I do not have a complete script for this request",
@@ -169,6 +170,9 @@ const WEB_ANSWER = /\[\d+\]|(?:^|\n)\s*(?:Sources|Key points|Top stories):\s|Stu
 const CODE_ANSWER = /```|\b(?:GetService\s*\(|Instance\.new\s*\(|:Connect\s*\(|:FireServer\s*\(|:FireClient\s*\(|task\.(?:spawn|wait)\s*\(|HumanoidRootPart|leaderstats\b)/;
 const CODING_DOMAIN = /\b(?:roblox|lua|luau|script|localscript|modulescript|function|loop|part|brick|gui|screengui|hud|button|textbutton|textlabel|frame|remote|remoteevent|datastore|leaderstats|leaderboard|coin|coins|cash|shop|sword|tool|door|player|character|humanoid|inventory|teleport|checkpoint|spawn|obby|tycoon|simulator|arena|touched|fireserver|fireclient|pcall|walkspeed|jump|print|table|tween|tweenservice|cframe|vector3|runservice|lighting|sound|animation|raycast|model|waypoint|npc|wave|enemy|keycard|projectile|flashlight|pet|team|hotbar|sprint|double\s*jump|proximityprompt|textbox|imagebutton|car|vehicle|badge|quest|timer|round|kill\s*brick|platform|conveyor|trampoline|ladder|gate|pet|egg|zone|upgrade|dropper|crop|harvest|fishing|gun|bullet|melee|hitbox|stamina|dash|safezone|safe\s*zone|camera|music|dialog(?:ue)?|shop\s*ui|ui)\b/i;
 const CODING_ASK = /\b(?:how\s+(?:do|can|should|would)\s+(?:i|you|we)|write|code|script|program|implement|fix|debug|repair|build|create|make)\b/i;
+const SOCIAL_REPLY_MARKERS = /\b(?:hi|hello|hey|hiya|howdy|glad|happy|sorry|thanks|thank|welcome|please|you|your|i'm|i am|i can|i will|i'll|i write|let's|ask|tell|help|build|explain|solve|sure|okay|alright|no problem|no worries|anytime|see you|bye|later|good|great|congrat\w*|understand|fair|hope|yes)\b/gi;
+const STUDY_JARGON = /\b(?:lua|luau|roblox|script|localscript|modulescript|spawnlocation|datastore|humanoid|gui|screengui|instance|function|variable|table|server|client|event|debounce|cooldown|tween|tweenservice|cframe|vector3|leaderstats|part|parts|player|players|loop|string|number|value|values|object|objects|class|method|parameter|argument|array|dictionary|syntax|code)\b/i;
+const SELF_DESCRIPTION = /\b(?:i write (?:luau and roblox )?code|i can (?:also )?search the web|ask me to search the web for a topic|i am forge|i'm forge)\b/i;
 
 /**
  * Return "" when a finished chat turn is a usable lesson, otherwise the reason to drop it.
@@ -188,6 +192,12 @@ export function chatLessonQualityIssue(question: string, answer: string, kind = 
   if (isForgeChatSocialQuestion(q)) {
     // A greeting or a question about Forge gets a short spoken answer, never code or a web dump.
     if (code || web || a.length > 420) return "a chat reply about Forge or the user is not a study lesson";
+    // The own model writes casual replies, and a small checkpoint can produce a topic dump or
+    // broken words. Such text must never be saved as a Voice lesson for training or recall.
+    const markers = new Set((a.match(SOCIAL_REPLY_MARKERS) ?? []).map((word) => word.toLowerCase()));
+    const replyWords = a.split(/\s+/).filter(Boolean).length;
+    if (STUDY_JARGON.test(a) && !SELF_DESCRIPTION.test(a)) return "a casual reply with study jargon is not a speech lesson";
+    if (markers.size < (replyWords > 18 ? 2 : 1)) return "the casual reply does not read like a spoken answer";
     // The answer must still be about the question: "what do you have at your disposal" answered
     // with something unrelated is not a lesson. Greetings have no content words, so they pass.
     // Self-introduction questions trust a short chat reply even when it paraphrases the question

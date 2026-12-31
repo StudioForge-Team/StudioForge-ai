@@ -3,11 +3,13 @@
 The own student model is small and does not emit reliable native tool calls. This module
 gives Forge V1.0 real actions in the app without letting the student invent calls:
 
-* local asset tools: generate_3d_model, generate_image, generate_sound, rig_3d_model,
-  insert_3d_model
+* local asset tools: generate_3d_model, edit_3d_model, generate_image, generate_sound,
+  rig_3d_model, insert_3d_model
 * Studio tools: execute_luau, build_ui and the safe read/playtest/screenshot commands
 * Studio builds from the tested local recipe library, installed as real Script,
   LocalScript, Part and Tool instances with one execute_luau call
+* complete starter games (obby, tycoon, simulator, round-based arena), installed as one
+  execute_luau build with map setup, a server Script and a client HUD
 
 Planning is deterministic and only uses tools the app offered for this turn. The server
 returns a normal OpenAI `tool_calls` message; the app executes the call and sends the real
@@ -22,6 +24,7 @@ import os
 import re
 from typing import Any
 
+import forge_games
 import forge_patterns as patterns
 import forge_reasoner as reasoner
 
@@ -33,6 +36,7 @@ ULTRACODE_MAX_TOOL_STEPS = 8
 _ULTRACODE_RE = re.compile(r"Forge\s+V1\.0\s+ultracode:\s*(on|wrap|reached)\b", re.I)
 _CHANGE_TOOLS = frozenset({
     "multi_edit", "execute_luau", "build_ui", "insert_3d_model", "insert_asset", "rig_3d_model",
+    "edit_3d_model",
 })
 _ULTRACODE_CHECKS = ("script_read", "get_console_output", "get_studio_state", "screen_capture")
 _UNFINISHED_CHANGE_RE = re.compile(
@@ -63,6 +67,20 @@ _GENERIC_CODE_WORDS = re.compile(
 )
 _REFERENCE_PATH_RE = re.compile(r"saved at ([^\]\n]+?)(?:\.\s|\.\]|\]|$)", re.I)
 _GLB_PATH_RE = re.compile(r"([A-Za-z]:\\[^\n\"']+?\.glb|/[^\s\"'<>]+?\.glb)", re.I)
+_EDIT_COLOUR_RE = re.compile(
+    r"\b(?:red|crimson|maroon|blue|navy|sky|green|lime|yellow|gold|golden|orange|purple|violet|pink|magenta|"
+    r"brown|tan|beige|bronze|gr[ae]y|silver|white|black|cyan|teal|turquoise)\b",
+    re.I,
+)
+_EDIT_CHANGE_RE = re.compile(
+    r"\b(?:edit|change|modify|adjust|turn\s+(?:it|the\s+model|the\s+mesh|left|right|around|upside\s+down|\d+\s*(?:degrees?|deg))|"
+    r"rotate|spin|mirror|flip|paint|colou?r|smooth|polish|shrink|enlarge|resize|stretch|"
+    r"make\s+(?:it|the\s+model|the\s+mesh|this)|big|bigger|large|larger|huge|giant|small|smaller|tiny|tall|taller|short|shorter|"
+    r"wide|wider|narrow|narrower|thin|thinner|slim|slimmer|fat|fatter|thick|thicker|long|longer|flat|flatter|"
+    r"darker|lighter|brighter|ground|grounded|floor|double|triple|quadruple|half|twice|times|height|width|length|"
+    r"squash(?:ed)?|widen|flatten|lengthen|raise|lower)\b",
+    re.I,
+)
 _FENCE_RE = re.compile(r"```(?:lua|luau)\b[ \t]*\r?\n?(.*?)```", re.S | re.I)
 
 
@@ -362,6 +380,38 @@ def _plan_rig(request: str) -> dict[str, Any] | None:
     }
 
 
+def _plan_3d_edit(request: str, raw_user_text: str, messages: list[dict[str, Any]], latest_index: int) -> dict[str, Any] | None:
+    """A whole-model change to an existing saved .glb ("make it taller and paint it gold")."""
+    if not _is_command(request) or _GENERIC_CODE_WORDS.search(request):
+        return None
+    if re.search(r"\b(?:gui|hud|screen|shop|script|data\s*model|business\s*model|model\s+of\s+the\s+game)\b", request, re.I):
+        return None
+    if not (_EDIT_CHANGE_RE.search(request) or _EDIT_COLOUR_RE.search(request)):
+        return None
+    # "generate a red dragon" or "make a new 3D model" is a new build, not an edit; "make a red version of it" is an edit.
+    if re.search(r"\b(?:make|build|create|generate|sculpt|design)\s+(?:me\s+)?(?:a|an|another|new|some)\b", request, re.I) and not re.search(
+        r"\b(?:again|it|this|that|one|the\s+(?:model|mesh))\b", request, re.I
+    ):
+        return None
+    path = _last_glb_path(messages, latest_index)
+    if not path:
+        return None
+    note = _clean(raw_user_text)
+    # A trailing insert request belongs to the insert chain, not to the change note.
+    note = re.sub(
+        r"\s*(?:,|and)?\s*(?:then\s+)?(?:insert|import|put|place)\s+(?:it|the\s+model|this\s+model|the\s+mesh)\b.*$",
+        "",
+        note,
+        flags=re.I,
+    ).strip(" .,;")
+    if not note:
+        return None
+    return {"name": "edit_3d_model", "arguments": {"path": path, "change": note[:200]}, "thinking": (
+        f"You asked me to change the saved 3D model ({os.path.basename(path)}). I will call edit_3d_model to edit it on this PC "
+        "with your note, then report the new file and what changed."
+    )}
+
+
 def _insert_extra_args(request: str) -> dict[str, Any]:
     """Read the optional name, size, position and yaw for insert_3d_model."""
     extra: dict[str, Any] = {}
@@ -427,19 +477,73 @@ def _plan_insert(request: str, messages: list[dict[str, Any]], latest_index: int
     }
 
 
+_IMAGE_NOUN_PATTERN = (
+    r"\b(?:image|decal|icon|texture|sprite|illustration|painting|artwork|art|background|banner|backdrop|"
+    r"logo|emblem|poster|wallpaper|mural|material|pattern)\b"
+)
+# An art ask that names only the asset kind ("draw a logo") still gets a usable painter subject.
+_IMAGE_BARE_ART_SUBJECTS = {
+    "logo": "game logo emblem",
+    "emblem": "game emblem badge",
+    "poster": "poster artwork",
+    "wallpaper": "wallpaper background artwork",
+    "mural": "mural painting artwork",
+    "backdrop": "game backdrop artwork",
+}
+# Words that describe the asset, not what the texture is made of.
+_IMAGE_TEXTURE_FILLER = r"(?:seamless|tileable|tiling|texture|textures|material|materials|pattern|patterns|surface)"
+_IMAGE_EMPTY_TEXTURE_SUBJECTS = frozenset({
+    "a", "an", "the", "my part", "a part", "the part", "part", "my model", "a model", "the model",
+    "my mesh", "a mesh", "the mesh", "this part", "my object", "a object", "my block", "a block",
+})
+
+
+def _clean_image_subject(kind: str, subject: str) -> str:
+    """Removes the asset noun from icon and texture subjects: "an icon for coins" becomes "coins"
+    and "a seamless lava texture" becomes "lava". Plain decal and UI prompts keep their wording."""
+    text = subject.strip()
+    if kind not in ("texture", "icon"):
+        return text[:700]
+    asset_words = rf"(?:icon|icons|decal|decals|logo|logos|emblem|emblems|sprite|sprites|image|images|art|artwork|{_IMAGE_TEXTURE_FILLER})"
+    for_for = re.match(rf"^(?:a\s+|an\s+|the\s+)?{asset_words}(?:\s+{asset_words})*\s+for\s+(.+)$", text, re.I)
+    if for_for:
+        text = for_for.group(1)
+    if kind == "texture":
+        text = re.sub(rf"\b{_IMAGE_TEXTURE_FILLER}\b", " ", text, flags=re.I)
+        with_part = re.match(r"^(.*?)\s+with\s+(?:a\s+|an\s+|the\s+|some\s+)?(.+)$", text, re.I)
+        if with_part and with_part.group(1).strip() and with_part.group(2).strip():
+            # "a sword with a wood texture" names the material after the object: "wood surface for a sword".
+            text = f"{with_part.group(2).strip()} surface for {with_part.group(1).strip()}"
+    cleaned = re.sub(r"\s+", " ", text).strip(" .,:;!?-")
+    if kind == "texture" and (not cleaned or cleaned.lower() in _IMAGE_EMPTY_TEXTURE_SUBJECTS):
+        return "abstract surface"
+    return cleaned[:700]
+
+
 def _plan_image(request: str) -> dict[str, Any] | None:
     if not _is_command(request) or _GENERIC_CODE_WORDS.search(request):
         return None
-    noun = r"\b(?:image|decal|icon|texture|sprite|illustration|painting|artwork|art|background|banner|logo|emblem)\b"
+    # "a pattern of floating platforms" is level design, not a texture.
+    if re.search(r"\bpattern\s+of\s+(?:floating|moving|jumping|spinning|platforms?|obstacles?|enemies|enemy|spawns?|levels?|traps?|jumps?|patrols?)\b", request, re.I):
+        return None
+    noun = _IMAGE_NOUN_PATTERN
     if not re.search(noun, request, re.I):
         return None
     if not re.search(r"\b(?:generate|make|build|create|paint|draw|design|need|want|give\s+me|render)\b", request, re.I):
         return None
-    if re.search(r"\b(?:gui|ui|screen|menu|panel)\b", request, re.I) and not re.search(r"\b(?:background|banner|icon|logo|emblem|image|texture|art)\b", request, re.I):
+    if re.search(r"\b(?:gui|ui|screen|menu|panel)\b", request, re.I) and not re.search(r"\b(?:background|banner|icon|logo|emblem|image|texture|art|poster|wallpaper|mural|backdrop|decal|sprite)\b", request, re.I):
         return None
-    subject = _extract_subject(request, r"\b(?:decal|icon|texture|sprite|illustration|painting|artwork|art|background|banner|logo|emblem|image)\b")
+    subject = _extract_subject(request, noun)
+    if not subject:
+        bare = re.search(noun, request, re.I)
+        subject = _IMAGE_BARE_ART_SUBJECTS.get(bare.group(0).lower(), "") if bare else ""
     if not subject:
         return None
+    if re.match(r"^(?:on|in|at|above|behind|inside|under)\b", subject, re.I):
+        bare = re.search(noun, request, re.I)
+        if bare:
+            # "paint a mural on my wall" kept only "on my wall": put the asset noun back in front.
+            subject = f"{bare.group(0).lower()} {subject}"
     stripped = _strip_follow_clauses(_clean(request))
     tail_for = re.search(r"\bfor\s+(.+)$", stripped, re.I)
     if tail_for and not re.search(r"\bof\b", stripped, re.I):
@@ -455,12 +559,13 @@ def _plan_image(request: str) -> dict[str, Any] | None:
         if head_object and tail:
             subject = f"{head_object} for {tail}"[:700]
     kind = "decal"
-    if re.search(r"\b(?:texture|seamless|tileable|material)\b", request, re.I):
+    if re.search(r"\b(?:texture|seamless|tileable|tiling|material|pattern)\b", request, re.I):
         kind = "texture"
     elif re.search(r"\bicon\b", request, re.I):
         kind = "icon"
-    elif re.search(r"\b(?:ui|gui|hud|screen|background|banner|backdrop|menu|panel)\b", request, re.I):
+    elif re.search(r"\b(?:ui|gui|hud|screen|background|wallpaper|backdrop|banner|menu|panel|mural)\b", request, re.I):
         kind = "ui"
+    subject = _clean_image_subject(kind, subject)
     args: dict[str, Any] = {"prompt": subject, "kind": kind}
     if re.search(r"\b(?:transparent|cut\s*out|no\s+background|alpha)\b", request, re.I):
         args["transparent"] = True
@@ -469,8 +574,9 @@ def _plan_image(request: str) -> dict[str, Any] | None:
     size = re.search(r"\b(\d{3,4})\s*(?:px|pixels?)\b", request, re.I)
     if size:
         args["size"] = max(256, min(2048, int(size.group(1))))
+    article = "an" if kind == "icon" else "a"
     return {"name": "generate_image", "arguments": args, "thinking": (
-        f"You asked for a {kind} image asset ({subject}). I will call generate_image to paint it with the "
+        f"You asked for {article} {kind} image asset ({subject}). I will call generate_image to paint it with the "
         "app's image pipeline and report the real saved PNG."
     )}
 
@@ -623,7 +729,7 @@ def _split_list(value: str) -> list[str]:
 _UI_HEAD_ASSET_RE = re.compile(
     r"^(?:generate|make|build|create|paint|draw|design|render|give\s+me|i\s+need|i\s+want)\s+(?:me\s+)?"
     r"(?:(?:a|an|the|some|new)\s+)?(?!(?:with|and)\b)(?:[a-z0-9'-]+\s+){0,2}?"
-    r"(?:image|decal|icon|texture|sprite|illustration|painting|artwork|art|background|backdrop|banner|logo|emblem)\b",
+    r"(?:image|decal|icon|texture|sprite|illustration|painting|artwork|art|background|backdrop|banner|logo|emblem|poster|wallpaper|mural|material|pattern)\b",
     re.I,
 )
 _SHOP_BUTTON_RE = re.compile(
@@ -1143,11 +1249,31 @@ def studio_build_plan(request: str) -> dict[str, Any] | None:
     }
 
 
-def _installer_code(world: list[dict[str, Any]], scripts: list[dict[str, Any]]) -> str:
+def studio_game_plan(request: str) -> dict[str, Any] | None:
+    """Build one execute_luau payload that installs a complete starter game: map, server Script and client HUD."""
+    if not _is_command(request):
+        return None
+    game = forge_games.match_full_game(request)
+    if not game:
+        return None
+    scripts = forge_games.game_scripts(game)
+    return {
+        "id": f"game-{game['id']}",
+        "title": game["title"],
+        "code": _installer_code([], scripts, setup=game["setup"]),
+        "paths": list(game["paths"]),
+        "setup": game["setup"],
+        "scripts": scripts,
+    }
+
+
+def _installer_code(world: list[dict[str, Any]], scripts: list[dict[str, Any]], setup: str = "") -> str:
     lines: list[str] = [
         "-- StudioForge Forge V1.0 installer: creates the checked recipe scripts in this place.",
         'local ServerScriptService = game:GetService("ServerScriptService")',
-        'local StarterPlayerScripts = game:GetService("StarterPlayerScripts")',
+        # StarterPlayerScripts is a child of StarterPlayer, not a service; GetService would error.
+        'local StarterPlayer = game:GetService("StarterPlayer")',
+        'local StarterPlayerScripts = StarterPlayer:WaitForChild("StarterPlayerScripts")',
         'local StarterPack = game:GetService("StarterPack")',
         'local Workspace = game:GetService("Workspace")',
         "local created = {}",
@@ -1227,6 +1353,12 @@ def _installer_code(world: list[dict[str, Any]], scripts: list[dict[str, Any]]) 
         "    return tool",
         "end",
     ]
+    if setup:
+        # The map setup lives in its own do block, so its locals cannot clash with the helpers above.
+        lines.append("-- Map setup for this game: creates the parts, folders and attributes the game scripts use.")
+        lines.append("do")
+        lines.extend(setup.rstrip().splitlines())
+        lines.append("end")
     refs: dict[str, str] = {}
     for index, item in enumerate(world, start=1):
         safe = re.sub(r"[^A-Za-z0-9_]", "", item["name"])
@@ -1266,6 +1398,23 @@ def _number_text(value: float) -> str:
     if abs(rounded - round(rounded)) < 1e-9:
         return str(int(round(rounded)))
     return f"{rounded:g}"
+
+
+def _plan_full_game_build(request: str) -> dict[str, Any] | None:
+    plan = studio_game_plan(request)
+    if plan is None:
+        return None
+    return {
+        "name": "execute_luau",
+        "arguments": {"code": plan["code"], "datamodel_type": "Edit"},
+        "thinking": (
+            f"You asked to make a {plan['title'].lower()}. I will call execute_luau in Edit mode to install the complete "
+            "starter game in the connected Studio place: the map setup, a server Script that owns the state, saving and "
+            "rewards, and a client LocalScript that builds the HUD and talks to the server. Then I will report the real "
+            "Studio result and the scripts it created."
+        ),
+        "_build": plan,
+    }
 
 
 def _plan_recipe_build(request: str) -> dict[str, Any] | None:
@@ -1723,7 +1872,7 @@ def plan_tool_call(messages: Any, tools: Any) -> dict[str, Any] | None:
                         "with your exact old and new text and report what Studio returns."
                     ),
                 }
-        if last["name"] == "generate_3d_model" and "insert_3d_model" in offered:
+        if last["name"] in ("generate_3d_model", "edit_3d_model") and "insert_3d_model" in offered:
             path_match = re.search(r"Saved:\s*([^\n]+?\.glb)", last["content"], re.I) or _GLB_PATH_RE.search(last["content"])
             if path_match and not any(call["name"] == "insert_3d_model" for call in calls):
                 wants_insert = re.search(r"\b(?:insert|import|put|place)\b[^.\n]{0,50}\b(?:model|glb|it|mesh|studio|place|workspace|game)\b", request, re.I)
@@ -1779,6 +1928,12 @@ def plan_tool_call(messages: Any, tools: Any) -> dict[str, Any] | None:
         if planned:
             return planned
 
+    # A word edit of the saved model ("make the model taller") wins over a new build; its own
+    # guards reject build requests like "make a new 3D model of a taller dragon".
+    if "edit_3d_model" in offered:
+        planned = emit("edit_3d_model", _plan_3d_edit(request, raw_latest, messages, latest_index))
+        if planned:
+            return planned
     # A new 3D model request wins over a direct insert; the chain above inserts it next.
     if "generate_3d_model" in offered:
         planned = emit("generate_3d_model", _plan_3d_model(request, raw_latest))
@@ -1805,6 +1960,11 @@ def plan_tool_call(messages: Any, tools: Any) -> dict[str, Any] | None:
         if planned:
             return planned
     if "execute_luau" in offered:
+        # A whole-game ask installs the complete starter game before a single recipe can claim it
+        # ("make a full obby game with checkpoints and a timer" is the game, not one checkpoint).
+        planned = emit("execute_luau", _plan_full_game_build(request))
+        if planned:
+            return planned
         planned = emit("execute_luau", _plan_recipe_build(request))
         if planned:
             return planned
@@ -1960,6 +2120,27 @@ def _summarize_one(
         elif "insert_3d_model" not in content:
             lines.append("Open the file in Studio's 3D Importer or import it from this PC to place it.")
         return " ".join(lines), False
+    if name == "edit_3d_model":
+        with_note = re.search(r"Edited the local 3D model with:\s*([^\n]+)", content)
+        changes = _line_value(content, "Changes:")
+        saved = _line_value(content, "Saved:")
+        geometry = _line_value(content, "Geometry:")
+        size = _line_value(content, "Size now:")
+        lines = [f"I edited the saved 3D model with your note: {with_note.group(1).strip()}." if with_note else "I edited the saved 3D model in place."]
+        if changes:
+            lines.append(changes if changes.endswith(".") else changes + ".")
+        details = [part for part in (geometry, size, f"Saved at `{saved}`." if saved else "") if part]
+        if details:
+            lines.append(" ".join(details))
+        if insert_succeeded:
+            pass
+        elif insert_attempted:
+            lines.append("It is not in the place yet: the import did not finish.")
+        elif "Call insert_3d_model" in content and saved:
+            lines.append(f"It is not in the place yet. Ask me to insert it and I will import `{saved}` as a real MeshPart with no upload.")
+        else:
+            lines.append("The original model file is unchanged.")
+        return " ".join(lines), False
     if name == "generate_image":
         generated = _line_value(content, "Generated a ") 
         saved = _line_value(content, "Saved:")
@@ -2027,7 +2208,8 @@ def _summarize_one(
         ), False
     if name == "execute_luau":
         if args.get("code") and "StudioForge Forge V1.0 installer" in str(args.get("code")):
-            plan = studio_build_plan(request)
+            # A complete starter game installs through the same installer header, so name the game.
+            plan = studio_game_plan(request) or studio_build_plan(request)
             if plan:
                 paths = "; ".join(plan["paths"][:8])
                 extra = "" if len(plan["paths"]) <= 8 else f" and {len(plan['paths']) - 8} more"
@@ -2144,7 +2326,7 @@ def selftest() -> int:
         {"type": "function", "function": {"name": name}}
         for name in (
             "generate_3d_model", "generate_image", "generate_sound", "generate_sound",
-            "generate_3d_model", "rig_3d_model", "insert_3d_model", "build_ui", "execute_luau",
+            "generate_3d_model", "edit_3d_model", "rig_3d_model", "insert_3d_model", "build_ui", "execute_luau",
             "get_studio_state", "get_console_output", "screen_capture", "start_stop_play",
             "search_game_tree", "script_read", "script_grep", "script_search", "inspect_instance",
             "search_asset", "insert_asset", "http_get", "load_skill", "multi_edit", "web_search",
@@ -2161,6 +2343,36 @@ def selftest() -> int:
     assert model["arguments"]["style"] == "block"
     seen.add(model["name"])
     assert plan("how do I make a 3D model of a dragon?") is None
+    assert plan("make it taller and paint it gold") is None, "no saved model in the chat yet, so there is nothing to edit"
+    glb_fixture = os.path.abspath("model-well.glb")
+    if os.path.isfile(glb_fixture):
+        build_step = [
+            {"role": "user", "content": "make a 3D model of a well"},
+            {"role": "assistant", "content": "", "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "generate_3d_model", "arguments": "{\"prompt\":\"well\"}"}}]},
+            {"role": "tool", "tool_call_id": "c1", "content": f"Generated a local 3D model for: well\nSaved: {glb_fixture}\nGeometry: 1,000 triangles."},
+        ]
+        edit = plan_tool_call(build_step + [{"role": "user", "content": "make it taller and paint it gold"}], tools)
+        assert edit and edit["name"] == "edit_3d_model", edit
+        assert edit["arguments"]["path"] == glb_fixture
+        assert edit["arguments"]["change"] == "make it taller and paint it gold"
+        seen.add(edit["name"])
+        assert plan_tool_call(build_step + [{"role": "user", "content": "make a new 3D model of a taller dragon"}], tools)["name"] == "generate_3d_model"
+        assert plan_tool_call(build_step + [{"role": "user", "content": "generate a red dragon model"}], tools)["name"] == "generate_3d_model"
+        assert plan_tool_call(build_step + [{"role": "user", "content": "how do I make the model taller?"}], tools) is None
+        for note in ("make the model taller", "make the 3D model blue", "make it big and red", "double its height", "turn left", "set it on the ground"):
+            planned_edit = plan_tool_call(build_step + [{"role": "user", "content": note}], tools)
+            assert planned_edit and planned_edit["name"] == "edit_3d_model" and planned_edit["arguments"]["change"] == note, (note, planned_edit)
+        edit_chain = build_step + [
+            {"role": "user", "content": "make it taller and gold and insert it"},
+            {"role": "assistant", "content": "", "tool_calls": [{"id": "c2", "type": "function", "function": {"name": "edit_3d_model", "arguments": "{}"}}]},
+            {"role": "tool", "tool_call_id": "c2", "content": "Edited the local 3D model with: make it taller and gold\nSaved: C:\\Users\\me\\Downloads\\well-edited.glb\nChanges: 30% taller, painted it gold.\nCall insert_3d_model with path \"C:\\Users\\me\\Downloads\\well-edited.glb\" to import the edited model as a real MeshPart without uploading anything."},
+        ]
+        follow = plan_tool_call(edit_chain, tools)
+        assert follow and follow["name"] == "insert_3d_model" and follow["arguments"]["path"].endswith("well-edited.glb"), follow
+        edit_summary = summarize_tool_results(edit_chain, "make it taller and gold and insert it")
+        assert edit_summary, "no edit summary"
+        assert "edited the saved 3d model" in edit_summary[1].lower(), edit_summary[1][:160]
+        assert "well-edited.glb" in edit_summary[1], edit_summary[1][-160:]
     image = plan("generate a seamless texture icon of a lava rock")
     assert image and image["name"] == "generate_image" and image["arguments"]["kind"] == "texture"
     seen.add(image["name"])
@@ -2305,6 +2517,31 @@ def selftest() -> int:
     assert plan_tool_call(normal_step, tools) is None
     uc_summary = summarize_tool_results(uc_messages("on", uc_steps), "replace print(1) with print(2) in script Main")
     assert uc_summary and "applied 1 targeted edit" in uc_summary[1] and "captured the Studio viewport" in uc_summary[1], uc_summary
+
+    # Complete starter games: a whole-game ask installs the map, a server Script and a client HUD
+    # in one execute_luau build; single pieces and questions stay out of the game builder.
+    for prompt, server_name in (
+        ("make a full game", "ForgeObbyServer"),
+        ("make an obby", "ForgeObbyServer"),
+        ("make a tycoon", "ForgeTycoonServer"),
+        ("make a mining simulator", "ForgeSimulatorServer"),
+        ("make a round-based arena game", "ForgeArenaServer"),
+    ):
+        game_plan = plan(prompt)
+        assert game_plan and game_plan["name"] == "execute_luau", (prompt, game_plan)
+        assert game_plan["arguments"]["datamodel_type"] == "Edit", prompt
+        assert f'putScript("Script", "{server_name}", ServerScriptService' in game_plan["arguments"]["code"], prompt
+        assert 'GetService("StarterPlayerScripts")' not in game_plan["arguments"]["code"], prompt
+    for prompt in (
+        "make a tycoon upgrade button", "make a complete tycoon save system", "make a full leaderboard system for my tycoon",
+        "make a tycoon with a shop", "make a pet simulator", "make a tycoon game pass", "make a simulator script", "how do I make a tycoon?",
+    ):
+        blocked = plan(prompt)
+        assert blocked is None or "ForgeTycoonServer" not in json.dumps(blocked.get("arguments", {})), (prompt, blocked)
+        assert blocked is None or "ForgeSimulatorServer" not in json.dumps(blocked.get("arguments", {})), (prompt, blocked)
+    full_game = studio_game_plan("make a full game")
+    assert full_game and full_game["id"] == "game-obby" and len(full_game["scripts"]) == 2, full_game
+    assert studio_game_plan("make a tycoon upgrade button") is None
     print("FORGE_TOOLS_SELFTEST_OK", len(seen))
     return 0
 

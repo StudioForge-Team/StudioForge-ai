@@ -1494,7 +1494,7 @@ def main() -> int:
     parser.add_argument("--prompt-dropout", type=float, default=0.0, help="drop this share of question words while training")
     parser.add_argument("--lr", type=float, default=3e-3)
     parser.add_argument("--warmup", type=int, default=40)
-    parser.add_argument("--threads", type=int, default=max(1, min(8, (os.cpu_count() or 4) - 1)))
+    parser.add_argument("--threads", type=int, default=max(1, min(16, (os.cpu_count() or 4) - 1)))
     parser.add_argument("--device", default="auto", help="training device: auto, cpu, cuda, directml, xpu or mps; auto picks a GPU when PyTorch has one")
     parser.add_argument("--micro-batch", type=int, default=0, help="rows per micro-batch; 0 uses --batch, lets DirectML shrink wide batches and splits when video memory runs out")
     parser.add_argument("--max-minutes", type=float, default=0)

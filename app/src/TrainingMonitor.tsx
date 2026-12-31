@@ -218,11 +218,27 @@ function formatEta(seconds: number): string {
   return `${Math.max(0, Math.round(seconds))}s`;
 }
 
+/** Short local date and time for a saved pass, for example "Dec 31, 10:51 AM". */
+function formatPassTime(at: number): string {
+  if (!Number.isFinite(at) || at <= 0) return "—";
+  try {
+    return new Date(at).toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+  } catch {
+    return new Date(at).toLocaleString();
+  }
+}
+
+function passLoss(loss: number | null | undefined): string {
+  return typeof loss === "number" && Number.isFinite(loss) ? loss.toFixed(2) : "—";
+}
+
 type OwnModelCardProps = {
   model: ForgeOwnModelStatus | null;
   chat: ForgeChatTrainingStatus | null;
   busy: boolean;
   windowsOnly?: boolean;
+  /** True when automatic training is on for the chat target, so new chats start the next pass. */
+  autoTrainOn?: boolean;
   message: Message;
   onOpenFolder: () => void;
   onTrain: () => void;
@@ -230,25 +246,39 @@ type OwnModelCardProps = {
 };
 
 /** The Forge V1.0 model card: what the local model is, its tools, and live training progress. */
-function OwnModelCard({ model, chat, busy, windowsOnly = false, message, onOpenFolder, onTrain, onCancel }: OwnModelCardProps) {
+function OwnModelCard({ model, chat, busy, windowsOnly = false, autoTrainOn = false, message, onOpenFolder, onTrain, onCancel }: OwnModelCardProps) {
   const [verifyBusy, setVerifyBusy] = useState(false);
   const [verification, setVerification] = useState<{ ok: boolean; text: string; info?: ForgeOwnModelInfo } | null>(null);
   const job = model?.job;
   const trained = model?.trained === true;
+  const history = model?.history ?? [];
+  const lastSaved = history[0];
   const running = job?.running === true;
   const checking = running && job?.phase === "checking";
+  const finished = Boolean(job && job.finishedAt > 0 && job.phase !== "idle");
+  const savedIdle = !running && !finished && Boolean(lastSaved);
   const total = job?.target && job.target > 0 ? job.target : 60;
   const step = Math.min(Math.max(0, job?.step ?? 0), total);
-  const percent = running ? (checking ? 100 : Math.round((step / total) * 100)) : job?.finishedAt && job.passed ? 100 : 0;
-  const loss = typeof job?.loss === "number" && Number.isFinite(job.loss) ? job.loss.toFixed(4) : "—";
+  const percent = running
+    ? (checking ? 100 : Math.round((step / total) * 100))
+    : finished && job?.passed
+      ? 100
+      : savedIdle && lastSaved?.passed
+        ? 100
+        : 0;
+  const liveLoss = typeof job?.loss === "number" && Number.isFinite(job.loss) ? job.loss : null;
+  const shownLoss = running || finished ? liveLoss : savedIdle ? lastSaved?.loss ?? null : null;
+  const loss = shownLoss == null ? "—" : shownLoss.toFixed(4);
   const rate = job?.rate ?? 0;
   const eta = running && !checking && rate > 0 ? Math.max(0, Math.round((total - step) / rate)) : null;
-  const lessons = job?.lessons ?? chat?.chatLessons ?? 0;
-  const chatLessons = job?.chatLessons ?? 0;
-  const chatSpeech = job?.chatSpeech ?? chat?.speech ?? 0;
-  const chatPlans = job?.chatPlans ?? 0;
-  const finished = Boolean(job && job.finishedAt > 0 && job.phase !== "idle");
+  const lessons = running || finished ? job?.lessons ?? chat?.chatLessons ?? 0 : savedIdle ? lastSaved?.lessons ?? 0 : chat?.chatLessons ?? 0;
+  const chatLessons = running || finished ? job?.chatLessons ?? 0 : savedIdle ? lastSaved?.chatLessons ?? 0 : chat?.chatLessons ?? 0;
+  const bankLessons = Math.max(0, lessons - chatLessons);
+  const livePass = running || finished;
+  const chatSpeech = livePass ? job?.chatSpeech ?? 0 : savedIdle ? lastSaved?.chatSpeech ?? 0 : chat?.speech ?? 0;
+  const chatPlans = livePass ? job?.chatPlans ?? 0 : savedIdle ? lastSaved?.chatPlans ?? 0 : 0;
   const passed = finished && job?.passed === true;
+  const savedPassed = savedIdle && lastSaved?.passed === true;
   const badge = running
     ? (checking ? "Checking quality" : "Training live")
     : model && !model.available
@@ -260,7 +290,9 @@ function OwnModelCard({ model, chat, busy, windowsOnly = false, message, onOpenF
     ? (checking ? "Quality check" : "Training")
     : finished
       ? (passed ? "Passed" : job?.passed === false ? "Rejected" : "Stopped")
-      : "Ready";
+      : savedIdle
+        ? (savedPassed ? "Passed" : "Rejected")
+        : "Ready";
   const verifiedInfo = verification?.ok ? verification.info : undefined;
   const verifyMeta = verifiedInfo
     ? [
@@ -311,17 +343,23 @@ function OwnModelCard({ model, chat, busy, windowsOnly = false, message, onOpenF
           <li key={item.name} className="tm-cap" title={item.detail}>{item.name}</li>
         ))}
       </ul>
-      <div className={`tm-model-job ${running ? "running" : passed ? "passed" : finished ? "failed" : ""}`}>
+      <div className={`tm-model-job ${running ? "running" : passed || savedPassed ? "passed" : finished || savedIdle ? "failed" : ""}`}>
         <div className="tm-model-job-head">
           <span className="tm-model-job-title">
             {running
               ? (checking ? "Checking the new checkpoint…" : "Training Forge V1.0 on this PC")
               : finished
                 ? (passed ? "Last training pass passed" : job?.passed === false ? "Last training pass did not pass" : "Last training pass stopped")
-                : "Ready to train"}
+                : savedIdle
+                  ? (savedPassed ? "Last training pass passed" : "Last training pass did not pass")
+                  : "Ready to train"}
           </span>
           <span className="tm-model-job-step">
-            {running ? `Step ${step.toLocaleString()} / ${total.toLocaleString()}` : `${total} steps per pass`}
+            {running
+              ? `Step ${step.toLocaleString()} / ${total.toLocaleString()}`
+              : savedIdle && lastSaved
+                ? `${lastSaved.steps.toLocaleString()} steps · ${formatPassTime(lastSaved.at)}`
+                : `${total} steps per pass`}
           </span>
         </div>
         <div
@@ -344,6 +382,13 @@ function OwnModelCard({ model, chat, busy, windowsOnly = false, message, onOpenF
           <div className="tm-model-stat"><span>CPU threads</span><b>{job?.threads ? job.threads : "auto"}</b></div>
           <div className="tm-model-stat"><span>Pass</span><b>{phaseLabel}</b></div>
         </div>
+        {(running || finished || savedIdle) && lessons > 0 && (
+          <p className="tm-model-mix">
+            <strong>{lessons.toLocaleString()} lessons {running || finished ? "in this pass" : "in the last pass"}</strong>:{" "}
+            {bankLessons.toLocaleString()} built-in + {chatLessons.toLocaleString()} from your chats.
+            {(chatSpeech > 0 || chatPlans > 0) && ` ${chatSpeech.toLocaleString()} speech and ${chatPlans.toLocaleString()} thinking plans.`}
+          </p>
+        )}
         {(job?.message && (running || finished)) && (
           <p className="tm-model-job-msg">
             {job.message}
@@ -359,6 +404,16 @@ function OwnModelCard({ model, chat, busy, windowsOnly = false, message, onOpenF
       ) : (
         <p className="tm-card-sub danger">No Forge V1.0 checkpoint was found. Train the model or reinstall StudioForge.</p>
       )}
+      {!windowsOnly && (
+        <p className="tm-model-next">
+          {autoTrainOn
+            ? "Automatic training is on: new lessons from finished chats start the next pass, and you can press Train model at any time."
+            : "Automatic training is off for Forge V1.0: press Train model whenever you want a new pass."}
+          {chat && (chat.teacherPending ?? 0) > 0
+            ? ` ${(chat.teacherPending ?? 0).toLocaleString()} raw chat lesson${(chat.teacherPending ?? 0) === 1 ? "" : "s"} still wait for the Chat teacher.`
+            : ""}
+        </p>
+      )}
       {verification && (
         <div className={`tm-model-verify ${verification.ok ? "ok" : "danger"}`} role="status">
           <strong>{verification.ok ? "Actual AI check passed" : "Actual AI check failed"}</strong>
@@ -366,15 +421,32 @@ function OwnModelCard({ model, chat, busy, windowsOnly = false, message, onOpenF
           {verifyMeta && <span className="tm-model-verify-meta">{verifyMeta}</span>}
         </div>
       )}
-      <p className="tm-card-sub">
-        <strong>Verify model</strong> loads the active checkpoint with PyTorch, counts its parameters, checks
-        every weight and runs real forward passes and generation probes. <strong>Train model</strong> runs a real
-        pass right now on the bundled CPU runtime: it builds a local lesson file from the bundled bank and
-        your finished chat lessons, including speech turns and their thinking plans, trains Forge V1.0, then runs
-        the code, logic and plain-answer check. Only a checkpoint that passes replaces the active model, and your
-        next chat loads it. When automatic training is on, new chat lessons trigger a training pass for the
-        Forge V1.0 target even while Forge 3D is on too. Qwen is a frozen teacher and is never trained.
-      </p>
+      {history.length > 0 && (
+        <details className="tm-pass-history">
+          <summary className="tm-pass-head">
+            <span>Recent passes</span>
+            <span>{history.length === 1 ? "1 saved · newest first" : `${history.length} saved · newest first`}</span>
+          </summary>
+          <ul aria-label="Recent Forge V1.0 training passes">
+            {history.map((item) => (
+              <li key={item.at}>
+                <span className={`tm-pass-chip ${item.passed ? "passed" : "failed"}`}>
+                  {item.passed ? "Passed" : "Rejected"}
+                </span>
+                <span className="tm-pass-meta">
+                  {formatPassTime(item.at)} · {item.steps.toLocaleString()} steps · {item.lessons.toLocaleString()} lessons
+                  {item.chatLessons > 0 ? ` (${item.chatLessons.toLocaleString()} from chats)` : ""} · loss {passLoss(item.loss)}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+      <ol className="tm-model-steps" aria-label="How training works">
+        <li><strong>Gather.</strong> The built-in lesson bank and lessons from your finished chats (coding, thinking plans and speech) become one local lesson file.</li>
+        <li><strong>Train.</strong> A real pass runs on this PC with PyTorch inside your training budget. <strong>Verify model</strong> loads the active checkpoint, counts its parameters and runs forward and generation probes.</li>
+        <li><strong>Check.</strong> A gate tests code, logic and plain answers. Only a pass replaces the active model, and your next chat loads it. Qwen is a frozen teacher and is never trained.</li>
+      </ol>
       {windowsOnly ? (
         <p className="tm-card-sub danger">Training Forge V1.0 needs Windows x64.</p>
       ) : (
@@ -699,6 +771,17 @@ export function TrainingMonitor() {
 
       {error && <div className="tm-error error-text small">{error}</div>}
 
+      <OwnModelCard
+        model={ownModel}
+        chat={chat}
+        busy={busy !== null}
+        autoTrainOn={status.enabled && targets.chat !== false}
+        message={modelMessage}
+        onOpenFolder={() => void openOwnModelFolder()}
+        onTrain={() => void trainOwnModel()}
+        onCancel={() => void cancelOwnModelTraining()}
+      />
+
       <section className="tm-card tm-live" aria-labelledby="training-live-title">
         <div className="tm-live-head">
           <div className="grow-min">
@@ -975,16 +1058,6 @@ export function TrainingMonitor() {
 
         {message && <p className={`tm-message ${message.ok ? "" : "danger"}`}>{message.text}</p>}
       </section>
-
-      <OwnModelCard
-        model={ownModel}
-        chat={chat}
-        busy={busy !== null}
-        message={modelMessage}
-        onOpenFolder={() => void openOwnModelFolder()}
-        onTrain={() => void trainOwnModel()}
-        onCancel={() => void cancelOwnModelTraining()}
-      />
 
       <ChatTeacherCard
         chat={chat}

@@ -23,7 +23,9 @@ test("StudioForge Search answers time and date questions from the PC clock", asy
   assert.equal(found.used[0], "Local clock");
   assert.equal(found.results[0].provider, "Local clock");
   assert.match(found.summary, /9:00 PM/);
-  assert.match(formatWebAnswer(found), /StudioForge Search used Local clock\./);
+  const clockText = formatWebAnswer(found);
+  assert.match(clockText, /The time in Tokyo is 9:00 PM \(Japan Standard Time\) on Monday, December 28, 2026\. \[1\]/);
+  assert.doesNotMatch(clockText, /StudioForge Search used|StudioForge Search results for|Sources:/);
   assert.equal(wantsDirectWebSearch("what is today’s date"), true, "a curly apostrophe still routes a date ask");
   assert.equal(wantsAutoWebSearch("what day is it today"), true);
   assert.equal(wantsWebSearch("what is today’s date"), true);
@@ -156,6 +158,34 @@ test("StudioForge Search picks the answer sentence over citations, meta notes, s
   assert.match(capital.summary, /Canberra is the capital/);
 });
 
+test("deep summaries strip pronunciation notes and do not repeat the lead answer", async () => {
+  const rss = `<rss><channel><item><title>Australia's capital</title><link>https://example.com/australia-capital</link><description><![CDATA[The capital of Australia is Canberra.]]></description></item></channel></rss>`;
+  const fakeFetch = async (url) => {
+    const text = String(url);
+    if (text.includes("en.wikipedia.org/w/api.php")) {
+      return jsonResponse({
+        query: {
+          pages: {
+            "1": { index: 1, title: "Australian Capital Territory", extract: "The Australian Capital Territory (ACT) is an internal territory of Australia. Canberra, the capital city of Australia, is located in the territory.", fullurl: "https://en.wikipedia.org/wiki/Australian_Capital_Territory" },
+            "2": { index: 2, title: "Canberra", extract: "Canberra (/ ˈkænbrə / ⓘ KAN-brə; Ngunawal: Kanbarra) is the capital city of Australia and the largest population centre in the Australian Capital Territory. It was selected as the site for the capital in 1908.", fullurl: "https://en.wikipedia.org/wiki/Canberra" },
+          },
+        },
+      });
+    }
+    if (text.includes("bing.com/search?format=rss")) return new Response(rss, { status: 200, headers: { "Content-Type": "application/rss+xml" } });
+    if (text.includes("api.duckduckgo.com")) return jsonResponse({});
+    if (text.includes("html.duckduckgo.com")) return new Response("", { status: 202 });
+    return new Response("", { status: 404 });
+  };
+  const found = await searchWeb("what is the capital of australia", { fetchImpl: fakeFetch, timeoutMs: 900, index: new SearchIndex([]), lookupHost: publicLookup });
+  assert.match(found.summary, /^Canberra is the capital city of Australia and the largest population centre/);
+  assert.doesNotMatch(found.summary, /ˈ|ⓘ|Ngunawal|\//, "IPA and native-name notes are stripped from the lead");
+  const answer = formatWebAnswer(found);
+  assert.doesNotMatch(answer, /The capital of Australia is Canberra/, "a sentence that only restates the lead is not repeated");
+  assert.doesNotMatch(answer, /ˈ|ⓘ|Ngunawal/);
+  assert.doesNotMatch(answer, /StudioForge Search results for|Sources:|StudioForge Search used/);
+});
+
 test("a general question uses the web instead of a Roblox class and cached pages are labelled Web cache", async () => {
   const light = await searchWeb("how fast is light", { fetchImpl: offline, timeoutMs: 300 });
   assert.notEqual(light.source, "StudioForge Index");
@@ -177,5 +207,8 @@ test("a general question uses the web instead of a Roblox class and cached pages
   assert.equal(cached.source, "Web cache");
   assert.equal(cached.results[0].provider, "Web cache");
   assert.equal(cached.results[0].cached, true);
-  assert.match(formatWebAnswer(cached), /StudioForge Search used Web cache\./);
+  const cachedAnswer = formatWebAnswer(cached);
+  assert.match(cachedAnswer, /capital and largest city of France/);
+  assert.match(cachedAnswer, /\[\[\d+\]\]\(https:\/\/example\.com\/paris-cache\)/);
+  assert.doesNotMatch(cachedAnswer, /StudioForge Search used|Sources:|StudioForge Search results for/);
 });

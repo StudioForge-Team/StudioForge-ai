@@ -430,6 +430,17 @@ const api = {
         bytes?: number;
         method?: string;
       }>,
+    edit: (input: { id: string; change: string }) =>
+      ipcRenderer.invoke("mesh:edit", input) as Promise<{
+        ok: boolean;
+        message?: string;
+        id?: string;
+        preview?: string;
+        bytes?: number;
+        triangles?: number;
+        size?: { x: number; y: number; z: number };
+        applied?: string[];
+      }>,
     replaceGlb: (input: { id: string; glb: string }) =>
       ipcRenderer.invoke("mesh:replaceGlb", input) as Promise<{
         ok: boolean;

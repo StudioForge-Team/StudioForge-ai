@@ -35,6 +35,7 @@ Start here: when the user asks for a complete game, name the core loop in one se
 - Build order: (1) one server Script or ModuleScript owns every score, cash, round, inventory, stage and cooldown; (2) create the Remotes folder and every RemoteEvent on the server; (3) spawn, objective, win or finish state; (4) saving with pcall, UpdateAsync or SetAsync, PlayerAdded, PlayerRemoving and BindToClose when progress must survive; (5) client HUD with TextLabels and buttons parented to Players.LocalPlayer.PlayerGui; (6) feedback (sound, tween, highlight) and touch plus gamepad input; (7) playtest and fix errors.
 - Place every script: server Scripts in ServerScriptService, client LocalScripts in StarterPlayer.StarterPlayerScripts, shared config in ReplicatedStorage. One job per script. A single server state table or ModuleScript is the source of truth.
 - A full game has three pieces: the world objects, a server Script and a client LocalScript. Create the map objects first with execute_luau in Edit mode, then create the scripts with multi_edit. A server Script that waits for workspace.Checkpoints, LobbySpawn or ArenaSpawn hangs or skips work when those objects were never created.
+- In StudioForge, a whole-game ask ("make a full game", "make a tycoon", "make a mining simulator", "make an arena game") installs a complete starter game in one Edit-mode execute_luau call: the map setup, a server Script that owns state and saving, and a client HUD. After it runs, report the real printed parts and script names, then offer the next upgrade (a shop, a weapon, a second zone).
 - Make every wire connect. If a LocalScript waits for ReplicatedStorage.Remotes.Buy, the server Script must create Remotes and Buy before the round starts. If a button calls a remote, the server must handle OnServerEvent. Remove no script without replacing the behavior it owned.
 - Every helper function a script calls must be defined in that script, for example local function ensureStats(player). Copy the helper functions with the code that calls them; a bare call to a missing helper fails at runtime with attempt to call a nil value, and the review stops that script.
 - Never leave TODO comments, empty functions, sample names like Item1 or ShopItem, or comments that promise code later. Use real names, real prices, real rewards and complete scripts. Build one working loop before adding extra systems.
@@ -705,6 +706,58 @@ Common failures
 Ship check
 - One state value and one transition function control the match; each phase allows only its actions.
 - A full round, a second round, a disconnect in each phase, and zero or one active player behave cleanly.`,
+  },
+  {
+    name: "sf-mesh-wrapping",
+    summary: "Roblox mesh wrapping: cage meshes, WrapTarget, WrapDeformer, WrapTextureTransfer and EditableMesh conversion",
+    short: "mesh wrapping, WrapTarget, WrapDeformer, EditableMesh, MeshPart",
+    triggers:
+      /\b(?:mesh[- ]wrapp\w*|wrap(?:ping)?\s+(?:(?:a|an|the|my|this|that)\s+)?(?:mesh|model|part|body|shirt|pants|clothing|clothes|cage|texture)|cage\s+mesh|wrap\s*target|wrap\s*deformer|wrap\s*texture\s*transfer|layered\s+clothing|editable\s*mesh|create\s*editable\s*mesh(?:async)?|create\s*mesh\s*part\s*async|apply\s*mesh|mesh\s*parts?|parts?\s+(?:in)?to\s+(?:one|a\s+single)\s+(?:mesh|mesh\s*part)|mesh\s+from\s+parts|combine\s+parts\s+into\s+(?:one|a)\s+mesh|(?:import|insert)\s+(?:a\s+|my\s+|this\s+)?(?:3d\s+)?(?:mesh|model|\.?glb)\s+(?:in)?to\s+(?:roblox|studio|(?:my|the)\s+place))\b/i,
+    body: `Roblox mesh wrapping and MeshPart work
+
+Start here: decide which job the user has, because "wrap" means two different things in Roblox.
+
+1. Cage wrapping (clothing and layered meshes)
+- A cage wrap pairs an inner mesh (body) with an outer mesh (clothing) through a cage: a low-poly copy of the inner mesh with the same UV layout.
+- WrapTarget goes on the inner MeshPart and stores the cage: target.CageMeshContent = Content.fromUri("rbxassetid://...") (BaseWrap also has CageMeshId, CageOrigin, ImportOrigin, GetCageOffset, GetVertices/GetUVs/GetFaces and ModifyVertices).
+- WrapDeformer goes on the outer MeshPart: deformer:SetCageMeshContent(cage), then deformer:CreateEditableMeshAsync() returns the deformed EditableMesh and deformer:GetDeformedCFrameAsync(cframe) gives its pose.
+- WrapTextureTransfer projects a Decal's texture from the cage onto the deformed outer mesh (ReferenceCageMeshContent, UVMinBound, UVMaxBound, PrepareProjectionMeshDataAsync). WrapTarget:CreateTextureInCageSpaceAsync(image, options) and CreateTextureInTargetSpaceAsync(image, transfer) convert an EditableImage between spaces.
+- WrapTarget.Stiffness is deprecated: do not use it.
+- The two meshes and the cage must be owned by the user or their group, both meshes need matching UVs, and the wrap is computed at run time: tell the user to test in a Play test, not only in Edit mode.
+- When a wrap fails: check the UV match, the correct parents (target on the inner mesh, deformer on the outer mesh), asset ownership, CageOrigin/ImportOrigin after any move or resize, the Allow Mesh/Image APIs setting, and keep the returned EditableMesh alive.
+
+2. EditableMesh and MeshPart conversion
+- AssetService:CreateEditableMesh() makes an empty mesh. AddVertex(Vector3) returns a vertex id; AddFace(v1, v2, v3, v4) takes face vertex ids as separate arguments in order (use AddTriangle for three), and the order goes counter-clockwise seen from outside. Sample vertex colours with AddColor + SetFaceColors and UVs with AddUV + SetFaceUVs; call RemoveUnused() before export.
+- AssetService:CreateEditableMeshAsync(content, { FixedSize = true }) loads an existing mesh (Content.fromUri(meshPart.MeshId)); FixedSize fixes the vertex and face count so you can edit positions, normals and UVs but cannot add or remove geometry (a loaded mesh is fixed-size by default). GetVertices, GetPosition, SetPosition, SetNormal and SetUV read and edit it.
+- AssetService:CreateMeshPartAsync(Content.fromObject(editableMesh)) turns it into a real MeshPart; MeshPart:ApplyMesh(newMeshPart) swaps the mesh onto an existing part so scripts, properties and position stay in place. MeshPart.MeshContent and TextureContent are the modern properties; MeshId and TextureID still work.
+- Never call CreateEditableMeshFromPartAsync: it is not in the current Roblox API. EditableMesh is built from raw vertices or loaded from a mesh asset; it does not read live BaseParts, so rebuild a part-built shape from vertices or keep its parts. Say this plainly instead of pretending a conversion exists.
+- EditableMesh calls need Game Settings -> Security -> Allow Mesh / Image APIs, and a published experience for live play. Keep the EditableMesh alive while a MeshPart uses it, or bake it with AssetService:CreateDataModelContentAsync before destroying it (destroying it straight after CreateMeshPartAsync can leave an invisible MeshPart).
+- Size the rendering cost: MeshPart.RenderFidelity Automatic/Precise/Performance (Precise for hero props, Automatic for distant props) and CollisionFidelity Default/Hull/Box/PreciseConvexDecomposition/Tunable; DoubleSided only for single-sided meshes, and stay inside Roblox's 20,000-triangle limit per mesh.
+- Forge flow: generate_3d_model builds the .glb, insert_3d_model imports it into the open place as one real MeshPart in Workspace.GeneratedMeshes with no upload, and edit_3d_model changes a saved .glb (size, colour, rotation, mirror, smoothing) into a new file. rig_3d_model wraps each body segment as its own MeshPart with Motor6D joints; it is segmented, not one smooth-skinned mesh.
+
+Answer shape
+- For a how-to: one short lead that names the objects and where they go, one complete Luau script, then the limits and the check the user should run. Say where it runs: the Studio Command Bar in Edit mode saves the change into the place; a server Script in ServerScriptService runs only during a Play test, and Play-mode Workspace changes are not saved. Never claim the wrap or mesh was tested if only code was written.`,
+  },
+  {
+    name: "sf-building",
+    summary: "Roblox Studio building: scale, grid, walls and openings, roofs and ramps, materials, models and verification",
+    short: "building, house, bridge, tower, props, furniture, map",
+    triggers:
+      /\b(?:(?:build|make|create|design|decorate|furnish|model|construct|place|add|layout)\w*\b[^.?!]{0,60}?\b(?:houses?|homes?|castles?|forts?|fortress(?:es)?|towers?|bridges?|walls?|roofs?|fences?|stairs?|staircases?|ladders?|doors?|windows?|rooms?|interiors?|lobb(?:y|ies)|towns?|villages?|cities|maps?|islands?|roads?|paths?|docks?|piers?|trees?|rocks?|mountains?|statues?|fountains?|gardens?|parks?|furniture|chairs?|tables?|desks?|beds?|sofas?|couches?|shel(?:f|ves)|bookshelves?|cabinets?|benches|benches?|props?|structures?|architecture|blueprints?|scenery|landmarks?|buildings?|temples?|ruins?|cabins?|huts?|treehouses?|terrain|storefronts?|floors?|pillars?|columns?)\b|(?:build|builds|building)\b[^.?!]{0,24}\b(?:look|looks|better|nicer|good|great|polish|detailed|realistic)\b|(?:roblox\s+studio|studio|place|map|level)\b[^.?!]{0,24}\b(?:build|building|builds|design|decorate|scenery|terrain)\b|\b(?:build|building|design|decorate)\b[^.?!]{0,24}\b(?:roblox\s+studio|studio|place|map|level)\b)/i,
+    body: `Roblox Studio building
+
+Start here: fix the footprint, elevation and scale before placing parts. A default R15 character is about 5 studs tall, jumps about 2 studs and walks up slopes under about 30 degrees; a door is 6-8 studs high and 4-6 wide, a table is 3 studs high and a counter 3.5-4. Keep parts on a 0.5 or 1 stud grid so walls meet and floors line up.
+
+- Plan the build: footprint (X by Z), height, floor levels, where the player enters, the route through it, and one landmark visible from spawn. Name the baseplate so the foundation height is known.
+- Primitives before meshes: Part with Shape Block, Ball, Cylinder, Wedge or CornerWedge; WedgePart and CornerWedgePart for roofs, ramps and tapers; cylinders for pillars. Build repeated units (posts, battlements, steps, window frames) with a numeric for loop instead of copy-paste.
+- Openings: split a wall into pieces around the door or window gap instead of overlapping a solid wall and a door. Door 4-6 wide by 7-8 high; window 3-5 wide with the sill at 3-4 studs; stairs with each step rise <= 1 stud and run >= 1 stud.
+- Ramps and roofs: tilt a slab with CFrame.new(position) * CFrame.Angles(...). A ramp angle is math.atan2(rise, run); keep walkable ramps at 20-30 degrees. A gabled roof is two slabs meeting at a ridge, each rotated by the roof angle; check the slab clears the wall top at the wall plane.
+- Anchoring and properties: set Anchored = true on every static part, TopSurface/BottomSurface = Smooth, set RenderFidelity and CollisionFidelity on MeshParts, use CanCollide = false only on decor that must not block players, and leave nothing unanchored unless it is meant to fall.
+- Materials and colour: pick 3-4 materials per structure (WoodPlanks floors, Plaster or Brick walls, Slate roofs, Concrete foundations, Metal fittings, Glass windows) and a 60-30-10 palette: mostly one calm colour, one secondary, one small accent. Avoid SmoothPlastic everywhere. Avoid coincident faces (z-fighting) by offsetting touching surfaces 0.02-0.1 studs or by overlapping solids instead of leaving coplanar faces.
+- Group and name: parent children first, put each build in a Model with a PrimaryPart, and name parts for what they are (WallFrontLeft, Roof, Door). Add new named models; never delete or overwrite unrelated instances in the place.
+- Terrain and maps: use Terrain or a wide baseplate with terrain patches for mass and MeshParts for hero props. Light the focal point with a key light plus small accent lights, keep shadow casters to the important ones, and set Lighting.Brightness, Ambient and OutdoorAmbient intentionally.
+- Verify: inspect the hierarchy, run screen_capture from the player's eye height and from above, and walk the route in a Play test: door widths, ramp slope, step heights, railings, nothing falling or trapping the player. Report what was checked and what was not.
+- Answer shape for "how do I build ...": one short lead with the approach and scale, one complete runnable Luau script that creates anchored parts in one Model (paste it in the Studio Command Bar in Edit mode so it saves into the place; a server Script in ServerScriptService runs only during a Play test and Play-mode changes are not saved), then key adjustments and the check. Include door and window gaps, not solid boxes with a door stuck on top.`,
   },
 ];
 

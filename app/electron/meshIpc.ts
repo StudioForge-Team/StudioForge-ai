@@ -19,6 +19,7 @@ import { appendMeshTraining, buildMeshBrief, readMeshTraining, type MeshBrief } 
 import { resolveWorldKnowledge } from "./worldKnowledge";
 import { hasPromptSurfaceHints, makeVoxelModel, planPromptField, withHumanoidIntent, type MakerDetail } from "./meshMaker";
 import { scoreMeshShape } from "./meshRevision";
+import { editMeshGlb } from "./meshEdit";
 import { recordOutcome, studySubject, type StudyApplication } from "./subjectStudy";
 import { researchPending, warmCourse } from "./researchQueue";
 import { availableStyles, getActiveModel } from "./ownVoxelModel";
@@ -1307,6 +1308,40 @@ export function registerMeshIpc(settings: MeshSettings, studio: MeshStudioBridge
         bytes: result.glb.length,
         method: result.method,
         message: result.message,
+      };
+    } catch (error) {
+      return { ok: false, message: error instanceof Error ? error.message : String(error) };
+    }
+  });
+
+  /**
+   * Word-based edits of the held mesh: size, colour, rotation, mirror, smoothing and grounding.
+   * The shape is changed in place (never rebuilt); when a retexture left an untextured base
+   * copy behind, the same edit is applied to it so a later retexture keeps the new geometry.
+   */
+  ipcMain.handle("mesh:edit", (_event, rawInput: unknown) => {
+    if (!rawInput || typeof rawInput !== "object") return { ok: false, message: "That edit was not understood." };
+    const input = rawInput as { id?: unknown; change?: unknown };
+    const id = typeof input.id === "string" ? input.id : "";
+    const change = typeof input.change === "string" ? input.change.trim() : "";
+    if (!change) return { ok: false, message: "Describe how to change the model, for example \"make it taller and red\"." };
+    if (change.length > 200) return { ok: false, message: "Keep the change note under 200 characters." };
+    const held = builtMeshes.get(id);
+    if (!held) return { ok: false, message: "That mesh is no longer in memory. Build it again to edit it." };
+    try {
+      const edited = editMeshGlb(held.glb, change);
+      const baseEdited = held.baseGlb ? editMeshGlb(held.baseGlb, change) : null;
+      held.glb = edited.glb;
+      if (baseEdited) held.baseGlb = baseEdited.glb;
+      return {
+        ok: true,
+        id,
+        preview: edited.glb.toString("base64"),
+        bytes: edited.glb.length,
+        triangles: edited.triangles,
+        size: edited.size,
+        applied: edited.applied,
+        message: edited.summary,
       };
     } catch (error) {
       return { ok: false, message: error instanceof Error ? error.message : String(error) };

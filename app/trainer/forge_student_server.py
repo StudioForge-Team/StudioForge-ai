@@ -12,6 +12,10 @@ or chat call.
 
     set STUDIOFORGE_ENGINE_KEY=<per-user key>
     python trainer/forge_student_server.py --checkpoint trainer/forge-student.pt --port 11435
+
+The model loads and verifies on the CPU, then moves to the device --device names (cpu by
+default; cuda, directml, xpu, mps or auto for a GPU PyTorch runtime). A GPU draft that
+fails moves the model back to the CPU once, so a chat reply never depends on the GPU.
 """
 
 from __future__ import annotations
@@ -31,7 +35,7 @@ TRAINER_DIR = os.path.dirname(os.path.abspath(__file__))
 if TRAINER_DIR not in sys.path:
     sys.path.insert(0, TRAINER_DIR)
 
-from forge_student import PROMPT_STOP_WORDS, load, normalize_prompt, verify_model  # noqa: E402
+from forge_student import PROMPT_STOP_WORDS, load, normalize_prompt, resolve_device, verify_model  # noqa: E402
 import forge_reasoner as reasoner  # noqa: E402
 import forge_tools  # noqa: E402
 
@@ -51,8 +55,8 @@ MIN_KEY_CHARS = 32
 # forge_reasoner owns the list; the server and the tool bridge reuse it.
 WRAPPER_PREFIXES = reasoner.WRAPPER_PREFIXES
 
-# Greetings, thanks, identity and "search the web" capability questions are answered
-# by forge_reasoner with the real chat context instead of fixed canned lines.
+# Greetings, thanks, identity and "search the web" questions are casual talk: Forge's own
+# model writes the plan and the reply, with no stock replies and no lesson lookup.
 # Weak follow-up words do not carry a coding request on their own. A message made only of these
 # (for example "fix it") answers the last real request instead.
 WEAK_WORDS = frozenset({
@@ -66,6 +70,8 @@ _model = None
 _config = None
 _engine_key = ""
 _checkpoint = ""
+_device_kind = "cpu"
+_device_name = "CPU"
 
 
 def _keyword_count(text: str) -> int:
@@ -124,6 +130,58 @@ def _student_draft(student_input: str, max_new: int, temperature: float, repetit
     return _student_plan_draft(student_input, max_new, temperature, repetition_penalty)[1]
 
 
+def _set_device(kind: str, name: str) -> None:
+    """Record the active torch device in the module and in the model card."""
+    global _device_kind, _device_name
+    _device_kind = kind
+    _device_name = name
+    if isinstance(_model_info, dict):
+        _model_info["device"] = kind
+        _model_info["device_name"] = name
+
+
+def _use_device(spec: str) -> None:
+    """Move the loaded student onto the requested device, or keep it on the CPU.
+
+    The bundled runtime has no GPU build, and a GPU torch build can lack the requested
+    device. A missing device is never an error: the chat simply runs on the CPU.
+    """
+    wanted = str(spec or "cpu").strip().lower().split(":", 1)[0]
+    try:
+        info = resolve_device(str(spec or "cpu"))
+        kind = str(info.get("kind") or "cpu")
+        name = str(info.get("name") or kind.upper())
+        if kind == "cpu" or (wanted != "auto" and wanted != kind):
+            if wanted not in ("auto", "cpu", kind):
+                sys.stderr.write(f"[student-server] device {wanted} is not available; using the CPU\n")
+                sys.stderr.flush()
+            _set_device("cpu", "CPU")
+            return
+        _model.to(info["device"])
+        _set_device(kind, name)
+    except Exception as error:  # noqa: BLE001 - a GPU is optional; the CPU always works
+        sys.stderr.write(f"[student-server] device {wanted} could not be used ({error}); using the CPU\n")
+        sys.stderr.flush()
+        try:
+            if _model is not None:
+                _model.to("cpu")
+        except Exception:  # noqa: BLE001
+            pass
+        _set_device("cpu", "CPU")
+
+
+def _drop_to_cpu(error: object) -> None:
+    """A GPU draft failed: move the model back to the CPU and keep serving."""
+    sys.stderr.write(f"[student-server] {_device_kind} draft failed ({error}); using the CPU\n")
+    sys.stderr.flush()
+    try:
+        if _model is not None:
+            _model.to("cpu")
+    except Exception:  # noqa: BLE001
+        pass
+    _set_device("cpu", "CPU")
+
+
 def _student_plan_draft(student_input: str, max_new: int, temperature: float, repetition_penalty: float) -> tuple[str, str]:
     """Ask the student model for its plan and a draft. Returns (plan, draft)."""
     if _model is None:
@@ -133,19 +191,25 @@ def _student_plan_draft(student_input: str, max_new: int, temperature: float, re
     # Leave room for the short plan before the answer inside the trained context window.
     room = max(48, context - min(prompt_tokens, context - 48) - 112)
     limit = max(16, min(max_new, MAX_NEW_CAP, room))
-    try:
-        with _generate_lock:
-            thinking, reply = _model.generate_thought(
-                student_input,
-                max_new=limit,
-                temperature=max(0.0, min(2.0, temperature)),
-                repetition_penalty=max(1.0, min(2.0, repetition_penalty)),
-            )
-    except Exception as error:  # noqa: BLE001 - keep the reasoner available if a draft fails
-        sys.stderr.write(f"[student-server] draft generation failed: {error}\n")
-        sys.stderr.flush()
-        return "", ""
-    return str(thinking or "").strip(), str(reply or "").strip()
+    for attempt in range(2):
+        try:
+            with _generate_lock:
+                thinking, reply = _model.generate_thought(
+                    student_input,
+                    max_new=limit,
+                    temperature=max(0.0, min(2.0, temperature)),
+                    repetition_penalty=max(1.0, min(2.0, repetition_penalty)),
+                )
+            return str(thinking or "").strip(), str(reply or "").strip()
+        except Exception as error:  # noqa: BLE001 - keep the reasoner available if a draft fails
+            if attempt == 0 and _device_kind != "cpu":
+                # A GPU draft that fails (driver reset, out-of-memory, unsupported op) retries once on the CPU.
+                _drop_to_cpu(error)
+                continue
+            sys.stderr.write(f"[student-server] draft generation failed: {error}\n")
+            sys.stderr.flush()
+            return "", ""
+    return "", ""
 
 
 def answer_for(
@@ -156,7 +220,11 @@ def answer_for(
     state: reasoner.ChatState | None = None,
     prepared: dict | None = None,
 ) -> tuple[str, str]:
-    """Think about the request, use the student draft when sound, and compose an answer."""
+    """Think about the request and answer with stored lessons or the own model.
+
+    Casual talk goes only to the own model: its own plan is the thinking and its own reply is
+    the answer, used as they are.
+    """
     text = prompt.strip()
     if state is None or state.request.strip() != text:
         state = reasoner.parse_state_from_prompt(text)
@@ -173,10 +241,17 @@ def answer_for(
     deep_plan = reasoner.deep_thinking_applies(state, prepared)
     draft = ""
     retry = None
+    plan = ""
     draft_log: list[dict] = []
+    smalltalk = analysis is not None and getattr(analysis, "intent", "") == "smalltalk"
     student_input = str(prepared.get("student_prompt") or text)
-    if prepared.get("needs_draft"):
-        draft = _student_draft(student_input, max_new, temperature, repetition_penalty)
+    if prepared.get("needs_draft") or smalltalk:
+        if smalltalk:
+            # Casual talk is 100% the own model. Greedy decoding gives its best answer instead
+            # of sampling noise; its own plan and reply go straight into the chat.
+            plan, draft = _student_plan_draft(student_input, max_new, 0.0, repetition_penalty)
+        else:
+            draft = _student_draft(student_input, max_new, temperature, repetition_penalty)
         if deep_plan and analysis is not None:
             usable, why = reasoner.draft_quality(draft or None, analysis)
             draft_log.append({
@@ -211,7 +286,7 @@ def answer_for(
                         "head": (second or "").strip()[:48],
                     })
                 return second or None
-    thinking, reply = reasoner.compose_answer(state, prepared, draft=draft or None, retry_draft=retry)
+    thinking, reply = reasoner.compose_answer(state, prepared, draft=draft or None, retry_draft=retry, plan=plan or None)
     thinking, reply = str(thinking or "").strip(), str(reply or "").strip()
     if deep_plan:
         # Deep levels review the finished answer in passes and write the long step-by-step
@@ -250,9 +325,10 @@ def _answer_with_fallback(
         sys.stderr.flush()
         if prepared is None:
             prepared = reasoner.prepare(state)
-        return answer_for(
-            prompt, max_new, temperature, repetition_penalty, state=state, prepared={**prepared, "needs_draft": False}
-        )
+        # Casual talk is 100% the own model, so its retry asks the model again, never a lookup.
+        keep_draft = getattr(prepared.get("analysis"), "intent", "") == "smalltalk"
+        retry_prepared = prepared if keep_draft else {**prepared, "needs_draft": False}
+        return answer_for(prompt, max_new, temperature, repetition_penalty, state=state, prepared=retry_prepared)
 
 
 def _json_mode(body: object) -> bool:
@@ -439,11 +515,11 @@ def live_thinking(state: "reasoner.ChatState", prepared: dict) -> str:
         work = "I am reading the earlier messages in this chat on this PC…"
     elif intent == "smalltalk":
         if small_kind in ("search_capability", "search_empty"):
-            work = "I am checking how StudioForge Search works, so I can explain the right way to ask for a web lookup…"
+            work = "I am checking that this is a question about StudioForge Search, not a task, so I will let my own model answer it…"
         elif small_kind in ("greeting", "greet_identity", "identity"):
-            work = "I am checking that this is a greeting, not a task, so I can answer briefly…"
+            work = "I am checking that this is a greeting, not a task, so I will let my own model answer it…"
         else:
-            work = "I am checking this as casual talk, not a task, so I can answer briefly…"
+            work = "I am checking this as casual talk, not a task, so I will let my own model answer it…"
     elif intent == "writing":
         work = "I am writing this in chat on this PC, building the text around your topic…"
     elif intent == "coding" and not prepared.get("needs_draft"):
@@ -545,6 +621,7 @@ class StudentHandler(BaseHTTPRequestHandler):
                 for key in (
                     "engine", "architecture", "framework", "params", "layers", "heads", "dim",
                     "context", "verified", "initialization", "target_model", "weights_sha256",
+                    "device", "device_name",
                 ):
                     entry[key] = info.get(key)
             self._send_json(200, {"object": "list", "data": [entry]})
@@ -870,7 +947,15 @@ def main() -> int:
     )
     parser.add_argument("--port", type=int, default=DEFAULT_PORT)
     parser.add_argument("--threads", type=int, default=0, help="CPU threads for the Forge V1.0 model")
+    parser.add_argument(
+        "--device",
+        default="cpu",
+        help="chat device: cpu (default), auto, cuda, directml, xpu or mps",
+    )
     args = parser.parse_args()
+    device_spec = args.device.strip().lower()
+    if device_spec.split(":", 1)[0] not in ("auto", "cpu", "cuda", "directml", "xpu", "mps"):
+        parser.error("--device must be auto, cpu, cuda, directml, xpu or mps")
 
     key = os.environ.get("STUDIOFORGE_ENGINE_KEY", "").strip()
     if len(key) < MIN_KEY_CHARS:
@@ -907,6 +992,10 @@ def main() -> int:
     verified["checkpoint"] = _checkpoint
     _model_info.clear()
     _model_info.update(verified)
+    # Verification and the weights fingerprint always run on the CPU; only then does the
+    # model move to the GPU, so a GPU build cannot change what is verified or saved.
+    _set_device("cpu", "CPU")
+    _use_device(device_spec)
     print(json.dumps({
         "status": "ready",
         "model": MODEL_ALIAS,
@@ -917,6 +1006,8 @@ def main() -> int:
         "context": verified["context"],
         "engine": verified["engine"],
         "verified": True,
+        "device": _device_kind,
+        "device_name": _device_name,
         "weights_sha256": verified["weights_sha256"],
         "port": args.port,
     }), flush=True)

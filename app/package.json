@@ -1,7 +1,7 @@
 {
   "name": "studioforge-ai",
   "productName": "StudioForge AI",
-  "version": "0.1.41",
+  "version": "0.1.42",
   "description": "AI coding assistant for Roblox Studio",
   "author": "StudioForge",
   "main": "dist-electron/main.js",
@@ -101,6 +101,10 @@
       {
         "from": "resources/forge-roblox-api.json.gz",
         "to": "trainer/forge-roblox-api.json.gz"
+      },
+      {
+        "from": "resources/forge-roblox-datatypes.json.gz",
+        "to": "trainer/forge-roblox-datatypes.json.gz"
       },
       {
         "from": "resources/forge-wordbook.json.gz",

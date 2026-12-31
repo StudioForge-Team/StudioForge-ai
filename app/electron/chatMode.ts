@@ -8,6 +8,7 @@ const PLAN_BLOCKED = new Set<string>([
   "user_mouse_input",
   "user_keyboard_input",
   "generate_3d_model",
+  "edit_3d_model",
   "generate_image",
   "generate_sound",
 ]);

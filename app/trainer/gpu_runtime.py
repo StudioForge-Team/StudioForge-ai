@@ -5,9 +5,13 @@ GPUs train through torch-directml, and NVIDIA GPUs through a CUDA torch build. T
 module probes the interpreters a user already has. It installs nothing unless --setup
 is asked for. --benchmark times one real training step on the CPU and on the GPU and
 saves which one is faster, so automatic mode uses a GPU only when it helps.
+--benchmark-chat does the same for Forge V1.0 chat: it times one short real generation
+on the CPU and on the GPU and saves whether the GPU wins, so chat runs on a GPU only
+when the GPU replies at least as fast as the CPU.
 
     python trainer/gpu_runtime.py --check
     python trainer/gpu_runtime.py --benchmark
+    python trainer/gpu_runtime.py --benchmark-chat --threads 10
     python trainer/gpu_runtime.py --setup
     python trainer/gpu_runtime.py --check --python C:/Python312/python.exe
 """
@@ -24,7 +28,9 @@ import time
 from pathlib import Path
 
 CACHE_VERSION = 1
+CHAT_CACHE_VERSION = 1
 SPEED_MARGIN = 1.15
+CHAT_PROMPT = "how do I make a part disappear when it is touched"
 
 PROBE = r'''
 import json, sys
@@ -83,6 +89,34 @@ try:
         if index > 0:
             times.append(time.time() - start)
     print(json.dumps({"ok": True, "kind": chosen["kind"], "name": chosen["name"], "seconds": round(min(times), 3), "micro": micro}))
+except Exception as error:
+    print(json.dumps({"ok": False, "error": " ".join(str(error).split())[:240]}))
+'''
+
+
+CHAT_BENCH = r'''
+import json, sys, time
+try:
+    import torch
+    trainer_dir, checkpoint, device_arg, threads = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4])
+    if threads > 0:
+        torch.set_num_threads(min(64, max(1, threads)))
+    sys.path.insert(0, trainer_dir)
+    import forge_student as fs
+    chosen = fs.resolve_device(device_arg)
+    if device_arg != "cpu" and chosen["kind"] != device_arg:
+        raise RuntimeError(str(device_arg) + " is not available")
+    model, _cfg = fs.load(checkpoint)
+    if chosen["kind"] != "cpu":
+        model = model.to(chosen["device"])
+    prompt = "how do I make a part disappear when it is touched"
+    model.generate_thought(prompt, max_new=8, temperature=0.3, repetition_penalty=1.05)
+    times = []
+    for _ in range(2):
+        start = time.time()
+        model.generate_thought(prompt, max_new=24, temperature=0.3, repetition_penalty=1.05)
+        times.append(time.time() - start)
+    print(json.dumps({"ok": True, "kind": chosen["kind"], "name": chosen["name"], "seconds": round(min(times), 3)}))
 except Exception as error:
     print(json.dumps({"ok": False, "error": " ".join(str(error).split())[:240]}))
 '''
@@ -262,6 +296,112 @@ def benchmark_gpu(
     return result
 
 
+def chat_benchmark_path() -> Path:
+    return student_home() / "gpu-chat-benchmark.json"
+
+
+def checkpoint_stamp(path: str) -> str:
+    """Identify one checkpoint file: path, byte size and mtime in ms (the app uses the same form)."""
+    try:
+        st = os.stat(path)
+        return f"{os.path.abspath(path)}|{st.st_size}|{int(round(st.st_mtime * 1000))}"
+    except OSError:
+        return os.path.abspath(path)
+
+
+def read_chat_benchmark(
+    gpu_name: str, device: str, gpu_python: str, threads: int, checkpoint: str,
+) -> dict | None:
+    """The saved chat speed check for this GPU, interpreter, thread count and checkpoint, or None."""
+    try:
+        cached = json.loads(chat_benchmark_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(cached, dict) or int(cached.get("version", 0)) != CHAT_CACHE_VERSION:
+        return None
+    if cached.get("gpu") != gpu_name or cached.get("device") != device or not isinstance(cached.get("use_gpu"), bool):
+        return None
+    if cached.get("gpu_python") != gpu_python or int(cached.get("threads") or 0) != int(threads):
+        return None
+    if cached.get("checkpoint") != checkpoint:
+        return None
+    return cached
+
+
+def run_chat_benchmark(
+    python: str, trainer_dir: str, checkpoint: str, device: str, threads: int,
+    timeout: float = 120.0,
+) -> dict:
+    """Time short real Forge V1.0 generations of the checkpoint on one interpreter and device."""
+    try:
+        done = subprocess.run(
+            [_resolve_exe(python), "-c", CHAT_BENCH, str(trainer_dir), str(checkpoint), device, str(int(threads))],
+            capture_output=True, text=True, timeout=timeout, creationflags=_run_flags(),
+            env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+        )
+    except (OSError, subprocess.SubprocessError) as error:
+        return {"ok": False, "error": " ".join(f"{type(error).__name__}: {error}".split())[:240]}
+    lines = [line for line in (done.stdout or "").splitlines() if line.strip()]
+    for line in reversed(lines):
+        try:
+            info = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(info, dict):
+            return info
+    tail = (done.stderr or "").strip().splitlines()
+    return {"ok": False, "error": (tail[-1] if tail else f"the chat speed check exited with {done.returncode}")[:240]}
+
+
+def benchmark_chat_gpu(
+    gpu_python: str, trainer_dir: str, checkpoint: str, threads: int = 10,
+    cpu_python: str | None = None, use_cache: bool = True,
+) -> dict:
+    """Time a short chat generation on the CPU and on the GPU; cache whether the GPU wins.
+
+    The GPU is chosen only when it is within SPEED_MARGIN of the CPU (or faster). The cache
+    lives in the student folder and is keyed by the GPU, device, interpreter, thread count and
+    checkpoint, so a new GPU driver Python, thread count or trained checkpoint checks again.
+    """
+    gpu = probe_python(gpu_python)
+    if not gpu or not gpu["ready"]:
+        return {"ok": False, "use_gpu": False, "cached": False, "error": "no GPU Python with CUDA or DirectML was found"}
+    stamp = checkpoint_stamp(checkpoint)
+    if use_cache:
+        cached = read_chat_benchmark(gpu["gpu"], gpu["device"], gpu["python"], threads, stamp)
+        if cached:
+            return {**cached, "cached": True}
+    cpu = run_chat_benchmark(cpu_python or sys.executable, trainer_dir, checkpoint, "cpu", threads)
+    gpu_run = run_chat_benchmark(gpu["python"], trainer_dir, checkpoint, gpu["device"], threads)
+    cpu_ok, gpu_ok = bool(cpu.get("ok")), bool(gpu_run.get("ok"))
+    cpu_seconds = float(cpu["seconds"]) if cpu_ok and cpu.get("seconds") is not None else None
+    gpu_seconds = float(gpu_run["seconds"]) if gpu_ok and gpu_run.get("seconds") is not None else None
+    use_gpu = bool(cpu_seconds and gpu_seconds and gpu_seconds <= cpu_seconds * SPEED_MARGIN)
+    result = {
+        "ok": bool(cpu_ok and gpu_ok),
+        "version": CHAT_CACHE_VERSION,
+        "gpu": gpu["gpu"],
+        "device": gpu["device"],
+        "gpu_python": gpu["python"],
+        "threads": int(threads),
+        "checkpoint": stamp,
+        "cpu_seconds": round(cpu_seconds, 3) if cpu_seconds is not None else None,
+        "gpu_seconds": round(gpu_seconds, 3) if gpu_seconds is not None else None,
+        "use_gpu": use_gpu,
+        "cached": False,
+        "error": "" if (cpu_ok and gpu_ok) else str(gpu_run.get("error") or cpu.get("error") or "the speed check failed"),
+        "at": int(time.time()),
+    }
+    if cpu_ok:
+        try:
+            path = chat_benchmark_path()
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(result, indent=2), encoding="utf-8")
+        except OSError:
+            pass
+    return result
+
+
 def setup() -> int:
     """Report a GPU Python, or install torch-directml into the first Python with pip."""
     runtime = find_gpu_runtime()
@@ -298,13 +438,26 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true", help="print the GPU Python found for training")
     parser.add_argument("--benchmark", action="store_true", help="time one real training step on the CPU and the GPU and save the faster choice")
-    parser.add_argument("--checkpoint", default=str(Path(__file__).resolve().parent / "forge-student.pt"), help="checkpoint whose model shape --benchmark times")
-    parser.add_argument("--no-cache", action="store_true", help="with --benchmark: ignore the saved speed check and measure again")
+    parser.add_argument("--benchmark-chat", action="store_true", help="time short real Forge V1.0 chat generations on the CPU and the GPU and save whether the GPU is faster")
+    parser.add_argument("--threads", type=int, default=10, help="with --benchmark-chat: CPU threads used for the CPU run")
+    parser.add_argument("--checkpoint", default=str(Path(__file__).resolve().parent / "forge-student.pt"), help="checkpoint whose model --benchmark or --benchmark-chat times")
+    parser.add_argument("--no-cache", action="store_true", help="with --benchmark or --benchmark-chat: ignore the saved speed check and measure again")
     parser.add_argument("--setup", action="store_true", help="find a GPU Python, or install torch-directml when a Python with pip exists")
     parser.add_argument("--python", default="", help="probe only this interpreter")
     args = parser.parse_args()
     if args.setup:
         return setup()
+    if args.benchmark_chat:
+        runtime = probe_python(args.python) if args.python else find_gpu_runtime()
+        if not runtime or not runtime["ready"]:
+            print(json.dumps({"ok": False, "use_gpu": False, "error": "no GPU Python with CUDA or DirectML was found"}, indent=2), flush=True)
+            return 1
+        result = benchmark_chat_gpu(
+            runtime["python"], str(Path(__file__).resolve().parent), args.checkpoint,
+            threads=args.threads, cpu_python=sys.executable, use_cache=not args.no_cache,
+        )
+        print(json.dumps(result, indent=2), flush=True)
+        return 0 if result.get("ok") else 1
     if args.benchmark:
         runtime = probe_python(args.python) if args.python else find_gpu_runtime()
         if not runtime or not runtime["ready"]:

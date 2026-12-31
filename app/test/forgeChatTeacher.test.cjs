@@ -702,13 +702,37 @@ test("Local AI engine launch plan applies CPU threads and GPU memory layers", ()
   assert.equal(off.args[off.args.indexOf("--port") + 1], "11436", "the teacher plan serves the teacher port");
 });
 
-test("Forge V1.0 chat plans the own student model on port 11435 with up to 10 CPU threads", () => {
+test("Forge V1.0 chat plans the own student model on port 11435 with modern CPU threads and an explicit device", () => {
   const plan = localEngine.planStudentEngine({}, { cores: 20 });
   assert.match(plan.args[0], /forge_student_server\.py$/, "chat runs the own student server, not llama.cpp");
   assert.equal(plan.args[plan.args.indexOf("--port") + 1], "11435", "chat uses its own port, not the teacher port");
-  assert.equal(plan.args[plan.args.indexOf("--threads") + 1], "10", "chat takes up to 10 threads and ignores the training budget share");
-  assert.match(plan.label, /^Own model · CPU · 10 threads/);
-  assert.equal(Object.hasOwn(plan, "gpuLayers"), false, "the own student model is CPU only");
+  assert.equal(plan.args[plan.args.indexOf("--threads") + 1], "18", "chat takes a 20-thread CPU minus two threads for the app and ignores the training budget share");
+  assert.equal(plan.args[plan.args.indexOf("--device") + 1], "cpu", "the chat plan names its torch device");
+  assert.equal(plan.device, "CPU");
+  assert.equal(plan.gpuDevice, "");
+  assert.match(plan.label, /^Own model · CPU · 18 threads/);
+  assert.equal(Object.hasOwn(plan, "gpuLayers"), false, "the own student model does not use llama.cpp GPU layers");
+
+  // Many-core CPUs: every thread up to 10 cores, then two fewer, capped at 32.
+  assert.deepEqual(
+    [4, 6, 10, 12, 16, 24, 32, 64].map((cores) => localEngine.studentThreads(cores)),
+    [4, 6, 10, 10, 14, 22, 30, 32],
+    "chat threads follow the CPU: a 12-thread CPU keeps the old 10, a 16-thread CPU gets 14, a 24-thread CPU 22 and a 64-thread CPU 32",
+  );
+  assert.equal(localEngine.planStudentEngine({}, { cores: 12 }).threads, 10, "a 12-thread CPU keeps the old 10-thread chat budget");
+  assert.equal(localEngine.planStudentEngine({}, { cores: 64 }).threads, 32, "chat threads stay capped at 32");
+
+  const gpuPlan = localEngine.planStudentEngine({}, { cores: 24, gpuDevice: "cuda" });
+  assert.equal(gpuPlan.device, "GPU");
+  assert.equal(gpuPlan.gpuDevice, "cuda");
+  assert.equal(gpuPlan.args[gpuPlan.args.indexOf("--device") + 1], "cuda", "a GPU plan passes its torch device to the student server");
+  assert.equal(gpuPlan.args[gpuPlan.args.indexOf("--threads") + 1], "22");
+  assert.match(gpuPlan.label, /^Own model · GPU \(CUDA\) · 22 threads/);
+  const dmlPlan = localEngine.planStudentEngine({}, { cores: 16, gpuDevice: "directml" });
+  assert.equal(dmlPlan.device, "GPU");
+  assert.equal(dmlPlan.args[dmlPlan.args.indexOf("--device") + 1], "directml");
+  assert.match(dmlPlan.label, /^Own model · GPU \(DirectML\) · 14 threads/);
+  assert.equal(localEngine.planStudentEngine({}, { cores: 16, gpuDevice: "bogus" }).device, "CPU", "an unknown device falls back to the CPU plan");
 
   const pinned = localEngine.planStudentEngine({ share: 80, cpuThreadsOverride: 4 }, { cores: 8 });
   assert.equal(pinned.threads, 4, "a pinned thread count is used, capped by the core count");
@@ -726,8 +750,12 @@ function loadLocalEngineWithMocks(root, childProcessMock) {
     if (request === "node:child_process") return childProcessMock;
     return load.call(this, request, parent, isMain);
   };
+  // The chat GPU helper and GPU detection capture child_process too, so load fresh copies of
+  // them: otherwise a cached module keeps the real execFile and probes this PC's Python.
+  for (const name of ["localForgeEngine.js", "forgeChatDevice.js", "trainerGpu.js"]) {
+    delete require.cache[require.resolve(`../dist-electron/${name}`)];
+  }
   const file = require.resolve("../dist-electron/localForgeEngine.js");
-  delete require.cache[file];
   try {
     return require(file);
   } finally {
@@ -748,6 +776,7 @@ function fakeStudentResources(root) {
   const trainer = path.join(resources, "trainer");
   fs.mkdirSync(path.join(trainer, "runtime"), { recursive: true });
   fs.writeFileSync(path.join(trainer, "forge_student_server.py"), "# student server\n");
+  fs.writeFileSync(path.join(trainer, "gpu_runtime.py"), "# GPU speed check helper\n");
   fs.writeFileSync(path.join(trainer, "forge-student.pt"), "seed own-model weights");
   fs.writeFileSync(path.join(trainer, "runtime", "python.exe"), "");
   fs.writeFileSync(path.join(trainer, "runtime", "python"), "");
@@ -866,7 +895,7 @@ test("Local AI launches with GPU layers and falls back to CPU when a GPU start f
   }
 });
 
-test("Forge V1.0 chat starts StudioForge's own student model on port 11435 with the per-user key and no GPU", async () => {
+test("Forge V1.0 chat starts StudioForge's own student model on port 11435 with the per-user key on the CPU when no GPU runtime is found", async () => {
   const { EventEmitter } = require("node:events");
   const originalFetch = global.fetch;
   const oldLocalAppData = process.env.LOCALAPPDATA;
@@ -885,8 +914,14 @@ test("Forge V1.0 chat starts StudioForge's own student model on port 11435 with 
       const commands = [];
       let started = false;
       let execCalls = 0;
+      const execCommands = [];
       const childProcess = {
-        execFile: () => { execCalls += 1; },
+        execFile: (command, args, options, callback) => {
+          execCalls += 1;
+          execCommands.push({ command, args: Array.isArray(args) ? args : [] });
+          const done = typeof options === "function" ? options : callback;
+          if (typeof done === "function") done(new Error("execFile is not available in this test"), "", "");
+        },
         spawn: (command, args, options) => {
           commands.push(command);
           calls.push(args);
@@ -909,7 +944,7 @@ test("Forge V1.0 chat starts StudioForge's own student model on port 11435 with 
           headers: { "Content-Type": "application/json" },
         });
       };
-      return { childProcess, calls, envs, commands, execCalls: () => execCalls };
+      return { childProcess, calls, envs, commands, execCalls: () => execCalls, execCommands };
     };
 
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "studioforge-forge-chat-own-"));
@@ -920,14 +955,16 @@ test("Forge V1.0 chat starts StudioForge's own student model on port 11435 with 
     const engine = loadLocalEngineWithMocks(root, mocks.childProcess);
     await engine.ensureLocalForgeEngine();
     assert.equal(mocks.calls.length, 1);
-    assert.equal(mocks.execCalls(), 0, "the own student model does not probe for GPU offload devices");
+    assert.equal(mocks.execCommands.filter((call) => call.args.includes("--benchmark-chat")).length, 0, "no GPU chat speed check runs when no GPU PyTorch runtime is found");
+    assert.equal(mocks.execCommands.filter((call) => call.args.includes("--list-devices")).length, 0, "the own student model does not probe llama.cpp for GPU offload devices");
     const pythonName = process.platform === "win32" ? "python.exe" : "python";
     assert.equal(mocks.commands[0], path.join(fake.trainer, "runtime", pythonName), "chat runs the bundled Python runtime");
     const args = mocks.calls[0];
     assert.equal(args[0], path.join(fake.trainer, "forge_student_server.py"));
     assert.equal(args[args.indexOf("--checkpoint") + 1], fake.checkpoint, "no user checkpoint yet uses the bundled own-model seed");
     assert.equal(args[args.indexOf("--port") + 1], "11435", "chat uses its own port, not the teacher port");
-    assert.equal(args[args.indexOf("--threads") + 1], "10", "the student server uses up to 10 threads on a 16-core PC");
+    assert.equal(args[args.indexOf("--threads") + 1], "14", "the student server uses 14 of the 16 threads (two stay free for the app)");
+    assert.equal(args[args.indexOf("--device") + 1], "cpu", "without a faster GPU the student server runs on the CPU");
     assert.equal(args.includes("-ngl"), false, "the own student model does not use llama.cpp GPU layers");
     const chatKey = fs.readFileSync(path.join(root, "StudioForge", "local-engine.key"), "utf8").trim();
     assert.match(chatKey, /^[a-f0-9]{64}$/);
@@ -956,6 +993,246 @@ test("Forge V1.0 chat starts StudioForge's own student model on port 11435 with 
     else process.env.LOCALAPPDATA = oldLocalAppData;
     if (oldResources === undefined) delete process.env.SF_RESOURCES_PATH;
     else process.env.SF_RESOURCES_PATH = oldResources;
+    delete require.cache[require.resolve("../dist-electron/localForgeEngine.js")];
+    require("../dist-electron/localForgeEngine.js");
+    for (const root of roots) fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("Forge V1.0 chat runs on a GPU PyTorch when the speed check picks it, caches the choice and falls back to CPU on failure", async () => {
+  const { EventEmitter } = require("node:events");
+  const originalFetch = global.fetch;
+  const oldLocalAppData = process.env.LOCALAPPDATA;
+  const oldResources = process.env.SF_RESOURCES_PATH;
+  const oldDeviceEnv = process.env.SF_STUDENT_DEVICE;
+  const originalCpus = os.cpus;
+  delete process.env.SF_STUDENT_DEVICE;
+  os.cpus = () => Array.from({ length: 16 }, () => ({
+    model: "mock",
+    speed: 1000,
+    times: { user: 0, nice: 0, sys: 0, idle: 0, irq: 0 },
+  }));
+  const gpu = {
+    python: path.join(os.tmpdir(), "fake-gpu-python", "python.exe"),
+    device: "cuda",
+    gpuName: "NVIDIA GeForce RTX 5090",
+    scipy: false,
+  };
+  const roots = [];
+  const makeFetch = (state) => async (url, init) => {
+    if (!state.started) throw new Error("connect ECONNREFUSED");
+    if (!String(url).endsWith("/v1/models")) return new Response("", { status: 404 });
+    const auth = init?.headers?.Authorization ?? "";
+    if (!auth.startsWith("Bearer ")) return new Response("", { status: 401 });
+    return new Response(JSON.stringify({ data: [{ id: "forge-own-v1", verified: true, engine: "pytorch-transformer" }] }), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+  };
+  const makeMocks = (state, options = {}) => {
+    const spawns = [];
+    const execCalls = [];
+    const kills = [];
+    const childProcess = {
+      execFile: (command, args, opts, callback) => {
+        const done = typeof opts === "function" ? opts : callback;
+        const list = Array.isArray(args) ? args : [];
+        execCalls.push({ command, args: list });
+        const child = {
+          kill: () => {
+            kills.push(command);
+            if (state.heldBenchmarkDone) {
+              const held = state.heldBenchmarkDone;
+              state.heldBenchmarkDone = null;
+              held(new Error("killed"), "", "");
+            }
+          },
+        };
+        if (typeof done !== "function") return child;
+        if (list.includes("--benchmark-chat")) {
+          if (state.holdBenchmark) {
+            state.heldBenchmarkDone = done;
+            return child;
+          }
+          const result = options.benchmark ?? { ok: true, use_gpu: true, device: gpu.device, gpu: gpu.gpuName, gpu_python: gpu.python };
+          done(null, `${JSON.stringify(result)}\n`, "");
+          return child;
+        }
+        done(new Error("execFile is not available in this test"), "", "");
+        return child;
+      },
+      spawn: (command, args) => {
+        const child = new EventEmitter();
+        child.pid = 0;
+        child.unref = () => undefined;
+        spawns.push({ command, args: [...args] });
+        if (options.failGpuStart && command === gpu.python) {
+          setImmediate(() => child.emit("exit", 1, null));
+        } else {
+          setImmediate(() => { state.started = true; });
+        }
+        child.kill = () => {
+          if (state.started) state.started = false;
+          child.emit("exit", 0, null);
+        };
+        return child;
+      },
+    };
+    return { childProcess, spawns, execCalls, kills };
+  };
+  const flag = (args, name) => args[args.indexOf(name) + 1];
+  try {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "studioforge-forge-chat-gpu-"));
+    roots.push(root);
+    const fake = fakeStudentResources(root);
+    process.env.SF_RESOURCES_PATH = fake.resources;
+    const pythonName = process.platform === "win32" ? "python.exe" : "python";
+    const bundledPython = path.join(fake.trainer, "runtime", pythonName);
+
+    // 1. A GPU that wins the chat speed check runs the student server under the GPU Python.
+    const state = { started: false };
+    global.fetch = makeFetch(state);
+    let mocks = makeMocks(state);
+    let engine = loadLocalEngineWithMocks(root, mocks.childProcess);
+    await engine.ensureLocalForgeEngine({}, { gpu });
+    assert.equal(mocks.spawns.length, 1);
+    assert.equal(mocks.spawns[0].command, gpu.python, "the student server runs under the GPU Python");
+    assert.equal(flag(mocks.spawns[0].args, "--device"), "cuda");
+    assert.equal(flag(mocks.spawns[0].args, "--threads"), "14", "a 16-thread CPU gives chat 14 threads");
+    const benchCall = mocks.execCalls.find((call) => call.args.includes("--benchmark-chat"));
+    assert.ok(benchCall, "the first GPU chat start runs the one-time chat speed check");
+    assert.equal(benchCall.command, bundledPython, "the bundled runtime runs the check and is the CPU side");
+    assert.equal(flag(benchCall.args, "--python"), gpu.python);
+    assert.equal(flag(benchCall.args, "--threads"), "14");
+    assert.equal(flag(benchCall.args, "--checkpoint"), fake.checkpoint);
+    engine.stopLocalForgeEngine();
+
+    // 2. A saved speed check that picked the GPU starts on the GPU without checking again.
+    const studentDir = path.join(root, "StudioForge AI", "student");
+    fs.mkdirSync(studentDir, { recursive: true });
+    const stat = fs.statSync(fake.checkpoint);
+    const stamp = `${fake.checkpoint}|${stat.size}|${Math.round(stat.mtimeMs)}`;
+    const benchmarkFile = path.join(studentDir, "gpu-chat-benchmark.json");
+    fs.writeFileSync(benchmarkFile, JSON.stringify({
+      ok: true, version: 1, gpu: gpu.gpuName, device: gpu.device, gpu_python: gpu.python, threads: 14, checkpoint: stamp,
+      cpu_seconds: 0.4, gpu_seconds: 0.2, use_gpu: true,
+    }), "utf8");
+    const cachedState = { started: false };
+    global.fetch = makeFetch(cachedState);
+    mocks = makeMocks(cachedState, { benchmark: { ok: false, use_gpu: false } });
+    engine = loadLocalEngineWithMocks(root, mocks.childProcess);
+    await engine.ensureLocalForgeEngine({}, { gpu });
+    assert.equal(mocks.execCalls.filter((call) => call.args.includes("--benchmark-chat")).length, 0, "the saved choice skips the speed check");
+    assert.equal(mocks.spawns[0].command, gpu.python);
+    assert.equal(flag(mocks.spawns[0].args, "--device"), "cuda");
+    engine.stopLocalForgeEngine();
+
+    // 3. A saved check that kept the CPU, and a fresh check where the GPU loses, both stay on the bundled runtime.
+    fs.writeFileSync(benchmarkFile, JSON.stringify({
+      ok: true, version: 1, gpu: gpu.gpuName, device: gpu.device, gpu_python: gpu.python, threads: 14, checkpoint: stamp,
+      cpu_seconds: 0.3, gpu_seconds: 0.9, use_gpu: false,
+    }), "utf8");
+    const savedCpuState = { started: false };
+    global.fetch = makeFetch(savedCpuState);
+    mocks = makeMocks(savedCpuState);
+    engine = loadLocalEngineWithMocks(root, mocks.childProcess);
+    await engine.ensureLocalForgeEngine({}, { gpu });
+    assert.equal(mocks.execCalls.filter((call) => call.args.includes("--benchmark-chat")).length, 0, "a saved CPU choice skips the speed check");
+    assert.equal(mocks.spawns[0].command, bundledPython, "a saved CPU choice runs the bundled runtime");
+    assert.equal(flag(mocks.spawns[0].args, "--device"), "cpu");
+    engine.stopLocalForgeEngine();
+
+    fs.rmSync(benchmarkFile, { force: true });
+    const slowState = { started: false };
+    global.fetch = makeFetch(slowState);
+    mocks = makeMocks(slowState, { benchmark: { ok: true, use_gpu: false, cpu_seconds: 0.3, gpu_seconds: 0.9 } });
+    engine = loadLocalEngineWithMocks(root, mocks.childProcess);
+    await engine.ensureLocalForgeEngine({}, { gpu });
+    assert.equal(mocks.spawns.length, 1);
+    assert.equal(mocks.spawns[0].command, bundledPython, "a slower GPU stays unused");
+    assert.equal(flag(mocks.spawns[0].args, "--device"), "cpu");
+    engine.stopLocalForgeEngine();
+
+    // 4. A failed GPU start retries once on the CPU and the session keeps the CPU.
+    const fallbackRoot = fs.mkdtempSync(path.join(os.tmpdir(), "studioforge-forge-chat-gpu-fail-"));
+    roots.push(fallbackRoot);
+    const fallbackFake = fakeStudentResources(fallbackRoot);
+    process.env.SF_RESOURCES_PATH = fallbackFake.resources;
+    const fallbackPython = path.join(fallbackFake.trainer, "runtime", pythonName);
+    const failState = { started: false };
+    global.fetch = makeFetch(failState);
+    mocks = makeMocks(failState, { failGpuStart: true });
+    engine = loadLocalEngineWithMocks(fallbackRoot, mocks.childProcess);
+    await engine.ensureLocalForgeEngine({}, { gpu });
+    assert.equal(mocks.spawns.length, 2, "a failed GPU start retries once on the CPU");
+    assert.equal(mocks.spawns[0].command, gpu.python);
+    assert.equal(flag(mocks.spawns[0].args, "--device"), "cuda");
+    assert.equal(mocks.spawns[1].command, fallbackPython, "the CPU retry runs the bundled runtime");
+    assert.equal(flag(mocks.spawns[1].args, "--device"), "cpu");
+    engine.stopLocalForgeEngine();
+    await engine.ensureLocalForgeEngine({}, { gpu });
+    assert.equal(mocks.spawns.length, 3);
+    assert.equal(mocks.spawns[2].command, fallbackPython, "after a failed GPU start the session stays on the CPU without checking again");
+    assert.equal(flag(mocks.spawns[2].args, "--device"), "cpu");
+    engine.stopLocalForgeEngine();
+
+    // 5. SF_STUDENT_DEVICE=cpu keeps the CPU, cuda forces the GPU without a check, and a stop during
+    //    a GPU speed check kills the check without blocking the GPU for the session.
+    const envRoot = fs.mkdtempSync(path.join(os.tmpdir(), "studioforge-forge-chat-gpu-env-"));
+    roots.push(envRoot);
+    const envFake = fakeStudentResources(envRoot);
+    process.env.SF_RESOURCES_PATH = envFake.resources;
+    const envPython = path.join(envFake.trainer, "runtime", pythonName);
+    let envState = { started: false };
+    global.fetch = makeFetch(envState);
+    mocks = makeMocks(envState);
+    engine = loadLocalEngineWithMocks(envRoot, mocks.childProcess);
+    process.env.SF_STUDENT_DEVICE = "cuda";
+    await engine.ensureLocalForgeEngine({}, { gpu });
+    assert.equal(mocks.spawns[0].command, gpu.python, "SF_STUDENT_DEVICE=cuda forces the GPU Python");
+    assert.equal(flag(mocks.spawns[0].args, "--device"), "cuda");
+    assert.equal(mocks.execCalls.filter((call) => call.args.includes("--benchmark-chat")).length, 0, "a forced GPU skips the speed check");
+    engine.stopLocalForgeEngine();
+
+    envState = { started: false };
+    global.fetch = makeFetch(envState);
+    mocks = makeMocks(envState);
+    engine = loadLocalEngineWithMocks(envRoot, mocks.childProcess);
+    process.env.SF_STUDENT_DEVICE = "cpu";
+    await engine.ensureLocalForgeEngine({}, { gpu });
+    assert.equal(mocks.spawns[0].command, envPython, "SF_STUDENT_DEVICE=cpu uses the bundled runtime");
+    assert.equal(flag(mocks.spawns[0].args, "--device"), "cpu");
+    assert.equal(mocks.execCalls.length, 0, "SF_STUDENT_DEVICE=cpu never runs the speed check");
+    engine.stopLocalForgeEngine();
+    delete process.env.SF_STUDENT_DEVICE;
+
+    envState = { started: false, holdBenchmark: true };
+    global.fetch = makeFetch(envState);
+    mocks = makeMocks(envState);
+    engine = loadLocalEngineWithMocks(envRoot, mocks.childProcess);
+    const pending = engine.ensureLocalForgeEngine({}, { gpu });
+    for (let i = 0; i < 100 && !envState.heldBenchmarkDone; i += 1) await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.ok(envState.heldBenchmarkDone, "the chat speed check is running");
+    engine.stopLocalForgeEngine();
+    assert.equal(mocks.kills.length, 1, "stopping the engine kills a running chat speed check");
+    await assert.rejects(() => pending, /local engine was stopped/i);
+    assert.equal(mocks.spawns.length, 0, "a stopped start never spawns the student server");
+    envState.holdBenchmark = false;
+    await engine.ensureLocalForgeEngine({}, { gpu });
+    assert.equal(mocks.spawns.length, 1);
+    assert.equal(mocks.spawns[0].command, gpu.python, "a cancelled GPU start does not block the GPU for the session");
+    assert.equal(flag(mocks.spawns[0].args, "--device"), "cuda");
+    assert.equal(mocks.execCalls.filter((call) => call.args.includes("--benchmark-chat")).length, 2, "the next start runs the speed check again");
+    engine.stopLocalForgeEngine();
+  } finally {
+    os.cpus = originalCpus;
+    global.fetch = originalFetch;
+    if (oldLocalAppData === undefined) delete process.env.LOCALAPPDATA;
+    else process.env.LOCALAPPDATA = oldLocalAppData;
+    if (oldResources === undefined) delete process.env.SF_RESOURCES_PATH;
+    else process.env.SF_RESOURCES_PATH = oldResources;
+    if (oldDeviceEnv === undefined) delete process.env.SF_STUDENT_DEVICE;
+    else process.env.SF_STUDENT_DEVICE = oldDeviceEnv;
     delete require.cache[require.resolve("../dist-electron/localForgeEngine.js")];
     require("../dist-electron/localForgeEngine.js");
     for (const root of roots) fs.rmSync(root, { recursive: true, force: true });

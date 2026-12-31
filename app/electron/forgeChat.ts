@@ -1,7 +1,6 @@
 import type { ReasoningCapability } from "./modelList";
 import { isConnectionFailure } from "./errorCause";
 import { ProviderBusyError } from "./providerRetry";
-import { isForgeChatSmallTalkQuestion } from "./forgeChatTeacher";
 import { LOCAL_FORGE_CHAT_PORT, LOCAL_FORGE_STUDENT_ALIAS } from "./localForgeEngine";
 
 /**
@@ -94,7 +93,7 @@ export const LOGIC_VOICE = `Logic rules:
 export const FORGE_CHAT_VOICE = `Forge answer rules:
 - For a build request, state the server/client split before the code.
 - For a plain question, explain in normal sentences; write code or a script only when the user asks for one.
-- For a web search request, the app searches keyless sources (Wikipedia and DuckDuckGo) and answers with source links; do not answer a search request with Luau code.
+- For a web search request, the app deep-searches keyless sources, summarizes what it finds in a few sentences with numbered source links, and never answers a search request with Luau code.
 - For a full game, build a runnable core loop first: spawn, objective, action, server reward, HUD, win or fail state and restart. Keep every script complete and wired to the others; do not stop at scenery or TODO placeholders.
 - When the user points back with a short follow-up such as "fix it" or "make it mobile", use the earlier chat to name the exact script, feature and script side first.
 - Reference examples are separate answers. Use the one that matches the request; do not splice a client block from another example.
@@ -205,8 +204,24 @@ export function isForgeUnseenReply(text: string | null | undefined): boolean {
     /I do not have a local lesson or reference entry for/i.test(value) ||
     /I do not have a complete script for this request in my local lessons yet/i.test(value) ||
     /I do not have a local lesson that builds/i.test(value) ||
-    /Looking up "[^"]+" in StudioForge Search\./i.test(value)
+    isForgeSearchHandshake(value)
   );
+}
+
+/**
+ * The query inside a Forge V1.0 StudioForge Search handshake (Looking up "X" in StudioForge
+ * Search.), or "" when the reply is not a handshake. The reasoner sends the handshake for live
+ * asks such as weather and explicit web searches; the app then runs StudioForge Search with this
+ * query even when the request wording alone would not trigger an automatic lookup.
+ */
+export function forgeSearchHandshakeQuery(text: string | null | undefined): string {
+  const match = /^Looking up "([^"\n]{2,200})" in StudioForge Search\.$/.exec((text ?? "").trim());
+  return match ? match[1].trim() : "";
+}
+
+/** True when a Forge V1.0 reply is the StudioForge Search handshake. */
+export function isForgeSearchHandshake(text: string | null | undefined): boolean {
+  return forgeSearchHandshakeQuery(text) !== "";
 }
 
 /**
@@ -323,25 +338,4 @@ export function withForgeThinking(
     ];
   }
   return [{ role: "system", content: text.replace(/^\n+/, "") }, ...messages];
-}
-
-export type TurnThinkingSettings = {
-  providerId?: string;
-  thinking?: string;
-  modelReasoning?: ReasoningCapability;
-};
-
-/**
- * Greetings and short thanks do not need hidden reasoning when the model publishes an instant
- * level. Coding, fixes, logic and plans keep the full chosen level, so answer quality stays the same.
- * Forge V1.0 exposes every level; the level is sent as an instruction in its own prompt.
- */
-export function replyThinkingForTurn(settings: TurnThinkingSettings, request: string): string | undefined {
-  const thinking = settings.thinking;
-  const cap = settings.modelReasoning;
-  if (!cap?.supported) return thinking;
-  const levels = cap.efforts ?? [];
-  const hasInstant = levels.some((level) => level.toLowerCase() === "none");
-  if (!hasInstant || (thinking ?? "").trim().toLowerCase() === "none") return thinking;
-  return isForgeChatSmallTalkQuestion(request) ? "none" : thinking;
 }
