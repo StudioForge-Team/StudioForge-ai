@@ -177,7 +177,11 @@ const checks = {
     teacherText.includes("valid_word_lesson") &&
     size(reasonerWordbook) > 1_500_000 &&
     size(reasonerWordbookLicense) > 1_000 &&
-    asarText.includes('Looking up "[^"]+" in StudioForge Search'),
+    // The reasoner writes the handshake and the main process parses it; match both sides rather
+    // than one exact regex shape, which changed when the query length limit was added.
+    reasonerText.includes('Looking up "{word}" in StudioForge Search.') &&
+    asarText.includes("forgeSearchHandshakeQuery") &&
+    asarText.includes("in StudioForge Search"),
   ownModelChatMemory:
     reasonerText.includes("## Forge V1.0 chat memory") &&
     reasonerText.includes("def parse_chat_memory") &&

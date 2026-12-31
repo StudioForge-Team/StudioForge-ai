@@ -1565,6 +1565,10 @@ test("package scripts bundle the reasoner, lesson memory and docs index", () => 
   const checkSource = fs.readFileSync(path.join(__dirname, "..", "scripts", "check-teacher-pack.cjs"), "utf8");
   assert.match(checkSource, /ownModelReasoner/);
   assert.match(checkSource, /ownModelWordbook/);
+  // Keep the wordbook pack check tied to real source text, not one exact regex shape.
+  assert.match(checkSource, /forgeSearchHandshakeQuery/);
+  assert.ok(fs.readFileSync(path.join(__dirname, "..", "trainer", "forge_reasoner.py"), "utf8").includes('Looking up "{word}" in StudioForge Search.'));
+  assert.ok(fs.readFileSync(path.join(__dirname, "..", "electron", "forgeChat.ts"), "utf8").includes("forgeSearchHandshakeQuery"));
 });
 
 test("casual speech comes only from the own model, with visible thinking and no lesson shortcut", (t) => {
